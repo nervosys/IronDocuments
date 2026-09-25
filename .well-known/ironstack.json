@@ -5,6 +5,7 @@
   "layer": "tools",
   "role": "Document processing and rendering across seventeen formats, identified from content rather than from a file extension. Two implementations share the repository: a zero-dependency TypeScript package for PDF in Node and the browser, and the Rust engine where new capability goes, which ships the CLI and an MCP server built for agents.",
   "surfaces": ["cli", "mcp", "npm"],
+  "depends_on": ["dewey"],
   "capabilities": [
     {
       "name": "doc.extract",

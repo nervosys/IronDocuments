@@ -38,6 +38,7 @@ pub mod sandbox;
 pub mod sanitize;
 pub mod shading;
 pub mod sheet;
+pub mod sheet_edit;
 pub mod tables;
 pub mod testing;
 pub mod text_norm;

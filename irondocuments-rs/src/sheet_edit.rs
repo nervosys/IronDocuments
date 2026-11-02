@@ -1,0 +1,539 @@
+//! Structural edits to a workbook: insert and delete rows and columns.
+//!
+//! A cell edit changes one cell. A structural edit moves many, and every
+//! formula that points at a moved cell must follow it or silently compute
+//! something else. So the edit and the reference rewrite are one operation:
+//! the workbook is never left with cells moved and formulas not.
+//!
+//! What follows the edit: cells, merges, hidden rows/columns, the frozen
+//! pane, column widths, defined names, and every formula on every sheet that
+//! refers to the edited sheet (unqualified refs on that sheet, or refs
+//! qualified with its name).
+//!
+//! A reference whose target is deleted becomes `#REF!`, as in Excel. A range
+//! that is partly deleted shrinks. An insertion inside a range grows it.
+//!
+//! Not handled, and left untouched rather than guessed at: whole-column and
+//! whole-row references (`A:A`, `1:1`), and 3-D references across sheets.
+
+use crate::sheet::{column_name, Range, Sheet, Workbook};
+
+/// Which direction a structural edit runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Row,
+    Column,
+}
+
+/// What a coordinate becomes after the edit; `None` if it was deleted.
+#[derive(Debug, Clone, Copy)]
+enum Edit {
+    Insert { at: u32, count: u32 },
+    Delete { at: u32, count: u32 },
+}
+
+impl Edit {
+    fn point(self, c: u32) -> Option<u32> {
+        match self {
+            Edit::Insert { at, count } => Some(if c >= at { c.saturating_add(count) } else { c }),
+            Edit::Delete { at, count } => {
+                if c < at {
+                    Some(c)
+                } else if c >= at + count {
+                    Some(c - count)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// An inclusive span `[first, last]` after the edit.
+    fn span(self, first: u32, last: u32) -> Option<(u32, u32)> {
+        match self {
+            Edit::Insert { .. } => Some((self.point(first)?, self.point(last)?)),
+            Edit::Delete { at, count } => {
+                if first >= at && last < at + count {
+                    return None;
+                }
+                let f = if first >= at + count {
+                    first - count
+                } else if first >= at {
+                    at
+                } else {
+                    first
+                };
+                let l = if last >= at + count {
+                    last - count
+                } else if last >= at {
+                    // Only reachable when first < at, so at >= 1.
+                    at - 1
+                } else {
+                    last
+                };
+                Some((f, l))
+            }
+        }
+    }
+}
+
+struct Cellref {
+    abs_col: bool,
+    col: u32,
+    abs_row: bool,
+    row: u32,
+}
+
+fn parse_ref(word: &str) -> Option<Cellref> {
+    let (abs_col, rest) = match word.strip_prefix('$') {
+        Some(r) => (true, r),
+        None => (false, word),
+    };
+    let letters: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    if letters.is_empty() || letters.len() > 3 {
+        return None;
+    }
+    let rest = &rest[letters.len()..];
+    let (abs_row, digits) = match rest.strip_prefix('$') {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (row, col) = crate::sheet::parse_a1(&format!("{letters}{digits}"))?;
+    Some(Cellref {
+        abs_col,
+        col,
+        abs_row,
+        row,
+    })
+}
+
+fn render(r: &Cellref) -> String {
+    format!(
+        "{}{}{}{}",
+        if r.abs_col { "$" } else { "" },
+        column_name(r.col),
+        if r.abs_row { "$" } else { "" },
+        r.row + 1
+    )
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'
+}
+
+/// Rewrite the references in `formula` that point at the edited sheet.
+///
+/// `own` is true when unqualified references in this formula mean the edited
+/// sheet. `sheet_name` is the edited sheet's name, for qualified references.
+fn rewrite(formula: &str, own: bool, sheet_name: &str, axis: Axis, edit: Edit) -> String {
+    let chars: Vec<char> = formula.chars().collect();
+    let mut out = String::with_capacity(formula.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            // A string literal; "" inside it re-enters on the next pass.
+            out.push(c);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                i += 1;
+                if chars[i - 1] == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if !(is_word(c) || c == '\'') {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+
+        // Optional sheet qualifier.
+        let start = i;
+        let mut qualifier: Option<String> = None;
+        let mut j = i;
+        if c == '\'' {
+            let mut name = String::new();
+            j += 1;
+            while j < chars.len() {
+                if chars[j] == '\'' {
+                    if chars.get(j + 1) == Some(&'\'') {
+                        name.push('\'');
+                        j += 2;
+                        continue;
+                    }
+                    break;
+                }
+                name.push(chars[j]);
+                j += 1;
+            }
+            if chars.get(j) == Some(&'\'') && chars.get(j + 1) == Some(&'!') {
+                qualifier = Some(name);
+                j += 2;
+            } else {
+                out.extend(&chars[start..(j + 1).min(chars.len())]);
+                i = (j + 1).min(chars.len());
+                continue;
+            }
+        } else {
+            let mut k = j;
+            while k < chars.len() && is_word(chars[k]) {
+                k += 1;
+            }
+            if chars.get(k) == Some(&'!') {
+                qualifier = Some(chars[j..k].iter().collect());
+                j = k + 1;
+            }
+        }
+
+        let word_start = j;
+        let mut k = j;
+        while k < chars.len() && is_word(chars[k]) {
+            k += 1;
+        }
+        let word: String = chars[word_start..k].iter().collect();
+        let first = parse_ref(&word);
+        let followed_by_call = chars.get(k) == Some(&'(');
+        let preceded_by_word = start > 0 && is_word(chars[start - 1]);
+        let (Some(first), false, false) = (first, followed_by_call, preceded_by_word) else {
+            out.extend(&chars[start..k.max(start + 1)]);
+            i = k.max(start + 1);
+            continue;
+        };
+
+        // A range, if a second reference follows a colon.
+        let mut second: Option<Cellref> = None;
+        let mut end = k;
+        if chars.get(k) == Some(&':') {
+            let mut m = k + 1;
+            while m < chars.len() && is_word(chars[m]) {
+                m += 1;
+            }
+            let w: String = chars[k + 1..m].iter().collect();
+            if let Some(s) = parse_ref(&w) {
+                second = Some(s);
+                end = m;
+            }
+        }
+
+        let applies = match &qualifier {
+            Some(q) => q.eq_ignore_ascii_case(sheet_name),
+            None => own,
+        };
+        let prefix: String = chars[start..word_start].iter().collect();
+        if !applies {
+            out.extend(&chars[start..end]);
+            i = end;
+            continue;
+        }
+
+        let coord = |r: &Cellref| if axis == Axis::Row { r.row } else { r.col };
+        let with = |r: &Cellref, v: u32| {
+            let mut n = Cellref { ..*r };
+            if axis == Axis::Row {
+                n.row = v;
+            } else {
+                n.col = v;
+            }
+            n
+        };
+        match second {
+            None => match edit.point(coord(&first)) {
+                Some(v) => {
+                    out.push_str(&prefix);
+                    out.push_str(&render(&with(&first, v)));
+                }
+                None => out.push_str("#REF!"),
+            },
+            Some(second) => {
+                let (lo, hi) = (
+                    coord(&first).min(coord(&second)),
+                    coord(&first).max(coord(&second)),
+                );
+                match edit.span(lo, hi) {
+                    Some((f, l)) => {
+                        let (a, b) = if coord(&first) <= coord(&second) {
+                            (with(&first, f), with(&second, l))
+                        } else {
+                            (with(&first, l), with(&second, f))
+                        };
+                        out.push_str(&prefix);
+                        out.push_str(&render(&a));
+                        out.push(':');
+                        out.push_str(&render(&b));
+                    }
+                    None => out.push_str("#REF!"),
+                }
+            }
+        }
+        i = end;
+    }
+    out
+}
+
+impl Clone for Cellref {
+    fn clone(&self) -> Self {
+        Cellref {
+            abs_col: self.abs_col,
+            col: self.col,
+            abs_row: self.abs_row,
+            row: self.row,
+        }
+    }
+}
+
+fn shift_list(list: &mut Vec<u32>, edit: Edit) {
+    *list = list.iter().filter_map(|&v| edit.point(v)).collect();
+}
+
+fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
+    let mut kept = Vec::with_capacity(sheet.cells.len());
+    for mut cell in std::mem::take(&mut sheet.cells) {
+        let coord = if axis == Axis::Row { cell.row } else { cell.column };
+        if let Some(v) = edit.point(coord) {
+            if axis == Axis::Row {
+                cell.row = v;
+            } else {
+                cell.column = v;
+            }
+            kept.push(cell);
+        }
+    }
+    kept.sort_by_key(|c| (c.row, c.column));
+    sheet.cells = kept;
+
+    sheet.merges = std::mem::take(&mut sheet.merges)
+        .into_iter()
+        .filter_map(|m| {
+            let (first, last) = if axis == Axis::Row {
+                (m.first_row, m.last_row)
+            } else {
+                (m.first_column, m.last_column)
+            };
+            let (f, l) = edit.span(first, last)?;
+            let mut n: Range = m;
+            if axis == Axis::Row {
+                n.first_row = f;
+                n.last_row = l;
+            } else {
+                n.first_column = f;
+                n.last_column = l;
+            }
+            // A merge shrunk to one cell is no longer a merge.
+            (n.first_row != n.last_row || n.first_column != n.last_column).then_some(n)
+        })
+        .collect();
+
+    if axis == Axis::Row {
+        shift_list(&mut sheet.hidden_rows, edit);
+    } else {
+        shift_list(&mut sheet.hidden_columns, edit);
+        match edit {
+            Edit::Insert { at, count } => {
+                let at = at as usize;
+                if at <= sheet.column_widths.len() {
+                    for _ in 0..count {
+                        sheet.column_widths.insert(at, 0.0);
+                    }
+                }
+            }
+            Edit::Delete { at, count } => {
+                let (at, end) = (at as usize, (at + count) as usize);
+                if at < sheet.column_widths.len() {
+                    sheet.column_widths.drain(at..end.min(sheet.column_widths.len()));
+                }
+            }
+        }
+    }
+
+    if let Some((rows, cols)) = sheet.frozen {
+        let n = if axis == Axis::Row { rows } else { cols };
+        let n2 = match edit {
+            Edit::Insert { at, count } => {
+                if at < n {
+                    n + count
+                } else {
+                    n
+                }
+            }
+            Edit::Delete { at, count } => n - n.min(at + count).saturating_sub(at),
+        };
+        sheet.frozen = Some(if axis == Axis::Row { (n2, cols) } else { (rows, n2) });
+    }
+}
+
+impl Workbook {
+    fn structural(
+        &mut self,
+        sheet: usize,
+        axis: Axis,
+        edit: Edit,
+    ) -> Result<(), String> {
+        let count = match edit {
+            Edit::Insert { count, .. } | Edit::Delete { count, .. } => count,
+        };
+        if sheet >= self.sheets.len() {
+            return Err(format!("no sheet at index {sheet}"));
+        }
+        if count == 0 {
+            return Err("count must be at least 1".into());
+        }
+        let name = self.sheets[sheet].name.clone();
+        for (index, s) in self.sheets.iter_mut().enumerate() {
+            for cell in &mut s.cells {
+                if let Some(f) = &cell.formula {
+                    let new = rewrite(f, index == sheet, &name, axis, edit);
+                    if &new != f {
+                        cell.formula = Some(new);
+                    }
+                }
+            }
+        }
+        for dn in &mut self.defined_names {
+            let own = dn.sheet == Some(sheet as u32);
+            dn.refers_to = rewrite(&dn.refers_to, own, &name, axis, edit);
+        }
+        edit_sheet(&mut self.sheets[sheet], axis, edit);
+        Ok(())
+    }
+
+    /// Insert `count` empty rows before row `at` (zero-based).
+    pub fn insert_rows(&mut self, sheet: usize, at: u32, count: u32) -> Result<(), String> {
+        self.structural(sheet, Axis::Row, Edit::Insert { at, count })
+    }
+
+    /// Delete `count` rows starting at row `at`.
+    pub fn delete_rows(&mut self, sheet: usize, at: u32, count: u32) -> Result<(), String> {
+        self.structural(sheet, Axis::Row, Edit::Delete { at, count })
+    }
+
+    /// Insert `count` empty columns before column `at`.
+    pub fn insert_columns(&mut self, sheet: usize, at: u32, count: u32) -> Result<(), String> {
+        self.structural(sheet, Axis::Column, Edit::Insert { at, count })
+    }
+
+    /// Delete `count` columns starting at column `at`.
+    pub fn delete_columns(&mut self, sheet: usize, at: u32, count: u32) -> Result<(), String> {
+        self.structural(sheet, Axis::Column, Edit::Delete { at, count })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet::Cell;
+
+    fn rw(f: &str, axis: Axis, e: Edit) -> String {
+        rewrite(f, true, "S", axis, e)
+    }
+    const INS2: Edit = Edit::Insert { at: 2, count: 1 };
+    const DEL2: Edit = Edit::Delete { at: 2, count: 2 };
+
+    #[test]
+    fn insert_shifts_refs_at_or_after() {
+        assert_eq!(rw("A1+A3+$B$4", Axis::Row, INS2), "A1+A4+$B$5");
+    }
+
+    #[test]
+    fn insert_inside_range_grows_it() {
+        assert_eq!(rw("SUM(A1:A5)", Axis::Row, INS2), "SUM(A1:A6)");
+        assert_eq!(rw("SUM(A3:A5)", Axis::Row, INS2), "SUM(A4:A6)");
+    }
+
+    #[test]
+    fn delete_makes_ref_error_and_shrinks_ranges() {
+        assert_eq!(rw("A3+A5", Axis::Row, DEL2), "#REF!+A3");
+        assert_eq!(rw("SUM(A1:A5)", Axis::Row, DEL2), "SUM(A1:A3)");
+        assert_eq!(rw("SUM(A3:A4)", Axis::Row, DEL2), "SUM(#REF!)");
+        assert_eq!(rw("SUM(A2:A3)", Axis::Row, DEL2), "SUM(A2:A2)");
+    }
+
+    #[test]
+    fn columns_move_independently_of_rows() {
+        let e = Edit::Insert { at: 1, count: 2 };
+        assert_eq!(rw("A1+B1+C9", Axis::Column, e), "A1+D1+E9");
+        assert_eq!(rw("A1+B1", Axis::Row, e), "A1+B1");
+    }
+
+    #[test]
+    fn strings_functions_and_names_are_left_alone() {
+        assert_eq!(rw("\"A3\"&LOG10(A3)", Axis::Row, INS2), "\"A3\"&LOG10(A4)");
+        assert_eq!(rw("Tax_Rate*A3", Axis::Row, INS2), "Tax_Rate*A4");
+    }
+
+    #[test]
+    fn qualified_refs_follow_only_their_sheet() {
+        let e = INS2;
+        assert_eq!(rewrite("S!A3+T!A3", false, "S", Axis::Row, e), "S!A4+T!A3");
+        assert_eq!(rewrite("'My S'!A3", false, "my s", Axis::Row, e), "'My S'!A4");
+        // Unqualified on another sheet means that sheet.
+        assert_eq!(rewrite("A3", false, "S", Axis::Row, e), "A3");
+    }
+
+    fn book() -> Workbook {
+        let mut s = Sheet::new("S");
+        s.set(Cell::new(0, 0, crate::sheet::Value::Number(1.0)));
+        s.set(Cell::new(2, 0, crate::sheet::Value::Number(5.0)));
+        s.set(Cell::computed(3, 0, "SUM(A1:A3)", crate::sheet::Value::Number(6.0)));
+        s.merges.push(Range::parse("B3:C4").unwrap());
+        s.hidden_rows = vec![1, 2];
+        s.frozen = Some((2, 0));
+        let mut t = Sheet::new("T");
+        t.set(Cell::computed(0, 0, "S!A3", crate::sheet::Value::Number(5.0)));
+        Workbook {
+            sheets: vec![s, t],
+            defined_names: vec![crate::sheet::DefinedName {
+                name: "N".into(),
+                refers_to: "S!$A$3".into(),
+                sheet: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn insert_rows_moves_everything_together() {
+        let mut wb = book();
+        wb.insert_rows(0, 1, 2).unwrap();
+        let s = &wb.sheets[0];
+        assert!(s.cell(4, 0).is_some(), "the cell at row 2 moved to row 4");
+        assert_eq!(s.cell(5, 0).unwrap().formula.as_deref(), Some("SUM(A1:A5)"));
+        assert_eq!(s.merges[0].reference(), "B5:C6");
+        assert_eq!(s.hidden_rows, vec![3, 4]);
+        assert_eq!(s.frozen, Some((4, 0)));
+        assert_eq!(wb.sheets[1].cell(0, 0).unwrap().formula.as_deref(), Some("S!A5"));
+        assert_eq!(wb.defined_names[0].refers_to, "S!$A$5");
+        assert!(s.cells.windows(2).all(|w| (w[0].row, w[0].column) < (w[1].row, w[1].column)));
+    }
+
+    #[test]
+    fn delete_rows_removes_cells_and_errors_dangling_refs() {
+        let mut wb = book();
+        wb.delete_rows(0, 2, 1).unwrap();
+        assert_eq!(wb.sheets[1].cell(0, 0).unwrap().formula.as_deref(), Some("#REF!"));
+        assert_eq!(wb.defined_names[0].refers_to, "#REF!");
+        let s = &wb.sheets[0];
+        assert_eq!(s.cell(2, 0).unwrap().formula.as_deref(), Some("SUM(A1:A2)"));
+        assert_eq!(s.hidden_rows, vec![1]);
+    }
+
+    #[test]
+    fn a_merge_reduced_to_one_cell_is_dropped() {
+        let mut wb = book();
+        wb.delete_rows(0, 2, 1).unwrap(); // B3:C4 -> B3:C3 (still 2 wide)
+        assert_eq!(wb.sheets[0].merges[0].reference(), "B3:C3");
+        wb.delete_columns(0, 2, 1).unwrap(); // -> B3:B3
+        assert!(wb.sheets[0].merges.is_empty());
+    }
+
+    #[test]
+    fn bad_arguments_are_refused() {
+        let mut wb = book();
+        assert!(wb.insert_rows(9, 0, 1).is_err());
+        assert!(wb.insert_rows(0, 0, 0).is_err());
+    }
+}

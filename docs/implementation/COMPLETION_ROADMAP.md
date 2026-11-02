@@ -127,7 +127,8 @@ recorded. Record the limits.
 Can run in parallel with Stage 4 once Stage 2a/2b are stable.
 
 - [ ] Typed XLS import (ODS and XLSX already typed); remove the "sheet refuses" paths.
-- [ ] Structural edits: insert/delete rows and columns, sheet add/remove/rename;
+- [ ] Structural edits: insert/delete rows and columns (engine API done in
+      `sheet_edit.rs`, not yet a Command/CLI/MCP op), sheet add/remove/rename;
       formula references rewritten; merges, names and panes follow.
 - [ ] Merge creation/editing (currently preserved but read-only), repeated
       merged anchors, styled covered cells.

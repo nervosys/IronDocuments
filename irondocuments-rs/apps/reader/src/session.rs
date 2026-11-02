@@ -1304,9 +1304,12 @@ mod tests {
         assert_eq!(receipt.changed_cells, vec![(0, 0, 0)]);
         assert!(opened.search("original").is_empty());
         assert_eq!(opened.search("updated").len(), 1);
+        // A workbook has no editable display blocks: its log is not seeded with
+        // the rendered table, and block edits are refused.
+        assert!(opened.blocks().is_empty());
         assert!(
             opened
-                .delete_block(ACTOR_USER, opened.blocks()[0].0)
+                .delete_block(ACTOR_USER, irondocuments::id::NodeId { counter: 1, actor: 1 })
                 .is_err()
         );
         let native = opened.save().unwrap();

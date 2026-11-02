@@ -447,7 +447,16 @@ fn stage(
             }
             continue;
         }
-        let live = staged.materialize_with_ids(NodeId::ROOT);
+        // Materializing clones every block, and a workbook seeds the log with its
+        // whole rendered table: doing it per cell command cost ~20 ms each.
+        let live = if matches!(
+            command,
+            Command::InsertBlock { .. } | Command::ReplaceBlock { .. } | Command::DeleteBlock { .. }
+        ) {
+            staged.materialize_with_ids(NodeId::ROOT)
+        } else {
+            Vec::new()
+        };
         let exists = |id: NodeId| live.iter().any(|(node, _)| *node == id);
         let mut redo = command.clone();
         let mut inverse = None;

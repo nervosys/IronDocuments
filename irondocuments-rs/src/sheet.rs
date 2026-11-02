@@ -120,6 +120,35 @@ impl Sheet {
         }
     }
 
+    /// Apply many set (`Some`) and clear (`None`) edits in one merge pass.
+    ///
+    /// `set` into the sorted vector costs a memmove per out-of-order cell, which
+    /// is quadratic for a replayed edit log (10k scattered edits on a 1M-cell
+    /// sheet took 30 s). Collecting edits and merging once is O(cells + edits).
+    pub fn apply_batch(&mut self, edits: &mut std::collections::BTreeMap<(u32, u32), Option<Cell>>) {
+        if edits.is_empty() {
+            return;
+        }
+        let old = std::mem::take(&mut self.cells);
+        let mut merged = Vec::with_capacity(old.len() + edits.len());
+        let mut pending = std::mem::take(edits).into_iter().peekable();
+        for cell in old {
+            let key = (cell.row, cell.column);
+            while let Some((_, edit)) = pending.next_if(|(k, _)| *k < key) {
+                if let Some(new) = edit {
+                    merged.push(new);
+                }
+            }
+            match pending.next_if(|(k, _)| *k == key) {
+                Some((_, Some(new))) => merged.push(new),
+                Some((_, None)) => {}
+                None => merged.push(cell),
+            }
+        }
+        merged.extend(pending.filter_map(|(_, edit)| edit));
+        self.cells = merged;
+    }
+
     /// Remove a cell completely, including its formula and formatting.
     pub fn clear(&mut self, row: u32, column: u32) -> Option<Cell> {
         self.cells

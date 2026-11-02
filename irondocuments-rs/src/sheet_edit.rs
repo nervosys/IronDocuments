@@ -677,3 +677,43 @@ mod tests {
         assert!(wb.insert_rows(0, 0, 0).is_err());
     }
 }
+
+#[cfg(test)]
+mod batch_tests {
+    use crate::sheet::{Cell, Sheet, Value};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_batch_equals_the_same_edits_applied_one_by_one() {
+        let mut a = Sheet::new("S");
+        for r in 0..20 {
+            a.set(Cell::new(r, 0, Value::Number(r as f64)));
+        }
+        let mut b = a.clone();
+        let edits: Vec<((u32, u32), Option<f64>)> = vec![
+            ((5, 0), Some(50.0)),  // replace
+            ((7, 0), None),        // clear existing
+            ((3, 1), Some(31.0)),  // new, mid
+            ((99, 0), Some(990.0)),// new, tail
+            ((0, 0), None),        // clear first
+            ((50, 3), None),       // clear absent
+            ((5, 0), Some(51.0)),  // later edit of same cell wins
+        ];
+        let mut batch = BTreeMap::new();
+        for (key, v) in &edits {
+            match v {
+                Some(n) => {
+                    a.set(Cell::new(key.0, key.1, Value::Number(*n)));
+                    batch.insert(*key, Some(Cell::new(key.0, key.1, Value::Number(*n))));
+                }
+                None => {
+                    a.clear(key.0, key.1);
+                    batch.insert(*key, None);
+                }
+            }
+        }
+        b.apply_batch(&mut batch);
+        assert_eq!(a.cells, b.cells);
+        assert!(batch.is_empty());
+    }
+}

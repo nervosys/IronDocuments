@@ -175,6 +175,8 @@ impl<'a> AdfDoc<'a> {
             .ok_or(AdfError::MissingChunk(ChunkKind::Sheet))?;
         let mut sheet = codec::decode_sheet(bytes, &heap)?;
         let mut names: Option<Vec<String>> = None;
+        // Cell edits are gathered and merged in one pass; see Sheet::apply_batch.
+        let mut pending = std::collections::BTreeMap::new();
         for operation in self.oplog()?.ops() {
             if let super::oplog::Change::Structure {
                 sheet: target,
@@ -189,6 +191,7 @@ impl<'a> AdfDoc<'a> {
                         "structural operation names a missing worksheet",
                     ));
                 }
+                sheet.apply_batch(&mut pending);
                 let target_name = self.sheet_name(*target, &mut names, &sheet.name, index)?;
                 sheet.apply_structure(*target == index, &target_name, *edit);
                 for (to, cell) in restore {
@@ -198,7 +201,7 @@ impl<'a> AdfDoc<'a> {
                         ));
                     }
                     if *to == index {
-                        sheet.set(cell.clone());
+                        pending.insert((cell.row, cell.column), Some(cell.clone()));
                     }
                 }
             }
@@ -215,7 +218,7 @@ impl<'a> AdfDoc<'a> {
                     ));
                 }
                 if *target == index {
-                    sheet.clear(*row, *column);
+                    pending.insert((*row, *column), None);
                 }
             }
             if let super::oplog::Change::SetCell {
@@ -234,10 +237,11 @@ impl<'a> AdfDoc<'a> {
                     ));
                 }
                 if *target == index {
-                    sheet.set(cell.clone());
+                    pending.insert((cell.row, cell.column), Some(cell.clone()));
                 }
             }
         }
+        sheet.apply_batch(&mut pending);
         Ok(sheet)
     }
 

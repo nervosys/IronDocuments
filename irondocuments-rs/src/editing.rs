@@ -30,7 +30,12 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
     } else {
         OpLog::new()
     };
-    if log.is_empty() {
+    // A workbook is edited through typed cells, never through its rendered
+    // table, so seeding the log with that table only costs memory: it is cloned
+    // and re-encoded on every edit (20 ms per cell edit at 10k cells).
+    let is_workbook =
+        log.is_empty() && crate::agent_ops::workbook_of(document.data(), document).is_ok();
+    if log.is_empty() && !is_workbook {
         let semantic = document.semantic_view();
         let blocks = semantic
             .sections
@@ -38,6 +43,13 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
             .map(|section| section.blocks.as_slice())
             .unwrap_or(&[]);
         log = crate::adf::oplog::from_blocks(blocks, USER_ACTOR, 0);
+        log.register_actor(Actor {
+            id: USER_ACTOR,
+            name: "user".into(),
+            is_agent: false,
+        });
+    }
+    if is_workbook {
         log.register_actor(Actor {
             id: USER_ACTOR,
             name: "user".into(),

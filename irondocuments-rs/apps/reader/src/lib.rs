@@ -32,6 +32,9 @@ pub mod recovery;
 pub mod session;
 mod workbook_view;
 
+#[cfg(test)]
+mod parity_tests;
+
 /// The browser and mobile-web shell.
 #[cfg(target_arch = "wasm32")]
 pub mod web;

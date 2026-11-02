@@ -138,7 +138,15 @@ impl Session {
 
     /// Open a document from bytes.
     pub fn open(bytes: Vec<u8>) -> Result<Session, PdfError> {
-        let document = Document::open(&bytes)?;
+        Self::open_with_hint(bytes, None)
+    }
+
+    /// Open with the file's name, which breaks ties inside the plain-text
+    /// family: CSV bytes are only a workbook if something says they are CSV.
+    /// The engine's `Editor::open` takes the same hint, and opening the same
+    /// bytes two ways is how two surfaces come to disagree about one edit.
+    pub fn open_with_hint(bytes: Vec<u8>, hint: Option<&str>) -> Result<Session, PdfError> {
+        let document = Document::open_with_hint(&bytes, hint)?;
         // Parsed once per document: a charstring is a small program, and
         // interpreting one per glyph per frame would be paid sixty times a
         // second for an answer that never changes.
@@ -778,7 +786,8 @@ impl Session {
         let path = path.canonicalize()?;
         let bytes = std::fs::read(&path)?;
         let baseline = irondocuments::file_io::FileVersion::from_bytes(&bytes);
-        let mut session = Self::open(bytes)?;
+        let hint = path.file_name().and_then(|name| name.to_str());
+        let mut session = Self::open_with_hint(bytes, hint)?;
         session.save_target = Some(if session.format() == Format::Adf {
             (path, baseline)
         } else {

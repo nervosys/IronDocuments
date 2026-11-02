@@ -140,7 +140,7 @@ pub(crate) fn execute_as(
             };
             Session::restore_recovery(bytes, checksum, revision)
         } else {
-            Session::open(bytes)
+            Session::open_with_hint(bytes, params.get("name").and_then(Value::as_str))
         };
         return match opened {
             Ok(opened) => {

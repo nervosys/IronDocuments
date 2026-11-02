@@ -1,0 +1,268 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
+# IronDocuments — Path to Completion
+
+Updated: 2026-11-01
+
+This is the **execution order** for finishing the product. It does not replace
+the two detailed plans; it sequences them and adds the missing first step.
+
+- [IMPLEMENTATION_COMPLETION_PLAN.md](IMPLEMENTATION_COMPLETION_PLAN.md) — the
+  scope contract (§0–§9) and per-slice progress log. Referred to below as **ICP §n**.
+- [OFFICE_RUNTIME_IMPLEMENTATION.md](OFFICE_RUNTIME_IMPLEMENTATION.md) — runtime
+  phases 0–7. Referred to below as **ORI phase n**. Its "ADF is the only writer"
+  exclusion is superseded by ICP; its branch names and test counts must be
+  rechecked before use.
+- [TRANSACTION_PROTOCOL.md](TRANSACTION_PROTOCOL.md) — the schema-2 contract for
+  preview/commit.
+
+Standing criteria for every item: low memory, low latency, high throughput,
+agentic-first, human-viewable. An item is done only when its **evidence** line
+is true; a test count is not evidence.
+
+---
+
+## Stage 0 — Land what exists (do this before anything new)
+
+The branch holds ~4,000 uncommitted lines across 37 files. Nothing below is safe
+to build on until it is committed, green and recorded.
+
+- [ ] Run the full gate on the working tree and record exact results:
+      `cargo test --workspace`, `cargo clippy --all-targets -- -D warnings`
+      (default and `ocr`), `cargo check --target wasm32-unknown-unknown --features wasm --no-default-features`,
+      the four browser suites (`apps/reader/web/test-*.mjs`).
+- [ ] Reconcile the recorded count (1,033 passing / 25 ignored) against the real
+      one. Retry before concluding on any "missing file" (see machine-file-flakiness).
+- [ ] Split the diff into reviewable commits along seams: ADF/op-log, transaction
+      executor, sheet/ODS/XLSX/DOCX writers, reader app (desktop, web, mobile,
+      recovery), docs. Declare each new capability in `src/ontology.rs` in the
+      same commit that adds it.
+- [ ] Decide the LF/CRLF warning noise (`.gitattributes`) so the commits do not
+      carry whole-file line-ending churn.
+- [ ] Check `reader/document.adf` (tracked, modified): confirm it is a deliberate
+      fixture update, not a build artifact.
+- [ ] Confirm `web/export` and `web/pkg` are generated; ignore or commit
+      deliberately.
+- [ ] Complete the Phase 0 decisions in ORI: merge order of
+      `ns-onto-001-multi-surface` vs this branch; warn `sovereign-frontier`;
+      ADF stays native; freeze or deprecate `irondocuments.ts` (record in `ROADMAP.md`).
+- [ ] Re-tick ICP "First implementation slice": most of it exists. Check items
+      that are demonstrably true, with evidence, and leave the rest open.
+- [ ] Push, open the PR, and **enable branch protection on `master`** so CI is a
+      gate rather than a convention.
+
+**Exit gate:** clean working tree, green CI on the branch, an honest support
+matrix started (Stage 1), and every Phase 0 decision recorded.
+
+---
+
+## Stage 1 — Contract and inventory (ICP §0)
+
+Cheap, unblocks scope decisions, prevents building the wrong thing.
+
+- [ ] Support matrix per format: detect / read / render / search / edit / create /
+      write / round-trip / known losses. Separate *implemented* from *externally verified*.
+- [ ] First-release subset for prose, cells, slides, fixed-layout PDF; list what
+      is deferred.
+- [ ] Decide the `adoc` and spreadsheet extension question (alias, profile, or
+      deferred). Do not create a competing container.
+- [ ] Legacy DOC/XLS/PPT and EPUB declared read/convert-only for v1.
+- [ ] Migration policy for the TypeScript API and existing aPDF files; `apdf`
+      magic and tool names unchanged.
+- [ ] Measurable budgets on a named reference device: peak memory, open latency,
+      edit latency, render, search, save, recalc.
+- [ ] Supported environments: desktop OS list, browsers, Android API level, iOS
+      version; licensing and distribution requirements.
+
+**Exit gate:** a published matrix and budget table that later stages are tested against.
+
+---
+
+## Stage 2 — M1: Reliable editable runtime (ICP §1–3, ORI phases 1–4)
+
+Highest-risk work. Everything after depends on stable identity and one mutation path.
+
+### 2a. Stable identity (ORI phase 1)
+- [ ] `src/id.rs` with `NodeId`; consume `materialize_with_ids` in the model.
+- [ ] IDs on sections, nested blocks, tables, assets, slides, shapes, sheets, rows, columns.
+- [ ] Reordering and row/column insertion keep references to existing objects.
+- [ ] Scope ids to document lineage so copies cannot verify each other's citations.
+- [ ] Version the ADF encoding; deterministic migration for older files, tested
+      against saved fixtures.
+- [ ] Migrate chunks, provenance and reader selections off positions.
+
+### 2b. One mutation path (ORI phase 2, ICP §2)
+- [ ] Extend the existing executor past the first section: nested blocks, runs,
+      styles, tables, comments, assets, metadata.
+- [ ] Idempotency keys, cancellation, transaction cause/rationale.
+- [ ] Changed ids, invalidated layout/index regions and recalc effects in receipts.
+- [ ] Prove CLI, MCP, reader and web produce equivalent semantic results for the
+      same actor, base revision and commands (cross-surface test).
+- [ ] Revision-token cost: incremental digest cache and a large-history benchmark
+      (TRANSACTION_PROTOCOL notes the full-log re-encode).
+
+### 2c. Persistence and history (ORI phases 3–4, ICP §3)
+- [ ] Snapshot/log ownership rule: reopening never drops or double-applies an edit.
+- [ ] Incremental append, autosave, interrupted-write recovery, with fault-injection tests.
+- [ ] Rebuild or incrementally patch retrieval index, provenance, cached geometry after edits.
+- [ ] Original-import evidence kept; edited nodes keep identity but are distinguishable.
+- [ ] Undo coalescing (typing units), selective rollback with conflict detection.
+- [ ] Persisted staged agent changes: preview → accept/reject queue (today a
+      discarded preview response is the only rejection).
+- [ ] History compaction with documented retention and a recovery check.
+
+**Exit gate (M1):** headless create → edit prose and a cell → save → reopen →
+search → verify citation → undo, through CLI and MCP, with measured results
+recorded. Record the limits.
+
+---
+
+## Stage 3 — Spreadsheet depth (ICP §4 sheets, ORI phase 6)
+
+Can run in parallel with Stage 4 once Stage 2a/2b are stable.
+
+- [ ] Typed XLS import (ODS and XLSX already typed); remove the "sheet refuses" paths.
+- [ ] Structural edits: insert/delete rows and columns, sheet add/remove/rename;
+      formula references rewritten; merges, names and panes follow.
+- [ ] Merge creation/editing (currently preserved but read-only), repeated
+      merged anchors, styled covered cells.
+- [ ] Replace the sorted `Vec<Cell>` in `src/sheet.rs` after measuring; chunked
+      or columnar store.
+- [ ] Persistent dependency graph and incremental recalculation.
+- [ ] Define and test cross-sheet refs, cycles, error values, date system,
+      unsupported functions (`#NAME?`, sheet still computes).
+- [ ] Benchmarks at 100k / 1M / 10M populated cells; publish limits.
+- [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
+
+**Exit gate:** benchmark table meets Stage 1 budgets; a real Excel/LibreOffice
+workbook round-trips with fidelity losses reported.
+
+---
+
+## Stage 4 — Content types and writers (ICP §4–5)
+
+### 4a. Prose
+- [ ] Runs, lists, links, images, tables, page/section settings, footnotes,
+      comments, tracked changes (release subset).
+- [ ] Edits spanning nested structures without flattening.
+- [ ] Hidden content preserved, excluded from ordinary queries, inspectable explicitly.
+- [ ] Templates and new-document creation.
+
+### 4b. Presentations (ORI phase 5)
+- [ ] `Profile::Presentation`, or a recorded decision to reuse `SectionKind::Slide`.
+- [ ] Slide/shape identity, geometry, notes, ordering; create, duplicate, reorder.
+- [ ] PPTX import into it; unsupported animation/media/transition reported.
+
+### 4c. Fixed-layout PDF
+- [ ] Separate contracts: preserve, annotate, fill forms, convert to semantic.
+- [ ] Annotations, form fill and safe page operations through the command path.
+- [ ] Unsupported PDF edits refused *before* applying.
+
+### 4d. Writers
+- [ ] Common writer interface: shared assets, progress, cancellation, structured loss report.
+- [ ] Finish and validate: DOCX (started), XLSX, ODS, PPTX, ODT, ODP, HTML, Markdown, CSV, text.
+- [ ] PDF output from the shared display list: embedded fonts, images, links,
+      searchable text. Tagged-PDF/accessibility stated as unsupported unless built.
+- [ ] Loss preview before export; never overwrite an original with a lossy result;
+      "save back" distinct from "convert".
+- [ ] Per-format round-trip read → edit → write → reopen, **plus** validation in
+      an independent producer (Office COM, LibreOffice, openpyxl, PDF.js).
+- [ ] Publish per-format fidelity results and CI fixtures.
+
+**Exit gate (M2/M3):** each advertised-writable format opens in an independent
+reader and keeps its promised semantics; losses are visible before save.
+
+---
+
+## Stage 5 — Agent surface (ICP §6, ORI phase 7)
+
+- [ ] Every query and mutation declared under NS-ONTO-001 (inputs, outputs,
+      effects, authority, reversibility, refusals).
+- [ ] Reconcile `apps/reader/src/ontology.rs` with the engine manifest or mark it unmapped.
+- [ ] Reachability tests in both directions for CLI, MCP and runtime entry points.
+- [ ] Lifecycle ops: create, open, inspect, edit, preview, commit, export, close, recover.
+- [ ] Stable-id queries, bounded pagination, ranges, revision-aware results, structured diffs.
+- [ ] Stale search/chunk/citation results explained rather than silently wrong.
+- [ ] Visible / hidden / forensic query policies; injected document text treated as content.
+- [ ] Macros and external links as explicit capabilities; imported VBA never executes.
+- [ ] After the Ontology branch merges: tag the standard revision on `master`, emit
+      the RDF projection, register in the hub, wire the §7.2 currency check.
+- [ ] Demonstration: an agent, using only public tools, edits across formats and
+      exports, and verifies the result from receipts.
+
+**Exit gate:** that demonstration passes with no UI-only path.
+
+---
+
+## Stage 6 — One application (ICP §7)
+
+Reader already has: desktop, web grid, recovery, save delivery, block review.
+
+- [ ] Single workspace: tabs, recents, open/create/save/export, navigation, search, history, command palette.
+- [ ] Adaptive views for document, grid, slide, PDF sharing one session.
+- [ ] Selection, keyboard editing, clipboard, drag/drop, IME, multi-cell selection, page movement.
+- [ ] Dirty, autosave, export-loss, unsupported-feature, pending-agent-change indicators.
+- [ ] Shared review surface: rationale, semantic diff, comments, accept/reject.
+- [ ] Print and print preview.
+- [ ] Desktop, web, Android, iOS call one versioned runtime interface; diff the
+      exports/declarations across shells every time (Android JNI drift precedent).
+- [ ] Replace legacy browser processing with Rust/WASM incrementally; document deprecation.
+- [ ] **Build and run iOS on macOS** — until then it is unverified support.
+- [ ] Android: page images resolve; check large-image decode is off the UI thread.
+- [ ] Screen-reader, IME and device acceptance on each platform.
+
+**Exit gate:** a user moves between prose, workbook, deck and PDF in one app and
+completes edits.
+
+---
+
+## Stage 7 — M4: Collaboration, hardening, release (ICP §8–9)
+
+- [ ] Offline divergent-edit convergence tests for every released content type,
+      including nested structures and spreadsheet references.
+- [ ] Conflict rules for delete, style, formula, asset, shape move; attribution kept.
+- [ ] Versioned sync transport: resume, duplicate delivery, peer compatibility;
+      tested separately from merge semantics. Presence kept out of durable history.
+- [ ] Versioned plugin/automation API confined to declared capabilities and the executor.
+- [ ] Corpus tests report missing fixtures as skipped coverage; re-check the
+      compare_corpus index for rot after any document move.
+- [ ] Render agreement vs PDF.js plus glyph correctness, images, clips, masks, annotations.
+- [ ] Malformed-input budgets, cancellation, disk exhaustion, interrupted saves;
+      per-operation configurable limits.
+- [ ] Measure against Stage 1 budgets on named devices; bound caches.
+- [ ] Reproducible release artifacts per platform (binaries, WASM, npm, APK, iOS).
+- [ ] Offline behavior, telemetry opt-out, dependency and license notices (anydoc MIT notice), migration guide, docs.
+- [ ] Security: rotate the exposed OTEL token; consider signing the ADF chunk
+      table and npm provenance; re-verify audit findings against source.
+- [ ] Publish final support matrix, validation results, known limitations, acceptance evidence.
+
+**Exit gate (M4):** all declared first-release scenarios pass on all supported
+platforms with reproducible artifacts and stated limits.
+
+---
+
+## Ordering and parallelism
+
+```
+Stage 0 ─► Stage 1 ─► Stage 2 (M1) ─┬─► Stage 3 sheets ─┐
+                                    ├─► Stage 4 types/writers ─┼─► Stage 6 app ─► Stage 7 (M4)
+                                    └─► Stage 5 agent surface ─┘
+```
+
+- Stage 1 can overlap the tail of Stage 0.
+- Stages 3, 4, 5 run in parallel once 2a and 2b stabilize; 5 must keep pace,
+  because the ontology gate fails any capability added undeclared.
+- Stage 6 shell work proceeds continuously, but its exit gate needs 3–5.
+
+## Risks to watch
+
+- **Positional addressing creeping in** before Stage 2a lands.
+- **Fidelity claims without independent validation**: synthetic fixtures have
+  repeatedly missed real-producer bugs.
+- **Scope drift on "advertised writable"**: a writer that drops charts, macros
+  or pivots must say so before saving.
+- **Whole-document work on small queries** (layout rebuild, full-log digest,
+  eager typeset at ~1 MB/s): fix before claiming performance.
+- **Replayer drift** between desktop, web, Android, iOS.
+- **Process**: no branch protection; unreviewed ontology merge could turn a
+  dependent team red.

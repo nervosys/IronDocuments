@@ -7,6 +7,147 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Browser grid keyboard navigation
+
+- Added merge-aware arrow movement, Home/End and visible-window corner shortcuts with a single Tab stop and visible focus.
+- Navigation skips hidden gaps, preserves logical position across merges and refuses movement while a draft is pending.
+
+### Browser merged-grid presentation
+
+- Workbook merges now display actual row/column spans with headers, clipped-view labels and explicit unavailable anchors.
+- Merged regions remain read-only; invalid/incomplete geometry is labeled, and inspected covered-cell data is rendered safely as text.
+
+### ODS merge preservation
+
+- Added bounded rectangular merge import/export and native persistence with exact covered-cell marker validation.
+- Refuse overlapping ranges, missing anchors and covered modeled data instead of silently discarding content; merged regions remain read-only in the browser.
+
+### ODS fixed-decimal formats
+
+- Added ODS export and typed reimport preservation for `0` through six fixed decimal places, including formatting-only empty cells.
+- Simple numeric data styles are resolved from package styles; unsupported format codes and richer cell styling remain refused.
+
+### Typed literal ODS import
+
+- Supported literal ODS workbooks now reopen as editable typed cells across the shared runtime, preserving types, whitespace, links, sparse positions and hidden content.
+- Added bounded repeat expansion and visibility-style inheritance, with explicit typed-import refusals for unsupported styles, formulas and structures.
+- Browser edit/undo/redo and native save/reopen retain transaction history; unsupported ODS files remain available through document reading.
+
+### Literal-cell ODS export
+
+- Added bounded OpenDocument spreadsheet output for literal typed cells, hyperlinks and worksheet/row/column visibility across shared reader, browser, CLI and MCP conversion surfaces.
+- Unsupported formulas, formats and workbook structures are refused explicitly. ODS reopening remains document reading; typed ODS editing is unfinished.
+
+### Unified browser exchange export
+
+- Added a single export panel for XLSX, CSV, DOCX, Markdown, HTML and plain text, with format limitations and review before delivery.
+- CSV supports selecting a visible worksheet; shared export responses include snapshot revisions.
+- Download and file-picker delivery preserve native unsaved state, history, recovery, pending save tokens and uncommitted drafts.
+
+### Browser rectangular range drafts
+
+- Added bounded tab-separated range paste with literal, typed-value and explicit formula modes, and whole-cell range clearing.
+- Range batches reuse revision-bound review/apply and atomic history; paste retains formats and links, while hidden/merged/incomplete ranges are guarded.
+
+### Browser workbook editing
+
+- Added bounded sparse workbook inspection with explicit hidden-content access.
+- Added a cell grid, A1 navigation and typed cell drafts with before/after transaction review, formula recalculation, stale revision refusal and undo/redo.
+- Value edits preserve number formats and links; explicit clearing removes the entire cell. Merged cells remain read-only in this UI.
+
+
+### Browser autosave recovery checkpoints
+
+- Shared checkpoint/restore actions preserve native history without clearing unsaved state or invalidating save-delivery tokens; restore validates schema, checksum, revision, and size.
+- Browser dirty work is checkpointed to IndexedDB with restore/discard controls, separate page-instance records, metadata-only listing, and explicit storage budgets.
+- Atomic storage failures retain prior checkpoints and pending edits. Confirmed delivery clears only the current/restored record, preserving other tabs' recoveries.
+- Committed snapshots retain IDs and undo/redo after reload; guaranteed crash/power-loss durability and native/mobile autosave remain unfinished.
+
+### Browser save delivery acknowledgement
+
+- Shared reader actions prepare frozen native save bytes with a token, revision, and checksum, then separately acknowledge or cancel delivery. Preparation keeps pending edits unsaved.
+- Stale/superseded/unknown tokens are refused; duplicate acknowledgements cannot clear subsequent edits. One prepared snapshot is retained per session.
+- Browser saves acknowledge completed write streams or request explicit download confirmation; cancelled/failed writes and stale callbacks retain pending edits.
+- Legacy `WebReader.save()` now prepares bytes without clearing dirty state and exposes its token through `save_token()`. Browser open refuses to replace dirty sessions.
+
+### Native reader save targets and conflict recovery
+
+- Desktop controls and native reader agents share retained save paths and open/last-save content baselines. Opened ADF files save to their own paths; imports use sibling `.adf` files.
+- Guarded saves refuse intervening disk changes and existing unowned destinations. Failed writes preserve source bytes, history, saved markers, format, pending edits, and destination tracking.
+- Native save-as to an absent path preserves local edits after conflict and updates the current destination. Serialized output is validated before writing and session state is acknowledged only after successful replacement.
+- Opening or creating another document is refused while unsaved edits remain. Browser saves continue to return bytes; save-as picker UI and export guards remain outstanding.
+
+### Guarded native transaction output
+
+- CLI/MCP transaction commits acquire nonblocking cooperative destination locks before reading their source; contending writers are refused without document replacement.
+- Destination existence and chunked content fingerprints are checked after staging/flush and before rename. External changes cause refusal and staging cleanup while preserving newer work.
+- Locks use persistent hidden sibling files ignored by Git; guarded destinations and lock paths refuse symlinks. Previews and edit-state queries create no lock files.
+- Cooperative guards do not prevent the final verification/rename race with programs ignoring locks; desktop/export adapters remain atomic-only.
+
+### Durable idempotent transactions
+
+- Shared runtime, reader, CLI, and MCP transactions accept optional actor-scoped idempotency keys, persisted with request fingerprints and receipt details in native history.
+- Recognized retries retain original operation/transaction IDs, report `replayed: true` and the current revision, and append no edits even after reopen, later work, or undo.
+- Key reuse with different commands/base revisions, invalid keys, keyed no-op batches, unauthorized calls, and divergent merged key records are refused atomically.
+- Reader retries retain clean saved state; CLI/MCP retries against the committed native file preserve its bytes. Keyed reader undo/redo requires an explicit transaction ID.
+
+### Semantic transaction preview diffs
+
+- Reader, CLI, and MCP previews expose one shared structured diff of net block and typed-cell changes, with complete before/after content and explicit absence.
+- Repeated edits are combined by identity/address; restoring the initial modeled content produces no diff while retaining operation receipts and history.
+- Block diffs include root indexes; cell diffs retain formulas, formats, hyperlinks, and cached values. Undo/redo previews use the same reporting path.
+
+### Durable transaction undo/redo
+
+- Every nonempty runtime commit records a native transaction group with inverse/redo edits and modeled-state fingerprints. Receipts expose the transaction ID separately from content operation IDs.
+- Undo/redo append compensating edits and survive native reopen. Restored blocks keep their IDs and ordering; cell undo restores full values/formulas/formats/caches and removes newly created cells.
+- JSON history decoding preserves exact floating-point cell values, covered by native save/reopen and undo regression tests.
+- Divergent later work on touched content is refused atomically. Unrelated edits remain intact and consecutive undo/redo works after restoration.
+- Reader history queries, revision-aware agent actions, desktop buttons, and existing CLI/MCP transaction paths share this behavior.
+- ADF 1.4 adds restore/clear/history operation tags. History metadata is compressed and bounded to 64 MiB decoded per record. Legacy ADF files remain readable; older decoders cannot replay new tags.
+
+### Shared CLI/MCP editing lifecycle
+
+- Headless engine editing shares history initialization, request decoding, actor assignment, and command execution with the reader.
+- CLI `state` and `transaction` provide revision-aware inspection, previews, and explicit native ADF commits. MCP offers equivalent `edit_state`, `preview_transaction`, and `execute_transaction` tools.
+- File edits preserve original import provenance and append history, so edited quotations report drift after reopening.
+- Commits use atomic output; MCP confines both source and destination paths. Stale and invalid requests and out-of-root outputs leave files unchanged.
+- Reader initialization now reports corrupt native history instead of silently replacing it. Existing agent attribution is retained across file edits.
+
+### Transaction previews and revision correctness
+
+- Shared transaction previews validate and calculate proposed prose/cell changes without modifying live history, actor records, cells, or reader dirty state.
+- Reader `preview_transaction` returns proposed content and receipts and uses the same authority and staging code as commit.
+- Revision tokens now include a SHA-256 fingerprint of complete canonical history. Merging older unseen operations invalidates stale requests even when the largest operation ID stays unchanged.
+- Reader transaction schema 2 refuses old operation-ID-only revision tokens; clients must query a fresh revision. ADF wire encoding is unchanged.
+- No-op batches no longer register actors. Preview staging avoids a redundant copy of the entire history/workbook.
+
+### DOCX exchange
+
+- Shared DOCX output now supports prose headings, paragraphs, character styles, hidden runs, hyperlinks, line/page breaks, simple lists, and tables with horizontal spans.
+- CLI, MCP, reader protocol, and desktop export use the same writer. Binary output requires an output path on CLI/MCP and returns bytes through the portable reader protocol.
+- Unsupported modeled content is refused explicitly. Images, footnotes, complex lists, vertical table merges, authored page geometry, and original package preservation remain unimplemented.
+
+### Workbook editing and exchange
+
+- Atomic typed transactions support cell assignment and explicit recalculation, changed-cell receipts, revision checks, rollback, and calculation warnings.
+- ADF 0.3 stores typed cell operations; workbook sessions replay saved edits and merged history without dropping formulas or cached values.
+- The unified reader creates documents, workbooks, and presentations. Desktop export writes a file; browser save returns the serialized bytes.
+- Shared CSV/XLSX writers are available through reader, CLI, and MCP conversion. XLSX preserves modeled formulas, values, number formats, hyperlinks, names, merges, panes, visibility, and widths. Unmodeled charts, drawings, macros, pivots, and package parts are not preserved.
+- Local reader, CLI, and MCP output uses staged atomic replacement. Failed reader writes restore the unsaved state.
+
+### Shared block-editing runtime
+
+- Runtime `NodeId` now backs the existing `OpId` alias without changing the ADF operation wire encoding.
+- Typed block transactions validate actor authority, insertion anchors, live targets, and base revisions before committing an atomic batch. Receipts name operation IDs and changed node IDs; refusals explain `because`.
+- Reader UI and agent block mutations use the same executor. `get_blocks` includes a revision, and `execute_transaction` accepts that revision plus typed commands. The reader capability description declares the new action.
+- Reader `insert_block`, `replace_block`, and `delete_block` now return `Result`; callers must handle refusals rather than assuming an invalid edit succeeded.
+- Native documents replay their first-section block log when opened through the engine. Repeated saves retain earlier changes, clean saves add no segment, concurrent operations below the saved clock are retained, and newly joining actors keep attribution.
+- Native files without a log seed editable history. Multi-section imports retain later sections instead of duplicating their content into the first section.
+- Edits refresh derived layout. Text search uses current content; the ADF API rejects embedding queries when the persisted embedding index describes an older snapshot.
+
+Block editing still addresses the first section. Structural workbook transactions, model-wide identity, undo, additional exchange writers, and complete interface editing remain tracked in `docs/implementation/IMPLEMENTATION_COMPLETION_PLAN.md`.
+
 ### Added
 
 #### NS-ONTO-001 conformance (`irondocuments-rs/src/ontology.rs`)
@@ -390,3 +531,28 @@ Three comprehensive security audit passes (25+ total fixes):
 ---
 
 For more details about any release, please see the [GitHub releases page](https://github.com/nervosys/IronDocuments/releases).
+
+### Native desktop recovery checkpoints
+
+- Checkpoint dirty desktop revisions separately from confirmed saves, using bounded atomic native records and cooperative store locking.
+- Restore latest or selected records explicitly with checksum/history validation; retain dirty state and independent-window checkpoints.
+- Expose native recovery listing, selection and discard; preserve prior records on lock/budget/write refusal and report failures in desktop status.
+
+### Mobile save delivery lifecycle
+
+- Keep mobile edits dirty until a completed host write is acknowledged; expose token-bearing delivery through JNI, C, Swift and Kotlin adapters.
+- Guard unsaved mobile opens, refuse malformed parameters, and freeze compatibility size/fill save bytes without acknowledging persistence.
+- Write Android app-private copies atomically with sync/read-back checks, and iOS app Documents copies atomically before separate sharing.
+
+### Mobile persistent recovery
+
+- Persist dirty mobile drafts through the shared bounded atomic native recovery store without acknowledging document saves.
+- Configure app-private recovery from JNI/C platform entry points; expose checkpoint status, listing, explicit restore/discard and background flush hooks.
+- Preserve previous records and pending edits on storage refusal; keep independent session checkpoints and clear only owned records after confirmed saves.
+- Keep unreadable checkpoint headers visible by ID for explicit discard while refusing untrusted checkpoint size accounting.
+
+### Browser human block editor and review
+
+- Add new-document and Markdown block drafting with read-only previews, explicit apply/discard, stale-revision refusal and undo/redo.
+- Route human and agent clients through one executor while preserving host-selected user/agent attribution and exact reviewed retryable requests.
+- Protect pending drafts during lifecycle replacement, show safe before/after summaries, and reject unsupported browser identifier ranges.

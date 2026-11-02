@@ -1,0 +1,238 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+
+# Reader transactions — schema 2
+
+The Rust executor owns validation, staging, formula calculation, and commit. The reader's `preview_transaction` and `execute_transaction` actions use that same executor. The host supplies actor identity and editing authority; these cannot be granted by request JSON.
+
+## Revision tokens
+
+Read `revision` from `get_blocks` or `get_workbook` and pass the complete value unchanged as `base_revision`. A nonempty history returns `{ "head": { "counter": ..., "actor": ... }, "fingerprint": [...] }`. The fingerprint is SHA-256 of the canonically encoded complete operation history, including payloads and actor records. Empty history returns `null`.
+
+Schema 1 used only an operation ID. Those tokens are now refused: a highest operation ID cannot detect a merge of older unseen operations. Existing clients must query fresh state and pass the schema 2 token. Native ADF wire bytes are unchanged by this protocol revision.
+
+The token detects history changes. It is not document lineage identity or cross-document citation verification. Snapshot-only model identity remains separate work. Computing the fingerprint currently encodes the entire log; incremental digest caching and large-history benchmarks remain required.
+
+## Preview, inspect, commit
+
+1. Read the current blocks or workbook and retain the full revision.
+2. Submit `preview_transaction` with that `base_revision` and a typed `commands` array.
+3. Inspect `preview.diff`, `preview.blocks`, `preview.workbook`, and `preview.receipt`. Blocks are the current root sequence only; later prose sections are outside this editing scope. Receipts include changed IDs/cells, warnings, proposed operations, and a proposed revision.
+4. Apply the reviewed commands using `execute_transaction` and the **original base revision**, not the proposed receipt revision.
+5. If any history changed, refresh and preview again. A stale request is refused without applying any part of the batch.
+
+Preview does not modify the live history, actor registry, cells, dirty flag, layout, or saved markers. Discarding the response rejects the proposal. There is no persisted draft or acceptance queue yet.
+
+Both actions accept prose insert/replace/delete/restore, cell set/clear, explicit recalculation, and undo/redo. Typed workbooks accept cell commands and their undo/redo. Undo/redo must be standalone commands in a batch. Preview requires the same editing authority as commit. Invalid batches and authority failures return a refusal with `because`.
+
+The reader host supplies a new advisory timestamp on each call. Consequently the preview's proposed revision fingerprint can differ from a subsequent commit even when the commands and semantic result agree. At the Rust API, identical actor, authority, base state, commands, and timestamp produce the same receipt in preview and commit.
+
+Staging uses one disposable log/workbook copy for either path. Previews return the entire proposed root sequence and typed workbook as well as focused diffs; response pagination, resource budgets, and incremental execution remain performance work. Cancellation, section-addressed edits, typing coalescence, and durable draft review remain unimplemented.
+
+### Durable request retries
+
+Optionally include `idempotency_key` in the transaction object. It must be a string of 1–256 UTF-8 bytes without control characters. Keys are scoped to the host-assigned actor and the current document history. A successful nonempty commit persists its key, request fingerprint, and receipt details in its ADF 1.4 transaction marker. A keyed request that produces no content operations is refused without reserving the key. Preview alone does not reserve keys.
+
+To retry, retain the **same original base revision and commands** and use the same key. Host timestamps are excluded from request fingerprints. Matching persisted requests are recognized before stale-revision refusal, after authority validation. Different commands or a different base revision under an already committed key are refused. Failed validation leaves the key available for a corrected request.
+
+An initial receipt has `replayed: false`. A recognized retry has `replayed: true`, the original transaction/operation IDs, changed addresses, and warnings, but its `revision` is the **current history revision**, not the original commit revision. No new content, actors, or history records are written by the executor. This also holds after later edits or undo: retry does not restore undone work. Retry previews contain current proposed state and an empty net diff, alongside the recognized receipt.
+
+CLI/MCP must retry against the saved native ADF containing the committed history, rather than an unchanged original import. Output paths still undergo normal host authorization and atomic writing; replaying to the same native file retains its bytes. Reader convenience `undo`/`redo` also accept keys, but require an explicit original edit transaction ID for keyed calls.
+
+Conflicting committed records for the same actor/key in merged history are refused. Idempotency alone does not coordinate simultaneous independent filesystem writers, reserve a key across disconnected branches, or establish document lineage. CLI/MCP output coordination is described below. Older ADF 1.4 implementations that do not understand retry metadata cannot guarantee retry recognition; they must not be used to rewrite keyed history. History compaction must preserve retry records or define an explicit retention/expiry contract before it is introduced.
+
+### Guarded transaction file writes
+
+Native CLI `transaction --output` and MCP `execute_transaction` acquire a nonblocking cooperative output lock **before loading the source**. Contending writers are refused immediately and must retry from current state. MCP authorizes both source and destination before touching the output lock. Previews and edit-state queries create no locks or output files.
+
+The lock is held on a persistent hidden sibling named `.<output filename>.irondocuments.lock`. It contains no document data; its presence does not mean a writer is active. The operating system releases the lock when its file handle closes. Do not delete or replace sidecars while writers may be active: a new lock file would allow separate locks for the same destination. The project ignores these generated sidecars in Git.
+
+The guard records the destination's existence and chunked SHA-256 content fingerprints at acquisition. After staging and flushing the output, immediately before rename, it checks the destination again. Intervening content edits, creation, or deletion cause refusal, preserve external work, and remove the staged temporary file. Fingerprinting uses a 64 KiB buffer and one digest per chunk rather than another full-document copy. Guarded destinations and lock paths must be regular files; symlinks are refused.
+
+This protects writers using the same guard and detects changes by other programs up to the last check. It is not an operating-system compare-and-swap: a program ignoring the lock can still change the target between verification and rename. Hard-link aliases, network-filesystem lock behavior, and power-loss recovery are not covered. The lower-level `write_atomic` API and desktop export adapters remain atomic-only; embedders must explicitly adopt `WriteGuard` for coordinated transactions. Native reader saves additionally retain a save-since-open baseline as described below. No native file format or browser protocol change is required.
+
+### Native reader save targets and conflicts
+
+`Session::open_file` records the content bytes actually loaded and their native save target. Native ADF saves return to that opened path. Imports default to a sibling `.adf` path and expect it to be absent; an existing sibling is refused rather than silently replaced. Byte-opened and newly created sessions default to `document.adf`, also expecting absence on their first native save.
+
+`Session::save_file` holds a cooperative output lock, compares the destination against the retained open/last-save baseline, serializes and validates native bytes, replaces the file, and only then acknowledges the save. A refusal leaves source bytes, operation history, saved markers, format, dirty state, and the tracked save target unchanged. Successful saves refresh the baseline and permit repeated saves. Both desktop Save and native reader agent `save` use this path.
+
+The native agent `save` action accepts an optional `path` for save-as. A different target must be absent; successful save-as updates the current destination. After a disk conflict, saving to a new path preserves local edits without replacing external work. The desktop shell currently has no save-as file picker; the path is available through the public native action/session API. Opening or creating another document is refused while edits remain unsaved.
+
+The low-level byte-oriented `Session::save` still eagerly acknowledges its returned native bytes and is reserved for trusted hosts that own persistence. Browser save paths now use the explicit delivery protocol below; native filesystem targets are not carried into the browser. Export writes, universal filesystem compare-and-swap, alias handling, and crash recovery remain separate work.
+
+### Browser and portable save delivery
+
+`prepare_save` returns `token`, `revision`, `sha256` (32 digest bytes), `bytes`, `byte_count`, and `acknowledgement_required: true`. The payload is validated native ADF frozen at that revision. Preparing does not change source bytes, saved markers, format, or dirty state. A session retains at most one prepared snapshot; a successful new preparation supersedes the earlier token.
+
+After delivery, a trusted host calls `acknowledge_save` with `{ "token": "..." }`. Matching acknowledgement accepts the frozen bytes as the saved baseline and clears dirty state. If operation history changed after preparation, acknowledgement is refused and newer work stays unsaved. Unknown, cancelled, superseded, and other-session tokens are refused. Repeating the most recently accepted acknowledgement is harmless and cannot clear edits made afterward. Tokens are process-local delivery identifiers, not persistent draft IDs, document lineage, or proof that an external filesystem write occurred.
+
+`cancel_save` with the matching token releases the pending snapshot without discarding edits or acknowledging storage. Acknowledgement and cancellation responses include current `dirty` state. Native `save_file` or the trusted eager byte save invalidate pending delivery tokens when they successfully acknowledge another save.
+
+The browser `save` action now prepares this same token-bearing response. `WebReader.save()` remains a legacy byte-only preparation helper and no longer clears dirty state; its token is available through `save_token()`. Hosts should use the action protocol for errors, checksums, and revision context. Native reader `save` continues to write through its guarded filesystem lifecycle.
+
+The browser UI uses a file picker/write API when available and acknowledges after the write stream closes successfully. When it starts a normal download instead, it keeps edits unsaved and shows **Confirm download saved** and **Cancel save** controls. A download click or event alone is not an acknowledgement. Picker cancellation, failed writes, and stale delivery callbacks preserve pending edits. The host reports when a snapshot was written but subsequent edits remain unsaved.
+
+Browser open refuses to replace a dirty session. Reload protection uses that dirty state. File-picker permissions, power-loss durability, persistent review drafts, native/mobile autosave, and recovery after abrupt browser termination remain separate acceptance work; committed browser checkpoints are covered below.
+
+### Browser recovery checkpoints
+
+`recovery_snapshot` returns schema `1`, native ADF `bytes`, complete `revision`, `sha256`, title, byte count, and dirty state. It does not prepare/acknowledge a save or invalidate pending delivery tokens. `restore_recovery` requires the same schema, bytes, checksum, and revision; it validates native history, refuses replacing dirty work, and opens the checkpoint as **unsaved** content. Runtime snapshots are limited to 64 MiB. Checksums detect corruption; they are not proof of trustworthy document authorship.
+
+The browser host checkpoints dirty work into IndexedDB, coalescing action notifications over 500 ms and attempting a flush when the page becomes hidden. It uses `get_revision` to skip unchanged revisions without serializing document content, and serializes local storage operations. Each page instance receives its own recovery ID, so separate tabs do not overwrite one another. Reloads list existing checkpoints and offer explicit **Restore recovery** and **Discard recovery** controls; recovery is never applied silently.
+
+The store maintains native payloads and metadata in one transaction. Listing reads metadata only. Default limits are 64 MiB per checkpoint, 128 MiB of payloads overall, and 64 records; exceeding a bound or browser quota refuses the new write while retaining prior records and edits in memory. Records are not evicted automatically to make room. Storage failures are visible separately from save status. The host adapter permits configured storage budgets, while runtime recovery still enforces its 64 MiB maximum.
+
+Successful save acknowledgement removes only this page's checkpoint and the specific record it restored, leaving other tabs' recoveries intact. Cancellation/stale delivery never clears them. Explicit discard removes the selected stored record without changing the open document; a later dirty action may checkpoint it again. Restored history retains block IDs, actor attribution, undo/redo groups, and revision-aware commands. Native file paths and pending delivery tokens are not restored.
+
+Committed IndexedDB checkpoints survive the tested page reload; edits before a successful checkpoint can still be lost during termination. Browser eviction, private-session storage loss, clearing site data, abrupt process/power loss, large-document latency/memory budgets, and native/mobile autosave remain unverified or unfinished. The browser does not claim guaranteed durable storage from an asynchronous hidden-page flush. Host/agent integrations can explicitly await `window.apdf.flushRecovery()` and inspect its `ok`/checkpoint result, or refresh the recovery list with `window.apdf.refreshRecovery()`.
+
+### Semantic preview diffs
+
+`preview.diff` is an additive schema-2 field: an array of net modeled changes. Each entry has `kind: "block"` or `kind: "cell"`, plus `before` and `after`. Null means absent: insertion has a null `before`, deletion has a null `after`. Block entries carry `target`, `before_index`, and `after_index` in the root sequence. Cell entries carry zero-based `sheet`, `row`, and `column` addresses and full typed cells, including formulas, formats, hyperlinks, and cached values.
+
+Entries are ordered by block ID followed by cell address. Repeated edits to one object produce one final diff entry; edits that restore the initial modeled content produce none, although their operation receipts and history remain. Peers whose indexes shift because of another block's insertion or deletion are not separate edits. Undo/redo previews use this same diff path.
+
+Diffs include full modeled content, including hidden runs. They are an explicit editing inspection surface, not a visible-text search result. These are object-level before/after reports, not inline text redlines, original-package comparisons, durable review drafts, or paginated history diffs.
+
+## Durable undo and redo
+
+Each nonempty commit returns `receipt.transaction`, the ID of its durable history group. `receipt.operations` contains the content operation IDs; the group's marker is separate. `history` is available in reader block/workbook queries and CLI/MCP edit-state queries. It lists original edits and compensating undo/redo groups, their authors, operation IDs, and whether an original edit is active.
+
+To undo an original edit, submit the usual schema-2 transaction:
+
+```json
+{
+  "base_revision": "replace this with the complete current revision object",
+  "commands": [
+    { "command": "undo", "transaction": { "counter": 12, "actor": 2 } }
+  ]
+}
+```
+
+Use `redo` with the same **original edit transaction ID** to reapply it. IDs in this example are illustrative. Preview is supported for both operations; commits need the original preview base revision as usual. CLI and MCP use their existing transaction commands/tools. Reader convenience actions `undo` and `redo` require `base_revision` and optionally a `transaction` ID; without an ID they select the latest eligible history item. Desktop buttons call the same executor.
+
+Undo appends inverse content operations; it does not erase original history. Deleted blocks are restored with their original IDs and ordering anchors. New cells are removed completely when undone; overwritten values, formulas, formatting, and cached results are restored. Redo restores recorded results rather than rerunning formulas. Recalculate explicitly if dependencies changed in the meantime.
+
+Conflict checks compare the complete modeled state of touched blocks/cells to the group's recorded before/after fingerprints. Hidden runs and formula metadata participate. Divergent subsequent work on those objects causes an atomic refusal; unrelated edits do not block selective undo. Consecutive undo/redo is permitted when preceding compensation restored the required state. Authority and full-history revision checks still apply.
+
+ADF 1.4 adds restoration, cell-clearing, and compressed transaction-history records. New readers open older ADF files, but older readers cannot replay these new operation tags. History metadata is DEFLATE-compressed with a 64 MiB decoded-record limit. Only edits committed through this executor have inverse groups; legacy ungrouped/import operations cannot be automatically undone. Groups survive native save/reopen. Coalescing typing, history compaction, cross-process conflict coordination, nested-object undo, and large-history performance acceptance remain outstanding.
+
+## CLI and MCP file workflows
+
+The headless `editing::Editor` uses the same import history initialization, request decoder, and command executor as the reader. Original import snapshots and provenance are kept; changes are appended to native ADF history. A changed source quotation therefore reports drift after save/reopen instead of being silently recorded as original evidence.
+
+For the CLI:
+
+```powershell
+irondoc state report.md
+# Put the returned revision and desired typed commands into request.json.
+irondoc transaction report.md --request request.json --preview
+irondoc transaction report.md --request request.json --output revised.adf
+irondoc state revised.adf
+```
+
+`state` returns JSON with `transaction_schema`, `revision`, root `blocks` as `[id, block]` pairs, and a typed `workbook` when available. `transaction` prints a preview or saved receipt as JSON. `--preview` conflicts with `--output`; commits require an explicit destination. Output is always native ADF, regardless of its filename. Export to exchange formats separately with `convert`.
+
+MCP offers `edit_state` with `path`, `preview_transaction` with `path` and `transaction`, and `execute_transaction` with `path`, `transaction`, and `output`. The nested transaction object contains `base_revision` and `commands`. Reads and output paths must be within the served roots. Commits atomically replace the output; previews write nothing. Stale or invalid batches and out-of-root outputs leave files unchanged.
+
+CLI/MCP assign the agent actor in the host, ignoring an actor identity supplied in request JSON. Existing actor attribution is retained. Timestamps are advisory and assigned per call, so preview and commit fingerprints need not be identical across separate invocations.
+
+These operations read a file once and commit to the chosen destination. They do not hold a filesystem lock across independent processes; concurrent writers to the same path require external serialization or separate output paths. Collaboration transport and cross-process conflict coordination remain separate work.
+
+
+## Native desktop recovery
+
+The desktop shell checkpoints changed dirty revisions after user and agent actions. Files live under `LOCALAPPDATA/IronDocuments/recovery` on Windows, or `XDG_STATE_HOME/IronDocuments/recovery` (fallback `HOME/.local/state/IronDocuments/recovery`). Tests use isolated temporary directories. Each window has a separate generated ID. Records use a bounded JSON header and binary native ADF payload, atomic guarded replacement, and a shared nonblocking store lock. Limits are 64 records, 64 MiB payload, 16 KiB header, and 128 MiB total with conservative header accounting. No automatic eviction occurs; storage failures preserve pending edits and prior records and appear in desktop status.
+
+Native `--capabilities` advertises `list_recoveries`, `restore_latest_recovery`, `restore_checkpoint` with `id`, and `discard_checkpoint` with `id`. The Recover toolbar button restores the latest checkpoint. Restore refuses a dirty session and validates schema, lengths, checksum and complete history revision before replacement. Restored work stays dirty and has no original save target. Confirmed saves remove only the current window checkpoint; source recovery records and other windows remain until explicit discard. Discard does not change open document contents; another desktop action can checkpoint still-dirty content again.
+
+Checkpointing is synchronous and skips unchanged revisions. It does not acknowledge prepared delivery or document persistence. Abrupt termination before checkpoint completion, power loss, directory durability, filesystem aliases/network shares, large-document performance and mobile recovery are not accepted by these tests. Unreadable headers appear in recovery listings with their IDs and errors, allowing explicit discard. Checkpointing refuses untrusted size accounting until those records are discarded; targeted restore still validates its selected record.
+
+
+## Mobile delivery adapters
+
+Android JNI and iOS C entry points share the tested `mobile` adapter. Direct open holds the session lock and refuses dirty-session replacement. Malformed JSON is refused, action parameters must be objects, and mobile `save` rejects filesystem-path arguments. The mobile `save` action is an alias for `prepare_save`; mobile capabilities describe its token, revision, checksum and frozen bytes. The host must acknowledge only after completing its write. Cancellation or stale acknowledgement leaves edits dirty.
+
+Android writes `filesDir/document.adf` using AtomicFile, explicitly syncs the stream and checks read-back equality before acknowledgement. Write exceptions cancel the pending delivery and appear in status. iOS atomically writes a uniquely named native ADF into app Documents, acknowledges that local copy, then offers a share sheet. A share sheet is not proof of external delivery and does not change the persistence acknowledgement. Both hosts guard the Open control and the Rust open entry point.
+
+Compatibility JNI byte-save prepares only; it never clears dirty state. The iOS two-call compatibility API prepares on a null-output size query, then fills from the same pending bytes; insufficient output capacity leaves the supplied buffer untouched. A newer preparation supersedes the old one, so token-bearing actions are required for concurrent callers and acknowledgement. New Swift/Kotlin wrappers use token-bearing preparation. Legacy callers that do not acknowledge now correctly retain dirty state.
+
+Host tests exercise the iOS C ABI on Windows, not an iOS device ABI. Android Rust library checking and Swift parsing/wrapper type-checking do not establish mobile application/device acceptance. Actual storage-provider failures, device cancellation, UIKit/Android UI integration, abrupt process/power loss, mobile autosave and JSON byte-array bridge peak memory remain unverified.
+
+
+## Mobile persistent drafts
+
+The native `MobileHost` owns the session and an optional recovery scope. Android configures `filesDir/recovery`; iOS configures `Application Support/IronDocuments/recovery`. Configuration uses dedicated JNI/C entry points rather than an agent action. An absolute root is required and an existing scope cannot be replaced. Hosts reuse the desktop store's native ADF payload, schema-1 bounded header, checksum/revision validation, cooperative lock, atomic replacement and record/byte limits.
+
+Changed dirty revisions are checkpointed synchronously after mobile actions and direct opens. Unchanged revisions skip serialization/writes. Android onStop and iOS applicationDidEnterBackground also request a best-effort flush. Checkpoints do not change the saved baseline or prepared delivery. A committed action receipt stays successful even when recovery fails; its additional `recovery.error` and the `recovery_status` action report persistence failure separately. `checkpoint_recovery` lets a host retry explicitly. Background flush is not a termination guarantee.
+
+`list_recoveries` returns metadata without loading payloads. `restore_checkpoint` and `discard_checkpoint` take `id`; restore refuses dirty replacement and loads checksum-verified history as unsaved work. UI recovery controls list records and offer explicit restore/discard choices. Damaged headers remain identifiable and discardable, while checkpoint writes refuse their untrusted size accounting. Damaged native payloads are refused at restore and remain on disk. No automatic eviction or implicit restore occurs.
+
+Each host session uses a separate generated checkpoint ID. Restore starts a new session-owned record and retains the selected source checkpoint. Successful delivery acknowledgement removes only the current record; other sessions/source records remain available. Discard changes no open content and does not immediately recreate the same record; subsequent dirty actions may checkpoint that work again. Lock or storage refusal retains memory edits, delivery tickets, and earlier committed records.
+
+Host tests cover separate runtime instances with one temporary store, retry after lock refusal, persisted undo/redo, corruption refusal and explicit damaged-header discard. Device-level restart/crash behavior, actual mobile UI/storage integration, background scheduling limits, power loss, directory sync, aliases/network filesystems and latency/memory budgets remain outside this verification.
+
+
+## Browser human block drafts
+
+`preview_block_edit` accepts insert/replace/delete, required `base_revision`, Markdown for insert/replace, target ID for replacement/deletion, optional insertion anchor, and optional idempotency key. The shared Markdown parser builds typed commands; preview uses the same authority/revision/validation path as commit. Replacement requires exactly one parsed top-level block; insertion accepts at most 256 blocks and 1 MiB of UTF-8 Markdown. Invalid anchors and stale revisions refuse without mutation. A successful result contains `request` and `preview`; commit submits that exact request through `execute_transaction`. Predicted insertion anchors derive from the requested base, so regenerated keyed Markdown previews keep the same canonical request after commit.
+
+The browser `execute_user` binding selects the host's user actor, while existing `execute` selects the agent actor. Both use one dispatcher and executor; request JSON cannot choose attribution. Human controls use the user binding, including revision-checked undo/redo. Attribution describes the host route, not an authentication guarantee about who clicked the UI. Both bindings refuse malformed JSON and non-object parameters.
+
+The block editor captures a revision when opened/refreshed, retains user drafts during concurrent external edits, and disables Apply when fields change or commit is refused. Refresh explicitly captures current content/revision while preserving draft text; preview must be requested again. Whole-block replacement shows before/after content and warns that formatting/embedded content is replaced. Review summaries show supported style labels, colors, nested content and explicit hidden text using text nodes, never executable document HTML. They are not a complete layout/fidelity comparison.
+
+Preview does not dirty the document or acknowledge persistence. Apply commits the frozen generated request with a retry key, then enters ordinary recovery/save handling. Discard changes no document state. The browser lifecycle refuses create/open/restore while a block draft is pending; graceful unload protection covers both committed dirty work and uncommitted form drafts. An uncommitted form draft is not yet persisted by recovery. Save creates native document bytes; original imports are not overwritten by this browser workflow.
+
+This UI covers the shared root prose block sequence, not nested text ranges, spreadsheet grids or slide/shape editing. IDs outside JavaScript's safe integer range, or too close to it for the bounded batch, are refused by human controls to avoid rounded target references. Large histories, draft persistence, accessibility/IME/device acceptance and exhaustive visual review remain separate work.
+
+## Browser workbook drafts and bounded inspection
+
+`get_cell_region` accepts optional sheet, row, column, rows, columns and include_hidden. Coordinates are zero-based and constrained to spreadsheet bounds. The default window is 20 rows × 8 columns, capped at 50 rows, 25 columns and 500 positions. Hidden sheets/rows/columns require explicit inspection; visible row and column index arrays describe the returned grid. Sparse cells, intersecting merges, revision and bounded sheet summaries are returned. Truncation flags allow clients to refuse edits when metadata is incomplete.
+
+The browser retains a revision-bound draft and previews SetCell/ClearCell with optional Recalculate through `preview_transaction`. Value edits clone existing cell metadata; ClearCell removes the entire cell. Formula source excludes the leading equals sign; text beginning with equals remains literal. Apply submits the exact reviewed keyed request through the trusted human actor surface. Stale refusal retains fields; explicit refresh updates the base and original metadata. Merged cells are read-only in this UI. Drafts are memory-only; recovery stores committed snapshots. Bounds on cell queries do not bound full transaction preview or revision-hash cost.
+
+### Rectangular paste and clear
+
+Browser range drafts expand a bounded A1 rectangle into SetCell or ClearCell commands and append optional Recalculate in the same transaction. Before building the request, a bounded region query must match the draft revision exactly; metadata is never silently rebased. Partial/truncated inspection and merged ranges are refused. Hidden ranges require explicit inspection. Applying submits the exact keyed preview request; undo restores the entire batch, including original metadata and recalculated dependent values.
+
+Tab-separated paste is limited to 1 MiB, 50 rows, 25 columns and 500 cells. One terminal newline is treated as a record terminator. Ragged rows are refused; quoted multiline clipboard syntax is unsupported. Literal mode preserves every field as text. Typed mode recognizes finite decimal numbers, booleans and empty fields while leaving formula-like text literal. Only explicit formula mode interprets a leading equals sign. Paste preserves existing number formats and links; clear removes whole cells. Empty input is refused; explicit range clear is available instead. Uncommitted range drafts remain memory-only.
+
+## Exchange export snapshots
+
+The shared `export` action returns snapshot `revision` alongside existing `content` or `bytes`. CSV accepts an optional nonnegative integer `sheet` index, default 0, and refuses nonexistent or hidden worksheets. CSV returns fidelity warnings and uses cached formula values; it does not recalculate implicitly. XLSX and DOCX retain their existing modeled-content writers and limitations.
+
+The unified browser export panel prepares frozen bytes, displays format limitations and byte count, then delivers exactly that snapshot through a download or file picker. Later edits require preparing again to include them. Unapplied drafts are excluded and retained. Cancellation or failed writes retain the prepared snapshot for retry. Export never creates or acknowledges native save-delivery tokens, changes the document revision, clears dirty state or removes native edit history/recovery. Native save confirmation remains a separate flow. Lifecycle replacement clears the prepared browser export. Picker completion reports a written exchange copy; a browser download is reported only as started.
+
+### ODS literal exchange subset
+
+`export {to:"ods"}` returns bytes and the snapshot revision using the shared literal-cell ODS writer. Shared CLI/MCP conversion uses the same writer and requires a binary output path. Supported fields are worksheet names, literal numbers/text/booleans/empty cells, hyperlinks and sheet/row/column visibility. Formulas, number formats, error cells, merges, column widths, frozen panes and named ranges cause explicit refusal. ODS export does not acknowledge native saves or mutate history. Supported literal ODS reopening now provides typed workbook editing; unsupported ODS features retain legacy document reading only.
+
+The writer follows [OpenDocument 1.3 package rules](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part2-packages/OpenDocument-v1.3-os-part2-packages.pdf) for the first uncompressed mimetype member, and uses the [OpenDocument schema](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html) vocabulary for typed values, whitespace, links and visibility. Writer bounds are 128 sheets, 4,096 rows/1,024 columns/250,000 grid positions per sheet, one million total positions, 4 MiB source string content and 64 MiB generated XML. These are implementation limits rather than ODF format limits. XML invalid characters and nonfinite numeric values are refused. Native history and unmodeled source package objects are not preserved; full schema/application acceptance remains pending.
+
+### Typed literal ODS import
+
+Shared workbook loading accepts a strict literal ODS subset and retains cell value types, exact text/whitespace, whole-cell links, sparse positions, repeats and sheet/row/column visibility. Table visibility styles resolve parent chains with child overrides and cycle refusal. Supported document views derive from the same typed workbook and preserve package metadata. The browser, CLI, MCP and native runtime use this shared importer; native ADF save preserves subsequent transaction history.
+
+Unsupported formulas, cell/row/column styling, date/time/currency/percentage/error types, merges/matrix cells, partial/multiple links, validation, structural attributes and spreadsheet-level settings cause typed-import refusal. Existing document reading remains available for such files; no typed fidelity is implied by successful document opening. Empty repeated padding advances coordinates without allocating cells. Populated repeats are bounded before cloning. Limits are 128 sheets, 4,096 table styles, 250,000 materialized cells, 16 MiB expanded workbook strings, 4 MiB cell text, 100,000 hidden-row indices per sheet, 64 MiB content/style XML and one million derived view positions. Coordinates are bounded to standard spreadsheet limits. General ODS formula/style import and producer/device acceptance remain pending.
+
+### ODS fixed-decimal number formats
+
+ODS exchange now preserves format code `0` or `0.` followed by one through six zero digits. The writer emits numeric data styles with one number element (minimum integer digits 1, decimal places 0–6, no grouping) and self-closing table-cell style references. Typed import resolves this same strict subset from styles.xml and content.xml, including styles on otherwise empty cells. Unresolved, inherited, compound, locale-dependent or presentation-bearing cell styles remain unsupported. Catalogs are bounded to 4,096 numeric and cell styles; overflow prevents style resolution. Other format codes remain explicit export refusals. Cell value editing keeps number_format metadata, while grid presentation remains raw typed values. Broader number-format rendering and independent producer acceptance remain pending.
+
+### ODS merge preservation
+
+ODS exchange now preserves validated rectangular merge ranges. Writer anchors carry row/column spans; other coordinates emit empty covered-table-cell markers. Typed import accepts repeated empty covered markers and checks exact correspondence with declared ranges. Shared validation requires nondegenerate, nonoverlapping in-bounds ranges with modeled anchors; any modeled covered cell causes refusal rather than being silently discarded. Limits are 4,096 ranges and 250,000 merged positions per sheet, subject to existing grid/output budgets.
+
+Repeated merge anchors or rows, styled/nonempty covered markers, matrix spans and malformed/missing/orphan markers are unsupported. Browser merged coordinates and intersecting range drafts stay read-only. Adjacent edits and native history/save retain merge metadata. Grid/document rendering does not yet present faithful merged geometry, and structural merge commands remain unimplemented.
+
+### Browser merged-grid presentation
+
+The bounded cell window now presents supported merge intersections as DOM row/column spans. Geometry clips to actual visible indices; hidden gaps are removed without inventing their content. A clipped or hidden anchor is labeled unavailable rather than replaced by a covered cell's value. Merged cells remain read-only. Invalid, overlapping or truncated merge metadata falls back to a labeled plain table and disables single-cell editing for that view.
+
+Covered cells with returned model data are listed in a separate literal-text inspection section. The query's ordinary hidden filtering still applies; the view does not fetch concealed anchors implicitly. Headers and captions describe spreadsheet coordinates and window size. The grid uses default schematic dimensions and raw typed values rather than source formatting/number rendering. Structural merge commands and full source-layout reproduction remain pending.
+
+### Browser keyboard selection
+
+The cell table exposes one roving Tab stop. Arrow keys traverse visible row/column indices, skip merged interiors and retain logical coordinates when a movement enters and leaves a merged region. Home/End target the first/last visible column on the logical row; Ctrl+Home/End target visible window corners. Edges stop locally and do not query new windows or mutate the document. Tab remains native and leaves the cell table. Shift/Alt/Meta-modified keys, Ctrl+arrows and composing events are not intercepted.
+
+Keyboard selection uses the same callback as pointer selection. Pending drafts refuse movement before focus/selection changes and retain their fields; selections otherwise refresh the typed edit form. Range selection, window extension and editor shortcuts are not implemented. Native table/header/button semantics and visible focus are used; this does not constitute completed screen-reader or device acceptance.

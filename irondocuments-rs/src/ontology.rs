@@ -232,7 +232,7 @@ fn capabilities() -> Vec<Capability> {
         read(
             "document.verify",
             "verify",
-            "Check a quotation against the provenance recorded when the document was imported.",
+            "Check a quotation against the provenance recorded when the document was imported.              By position it answers in import-time coordinates and names the node; by node              identity it checks the document as it stands, survives insertions that shift              positions, and reports deleted, moved and edited-since-import.",
         )
         .returning(&["Verification"])
         .with_evidence(Evidence {

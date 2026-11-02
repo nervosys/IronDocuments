@@ -100,3 +100,37 @@ The spreadsheet path has no `NodeId` at all. Only `Command::Undo/Redo` and block
 4. Give sheet rows and columns stable ids (or key cells by a row-id and column-id mapping) before `DefinedName.refers_to` and `Expr::Ref` are rewritten on insert/delete; add a reference-rewrite step to the edit path.
 5. Replace ordinal asset ids (`src/doc.rs:519`) and `chunk_{n}` ids (`src/lib.rs:392`) with content-derived or `NodeId`-derived ids.
 6. Write a migration path for ADF 1.x provenance and chunk tables before changing row layouts; none exists today.
+
+## Findings after measurement (2026-11-02)
+
+**Snapshot/log ownership, measured.** Edit, save, reopen, save again: the
+section snapshot and the provenance rows stay exactly as imported
+(`tests/identity.rs::the_snapshot_stays_as_imported_across_repeated_saves`).
+Edits live only in the log. So: *snapshot = import-time original, log = current
+truth.* This is the rule Stage 2c asked to be defined; it is now pinned by a test.
+
+**Consequence.** Provenance positions mean "as imported", but search over an
+edited document and the reader report *current* positions. A position cited
+after an insertion above it names the wrong block. The log already assigns every
+block an id, and `from_blocks` seeds the originals as the first root inserts, so
+the original block `i` is the `i`th root insert in id order.
+
+**What shipped (no ADF wire change).** `agent_ops::verify_node` and
+`irondoc verify --node counter:actor` / MCP `verify {node}` cite by identity and
+report matched / drifted / deleted / unknown_node, plus `moved`,
+`current_block` and `edited_since_import`. Positional `verify` now also names
+the node. Two guards: the original count is the snapshot length (so title and
+note rows, recorded past it, never receive a body block's identity), and every
+seeded insert must hash to its provenance row or no identity is claimed.
+
+**Not done, and why it matters.**
+- Section 0 only. The log covers the first prose section; other sections,
+  sheets, slides and shapes still have no ids.
+- Chunks and search hits remain positional. `search` does not yet return node
+  ids, so an agent must take them from `get_blocks`/`state`.
+- The mapping is derived from the log, not stored. It is sound under the
+  ownership rule above and refuses when the log disagrees, but history
+  compaction (not built) would have to preserve the seed inserts or write the
+  mapping out. That is the point to revisit an explicit ADF id chunk (v1.5).
+- Concurrent replicas that each seed the same non-ADF file mint identical ids
+  (same actor, same counters). That is intended, and untested for divergence.

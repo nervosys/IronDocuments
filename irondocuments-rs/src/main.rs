@@ -310,6 +310,10 @@ enum Commands {
         /// Block index within that section
         #[arg(long, default_value_t = 0)]
         block: u32,
+        /// Check by stable node identity (`counter:actor`) instead of position.
+        /// Survives edits that move the block; takes precedence over --block.
+        #[arg(long)]
+        node: Option<String>,
         /// Output as JSON rather than text
         #[arg(long)]
         json: bool,
@@ -448,8 +452,9 @@ pub fn main() {
                 text,
                 section,
                 block,
+                node,
                 json,
-            } => cmd_verify(&file, &text, section, block, json),
+            } => cmd_verify(&file, &text, section, block, node.as_deref(), json),
             Commands::Convert {
                 file,
                 to,
@@ -1159,6 +1164,7 @@ fn cmd_verify(
     text: &str,
     section: u32,
     block: u32,
+    node: Option<&str>,
     json: bool,
 ) -> Result<(), PdfError> {
     let data = fs::read(file)?;
@@ -1167,7 +1173,23 @@ fn cmd_verify(
             "only ADF documents carry provenance; import with `convert --to adf` first".into(),
         ));
     }
-    let verdict = irondocuments::agent_ops::verify(&data, text, section, block)?;
+    let verdict = match node {
+        Some(spec) => {
+            let id = spec
+                .split_once(':')
+                .and_then(|(counter, actor)| {
+                    Some(irondocuments::id::NodeId {
+                        counter: counter.parse().ok()?,
+                        actor: actor.parse().ok()?,
+                    })
+                })
+                .ok_or_else(|| {
+                    PdfError::Unsupported("--node must be `counter:actor`, e.g. 4:1".into())
+                })?;
+            irondocuments::agent_ops::verify_node(&data, text, id)?
+        }
+        None => irondocuments::agent_ops::verify(&data, text, section, block)?,
+    };
     let status = verdict["status"].as_str().unwrap_or("unrecorded");
 
     if json {
@@ -1177,20 +1199,36 @@ fn cmd_verify(
                 .map_err(|e| PdfError::ExportError(e.to_string()))?
         );
     } else {
-        match status {
-            "matched" => {
-                println!("matched — this text is what was imported");
-                let page = verdict["source_page"].as_u64().unwrap_or(0);
-                if page > 0 {
-                    println!("  source page: {page}");
+        if node.is_some() {
+            match status {
+                "matched" => println!("matched — the document says this now"),
+                "drifted" => println!("drifted — the node exists but its text is different now"),
+                "deleted" => println!("deleted — the node was removed; it can be restored"),
+                _ => println!("unknown_node — no such node in this document's history"),
+            }
+            if let Some(now) = verdict["current_block"].as_u64() {
+                let moved = verdict["moved"].as_bool().unwrap_or(false);
+                println!("  now at block {now}{}", if moved { " (moved)" } else { "" });
+            }
+            if verdict["provenance"]["edited_since_import"].as_bool() == Some(true) {
+                println!("  edited since import");
+            }
+        } else {
+            match status {
+                "matched" => {
+                    println!("matched — this text is what was imported");
+                    let page = verdict["source_page"].as_u64().unwrap_or(0);
+                    if page > 0 {
+                        println!("  source page: {page}");
+                    }
                 }
+                "drifted" => {
+                    println!("drifted — the block exists but its text has changed since import")
+                }
+                _ => println!(
+                    "unrecorded — no provenance was stored for section {section}, block {block}"
+                ),
             }
-            "drifted" => {
-                println!("drifted — the block exists but its text has changed since import")
-            }
-            _ => println!(
-                "unrecorded — no provenance was stored for section {section}, block {block}"
-            ),
         }
     }
 

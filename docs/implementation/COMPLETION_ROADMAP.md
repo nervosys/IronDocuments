@@ -90,6 +90,9 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
 - [ ] Version the ADF encoding; deterministic migration for older files, tested
       against saved fixtures.
 - [ ] Migrate chunks, provenance and reader selections off positions.
+      *Partial (2026-11-02):* provenance can be verified by node id for the first
+      prose section (`verify --node`); chunks, search hits, reader selections,
+      other sections and sheets are still positional. See IDENTITY_SURVEY.md.
 
 ### 2b. One mutation path (ORI phase 2, ICP §2)
 - [ ] Extend the existing executor past the first section: nested blocks, runs,
@@ -102,7 +105,9 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       (TRANSACTION_PROTOCOL notes the full-log re-encode).
 
 ### 2c. Persistence and history (ORI phases 3–4, ICP §3)
-- [ ] Snapshot/log ownership rule: reopening never drops or double-applies an edit.
+- [x] Snapshot/log ownership rule: reopening never drops or double-applies an edit.
+      Snapshot = import-time original, log = current truth; pinned by
+      `tests/identity.rs`. History compaction must preserve it.
 - [ ] Incremental append, autosave, interrupted-write recovery, with fault-injection tests.
 - [ ] Rebuild or incrementally patch retrieval index, provenance, cached geometry after edits.
 - [ ] Original-import evidence kept; edited nodes keep identity but are distinguishable.

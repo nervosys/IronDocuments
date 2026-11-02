@@ -155,23 +155,150 @@ pub fn verify(data: &[u8], text: &str, section: u32, block: u32) -> Result<Value
         ));
     }
     let adf = AdfDoc::open(data)?;
+    // Provenance is keyed by import-time position. Where the history can say
+    // which node that position was, name it, so a caller can cite by identity
+    // from here on and stop depending on where the block happens to sit.
+    let node = if section == 0 {
+        original_nodes(&adf)
+            .get(block as usize)
+            .map(|id| json!({ "counter": id.counter, "actor": id.actor }))
+    } else {
+        None
+    };
 
     Ok(match adf.provenance().verify(section, block, text) {
         Verification::Matches(row) => json!({
             "status": "matched",
             "source_page": row.page,
             "authored_here": row.is_authored(),
+            "node": node,
         }),
         Verification::Drifted(row) => json!({
             "status": "drifted",
             "source_page": row.page,
             "detail": "the block exists but its text has changed since import",
+            "node": node,
         }),
         Verification::Unrecorded => json!({
             "status": "unrecorded",
             "detail": "no provenance was stored for this block",
         }),
     })
+}
+
+/// The node each import-time block of the first section was, in import order.
+///
+/// ADF keeps the snapshot as imported and the log as current, so the snapshot's
+/// block count is the number of originals, and the log's first root-level
+/// inserts, in id order, are those originals (`from_blocks` seeds them first).
+/// A position past that count is a title or a note, not a body block, and is
+/// correctly left out.
+///
+/// Empty means "cannot say", never "no such node": the log may be absent, or
+/// seeded some other way. Every seeded block is checked against the hash
+/// recorded at import, so a log that disagrees with the provenance is refused
+/// rather than trusted. A wrong identity would be worse than none.
+fn original_nodes(adf: &AdfDoc) -> Vec<crate::id::NodeId> {
+    use crate::adf::oplog::Change;
+
+    let Ok(log) = adf.oplog() else {
+        return Vec::new();
+    };
+    let count = adf.section(0).map_or(0, |section| section.blocks.len());
+    let originals: Vec<_> = log
+        .ops()
+        .filter_map(|op| match &op.change {
+            Change::Insert { parent, block, .. } if parent.is_root() => Some((op.id, block)),
+            _ => None,
+        })
+        .take(count)
+        .collect();
+    if originals.len() < count {
+        return Vec::new();
+    }
+    for (index, (_, block)) in originals.iter().enumerate() {
+        if let Some(row) = adf.provenance().find(0, index as u32) {
+            let mut text = String::new();
+            doc::block_text_into(block, &mut text);
+            if crate::adf::provenance::Provenance::hash_text(text.trim()) != row.hash {
+                return Vec::new();
+            }
+        }
+    }
+    originals.into_iter().map(|(id, _)| id).collect()
+}
+
+/// Check a quotation against a node by identity rather than by position.
+///
+/// Position is the wrong thing to cite: inserting a block above shifts every
+/// block below it, and a citation that names where the text sat then names
+/// someone else's paragraph. The node id survives that. This answers "does the
+/// document, as it stands now, say this?" and separately reports whether the
+/// node still matches what was imported, where it sits today, and whether it
+/// was deleted.
+pub fn verify_node(data: &[u8], text: &str, node: crate::id::NodeId) -> Result<Value, PdfError> {
+    if !AdfDoc::sniff(data) {
+        return Err(PdfError::Unsupported(
+            "only ADF documents carry provenance; convert to adf first".into(),
+        ));
+    }
+    let adf = AdfDoc::open(data)?;
+    let log = adf.oplog()?;
+    let live = log.materialize_with_ids(crate::id::NodeId::ROOT);
+    let current = live.iter().position(|(id, _)| *id == node);
+    let deleted = log.deleted().contains(&node);
+    let named = json!({ "counter": node.counter, "actor": node.actor });
+
+    if current.is_none() && !deleted && !log.ops().any(|op| op.id == node) {
+        return Ok(json!({
+            "status": "unknown_node",
+            "node": named,
+            "detail": "no such node in this document's history",
+        }));
+    }
+    if deleted {
+        return Ok(json!({
+            "status": "deleted",
+            "node": named,
+            "detail": "the node existed and has been deleted; it can be restored",
+        }));
+    }
+
+    let digest = |value: &str| crate::adf::provenance::Provenance::hash_text(value.trim());
+    let current_text = current
+        .map(|index| {
+            let mut out = String::new();
+            doc::block_text_into(&live[index].1, &mut out);
+            out
+        })
+        .unwrap_or_default();
+    let says_so = digest(&current_text) == digest(text);
+
+    let imported_as = original_nodes(&adf).iter().position(|id| *id == node);
+    let row = imported_as.and_then(|block| adf.provenance().find(0, block as u32));
+    let provenance = match row {
+        Some(row) => json!({
+            "source_page": row.page,
+            "authored_here": row.is_authored(),
+            "import_block": imported_as,
+            "edited_since_import": row.hash != digest(&current_text),
+            "text_matches_import": row.hash == digest(text),
+        }),
+        None => json!({
+            "detail": "no import provenance: inserted after import, or not recorded",
+        }),
+    };
+
+    Ok(json!({
+        "status": if says_so { "matched" } else { "drifted" },
+        "node": named,
+        "current_block": current,
+        "moved": match (current, imported_as) {
+            (Some(now), Some(then)) => now != then,
+            _ => false,
+        },
+        "provenance": provenance,
+    }))
 }
 
 /// The workbook behind a document, however it arrived.
@@ -391,6 +518,42 @@ mod tests {
     fn adf_bytes() -> Vec<u8> {
         let document = Document::open(MARKDOWN).unwrap();
         convert(&document, "report.md", "adf").unwrap()
+    }
+
+    /// Provenance records a section title at index `blocks.len()`. Once something
+    /// is inserted the log has more root-level inserts than that, so reading the
+    /// index straight off the log would hand the title an inserted block's id.
+    #[test]
+    fn a_title_row_is_not_given_the_identity_of_an_inserted_block() {
+        use crate::adf::oplog::{Change, from_blocks};
+
+        let document = Document::open(MARKDOWN).unwrap();
+        let mut semantic = document.semantic_view().into_owned();
+        semantic.sections[0].title = Some("Quarterly report".into());
+        let body = semantic.sections[0].blocks.clone();
+        let count = body.len() as u32;
+
+        let mut bytes = write_adf(&semantic, "report.md", Format::Markdown);
+        let mut log = from_blocks(&body, 1, 0);
+        log.push(
+            2,
+            1,
+            Change::Insert {
+                parent: crate::id::NodeId::ROOT,
+                left: None,
+                block: doc::Block::paragraph("Inserted later."),
+            },
+        );
+        crate::adf::write::append_ops(&mut bytes, &log, None);
+
+        // The title really does have a row at index `count`...
+        let title = verify(&bytes, "Quarterly report", 0, count).unwrap();
+        assert_eq!(title["status"], "matched", "{title}");
+        // ...and it must not be named by the inserted block's identity.
+        assert!(title["node"].is_null(), "{title}");
+        // A real body block is still named.
+        let body = verify(&bytes, "Revenue grew across EMEA.", 0, 1).unwrap();
+        assert!(body["node"].is_object(), "{body}");
     }
 
     /// A document keeps words in four places, and all four are searchable.

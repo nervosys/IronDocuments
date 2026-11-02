@@ -138,11 +138,12 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "verify",
-            "description": "Check a quotation against a document's recorded provenance. Returns matched (the text is exactly what was imported), drifted (the block exists but its text has changed since), or unrecorded (no provenance was stored). ADF only — import other formats with convert first.",
+            "description": "Check a quotation against a document's recorded provenance. By position (section, block, as imported) returns matched, drifted (the block's text has changed since import) or unrecorded, and names the node. By node ({counter, actor}, as given by get_blocks or a prior verify) it checks the document as it stands now and survives insertions above the block: matched, drifted, deleted or unknown_node, plus where the node sits today and whether it has moved. Prefer node. ADF only — import other formats with convert first.",
             "inputSchema": path_schema(json!({
                 "text": { "type": "string", "description": "The text being attributed to the document" },
-                "section": { "type": "integer", "description": "Section index the text is claimed to come from" },
-                "block": { "type": "integer", "description": "Block index within that section" }
+                "section": { "type": "integer", "description": "Section index the text is claimed to come from (import-time position)" },
+                "block": { "type": "integer", "description": "Block index within that section (import-time position)" },
+                "node": { "type": "object", "description": "Stable node identity; takes precedence over section and block", "properties": { "counter": { "type": "integer" }, "actor": { "type": "integer" } }, "required": ["counter", "actor"] }
             }), &["text"])
         }),
         json!({
@@ -367,6 +368,13 @@ fn run_tool_in(
                 .get("text")
                 .and_then(|t| t.as_str())
                 .ok_or_else(|| "missing required argument: text".to_string())?;
+            if let Some(node) = args.get("node") {
+                let id = serde_json::from_value::<crate::id::NodeId>(node.clone())
+                    .map_err(|_| "node must be {\"counter\": n, \"actor\": n}".to_string())?;
+                return crate::agent_ops::verify_node(&data, text, id)
+                    .map(|verdict| verdict.to_string())
+                    .map_err(|e| e.to_string());
+            }
             let section = args.get("section").and_then(Value::as_u64).unwrap_or(0) as u32;
             let block = args.get("block").and_then(Value::as_u64).unwrap_or(0) as u32;
             crate::agent_ops::verify(&data, text, section, block)

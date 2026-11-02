@@ -97,6 +97,14 @@ pub enum Change {
     Transaction {
         entry: crate::history::Entry,
     },
+    /// Insert or delete rows or columns, moving cells and rewriting formulas.
+    /// `restore` cells are set afterwards; an undo of a delete carries the
+    /// cells the delete destroyed there. Added in ADF 1.5.
+    Structure {
+        sheet: u32,
+        edit: crate::sheet_edit::Structure,
+        restore: Vec<(u32, crate::sheet::Cell)>,
+    },
 }
 
 /// An operation: an identified, attributed, timestamped change.
@@ -120,6 +128,7 @@ const TAG_SET_CELL: u8 = 4;
 const TAG_RESTORE: u8 = 5;
 const TAG_CLEAR_CELL: u8 = 6;
 const TAG_TRANSACTION: u8 = 7;
+const TAG_STRUCTURE: u8 = 8;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -466,6 +475,19 @@ fn encode_op(out: &mut Writer, op: &Op) {
             out.u32(*row);
             out.u32(*column);
         }
+        Change::Structure { sheet, edit, restore } => {
+            out.u8(TAG_STRUCTURE);
+            out.u32(*sheet);
+            out.u8(u8::from(edit.axis == crate::sheet_edit::Axis::Column));
+            out.u8(u8::from(edit.delete));
+            out.u32(edit.at);
+            out.u32(edit.count);
+            out.usize(restore.len());
+            for (target, cell) in restore {
+                out.u32(*target);
+                out.bytes_with_len(&codec::encode_cell_standalone(cell));
+            }
+        }
         Change::Transaction { entry } => {
             out.u8(TAG_TRANSACTION);
             let encoded = serde_json::to_vec(entry).expect("history entries are serializable");
@@ -540,6 +562,32 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
             )
             .map_err(|_| AdfError::Malformed("invalid transaction history"))?,
         },
+        TAG_STRUCTURE => {
+            let sheet = reader.u32()?;
+            let axis = match reader.u8()? {
+                0 => crate::sheet_edit::Axis::Row,
+                1 => crate::sheet_edit::Axis::Column,
+                _ => return Err(AdfError::Malformed("unknown structural axis")),
+            };
+            let delete = match reader.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(AdfError::Malformed("unknown structural kind")),
+            };
+            let edit = crate::sheet_edit::Structure {
+                axis,
+                delete,
+                at: reader.u32()?,
+                count: reader.u32()?,
+            };
+            let count = reader.count()?;
+            let mut restore = Vec::with_capacity(count.min(4096));
+            for _ in 0..count {
+                let target = reader.u32()?;
+                restore.push((target, codec::decode_cell_standalone(reader.bytes_with_len()?)?));
+            }
+            Change::Structure { sheet, edit, restore }
+        }
         _ => return Err(AdfError::Malformed("unknown operation tag")),
     };
 

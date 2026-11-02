@@ -174,7 +174,34 @@ impl<'a> AdfDoc<'a> {
             .chunk(ChunkKind::Sheet, index)
             .ok_or(AdfError::MissingChunk(ChunkKind::Sheet))?;
         let mut sheet = codec::decode_sheet(bytes, &heap)?;
+        let mut names: Option<Vec<String>> = None;
         for operation in self.oplog()?.ops() {
+            if let super::oplog::Change::Structure {
+                sheet: target,
+                edit,
+                restore,
+            } = &operation.change
+            {
+                edit.validate()
+                    .map_err(|_| AdfError::Malformed("structural operation exceeds bounds"))?;
+                if *target as usize >= self.sheet_count() {
+                    return Err(AdfError::Malformed(
+                        "structural operation names a missing worksheet",
+                    ));
+                }
+                let target_name = self.sheet_name(*target, &mut names, &sheet.name, index)?;
+                sheet.apply_structure(*target == index, &target_name, *edit);
+                for (to, cell) in restore {
+                    if cell.row >= 1_048_576 || cell.column >= 16_384 {
+                        return Err(AdfError::Malformed(
+                            "restored cell exceeds worksheet bounds",
+                        ));
+                    }
+                    if *to == index {
+                        sheet.set(cell.clone());
+                    }
+                }
+            }
             if let super::oplog::Change::ClearCell {
                 sheet: target,
                 row,
@@ -214,9 +241,47 @@ impl<'a> AdfDoc<'a> {
         Ok(sheet)
     }
 
+    /// The name of sheet `target`, for qualifying references during replay.
+    fn sheet_name(
+        &self,
+        target: u32,
+        cache: &mut Option<Vec<String>>,
+        own_name: &str,
+        own_index: u32,
+    ) -> Result<String, AdfError> {
+        if target == own_index {
+            return Ok(own_name.to_string());
+        }
+        if cache.is_none() {
+            *cache = Some(self.workbook_directory()?.0);
+        }
+        if let Some(name) = cache.as_ref().and_then(|n| n.get(target as usize)) {
+            return Ok(name.clone());
+        }
+        // No directory chunk: read the name from the sheet's own chunk.
+        let heap = self.strings()?;
+        let bytes = self
+            .chunk(ChunkKind::Sheet, target)
+            .ok_or(AdfError::MissingChunk(ChunkKind::Sheet))?;
+        Ok(codec::decode_sheet(bytes, &heap)?.name)
+    }
+
     /// The whole workbook, every sheet decoded.
     pub fn workbook(&self) -> Result<Workbook, AdfError> {
-        let (_, defined_names) = self.workbook_directory()?;
+        let (names, mut defined_names) = self.workbook_directory()?;
+        for operation in self.oplog()?.ops() {
+            if let super::oplog::Change::Structure { sheet, edit, .. } = &operation.change {
+                let name = names.get(*sheet as usize).cloned().unwrap_or_default();
+                for dn in &mut defined_names {
+                    dn.refers_to = crate::sheet_edit::rewrite_defined_name(
+                        &dn.refers_to,
+                        dn.sheet == Some(*sheet),
+                        &name,
+                        *edit,
+                    );
+                }
+            }
+        }
         let mut sheets = Vec::with_capacity(self.sheet_count());
         for index in 0..self.sheet_count() as u32 {
             sheets.push(self.sheet(index)?);
@@ -411,7 +476,9 @@ impl<'a> AdfDoc<'a> {
             return Ok(!log.ops().any(|op| {
                 matches!(
                     op.change,
-                    super::oplog::Change::SetCell { .. } | super::oplog::Change::ClearCell { .. }
+                    super::oplog::Change::SetCell { .. }
+                        | super::oplog::Change::ClearCell { .. }
+                        | super::oplog::Change::Structure { .. }
                 )
             }));
         }

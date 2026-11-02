@@ -126,9 +126,13 @@ recorded. Record the limits.
 
 Can run in parallel with Stage 4 once Stage 2a/2b are stable.
 
+- [ ] **ODS writer emits formulas** (today it refuses a workbook with formulas;
+      blocks LibreOffice/OpenOffice round-trip of edited sheets).  Compatibility:
+      PDF, MS Office, OpenOffice, LibreOffice are standing requirements.
 - [ ] Typed XLS import (ODS and XLSX already typed); remove the "sheet refuses" paths.
 - [ ] Structural edits: insert/delete rows and columns (engine API done in
-      `sheet_edit.rs`, not yet a Command/CLI/MCP op), sheet add/remove/rename;
+      `sheet_edit.rs`; `structural_edit` Command, durable in the op log as ADF 1.5,
+      undoable, replayed on open; CLI/MCP flags still to do), sheet add/remove/rename;
       formula references rewritten; merges, names and panes follow.
 - [ ] Merge creation/editing (currently preserved but read-only), repeated
       merged anchors, styled covered cells.

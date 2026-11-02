@@ -84,7 +84,9 @@ pub const VERSION_MAJOR: u16 = 1;
 /// compatibility rules already promised.
 // Minor 3 adds typed cell operations; older decoders cannot replay those tags.
 // Minor 4 adds restoration, cell clearing and durable transaction groups.
-pub const VERSION_MINOR: u16 = 4;
+// Minor 5 adds structural sheet edits (insert/delete rows and columns); older
+// decoders reject the tag rather than replay a workbook with moved cells.
+pub const VERSION_MINOR: u16 = 5;
 
 /// Size of the fixed header, in bytes.
 pub const HEADER_LEN: usize = 64;

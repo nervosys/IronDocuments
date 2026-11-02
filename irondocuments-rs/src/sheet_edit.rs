@@ -16,13 +16,61 @@
 //! Not handled, and left untouched rather than guessed at: whole-column and
 //! whole-row references (`A:A`, `1:1`), and 3-D references across sheets.
 
-use crate::sheet::{column_name, Range, Sheet, Workbook};
+use crate::sheet::{column_name, Cell, Range, Sheet, Workbook};
+use serde::{Deserialize, Serialize};
+
+/// Spreadsheet bounds shared with the cell commands.
+pub const MAX_ROWS: u32 = 1_048_576;
+pub const MAX_COLUMNS: u32 = 16_384;
 
 /// Which direction a structural edit runs in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Axis {
     Row,
     Column,
+}
+
+/// One structural edit, as it is recorded in the operation log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Structure {
+    pub axis: Axis,
+    /// Delete when true, insert when false.
+    pub delete: bool,
+    pub at: u32,
+    pub count: u32,
+}
+
+impl Structure {
+    fn edit(self) -> Edit {
+        if self.delete {
+            Edit::Delete { at: self.at, count: self.count }
+        } else {
+            Edit::Insert { at: self.at, count: self.count }
+        }
+    }
+
+    /// The edit that undoes this one's movement (cells lost to a delete are
+    /// not recoverable from this alone; see `Workbook::apply_structure`).
+    pub fn inverse(self) -> Structure {
+        Structure { delete: !self.delete, ..self }
+    }
+
+    pub fn limit(self) -> u32 {
+        if self.axis == Axis::Row { MAX_ROWS } else { MAX_COLUMNS }
+    }
+
+    /// Reject arguments that cannot be a real edit of a worksheet.
+    pub fn validate(self) -> Result<(), String> {
+        let limit = self.limit();
+        if self.count == 0 {
+            return Err("count must be at least 1".into());
+        }
+        if self.at >= limit || self.count > limit || self.at.saturating_add(self.count) > limit {
+            return Err("the edit is outside supported worksheet bounds".into());
+        }
+        Ok(())
+    }
 }
 
 /// What a coordinate becomes after the edit; `None` if it was deleted.
@@ -39,7 +87,7 @@ impl Edit {
             Edit::Delete { at, count } => {
                 if c < at {
                     Some(c)
-                } else if c >= at + count {
+                } else if c >= at.saturating_add(count) {
                     Some(c - count)
                 } else {
                     None
@@ -53,17 +101,17 @@ impl Edit {
         match self {
             Edit::Insert { .. } => Some((self.point(first)?, self.point(last)?)),
             Edit::Delete { at, count } => {
-                if first >= at && last < at + count {
+                if first >= at && last < at.saturating_add(count) {
                     return None;
                 }
-                let f = if first >= at + count {
+                let f = if first >= at.saturating_add(count) {
                     first - count
                 } else if first >= at {
                     at
                 } else {
                     first
                 };
-                let l = if last >= at + count {
+                let l = if last >= at.saturating_add(count) {
                     last - count
                 } else if last >= at {
                     // Only reachable when first < at, so at >= 1.
@@ -336,14 +384,22 @@ fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
         match edit {
             Edit::Insert { at, count } => {
                 let at = at as usize;
-                if at <= sheet.column_widths.len() {
-                    for _ in 0..count {
-                        sheet.column_widths.insert(at, 0.0);
-                    }
+                if at <= sheet.column_widths.len() && count <= MAX_COLUMNS {
+                    // The new column takes its left neighbour's width (or the
+                    // right one's at the edge), never zero, which would hide it.
+                    let width = at
+                        .checked_sub(1)
+                        .and_then(|i| sheet.column_widths.get(i))
+                        .or_else(|| sheet.column_widths.get(at))
+                        .copied()
+                        .unwrap_or(0.0);
+                    sheet
+                        .column_widths
+                        .splice(at..at, std::iter::repeat_n(width, count as usize));
                 }
             }
             Edit::Delete { at, count } => {
-                let (at, end) = (at as usize, (at + count) as usize);
+                let (at, end) = (at as usize, at as usize + count as usize);
                 if at < sheet.column_widths.len() {
                     sheet.column_widths.drain(at..end.min(sheet.column_widths.len()));
                 }
@@ -361,13 +417,97 @@ fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
                     n
                 }
             }
-            Edit::Delete { at, count } => n - n.min(at + count).saturating_sub(at),
+            Edit::Delete { at, count } => n - n.min(at.saturating_add(count)).saturating_sub(at),
         };
         sheet.frozen = Some(if axis == Axis::Row { (n2, cols) } else { (rows, n2) });
     }
 }
 
+impl Sheet {
+    /// Apply a structural edit as seen from this sheet.
+    ///
+    /// `is_target` is true for the edited sheet itself, whose cells move.
+    /// Every sheet's formulas are rewritten; `target_name` qualifies refs.
+    pub fn apply_structure(&mut self, is_target: bool, target_name: &str, s: Structure) {
+        let edit = s.edit();
+        for cell in &mut self.cells {
+            if let Some(f) = &cell.formula {
+                let new = rewrite(f, is_target, target_name, s.axis, edit);
+                if &new != f {
+                    cell.formula = Some(new);
+                }
+            }
+        }
+        if is_target {
+            edit_sheet(self, s.axis, edit);
+        }
+    }
+}
+
+/// Rewrite a defined name's target for an edit of `target_name`.
+pub fn rewrite_defined_name(refers_to: &str, scoped_to_target: bool, target_name: &str, s: Structure) -> String {
+    rewrite(refers_to, scoped_to_target, target_name, s.axis, s.edit())
+}
+
 impl Workbook {
+    /// Apply a recorded structural edit, then set `restore` cells.
+    ///
+    /// The restore list is how an undo of a delete brings back the cells and
+    /// formulas the delete destroyed, in one self-contained operation.
+    pub fn apply_structure(&mut self, sheet: usize, s: Structure, restore: &[(u32, Cell)]) -> Result<(), String> {
+        s.validate()?;
+        if sheet >= self.sheets.len() {
+            return Err(format!("no sheet at index {sheet}"));
+        }
+        if !s.delete {
+            let (rows, columns) = self.sheets[sheet].extent();
+            let used = if s.axis == Axis::Row { rows } else { columns };
+            if used.saturating_add(s.count) > s.limit() {
+                return Err("the insertion would push cells past the worksheet bounds".into());
+            }
+        }
+        let name = self.sheets[sheet].name.clone();
+        for (index, sh) in self.sheets.iter_mut().enumerate() {
+            sh.apply_structure(index == sheet, &name, s);
+        }
+        for dn in &mut self.defined_names {
+            dn.refers_to = rewrite_defined_name(&dn.refers_to, dn.sheet == Some(sheet as u32), &name, s);
+        }
+        for (target, cell) in restore {
+            if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
+                return Err("a restored cell is outside worksheet bounds".into());
+            }
+            self.sheets
+                .get_mut(*target as usize)
+                .ok_or("a restored cell names a missing sheet")?
+                .set(cell.clone());
+        }
+        Ok(())
+    }
+
+    /// The structural edit that undoes `s`, plus the cells it must restore.
+    ///
+    /// Compares `before` (this workbook prior to the edit) against the state
+    /// after re-inserting, so every destroyed cell or formula is carried.
+    pub fn inverse_restore(before: &Workbook, sheet: usize, s: Structure) -> Vec<(u32, Cell)> {
+        if !s.delete {
+            return Vec::new();
+        }
+        let mut after = before.clone();
+        if after.apply_structure(sheet, s, &[]).is_err() || after.apply_structure(sheet, s.inverse(), &[]).is_err() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (i, (old, new)) in before.sheets.iter().zip(&after.sheets).enumerate() {
+            for cell in &old.cells {
+                if new.cell(cell.row, cell.column) != Some(cell) {
+                    out.push((i as u32, cell.clone()));
+                }
+            }
+        }
+        out
+    }
+
     fn structural(
         &mut self,
         sheet: usize,

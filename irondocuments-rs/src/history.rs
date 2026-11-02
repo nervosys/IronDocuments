@@ -84,6 +84,8 @@ fn active(log: &OpLog, transaction: NodeId) -> bool {
 enum Touch {
     Block(NodeId),
     Cell(u32, u32, u32),
+    /// A structural edit moves cells and rewrites formulas on every sheet.
+    Sheet(u32),
 }
 fn touch(id: NodeId, change: &Change) -> Option<Touch> {
     match change {
@@ -93,6 +95,7 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         }
         Change::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
         Change::ClearCell { sheet, row, column } => Some(Touch::Cell(*sheet, *row, *column)),
+        Change::Structure { sheet, .. } => Some(Touch::Sheet(*sheet)),
         Change::Transaction { .. } => None,
     }
 }
@@ -103,6 +106,7 @@ fn command_touch(command: &Command) -> Option<Touch> {
         | Command::RestoreBlock { target } => Some(Touch::Block(*target)),
         Command::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
         Command::ClearCell { sheet, row, column } => Some(Touch::Cell(*sheet, *row, *column)),
+        Command::StructuralEdit { sheet, .. } => Some(Touch::Sheet(*sheet)),
         _ => None,
     }
 }
@@ -230,6 +234,9 @@ pub fn fingerprint(
                     .find(|(node, _)| *node == id)
                     .map(|(_, block)| block)
             ]),
+            // Conservative: any later edit anywhere in the workbook blocks the
+            // undo of a structural edit, because positions have shifted.
+            Touch::Sheet(_) => serde_json::json!([key, workbook]),
             Touch::Cell(sheet, row, column) => serde_json::json!([
                 key,
                 workbook

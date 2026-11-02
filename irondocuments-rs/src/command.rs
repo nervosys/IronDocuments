@@ -34,6 +34,15 @@ pub enum Command {
         row: u32,
         column: u32,
     },
+    /// Insert or delete rows or columns of a worksheet. Formulas that refer to
+    /// the moved cells follow them. `restore` is set afterwards; it exists so
+    /// that the undo of a delete can bring back what the delete destroyed.
+    StructuralEdit {
+        sheet: u32,
+        edit: crate::sheet_edit::Structure,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        restore: Vec<(u32, crate::sheet::Cell)>,
+    },
     Undo {
         transaction: NodeId,
     },
@@ -371,7 +380,10 @@ fn stage(
         && transaction.commands.iter().any(|command| {
             !matches!(
                 command,
-                Command::SetCell { .. } | Command::ClearCell { .. } | Command::Recalculate
+                Command::SetCell { .. }
+                    | Command::ClearCell { .. }
+                    | Command::StructuralEdit { .. }
+                    | Command::Recalculate
             )
         })
     {
@@ -464,6 +476,34 @@ fn stage(
                 }
                 (Change::ClearCell { sheet, row, column }, None)
             }
+            Command::StructuralEdit {
+                sheet,
+                edit,
+                restore,
+            } => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                let restore_cells = crate::sheet::Workbook::inverse_restore(book, sheet as usize, edit);
+                book.apply_structure(sheet as usize, edit, &restore)
+                    .map_err(|why| Refusal { because: why })?;
+                inverse = Some(Command::StructuralEdit {
+                    sheet,
+                    edit: edit.inverse(),
+                    restore: restore_cells,
+                });
+                result.warnings.push(format!(
+                    "structural edit on sheet {sheet}: cells and references moved; changed cells are not itemized"
+                ));
+                (
+                    Change::Structure {
+                        sheet,
+                        edit,
+                        restore,
+                    },
+                    None,
+                )
+            }
             Command::RestoreBlock { target } => {
                 if !staged.deleted().contains(&target) || !staged.ops().any(|op| {
                     op.id == target
@@ -536,7 +576,10 @@ fn stage(
                 (Change::Delete { target }, Some(target))
             }
         };
-        let is_cell = matches!(change, Change::SetCell { .. } | Change::ClearCell { .. });
+        let is_cell = matches!(
+            change,
+            Change::SetCell { .. } | Change::ClearCell { .. } | Change::Structure { .. }
+        );
         let is_insert = matches!(change, Change::Insert { .. });
         let operation = staged.push(transaction.actor, transaction.timestamp, change);
         if is_insert {

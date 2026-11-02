@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Structural sheet edits through the executor: durable, undoable, and still a
+//! workbook that Excel and LibreOffice formats can carry.
+
+use irondocuments::command::{Command, EditAuthority, Transaction};
+use irondocuments::document::Document;
+use irondocuments::editing::{self, Editor};
+use irondocuments::sheet::{Cell, Sheet, Value, Workbook};
+use irondocuments::sheet_edit::{Axis, Structure};
+
+fn book() -> Workbook {
+    let mut data = Sheet::new("Data");
+    for (row, v) in [(0, 1.0), (1, 2.0), (2, 3.0)] {
+        data.set(Cell::new(row, 0, Value::Number(v)));
+    }
+    data.set(Cell::computed(3, 0, "SUM(A1:A3)", Value::Number(6.0)));
+    let mut other = Sheet::new("Other");
+    other.set(Cell::computed(0, 0, "Data!A2*2", Value::Number(4.0)));
+    Workbook {
+        sheets: vec![data, other],
+        defined_names: vec![],
+    }
+}
+
+fn authority() -> EditAuthority {
+    EditAuthority {
+        actor: editing::AGENT_ACTOR,
+        can_edit: true,
+    }
+}
+
+fn run(editor: &mut Editor, commands: Vec<Command>) -> irondocuments::command::ChangeSet {
+    let revision = serde_json::from_value(editor.state()["revision"].clone()).unwrap();
+    editor
+        .execute(
+            editing::agent(),
+            authority(),
+            Transaction {
+                idempotency_key: None,
+                actor: editing::AGENT_ACTOR,
+                base_revision: revision,
+                timestamp: 1,
+                commands,
+            },
+        )
+        .expect("the edit is accepted")
+}
+
+fn workbook_of(editor: &Editor) -> Workbook {
+    serde_json::from_value(editor.state()["workbook"].clone()).unwrap()
+}
+
+fn reopen(bytes: &[u8], name: &str) -> Workbook {
+    let document = Document::open_with_hint(bytes, Some(name)).unwrap();
+    irondocuments::agent_ops::workbook_of(document.data(), &document).unwrap()
+}
+
+fn formula(book: &Workbook, sheet: usize, row: u32) -> Option<String> {
+    book.sheets[sheet].cell(row, 0).and_then(|c| c.formula.clone())
+}
+
+fn insert_row() -> Command {
+    Command::StructuralEdit {
+        sheet: 0,
+        edit: Structure {
+            axis: Axis::Row,
+            delete: false,
+            at: 1,
+            count: 1,
+        },
+        restore: vec![],
+    }
+}
+
+#[test]
+fn insert_moves_cells_and_formulas_and_survives_save_and_reopen() {
+    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    run(&mut editor, vec![insert_row()]);
+
+    let live = workbook_of(&editor);
+    assert_eq!(formula(&live, 0, 4).as_deref(), Some("SUM(A1:A4)"));
+    assert_eq!(formula(&live, 1, 0).as_deref(), Some("Data!A3*2"));
+
+    // The log is the truth: a saved ADF replays to the same workbook.
+    let saved = editor.save("b.xlsx").unwrap();
+    let reloaded = reopen(&saved, "b.adf");
+    assert_eq!(formula(&reloaded, 0, 4).as_deref(), Some("SUM(A1:A4)"));
+    assert_eq!(formula(&reloaded, 1, 0).as_deref(), Some("Data!A3*2"));
+    assert!(reloaded.sheets[0].cell(1, 0).is_none(), "the new row is empty");
+    assert_eq!(reloaded.sheets[0].cell(2, 0).unwrap().value, Value::Number(2.0));
+}
+
+#[test]
+fn an_edited_workbook_still_exports_to_office_formats() {
+    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    run(&mut editor, vec![insert_row()]);
+    // Export from the saved native file, the path a user actually takes.
+    let saved = editor.save("b.xlsx").unwrap();
+    let document = Document::open_with_hint(&saved, Some("b.adf")).unwrap();
+
+    let xlsx_bytes = irondocuments::agent_ops::convert(&document, "b.adf", "xlsx").unwrap();
+    let xlsx = reopen(&xlsx_bytes, "out.xlsx");
+    assert_eq!(formula(&xlsx, 0, 4).as_deref(), Some("SUM(A1:A4)"));
+    assert_eq!(formula(&xlsx, 1, 0).as_deref(), Some("Data!A3*2"));
+
+    // KNOWN GAP (Stage 3/4): the ODS writer refuses workbooks with formulas
+    // rather than flattening them. LibreOffice compatibility needs it; until
+    // then the refusal must stay explicit, not silent.
+    let ods = irondocuments::agent_ops::convert(&document, "b.adf", "ods");
+    assert!(ods.is_err(), "ODS export of formulas is refused until implemented");
+}
+
+#[test]
+fn undoing_a_delete_restores_cells_and_the_formulas_it_broke() {
+    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let before = workbook_of(&editor);
+    let receipt = run(
+        &mut editor,
+        vec![Command::StructuralEdit {
+            sheet: 0,
+            edit: Structure {
+                axis: Axis::Row,
+                delete: true,
+                at: 1,
+                count: 2,
+            },
+            restore: vec![],
+        }],
+    );
+    let after = workbook_of(&editor);
+    assert_eq!(formula(&after, 1, 0).as_deref(), Some("#REF!*2"), "Data!A2 was deleted");
+    assert_eq!(formula(&after, 0, 1).as_deref(), Some("SUM(A1:A1)"));
+
+    run(
+        &mut editor,
+        vec![Command::Undo {
+            transaction: receipt.transaction.unwrap(),
+        }],
+    );
+    let restored = workbook_of(&editor);
+    for sheet in 0..2 {
+        assert_eq!(
+            restored.sheets[sheet].cells, before.sheets[sheet].cells,
+            "sheet {sheet} is back as it was"
+        );
+    }
+}
+
+#[test]
+fn a_later_edit_blocks_undo_of_a_structural_edit() {
+    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let receipt = run(&mut editor, vec![insert_row()]);
+    run(
+        &mut editor,
+        vec![Command::SetCell {
+            sheet: 1,
+            cell: Cell::new(5, 5, Value::Number(1.0)),
+        }],
+    );
+    let revision = serde_json::from_value(editor.state()["revision"].clone()).unwrap();
+    let refusal = editor
+        .execute(
+            editing::agent(),
+            authority(),
+            Transaction {
+                idempotency_key: None,
+                actor: editing::AGENT_ACTOR,
+                base_revision: revision,
+                timestamp: 2,
+                commands: vec![Command::Undo {
+                    transaction: receipt.transaction.unwrap(),
+                }],
+            },
+        )
+        .expect_err("undo would overwrite later work");
+    assert!(refusal.because.contains("later edits"), "{}", refusal.because);
+}
+
+#[test]
+fn out_of_bounds_edits_are_refused() {
+    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let revision = serde_json::from_value(editor.state()["revision"].clone()).unwrap();
+    for (at, count) in [(0, 0), (1_048_576, 1), (1, 1_048_576)] {
+        let refusal = editor.execute(
+            editing::agent(),
+            authority(),
+            Transaction {
+                idempotency_key: None,
+                actor: editing::AGENT_ACTOR,
+                base_revision: revision,
+                timestamp: 1,
+                commands: vec![Command::StructuralEdit {
+                    sheet: 0,
+                    edit: Structure {
+                        axis: Axis::Row,
+                        delete: false,
+                        at,
+                        count,
+                    },
+                    restore: vec![],
+                }],
+            },
+        );
+        assert!(refusal.is_err(), "at {at} count {count} must be refused");
+    }
+}

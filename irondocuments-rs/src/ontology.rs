@@ -102,6 +102,13 @@ fn read(name: &'static str, subcommand: &'static str, purpose: &'static str) -> 
 fn capabilities() -> Vec<Capability> {
     vec![
         // -- reading a document ------------------------------------------
+        read("document.edit_state","state","Read editable root blocks, typed cells and a complete revision token.")
+            .reachable(Invocation::machine("edit_state")),
+        Capability::cli_read("document.transaction_preview","preview_transaction","Preview typed prose/cell commands and full before/after modeled block/cell diffs without writing; validates authority and revisions using the commit executor.")
+            .on_surface(SurfaceKind::Machine).requiring(local()),
+        Capability::cli_read("document.transaction_apply","transaction","Apply typed prose/cell commands and atomically write native ADF to an explicit authorized path. Optional idempotency keys recognize persisted retries; invalid or stale new batches leave files unchanged.")
+            .mutating(local(),false)
+            .reachable(Invocation::machine("execute_transaction")),
         read(
             "document.text",
             "text",
@@ -318,13 +325,13 @@ fn capabilities() -> Vec<Capability> {
         Capability::cli_read(
             "document.convert",
             "convert",
-            "Convert a document to ADF, Markdown, HTML, text or JSON. ADF records provenance per \
+            "Convert a document to ADF, Markdown, HTML, text, JSON or a DOCX prose subset, and typed workbooks to XLSX or single-sheet CSV. DOCX refuses unsupported modeled content. XLSX exports typed model fields; charts, macros, pivots and drawings are not preserved. ADF records provenance per \
              block as it imports, and is the only target that can later be searched by index or \
              verified.",
         )
         .mutating(local(), false)
         .refusing(Refusal {
-            when: "the target is ADF and no --output path is given",
+            when: "the target is binary (ADF, XLSX or DOCX) and no --output path is given",
             response: "exit 1, `ADF is binary; use --output to write it to a file`",
             because: "binary on a terminal corrupts it, and a caller who wanted bytes wanted a \
                       file.",
@@ -458,9 +465,9 @@ fn unmapped() -> Vec<Unmapped> {
         },
         Unmapped {
             area: "spreadsheet writing",
-            why: "nothing writes .xlsx or .ods back out. ADF is the only format this engine \
-                  writes, and a round trip through it is lossy for anything the cell model does \
-                  not carry.",
+            why: "XLSX and CSV write modeled workbook fields. ODS export and preservation of \
+                  unmodeled charts, macros, pivots, drawings and original package parts are \
+                  not implemented.",
         },
         Unmapped {
             area: "ods and xls cell model",

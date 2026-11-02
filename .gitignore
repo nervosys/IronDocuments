@@ -97,6 +97,9 @@ _temp_*
 # Test output dumps
 test-output.txt
 test-ontology-output.txt
+
+# Persistent cooperative output-lock files (OS locks are released on close).
+*.irondocuments.lock
 # The CLI integration suites write scratch files here; cli.test.ts removes its
 # directory on teardown but cli-security.test.ts leaves its own behind.
 tests/integration/cli-test-output/
@@ -224,6 +227,7 @@ irondocuments-rs/tests/fixtures/
 
 # Build artifacts from the reader app's wasm bundle.
 irondocuments-rs/apps/reader/web/pkg/
+irondocuments-rs/apps/reader/web/.qa/
 irondocuments-rs/apps/reader/android/app/src/main/jniLibs/
 irondocuments-rs/apps/reader/android/.gradle/
 irondocuments-rs/apps/reader/android/build/

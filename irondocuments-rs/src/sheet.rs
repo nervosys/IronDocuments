@@ -120,6 +120,14 @@ impl Sheet {
         }
     }
 
+    /// Remove a cell completely, including its formula and formatting.
+    pub fn clear(&mut self, row: u32, column: u32) -> Option<Cell> {
+        self.cells
+            .binary_search_by_key(&(row, column), |cell| (cell.row, cell.column))
+            .ok()
+            .map(|at| self.cells.remove(at))
+    }
+
     /// The extent of the used range, as `(rows, columns)`. Both are exclusive
     /// upper bounds, so an empty sheet is `(0, 0)`.
     pub fn extent(&self) -> (u32, u32) {

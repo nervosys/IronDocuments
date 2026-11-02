@@ -693,15 +693,19 @@ fn appending_an_edit_does_not_rewrite_the_document() {
     );
     super::write::append_ops(&mut bytes, &log, mark);
 
-    // The document is unchanged and the file only grew by the edit.
+    // Section chunks are unchanged, but the current view replays the edits.
     let grew = bytes.len() - original_len;
     assert!(grew < 512, "append wrote {grew} bytes for a one-block edit");
 
     let adf = AdfDoc::open(&bytes).unwrap();
     assert_eq!(
-        crate::doc::to_markdown(&adf.to_semantic().unwrap()),
+        crate::doc::to_markdown(&SemanticDoc {
+            sections: vec![adf.section(0).unwrap()],
+            ..document.clone()
+        }),
         crate::doc::to_markdown(&document)
     );
+    assert!(adf.to_semantic().unwrap().text().contains("appended later"));
 
     let restored = adf.oplog().unwrap();
     assert_eq!(restored.len(), 2, "the appended operation is not readable");

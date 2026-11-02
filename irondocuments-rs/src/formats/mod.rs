@@ -23,7 +23,14 @@ use crate::doc::SemanticDoc;
 /// the geometric path through [`crate::engine`] and has its structure inferred
 /// by [`crate::layout`] instead.
 pub fn parse(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
-    let mut document = read(data, format)?;
+    let mut document = if format == Format::Ods {
+        match odf::workbook::parse(data) {
+            Ok((_, semantic)) => semantic,
+            Err(_) => read(data, format)?,
+        }
+    } else {
+        read(data, format)?
+    };
     flag_unreadable_text(&mut document);
     Ok(document)
 }
@@ -39,6 +46,7 @@ pub fn parse_workbook(
 ) -> Result<(crate::sheet::Workbook, SemanticDoc), PdfError> {
     match format {
         Format::Xlsx => ooxml::parse_workbook(data, format),
+        Format::Ods => odf::workbook::parse(data),
         other => Err(PdfError::Unsupported(format!(
             "{} has no cell model yet; read it as a document instead",
             other.label()

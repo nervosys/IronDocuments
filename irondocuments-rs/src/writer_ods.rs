@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Conservative literal-cell OpenDocument spreadsheet output.
+use crate::{
+    PdfError,
+    sheet::{Value, Workbook},
+};
+const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
+fn escaped(text: &str) -> Result<String, PdfError> {
+    if text.chars().any(|c| {
+        !(matches!(c, '\t' | '\n' | '\r')
+            || ('\u{20}'..='\u{d7ff}').contains(&c)
+            || ('\u{e000}'..='\u{fffd}').contains(&c)
+            || ('\u{10000}'..='\u{10ffff}').contains(&c))
+    }) {
+        return Err(PdfError::ExportError(
+            "ODS text contains invalid XML characters".into(),
+        ));
+    }
+    Ok(text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+        .replace('\t', "&#9;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;"))
+}
+fn paragraph(text: &str) -> Result<String, PdfError> {
+    let mut result = String::new();
+    for c in text.chars() {
+        match c {
+            ' ' => result.push_str("<text:s/>"),
+            '\t' => result.push_str("<text:tab/>"),
+            '\n' => result.push_str("<text:line-break/>"),
+            _ => result.push_str(&escaped(&c.to_string())?),
+        }
+    }
+    Ok(result)
+}
+/// Writes literals and visibility only. Unsupported fields are refused before packaging.
+pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
+    let fail = |why: &str| PdfError::ExportError(why.into());
+    if workbook.sheets.is_empty() || workbook.sheets.iter().all(|s| s.hidden) {
+        return Err(fail("ODS requires a visible worksheet"));
+    }
+    if !workbook.defined_names.is_empty() {
+        return Err(fail("ODS named ranges are not implemented"));
+    }
+    if workbook.sheets.len() > 128 {
+        return Err(fail("ODS writer supports at most 128 sheets"));
+    }
+    let mut formats = Vec::<String>::new();
+    let mut text_bytes = 0usize;
+    let mut positions = 0u64;
+    let mut names = std::collections::HashSet::new();
+    let mut extents = Vec::new();
+    let mut merge_maps = Vec::new();
+    for sheet in &workbook.sheets {
+        if sheet.name.trim().is_empty() || !names.insert(sheet.name.to_lowercase()) {
+            return Err(fail("invalid or duplicate ODS worksheet name"));
+        }
+        text_bytes = text_bytes.saturating_add(sheet.name.len());
+        if text_bytes > 4 * 1024 * 1024 {
+            return Err(fail("ODS text budget exceeds 4 MiB"));
+        }
+        escaped(&sheet.name)?;
+        if !sheet.column_widths.is_empty() || sheet.frozen.is_some() {
+            return Err(fail(
+                "ODS column widths and frozen panes are not implemented",
+            ));
+        }
+        if sheet
+            .cells
+            .windows(2)
+            .any(|p| (p[0].row, p[0].column) >= (p[1].row, p[1].column))
+        {
+            return Err(fail("ODS cells must be unique and sorted"));
+        }
+        if sheet
+            .cells
+            .iter()
+            .any(|cell| cell.row >= 4096 || cell.column >= 1024)
+        {
+            return Err(fail("ODS cell exceeds literal writer bounds"));
+        }
+        let merge_map = crate::ods_merges::positions(sheet)?;
+        let (mut rows, mut columns) = sheet.extent();
+        for m in &sheet.merges {
+            rows = rows.max(m.last_row + 1);
+            columns = columns.max(m.last_column + 1);
+        }
+        for &row in &sheet.hidden_rows {
+            rows = rows.max(row.saturating_add(1));
+        }
+        for &column in &sheet.hidden_columns {
+            columns = columns.max(column.saturating_add(1));
+        }
+        rows = rows.max(1);
+        columns = columns.max(1);
+        if rows > 4096 || columns > 1024 || u64::from(rows) * u64::from(columns) > 250_000 {
+            return Err(fail(
+                "ODS literal writer is limited to 4096 rows, 1024 columns and 250000 grid positions per sheet",
+            ));
+        }
+        positions = positions.saturating_add(u64::from(rows) * u64::from(columns));
+        if positions > 1_000_000 {
+            return Err(fail("ODS writer exceeds one million total grid positions"));
+        }
+        for cell in &sheet.cells {
+            if cell.formula.is_some() {
+                return Err(fail(
+                    "ODS formulas are not implemented; export refused rather than flattening them",
+                ));
+            }
+            if let Some(format) = &cell.number_format {
+                if crate::formats::odf::numbers::decimals(format).is_none() {
+                    return Err(fail("unsupported ODS number format"));
+                }
+                if !formats.contains(format) {
+                    formats.push(format.clone());
+                }
+            }
+            if matches!(cell.value,Value::Number(n) if !n.is_finite())
+                || matches!(cell.value, Value::Error(_))
+            {
+                return Err(fail(
+                    "ODS literal writer requires finite numbers and does not support error cells",
+                ));
+            }
+            if let Value::Text(text) = &cell.value {
+                text_bytes = text_bytes.saturating_add(text.len());
+                if text_bytes > 4 * 1024 * 1024 {
+                    return Err(fail("ODS text budget exceeds 4 MiB"));
+                }
+                escaped(text)?;
+            }
+            if let Some(href) = &cell.href {
+                text_bytes = text_bytes.saturating_add(href.len());
+                if text_bytes > 4 * 1024 * 1024 {
+                    return Err(fail("ODS text budget exceeds 4 MiB"));
+                }
+                escaped(href)?;
+            }
+        }
+        if text_bytes > 4 * 1024 * 1024 {
+            return Err(fail("ODS text budget exceeds 4 MiB"));
+        }
+        extents.push((rows, columns));
+        merge_maps.push(merge_map);
+    }
+    let mut body = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet>",
+    );
+    let mut number_styles = String::new();
+    for (index, format) in formats.iter().enumerate() {
+        let d = crate::formats::odf::numbers::decimals(format).unwrap();
+        number_styles.push_str(&format!("<number:number-style style:name=\"N{index}\"><number:number number:decimal-places=\"{d}\" number:min-integer-digits=\"1\" number:grouping=\"false\"/></number:number-style><style:style style:name=\"C{index}\" style:family=\"table-cell\" style:data-style-name=\"N{index}\"/>"));
+    }
+    body = body.replace(
+        "</office:automatic-styles>",
+        &format!("{number_styles}</office:automatic-styles>"),
+    );
+    for ((sheet, (rows, columns)), merge_map) in workbook.sheets.iter().zip(extents).zip(merge_maps)
+    {
+        body.push_str(&format!(
+            "<table:table table:name=\"{}\"{}>",
+            escaped(&sheet.name)?,
+            if sheet.hidden {
+                " table:style-name=\"HiddenSheet\""
+            } else {
+                ""
+            }
+        ));
+        for column in 0..columns {
+            body.push_str(if sheet.hidden_columns.contains(&column) {
+                "<table:table-column table:visibility=\"collapse\"/>"
+            } else {
+                "<table:table-column/>"
+            });
+        }
+        for row in 0..rows {
+            body.push_str(if sheet.hidden_rows.contains(&row) {
+                "<table:table-row table:visibility=\"collapse\">"
+            } else {
+                "<table:table-row>"
+            });
+            let mut column = 0;
+            while column < columns {
+                let merge = merge_map.get(&(row, column)).map(|i| &sheet.merges[*i]);
+                if merge.is_some_and(|m| (row, column) != (m.first_row, m.first_column)) {
+                    body.push_str("<table:covered-table-cell/>");
+                    column += 1;
+                    continue;
+                }
+                let span = merge
+                    .map(|m| {
+                        format!(
+                            " table:number-columns-spanned=\"{}\" table:number-rows-spanned=\"{}\"",
+                            m.last_column - m.first_column + 1,
+                            m.last_row - m.first_row + 1
+                        )
+                    })
+                    .unwrap_or_default();
+                let Some(cell) = sheet.cell(row, column) else {
+                    let start = column;
+                    column += 1;
+                    while column < columns
+                        && sheet.cell(row, column).is_none()
+                        && !merge_map.contains_key(&(row, column))
+                    {
+                        column += 1;
+                    }
+                    body.push_str(&format!(
+                        "<table:table-cell table:number-columns-repeated=\"{}\"/>",
+                        column - start
+                    ));
+                    continue;
+                };
+                let attrs = match &cell.value {
+                    Value::Empty => String::new(),
+                    Value::Number(n) => {
+                        format!(" office:value-type=\"float\" office:value=\"{n}\"")
+                    }
+                    Value::Bool(b) => {
+                        format!(" office:value-type=\"boolean\" office:boolean-value=\"{b}\"")
+                    }
+                    Value::Text(t) => format!(
+                        " office:value-type=\"string\" office:string-value=\"{}\"",
+                        escaped(t)?
+                    ),
+                    Value::Error(_) => unreachable!("validated before serialization"),
+                };
+                let style = cell
+                    .number_format
+                    .as_ref()
+                    .and_then(|f| formats.iter().position(|v| v == f))
+                    .map(|i| format!(" table:style-name=\"C{i}\""))
+                    .unwrap_or_default();
+                body.push_str(&format!("<table:table-cell{attrs}{style}{span}><text:p>"));
+                if let Some(href) = &cell.href {
+                    body.push_str(&format!(
+                        "<text:a xlink:type=\"simple\" xlink:href=\"{}\">",
+                        escaped(href)?
+                    ));
+                }
+                body.push_str(&paragraph(&cell.value.to_text())?);
+                if cell.href.is_some() {
+                    body.push_str("</text:a>");
+                }
+                body.push_str("</text:p></table:table-cell>");
+                column += 1;
+            }
+            body.push_str("</table:table-row>");
+            if body.len() > 64 * 1024 * 1024 {
+                return Err(fail("ODS content exceeds 64 MiB"));
+            }
+        }
+        body.push_str("</table:table>");
+    }
+    body.push_str("</office:spreadsheet></office:body></office:document-content>");
+    let manifest = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"{MIME}\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>"
+    );
+    crate::container::zip_write::write(&[
+        ("mimetype".into(), MIME.as_bytes().to_vec()),
+        ("content.xml".into(), body.into_bytes()),
+        ("META-INF/manifest.xml".into(), manifest.into_bytes()),
+    ])
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet::{Cell, Sheet};
+    #[test]
+    fn literals_and_hidden_content_are_packaged_and_visible_readback_is_filtered() {
+        let mut sheet = Sheet::new("Values & text");
+        sheet.set(Cell::new(
+            0,
+            0,
+            Value::Text("001  spaced\ttext\n<&>".into()),
+        ));
+        sheet.set(Cell::new(0, 1, Value::Number(4.5)));
+        sheet.set(Cell::new(1, 0, Value::Bool(true)));
+        sheet.set(Cell::new(0, 2, Value::Text("hidden column".into())));
+        sheet.hidden_columns = vec![2];
+        sheet.set(Cell::new(2, 0, Value::Text("hidden row".into())));
+        sheet.hidden_rows = vec![2];
+        let mut hidden = Sheet::new("Hidden");
+        hidden.hidden = true;
+        hidden.set(Cell::new(0, 0, Value::Text("hidden sheet".into())));
+        let book = Workbook {
+            sheets: vec![sheet, hidden],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        assert_eq!(&bytes[30..38], b"mimetype");
+        assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), 0);
+        let doc = crate::document::Document::open(&bytes).unwrap();
+        let text = doc.extract_text();
+        assert!(text.contains("4.5"));
+        assert!(text.contains("001"));
+        assert!(!text.contains("hidden row"));
+        assert!(!text.contains("hidden column"));
+        assert!(!text.contains("hidden sheet"));
+    }
+    #[test]
+    fn shared_conversion_uses_the_writer_and_preserves_typed_reimport() {
+        let mut sheet = Sheet::new("Literal");
+        sheet.set(Cell::new(0, 0, Value::Number(3.0)));
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let source = crate::adf::write::AdfWriter::new().write_workbook(
+            &book,
+            &crate::doc::SemanticDoc::default(),
+            "adf",
+        );
+        let document = crate::document::Document::open(&source).unwrap();
+        let exported = crate::agent_ops::convert(&document, "input.adf", "ods").unwrap();
+        assert_eq!(exported, ods(&book).unwrap());
+        let reopened = crate::document::Document::open(&exported).unwrap();
+        assert!(reopened.extract_text().contains('3'));
+        let restored = crate::agent_ops::workbook_of(&exported, &reopened).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::to_value(book).unwrap()
+        );
+    }
+
+    #[test]
+    fn fixed_decimal_formats_round_trip_and_unknown_styles_are_refused() {
+        for format in ["0", "0.0", "0.00", "0.000000"] {
+            let mut sheet = Sheet::new("Formatted");
+            let mut cell = Cell::new(0, 0, Value::Number(1.25));
+            cell.number_format = Some(format.into());
+            sheet.set(cell);
+            let mut empty = Cell::new(1, 0, Value::Empty);
+            empty.number_format = Some(format.into());
+            sheet.set(empty);
+            let book = Workbook {
+                sheets: vec![sheet],
+                ..Default::default()
+            };
+            let bytes = ods(&book).unwrap();
+            let doc = crate::document::Document::open(&bytes).unwrap();
+            let restored = crate::agent_ops::workbook_of(&bytes, &doc).unwrap();
+            assert_eq!(
+                serde_json::to_value(&restored).unwrap(),
+                serde_json::to_value(&book).unwrap()
+            );
+        }
+        for format in ["#,##0.00", "0%", "yyyy-mm-dd", "0.0000000", "General"] {
+            assert!(crate::formats::odf::numbers::decimals(format).is_none());
+        }
+    }
+
+    #[test]
+    fn merge_ranges_round_trip_without_creating_covered_values() {
+        let mut sheet = Sheet::new("Merged");
+        sheet.set(Cell::new(0, 0, Value::Text("Anchor".into())));
+        sheet.set(Cell::new(1, 2, Value::Number(7.0)));
+        sheet.merges = vec![crate::sheet::Range::parse("A1:B2").unwrap()];
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        let doc = crate::document::Document::open(&bytes).unwrap();
+        let restored = crate::agent_ops::workbook_of(&bytes, &doc).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::to_value(book).unwrap()
+        );
+    }
+    #[test]
+    fn merge_overlap_missing_anchor_and_covered_data_are_refused() {
+        let base = || {
+            let mut sheet = Sheet::new("Merged");
+            sheet.set(Cell::new(0, 0, Value::Text("Anchor".into())));
+            sheet.merges = vec![crate::sheet::Range::parse("A1:B2").unwrap()];
+            Workbook {
+                sheets: vec![sheet],
+                ..Default::default()
+            }
+        };
+        let mut book = base();
+        book.sheets[0].set(Cell::new(1, 1, Value::Text("Do not lose".into())));
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0]
+            .merges
+            .push(crate::sheet::Range::parse("A1:C3").unwrap());
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].cells.clear();
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].merges[0].last_row = u32::MAX;
+        assert!(ods(&book).is_err());
+    }
+
+    #[test]
+    fn unsupported_fields_and_invalid_content_are_refused() {
+        let base = || Workbook {
+            sheets: vec![Sheet::new("Sheet")],
+            ..Default::default()
+        };
+        let mut book = base();
+        book.sheets[0].set(Cell::new(0, 0, Value::Number(f64::NAN)));
+        assert!(ods(&book).is_err());
+        for (formula, format) in [(Some("A1+1".into()), None), (None, Some("#,##0.00".into()))] {
+            let mut book = base();
+            let mut cell = Cell::new(0, 0, Value::Number(1.0));
+            cell.formula = formula;
+            cell.number_format = format;
+            book.sheets[0].set(cell);
+            assert!(ods(&book).is_err());
+        }
+        let mut book = base();
+        book.sheets[0].set(Cell::new(4096, 0, Value::Number(1.0)));
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].set(Cell::new(0, 0, Value::Text("bad\u{0}".into())));
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].column_widths = vec![10.0];
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].frozen = Some((1, 1));
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].name = "\u{0}".into();
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].set(Cell::new(u32::MAX, u32::MAX, Value::Number(1.0)));
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].set(Cell::new(0, 0, Value::Text("x".repeat(4 * 1024 * 1024))));
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets.push(Sheet::new("sheet"));
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].hidden = true;
+        assert!(ods(&book).is_err());
+    }
+}

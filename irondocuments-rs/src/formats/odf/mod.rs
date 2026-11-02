@@ -18,7 +18,9 @@
 //! [`sheet`] handles the spreadsheet grid, which is shaped differently enough
 //! to be worth its own module.
 
+pub(crate) mod numbers;
 pub mod sheet;
+pub mod workbook;
 
 #[cfg(test)]
 mod tests;

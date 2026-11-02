@@ -42,6 +42,21 @@ struct Cli {
 #[cfg(feature = "cli")]
 #[derive(Subcommand)]
 enum Commands {
+    /// Inspect editable block IDs, typed cells and the complete revision token
+    State { file: String },
+    /// Preview or apply a typed transaction; committed output is native ADF
+    Transaction {
+        file: String,
+        /// JSON file containing base_revision and commands from state
+        #[arg(long)]
+        request: String,
+        /// Validate and calculate without writing any file
+        #[arg(long, conflicts_with = "output")]
+        preview: bool,
+        /// Explicit ADF destination, required unless --preview is set
+        #[arg(short, long, required_unless_present = "preview")]
+        output: Option<String>,
+    },
     /// Extract text content from any supported document
     Text {
         /// Path to the PDF file
@@ -58,7 +73,7 @@ enum Commands {
     },
     /// Read a spreadsheet as typed cells, with formulas (spreadsheets only)
     Sheet {
-        /// Path to the spreadsheet (.xlsx, or .adf under the spreadsheet profile)
+        /// Path to the spreadsheet (.xlsx, supported literal .ods, or .adf under the spreadsheet profile)
         file: String,
         /// Only this sheet, by name or by zero-based index
         #[arg(short, long)]
@@ -72,7 +87,7 @@ enum Commands {
     },
     /// Recompute a spreadsheet's formulas and report what disagrees (spreadsheets only)
     Recalc {
-        /// Path to the spreadsheet (.xlsx, or .adf under the spreadsheet profile)
+        /// Path to the spreadsheet (.xlsx, supported literal .ods, or .adf under the spreadsheet profile)
         file: String,
         /// Output format: text or json
         #[arg(short, long, default_value = "text")]
@@ -307,7 +322,7 @@ enum Commands {
     Convert {
         /// Path to the document
         file: String,
-        /// Target format: markdown, html, json or text
+        /// Target format: adf, markdown, html, json, text, csv, xlsx, ods or docx
         #[arg(short, long, default_value = "markdown")]
         to: String,
         /// Drop hidden text (prompt-injection defense)
@@ -342,6 +357,13 @@ pub fn main() {
         let cli = Cli::parse();
 
         let result = match cli.command {
+            Commands::State { file } => cmd_edit_state(&file),
+            Commands::Transaction {
+                file,
+                request,
+                preview,
+                output,
+            } => cmd_transaction(&file, &request, preview, output.as_deref()),
             Commands::Text {
                 file,
                 pages,
@@ -1192,6 +1214,11 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
     // Bytes rather than a String: every target but one is text, but ADF is
     // binary, and widening the type is cleaner than a parallel code path.
     let result: Vec<u8> = match to.to_ascii_lowercase().as_str() {
+        "xlsx" | "ods" | "csv" if sanitize => return Err(PdfError::Unsupported(
+            "typed workbook sanitization is not implemented; inspect the workbook before exporting"
+                .into(),
+        )),
+        "xlsx" | "ods" | "csv" | "docx" => irondocuments::agent_ops::convert(&document, file, to)?,
         "markdown" | "md" | "gfm" => document.to_markdown().into_bytes(),
         "html" => document.to_html().into_bytes(),
         "text" | "txt" => document.extract_text().into_bytes(),
@@ -1224,23 +1251,91 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
         }
         other => {
             return Err(PdfError::Unsupported(format!(
-                "target format '{other}' (expected adf, markdown, html, text or json)"
+                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods or docx)"
             )));
         }
     };
 
     match output {
-        Some(path) => fs::write(path, &result)?,
+        Some(path) => irondocuments::file_io::write_atomic(std::path::Path::new(path), &result)?,
         // Binary on stdout would corrupt a terminal, and piping it is what
         // `--output` is for.
-        None if to.eq_ignore_ascii_case("adf") => {
-            return Err(PdfError::Unsupported(
-                "ADF is binary; use --output to write it to a file".into(),
-            ));
+        None if ["adf", "xlsx", "ods", "docx"]
+            .iter()
+            .any(|format| to.eq_ignore_ascii_case(format)) =>
+        {
+            return Err(PdfError::Unsupported(format!(
+                "{} is binary; use --output to write it to a file",
+                to.to_uppercase()
+            )));
         }
         None => println!("{}", String::from_utf8_lossy(&result)),
     }
     eprintln!("Converted {} → {}", document.format().label(), to);
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_edit_state(file: &str) -> Result<(), PdfError> {
+    let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&editor.state())
+            .map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_transaction(
+    file: &str,
+    request_path: &str,
+    preview: bool,
+    output: Option<&str>,
+) -> Result<(), PdfError> {
+    let guard = if preview {
+        None
+    } else {
+        Some(irondocuments::file_io::WriteGuard::acquire(
+            std::path::Path::new(output.ok_or_else(|| {
+                PdfError::Unsupported("transaction requires --output or --preview".into())
+            })?),
+        )?)
+    };
+    let mut editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(request_path)?)
+        .map_err(|e| PdfError::Unsupported(format!("invalid transaction JSON: {e}")))?;
+    let actor = editor.agent_actor();
+    let authority = irondocuments::command::EditAuthority {
+        actor: actor.id,
+        can_edit: true,
+    };
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let transaction = irondocuments::editing::request(&value, actor.id, timestamp)
+        .map_err(|r| PdfError::Unsupported(r.because))?;
+    let response = if preview {
+        serde_json::json!({"preview":editor.preview(actor,authority,transaction).map_err(|r|PdfError::Unsupported(r.because))?})
+    } else {
+        let destination = output.ok_or_else(|| {
+            PdfError::Unsupported("transaction requires --output or --preview".into())
+        })?;
+        let receipt = editor
+            .execute(actor, authority, transaction)
+            .map_err(|r| PdfError::Unsupported(r.because))?;
+        let bytes = editor.save(file)?;
+        guard
+            .expect("commit acquired its output guard")
+            .write(&bytes)?;
+        serde_json::json!({"receipt":receipt,"path":destination,"bytes":bytes.len()})
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&response)
+            .map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
     Ok(())
 }
 

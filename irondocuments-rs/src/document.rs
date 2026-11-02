@@ -113,6 +113,25 @@ impl Document {
         })
     }
 
+    /// Replace semantic content and rebuild derived layout after a committed
+    /// edit. On PDF input this is a semantic/reflow edit, not a PDF rewrite.
+    pub fn replace_semantic(&mut self, semantic: SemanticDoc) {
+        let laid_out = typeset::typeset(&semantic);
+        let mut metadata = metadata_from_semantic(&semantic, self.format, self.data.len());
+        metadata.page_count = laid_out.pages.len();
+        metadata.has_annotations = !laid_out.annotations.is_empty();
+        self.geometric = PdfDocument::from_parts(
+            String::new(),
+            laid_out.pages.clone(),
+            metadata.clone(),
+            laid_out.annotations.clone(),
+            Vec::new(),
+        );
+        self.metadata = metadata;
+        self.typeset = Some(laid_out);
+        self.semantic = Some(semantic);
+    }
+
     /// The format this document was parsed as.
     pub fn format(&self) -> Format {
         self.format

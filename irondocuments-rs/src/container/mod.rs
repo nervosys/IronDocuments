@@ -9,3 +9,4 @@
 
 pub mod ole;
 pub mod zip;
+pub mod zip_write;

@@ -47,22 +47,7 @@ use super::wire::{Reader, Writer};
 /// Ordered by `counter` then `actor`: the Lamport clock gives causality, and
 /// the actor id makes the order total so that concurrent operations still sort
 /// deterministically on every replica.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct OpId {
-    pub counter: u64,
-    pub actor: u64,
-}
-
-impl OpId {
-    pub const ROOT: OpId = OpId {
-        counter: 0,
-        actor: 0,
-    };
-
-    pub fn is_root(&self) -> bool {
-        *self == OpId::ROOT
-    }
-}
+pub type OpId = crate::id::NodeId;
 
 /// Who performed an operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,9 +73,30 @@ pub enum Change {
         block: Block,
     },
     /// Tombstone a node. Its children go with it.
-    Delete { target: OpId },
+    Delete {
+        target: OpId,
+    },
     /// Replace a node's content, last-writer-wins.
-    Replace { target: OpId, block: Block },
+    Replace {
+        target: OpId,
+        block: Block,
+    },
+    /// Replace a typed cell, retaining its formula and cached value.
+    SetCell {
+        sheet: u32,
+        cell: crate::sheet::Cell,
+    },
+    Restore {
+        target: OpId,
+    },
+    ClearCell {
+        sheet: u32,
+        row: u32,
+        column: u32,
+    },
+    Transaction {
+        entry: crate::history::Entry,
+    },
 }
 
 /// An operation: an identified, attributed, timestamped change.
@@ -110,6 +116,10 @@ pub struct Op {
 const TAG_INSERT: u8 = 1;
 const TAG_DELETE: u8 = 2;
 const TAG_REPLACE: u8 = 3;
+const TAG_SET_CELL: u8 = 4;
+const TAG_RESTORE: u8 = 5;
+const TAG_CLEAR_CELL: u8 = 6;
+const TAG_TRANSACTION: u8 = 7;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -213,13 +223,19 @@ impl OpLog {
     /// Tombstoned nodes, so a caller can distinguish "never existed" from
     /// "deleted" — the two need different answers when resolving a citation.
     pub fn deleted(&self) -> HashSet<OpId> {
-        self.ops
-            .values()
-            .filter_map(|op| match &op.change {
-                Change::Delete { target } => Some(*target),
-                _ => None,
-            })
-            .collect()
+        let mut deleted = HashSet::new();
+        for op in self.ops.values() {
+            match op.change {
+                Change::Delete { target } => {
+                    deleted.insert(target);
+                }
+                Change::Restore { target } => {
+                    deleted.remove(&target);
+                }
+                _ => {}
+            }
+        }
+        deleted
     }
 
     /// Who last changed a node, and when.
@@ -255,7 +271,7 @@ impl OpLog {
         }
         match &self.winning_op(node)?.change {
             Change::Insert { block, .. } | Change::Replace { block, .. } => Some(block.clone()),
-            Change::Delete { .. } => None,
+            _ => None,
         }
     }
 
@@ -335,12 +351,40 @@ impl OpLog {
             .filter(|op| since.is_none_or(|mark| op.id > mark))
             .collect();
 
-        out.usize(0); // no actor records in an incremental segment
+        if new.is_empty() {
+            return Vec::new();
+        }
+        // An agent may first join after the initial save. Include actor
+        // records so reopened operations retain attribution.
+        out.usize(self.actors.len());
+        for actor in self.actors.values() {
+            out.u64(actor.id);
+            out.bytes_with_len(actor.name.as_bytes());
+            out.u8(u8::from(actor.is_agent));
+        }
         out.usize(new.len());
         for op in new {
             encode_op(&mut out, op);
         }
         out.bytes
+    }
+
+    /// Encode operations absent from a saved replica. A clock watermark is
+    /// insufficient after merging concurrent operations with smaller IDs.
+    pub fn encode_missing(&self, persisted: &OpLog) -> Vec<u8> {
+        let mut missing = OpLog::new();
+        for operation in self.ops.values() {
+            if !persisted.ops.contains_key(&operation.id) {
+                missing.apply(operation.clone());
+            }
+        }
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        for actor in self.actors.values() {
+            missing.register_actor(actor.clone());
+        }
+        missing.encode()
     }
 
     /// Parse a log region.
@@ -406,6 +450,27 @@ fn encode_op(out: &mut Writer, op: &Op) {
             out.u64(target.actor);
             out.bytes_with_len(&codec::encode_block_standalone(block));
         }
+        Change::SetCell { sheet, cell } => {
+            out.u8(TAG_SET_CELL);
+            out.u32(*sheet);
+            out.bytes_with_len(&codec::encode_cell_standalone(cell));
+        }
+        Change::Restore { target } => {
+            out.u8(TAG_RESTORE);
+            out.u64(target.counter);
+            out.u64(target.actor);
+        }
+        Change::ClearCell { sheet, row, column } => {
+            out.u8(TAG_CLEAR_CELL);
+            out.u32(*sheet);
+            out.u32(*row);
+            out.u32(*column);
+        }
+        Change::Transaction { entry } => {
+            out.u8(TAG_TRANSACTION);
+            let encoded = serde_json::to_vec(entry).expect("history entries are serializable");
+            out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&encoded, 6));
+        }
     }
 }
 
@@ -450,6 +515,31 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
             let block = codec::decode_block_standalone(reader.bytes_with_len()?)?;
             Change::Replace { target, block }
         }
+        TAG_SET_CELL => Change::SetCell {
+            sheet: reader.u32()?,
+            cell: codec::decode_cell_standalone(reader.bytes_with_len()?)?,
+        },
+        TAG_RESTORE => Change::Restore {
+            target: OpId {
+                counter: reader.u64()?,
+                actor: reader.u64()?,
+            },
+        },
+        TAG_CLEAR_CELL => Change::ClearCell {
+            sheet: reader.u32()?,
+            row: reader.u32()?,
+            column: reader.u32()?,
+        },
+        TAG_TRANSACTION => Change::Transaction {
+            entry: serde_json::from_slice(
+                &miniz_oxide::inflate::decompress_to_vec_with_limit(
+                    reader.bytes_with_len()?,
+                    64 * 1024 * 1024,
+                )
+                .map_err(|_| AdfError::Malformed("invalid or oversized transaction history"))?,
+            )
+            .map_err(|_| AdfError::Malformed("invalid transaction history"))?,
+        },
         _ => return Err(AdfError::Malformed("unknown operation tag")),
     };
 

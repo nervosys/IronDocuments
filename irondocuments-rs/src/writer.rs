@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Exchange writers for the typed workbook model.
+//! XLSX preserves model fields; it cannot preserve objects absent from that
+//! model (charts, macros, pivots, drawing objects, or arbitrary package parts).
+use crate::PdfError;
+use crate::sheet::{Value, Workbook};
+pub use crate::writer_docx::docx;
+pub use crate::writer_ods::ods;
+
+fn xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// RFC 4180 CSV for an explicitly selected worksheet. Hidden rows/columns are
+/// excluded; formulas are exported as cached values rather than expressions.
+pub fn csv(workbook: &Workbook, sheet: usize) -> Result<String, PdfError> {
+    let sheet = workbook
+        .sheets
+        .get(sheet)
+        .ok_or_else(|| PdfError::ExportError("worksheet does not exist".into()))?;
+    if sheet.hidden {
+        return Err(PdfError::ExportError(
+            "cannot export a hidden worksheet as visible CSV".into(),
+        ));
+    }
+    if sheet
+        .cells
+        .iter()
+        .any(|cell| cell.row >= 1_048_576 || cell.column >= 16_384)
+    {
+        return Err(PdfError::ExportError(
+            "cell exceeds supported worksheet bounds".into(),
+        ));
+    }
+    let (rows, columns) = sheet.extent();
+    if u64::from(rows) * u64::from(columns) > 2_000_000 {
+        return Err(PdfError::ExportError(
+            "CSV expansion exceeds two million cells".into(),
+        ));
+    }
+    let mut result = String::new();
+    for row in 0..rows {
+        if sheet.hidden_rows.contains(&row) {
+            continue;
+        }
+        let mut first = true;
+        for column in 0..columns {
+            if sheet.hidden_columns.contains(&column) {
+                continue;
+            }
+            if !first {
+                result.push(',');
+            }
+            first = false;
+            let value = sheet
+                .cell(row, column)
+                .map(|cell| cell.value.to_text())
+                .unwrap_or_default();
+            if value.contains([',', '"', '\r', '\n']) {
+                result.push('"');
+                result.push_str(&value.replace('"', "\"\""));
+                result.push('"');
+            } else {
+                result.push_str(&value);
+            }
+        }
+        result.push_str("\r\n");
+    }
+    Ok(result)
+}
+
+/// Write interoperable SpreadsheetML with typed cells and cached formulas.
+pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let fail = |why: &str| PdfError::ExportError(why.into());
+    if workbook.sheets.is_empty() || workbook.sheets.iter().all(|sheet| sheet.hidden) {
+        return Err(fail("XLSX requires at least one visible worksheet"));
+    }
+    let mut formats = Vec::<String>::new();
+    let mut names = std::collections::HashSet::new();
+    for sheet in &workbook.sheets {
+        if sheet.name.is_empty()
+            || sheet.name.chars().count() > 31
+            || sheet.name.contains(['[', ']', ':', '*', '?', '/', '\\'])
+            || !names.insert(sheet.name.to_lowercase())
+        {
+            return Err(fail("invalid or duplicate XLSX worksheet name"));
+        }
+        if sheet
+            .cells
+            .windows(2)
+            .any(|pair| (pair[0].row, pair[0].column) >= (pair[1].row, pair[1].column))
+        {
+            return Err(fail("worksheet cells must be unique and sorted"));
+        }
+        for cell in &sheet.cells {
+            if cell.row >= 1_048_576 || cell.column >= 16_384 {
+                return Err(fail("cell exceeds XLSX worksheet bounds"));
+            }
+            if matches!(cell.value, Value::Number(number) if !number.is_finite()) {
+                return Err(fail("XLSX numeric values must be finite"));
+            }
+            if let Some(format) = &cell.number_format
+                && !formats.contains(format)
+            {
+                formats.push(format.clone());
+            }
+        }
+    }
+    let mut parts = Vec::<(String, Vec<u8>)>::new();
+    let mut types = String::from(
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>",
+    );
+    let mut book = format!("<workbook xmlns=\"{MAIN}\" xmlns:r=\"{REL}\"><sheets>");
+    let mut relations = String::from(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+    );
+    for (index, sheet) in workbook.sheets.iter().enumerate() {
+        let n = index + 1;
+        book.push_str(&format!(
+            "<sheet name=\"{}\" sheetId=\"{n}\" r:id=\"rId{n}\"{} />",
+            xml(&sheet.name),
+            if sheet.hidden {
+                " state=\"hidden\""
+            } else {
+                ""
+            }
+        ));
+        relations.push_str(&format!("<Relationship Id=\"rId{n}\" Type=\"{REL}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"));
+        types.push_str(&format!("<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"));
+        let mut body = format!("<worksheet xmlns=\"{MAIN}\" xmlns:r=\"{REL}\">");
+        if let Some((rows, columns)) = sheet.frozen {
+            let active = if rows == 0 {
+                "topRight"
+            } else if columns == 0 {
+                "bottomLeft"
+            } else {
+                "bottomRight"
+            };
+            body.push_str(&format!("<sheetViews><sheetView workbookViewId=\"0\"><pane xSplit=\"{columns}\" ySplit=\"{rows}\" topLeftCell=\"{}\" activePane=\"{active}\" state=\"frozen\"/></sheetView></sheetViews>", crate::sheet::a1(rows, columns)));
+        }
+        let max_col = sheet.column_widths.len().max(
+            sheet
+                .hidden_columns
+                .iter()
+                .map(|column| *column as usize + 1)
+                .max()
+                .unwrap_or(0),
+        );
+        if max_col > 16_384 {
+            return Err(fail("column metadata exceeds XLSX bounds"));
+        }
+        if max_col > 0 {
+            body.push_str("<cols>");
+            for column in 0..max_col {
+                let hidden = sheet.hidden_columns.contains(&(column as u32));
+                let width = sheet.column_widths.get(column).copied();
+                if width.is_some_and(|w| !w.is_finite() || w < 0.0) {
+                    return Err(fail("invalid column width"));
+                }
+                body.push_str(&format!(
+                    "<col min=\"{}\" max=\"{}\"{}{} />",
+                    column + 1,
+                    column + 1,
+                    width
+                        .map(|w| format!(" width=\"{w}\" customWidth=\"1\""))
+                        .unwrap_or_default(),
+                    if hidden { " hidden=\"1\"" } else { "" }
+                ));
+            }
+            body.push_str("</cols>");
+        }
+        body.push_str("<sheetData>");
+        let mut row_ids: std::collections::BTreeSet<u32> =
+            sheet.cells.iter().map(|cell| cell.row).collect();
+        row_ids.extend(sheet.hidden_rows.iter().copied());
+        for row in row_ids {
+            if row >= 1_048_576 {
+                return Err(fail("hidden row exceeds XLSX bounds"));
+            }
+            body.push_str(&format!(
+                "<row r=\"{}\"{}>",
+                row + 1,
+                if sheet.hidden_rows.contains(&row) {
+                    " hidden=\"1\""
+                } else {
+                    ""
+                }
+            ));
+            let start = sheet.cells.partition_point(|cell| cell.row < row);
+            for cell in sheet.cells[start..]
+                .iter()
+                .take_while(|cell| cell.row == row)
+            {
+                let style = cell
+                    .number_format
+                    .as_ref()
+                    .and_then(|f| formats.iter().position(|s| s == f))
+                    .map_or(0, |s| s + 1);
+                let kind = match &cell.value {
+                    Value::Text(_) if cell.formula.is_some() => "str",
+                    Value::Text(_) => "inlineStr",
+                    Value::Bool(_) => "b",
+                    Value::Error(_) => "e",
+                    _ => "n",
+                };
+                body.push_str(&format!(
+                    "<c r=\"{}\" s=\"{style}\" t=\"{kind}\">",
+                    cell.reference()
+                ));
+                if let Some(formula) = &cell.formula {
+                    body.push_str(&format!("<f>{}</f>", xml(formula.trim_start_matches('='))));
+                }
+                if let Value::Text(text) = &cell.value {
+                    if cell.formula.is_none() {
+                        body.push_str(&format!(
+                            "<is><t xml:space=\"preserve\">{}</t></is>",
+                            xml(text)
+                        ));
+                    } else {
+                        body.push_str(&format!("<v>{}</v>", xml(text)));
+                    }
+                } else if !cell.value.is_empty() {
+                    let value = match cell.value {
+                        Value::Bool(v) => u8::from(v).to_string(),
+                        Value::Number(v) => v.to_string(),
+                        _ => cell.value.to_text(),
+                    };
+                    body.push_str(&format!("<v>{}</v>", xml(&value)));
+                }
+                body.push_str("</c>");
+            }
+            body.push_str("</row>");
+        }
+        body.push_str("</sheetData>");
+        if !sheet.merges.is_empty() {
+            body.push_str(&format!("<mergeCells count=\"{}\">", sheet.merges.len()));
+            for merge in &sheet.merges {
+                body.push_str(&format!("<mergeCell ref=\"{}\"/>", merge.reference()));
+            }
+            body.push_str("</mergeCells>");
+        }
+        let links: Vec<_> = sheet
+            .cells
+            .iter()
+            .filter(|cell| cell.href.is_some())
+            .collect();
+        if !links.is_empty() {
+            body.push_str("<hyperlinks>");
+            let mut rels = String::from(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+            );
+            for (i, cell) in links.iter().enumerate() {
+                body.push_str(&format!(
+                    "<hyperlink ref=\"{}\" r:id=\"h{i}\"/>",
+                    cell.reference()
+                ));
+                rels.push_str(&format!("<Relationship Id=\"h{i}\" Type=\"{REL}/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>", xml(cell.href.as_deref().unwrap_or_default())));
+            }
+            body.push_str("</hyperlinks>");
+            rels.push_str("</Relationships>");
+            parts.push((
+                format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
+                rels.into_bytes(),
+            ));
+        }
+        body.push_str("</worksheet>");
+        parts.push((format!("xl/worksheets/sheet{n}.xml"), body.into_bytes()));
+    }
+    book.push_str("</sheets>");
+    if !workbook.defined_names.is_empty() {
+        book.push_str("<definedNames>");
+        for name in &workbook.defined_names {
+            book.push_str(&format!(
+                "<definedName name=\"{}\"{}>{}</definedName>",
+                xml(&name.name),
+                name.sheet
+                    .map(|s| format!(" localSheetId=\"{s}\""))
+                    .unwrap_or_default(),
+                xml(&name.refers_to)
+            ));
+        }
+        book.push_str("</definedNames>");
+    }
+    book.push_str("</workbook>");
+    types.push_str("</Types>");
+    relations.push_str(&format!(
+        "<Relationship Id=\"styles\" Type=\"{REL}/styles\" Target=\"styles.xml\"/></Relationships>"
+    ));
+    let mut styles = format!(
+        "<styleSheet xmlns=\"{MAIN}\"><numFmts count=\"{}\">",
+        formats.len()
+    );
+    for (i, code) in formats.iter().enumerate() {
+        styles.push_str(&format!(
+            "<numFmt numFmtId=\"{}\" formatCode=\"{}\"/>",
+            164 + i,
+            xml(code)
+        ));
+    }
+    styles.push_str("</numFmts><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
+    styles.push_str(&format!("<cellXfs count=\"{}\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>", formats.len()+1));
+    for i in 0..formats.len() {
+        styles.push_str(&format!("<xf numFmtId=\"{}\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>", 164+i));
+    }
+    styles.push_str("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>");
+    parts.extend([
+        ("[Content_Types].xml".into(), types.into_bytes()),
+        ("_rels/.rels".into(), format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"workbook\" Type=\"{REL}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>").into_bytes()),
+        ("xl/workbook.xml".into(), book.into_bytes()),
+        ("xl/_rels/workbook.xml.rels".into(), relations.into_bytes()),
+        ("xl/styles.xml".into(), styles.into_bytes()),
+    ]);
+    if parts
+        .iter()
+        .any(|(_, bytes)| bytes.iter().any(|b| *b < 32 && !matches!(*b, 9 | 10 | 13)))
+    {
+        return Err(fail("content contains characters XML cannot represent"));
+    }
+    crate::container::zip_write::write(&parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet::{Cell, CellError, DefinedName, Range, Sheet};
+
+    fn workbook() -> Workbook {
+        let mut sheet = Sheet::new("Revenue & Costs");
+        sheet.set(Cell::new(0, 0, Value::Text("A, \"quoted\"\nlabel".into())));
+        sheet.set(Cell::new(0, 1, Value::Number(12.5)));
+        sheet.set(Cell::computed(1, 1, "B1*2", Value::Number(25.0)));
+        sheet.set(Cell::new(2, 0, Value::Bool(true)));
+        sheet.set(Cell::new(2, 1, Value::Error(CellError::Div0)));
+        let mut link = Cell::new(3, 0, Value::Text("Link".into()));
+        link.href = Some("https://example.org/?a=1&b=2".into());
+        sheet.set(link);
+        let mut date = Cell::new(3, 1, Value::Number(46000.0));
+        date.number_format = Some("yyyy-mm-dd".into());
+        sheet.set(date);
+        sheet.hidden_rows = vec![5];
+        sheet.hidden_columns = vec![3];
+        sheet.column_widths = vec![12.5, 20.0];
+        sheet.frozen = Some((1, 1));
+        sheet.merges = vec![Range::parse("A7:B7").unwrap()];
+        let mut hidden = Sheet::new("Archive");
+        hidden.hidden = true;
+        hidden.set(Cell::new(0, 0, Value::Text("kept but hidden".into())));
+        Workbook {
+            sheets: vec![sheet, hidden],
+            defined_names: vec![DefinedName {
+                name: "Total".into(),
+                refers_to: "'Revenue & Costs'!$B$2".into(),
+                sheet: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn xlsx_preserves_typed_cells_formulas_and_workbook_structure() {
+        let original = workbook();
+        let bytes = xlsx(&original).unwrap();
+        let restored = crate::formats::parse_workbook(&bytes, crate::detect::Format::Xlsx)
+            .unwrap()
+            .0;
+        assert_eq!(
+            serde_json::to_value(original).unwrap(),
+            serde_json::to_value(restored).unwrap()
+        );
+        if let Ok(path) = std::env::var("IRONDOCUMENTS_EXPORT_FIXTURE") {
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn csv_quotes_fields_and_does_not_expand_unbounded_sparse_grids() {
+        let mut book = workbook();
+        let output = csv(&book, 0).unwrap();
+        assert!(output.starts_with("\"A, \"\"quoted\"\"\nlabel\",12.5\r\n"));
+        assert!(!output.contains("B1*2"));
+        assert!(csv(&book, 1).is_err());
+        book.sheets[0].set(Cell::new(1_000_000, 16_000, Value::Number(1.0)));
+        assert!(csv(&book, 0).is_err());
+    }
+
+    #[test]
+    fn xlsx_refuses_invalid_names_and_nonfinite_cells() {
+        let mut book = workbook();
+        book.sheets[0].name = "invalid/name".into();
+        assert!(xlsx(&book).is_err());
+        book.sheets[0].name = "Valid".into();
+        book.sheets[0].set(Cell::new(0, 1, Value::Number(f64::NAN)));
+        assert!(xlsx(&book).is_err());
+    }
+}

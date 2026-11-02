@@ -173,7 +173,45 @@ impl<'a> AdfDoc<'a> {
         let bytes = self
             .chunk(ChunkKind::Sheet, index)
             .ok_or(AdfError::MissingChunk(ChunkKind::Sheet))?;
-        codec::decode_sheet(bytes, &heap)
+        let mut sheet = codec::decode_sheet(bytes, &heap)?;
+        for operation in self.oplog()?.ops() {
+            if let super::oplog::Change::ClearCell {
+                sheet: target,
+                row,
+                column,
+            } = &operation.change
+            {
+                if *row >= 1_048_576 || *column >= 16_384 || *target as usize >= self.sheet_count()
+                {
+                    return Err(AdfError::Malformed(
+                        "clear-cell operation exceeds workbook bounds",
+                    ));
+                }
+                if *target == index {
+                    sheet.clear(*row, *column);
+                }
+            }
+            if let super::oplog::Change::SetCell {
+                sheet: target,
+                cell,
+            } = &operation.change
+            {
+                if cell.row >= 1_048_576 || cell.column >= 16_384 {
+                    return Err(AdfError::Malformed(
+                        "cell operation exceeds worksheet bounds",
+                    ));
+                }
+                if *target as usize >= self.sheet_count() {
+                    return Err(AdfError::Malformed(
+                        "cell operation names a missing worksheet",
+                    ));
+                }
+                if *target == index {
+                    sheet.set(cell.clone());
+                }
+            }
+        }
+        Ok(sheet)
     }
 
     /// The whole workbook, every sheet decoded.
@@ -307,6 +345,20 @@ impl<'a> AdfDoc<'a> {
     /// Returns retrieval chunks with their text, so a caller gets something it
     /// can cite rather than a list of ids it has to resolve itself.
     pub fn search(&self, query: &str) -> Result<Vec<(RetrievalChunk, String)>, AdfError> {
+        if !self.index_matches_content()? {
+            // Appended operations do not rewrite the snapshot index. Build a
+            // current index for this query instead of returning deleted text.
+            let current = if self.profile() == Profile::Spreadsheet {
+                super::AdfWriter::new().write_workbook(
+                    &self.workbook()?,
+                    &self.to_semantic()?,
+                    "adf",
+                )
+            } else {
+                super::AdfWriter::new().write(&self.to_semantic()?, "adf")
+            };
+            return AdfDoc::open(&current)?.search(query);
+        }
         let Some(index) = self.term_index() else {
             return Ok(Vec::new());
         };
@@ -330,6 +382,11 @@ impl<'a> AdfDoc<'a> {
         query: &[f32],
         limit: usize,
     ) -> Result<Vec<(RetrievalChunk, String, f32)>, AdfError> {
+        if !self.index_matches_content()? {
+            return Err(AdfError::Malformed(
+                "embeddings are stale after document edits",
+            ));
+        }
         let Some(embeddings) = self.embeddings() else {
             return Ok(Vec::new());
         };
@@ -345,6 +402,33 @@ impl<'a> AdfDoc<'a> {
                 Some((chunk.clone(), text.to_string(), score))
             })
             .collect())
+    }
+
+    /// Whether the persisted index still describes the current block content.
+    fn index_matches_content(&self) -> Result<bool, AdfError> {
+        let log = self.oplog()?;
+        if self.profile() == Profile::Spreadsheet {
+            return Ok(!log.ops().any(|op| {
+                matches!(
+                    op.change,
+                    super::oplog::Change::SetCell { .. } | super::oplog::Change::ClearCell { .. }
+                )
+            }));
+        }
+        if log.is_empty() || self.profile() != Profile::Document {
+            return Ok(true);
+        }
+        let snapshot = if self.section_count() == 0 {
+            Vec::new()
+        } else {
+            self.section(0)?.blocks
+        };
+        let current = log.materialize(super::oplog::OpId::ROOT);
+        let encode = |blocks: &[crate::doc::Block]| {
+            serde_json::to_vec(blocks)
+                .map_err(|_| AdfError::Malformed("block content cannot be serialized"))
+        };
+        Ok(encode(&snapshot)? == encode(&current)?)
     }
 
     /// Decode the whole document.
@@ -384,6 +468,21 @@ impl<'a> AdfDoc<'a> {
                 continue;
             }
             document.sections.push(sheet.to_section());
+        }
+
+        // The current block log addresses the first section. It must be
+        // replayed by every consumer, not just the reader's export path.
+        // Other sections and typed workbook cells retain their snapshot.
+        let log = self.oplog()?;
+        if !log.is_empty() && self.profile() == Profile::Document {
+            let blocks = log.materialize(super::oplog::OpId::ROOT);
+            match document.sections.first_mut() {
+                Some(section) => section.blocks = blocks,
+                None => document.sections.push(Section {
+                    blocks,
+                    ..Section::default()
+                }),
+            }
         }
 
         Ok(document)

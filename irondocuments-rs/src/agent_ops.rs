@@ -244,10 +244,23 @@ pub fn recalc(data: &[u8], document: &Document) -> Result<Value, PdfError> {
 
 /// Convert to another format, returning bytes.
 ///
-/// Bytes rather than a string because ADF is binary; every other target is
-/// UTF-8 text that a caller can decode.
+/// ADF and XLSX are binary; text targets return UTF-8 bytes.
 pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, PdfError> {
     Ok(match to.to_ascii_lowercase().as_str() {
+        "docx" => crate::writer::docx(&document.semantic_view())?,
+        "ods" => crate::writer::ods(&workbook_of(document.data(), document)?)?,
+        "xlsx" => crate::writer::xlsx(&workbook_of(document.data(), document)?)?,
+        "csv" => {
+            let workbook = workbook_of(document.data(), document)?;
+            if workbook.sheets.len() != 1 {
+                return Err(PdfError::Unsupported(
+                    "CSV requires one selected worksheet".into(),
+                ));
+            }
+            crate::writer::csv(&workbook, 0)?.into_bytes()
+        }
+        "json" => serde_json::to_vec_pretty(&document.extract_all(500, 50))
+            .map_err(|e| PdfError::ExportError(e.to_string()))?,
         "markdown" | "md" | "gfm" => document.to_markdown().into_bytes(),
         "html" => document.to_html().into_bytes(),
         "text" | "txt" => document.extract_text().into_bytes(),
@@ -257,15 +270,19 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
         // A spreadsheet imports as cells where this build can read them, so
         // the MCP surface and the CLI produce the same file from the same
         // input rather than differing by which door was used.
-        "adf" => match crate::formats::parse_workbook(document.data(), document.format()) {
-            Ok((workbook, metadata)) => {
-                write_adf_workbook(&workbook, &metadata, source, document.format())
-            }
+        "adf" if document.format() == Format::Adf => document.data().to_vec(),
+        "adf" => match workbook_of(document.data(), document) {
+            Ok(workbook) => write_adf_workbook(
+                &workbook,
+                &document.semantic_view(),
+                source,
+                document.format(),
+            ),
             Err(_) => write_adf(&document.semantic_view(), source, document.format()),
         },
         other => {
             return Err(PdfError::Unsupported(format!(
-                "target format '{other}' (expected adf, markdown, html or text)"
+                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx or docx)"
             )));
         }
     })
@@ -478,7 +495,7 @@ mod tests {
     #[test]
     fn convert_rejects_a_target_the_engine_cannot_write() {
         let document = Document::open(MARKDOWN).unwrap();
-        assert!(convert(&document, "report.md", "docx").is_err());
+        assert!(convert(&document, "report.md", "pptx").is_err());
         assert!(convert(&document, "report.md", "markdown").is_ok());
     }
 }

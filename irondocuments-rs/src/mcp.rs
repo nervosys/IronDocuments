@@ -109,6 +109,9 @@ fn path_schema(extra: Value, required_extra: &[&str]) -> Value {
 
 pub fn tool_defs() -> Vec<Value> {
     vec![
+        json!({"name":"edit_state","description":"Read editable root block IDs, typed workbook cells, and a schema-2 revision token. Prose editing covers the first section.","inputSchema":path_schema(json!({}),&[])}),
+        json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"}}),&["transaction"])}),
+        json!({"name":"execute_transaction","description":"Apply a typed transaction and atomically write native ADF to an explicit confined output path. Preserves original import provenance and history; optional idempotency_key recognizes committed retries; stale new or invalid batches are refused.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
         json!({
             "name": "formats",
             "description": "List every document format this engine can read, with each one's capabilities. Takes no arguments. Call this first if unsure whether a file is supported.",
@@ -144,9 +147,9 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "convert",
-            "description": "Convert a document to another format. 'adf' writes the engine's own binary format — chunk-indexed, with a retrieval index and per-block provenance recorded during import — and is the only target that can later be searched by index or verified. Others are markdown, html and text.",
+            "description": "Convert a document to ADF, markdown, HTML, text or JSON, or export a typed workbook to CSV or XLSX. ADF records import provenance and retrieval indexes. Binary ADF and XLSX output requires a confined output path. XLSX preserves modeled workbook fields only.",
             "inputSchema": path_schema(json!({
-                "to": { "type": "string", "description": "adf | markdown | html | text" },
+                "to": { "type": "string", "description": "adf | markdown | html | text | json | csv | xlsx | ods | docx. ODS writes literal typed cells and visibility only; unsupported modeled fields are refused. XLSX writes typed workbook fields only; charts, macros, pivots and drawings are not preserved. CSV requires one worksheet. DOCX writes prose runs, headings, simple lists and tables; unimplemented content is refused." },
                 "output": { "type": "string", "description": "Path to write to. Required for adf, which is binary." }
             }), &["to"])
         }),
@@ -190,7 +193,7 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "sheet",
-            "description": "Read a spreadsheet as typed cells rather than as text: the type of every value, the formula behind computed cells alongside the result the source cached, and the number format that says whether a number is a date. Reads .xlsx, and .adf written under the spreadsheet profile.",
+            "description": "Read a spreadsheet as typed cells rather than as text: the type of every value, the formula behind computed cells alongside the result the source cached, and the number format that says whether a number is a date. Reads .xlsx, supported literal .ods workbooks, and .adf written under the spreadsheet profile. Unsupported ODS features retain document reading only.",
             "inputSchema": path_schema(json!({
                 "sheet": { "type": "string", "description": "Only this sheet, by name or zero-based index" }
             }), &[])
@@ -268,8 +271,77 @@ fn run_tool_in(
     // The model chose this path, and a document can argue for a particular
     // one. Confine before touching the filesystem.
     let resolved = sandbox.resolve_read(path)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut output_guard = if name == "execute_transaction" {
+        let output = args
+            .get("output")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing required argument: output".to_string())?;
+        let target = sandbox.resolve_write(output)?;
+        Some(
+            crate::file_io::WriteGuard::acquire(&target)
+                .map_err(|e| format!("cannot guard {output}: {e}"))?,
+        )
+    } else {
+        None
+    };
     let data = std::fs::read(&resolved).map_err(|e| format!("cannot read {}: {}", path, e))?;
     let document = Document::open_with_hint(&data, Some(path)).map_err(|e| e.to_string())?;
+
+    if matches!(
+        name,
+        "edit_state" | "preview_transaction" | "execute_transaction"
+    ) {
+        let editor = crate::editing::Editor::from_document(document).map_err(|e| e.to_string())?;
+        if name == "edit_state" {
+            return to_json(&editor.state());
+        }
+        let value = args
+            .get("transaction")
+            .ok_or_else(|| "missing required argument: transaction".to_string())?;
+        let actor = editor.agent_actor();
+        let authority = crate::command::EditAuthority {
+            actor: actor.id,
+            can_edit: true,
+        };
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let request = crate::editing::request(value, actor.id, timestamp).map_err(|r| r.because)?;
+        if name == "preview_transaction" {
+            return to_json(
+                &serde_json::json!({"preview":editor.preview(actor,authority,request).map_err(|r|r.because)?}),
+            );
+        }
+        let output = args
+            .get("output")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing required argument: output".to_string())?;
+        let target = sandbox.resolve_write(output)?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = target;
+            return Err("filesystem output is unavailable in the browser".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut editor = editor;
+            let receipt = editor
+                .execute(actor, authority, request)
+                .map_err(|r| r.because)?;
+            let bytes = editor.save(path).map_err(|e| e.to_string())?;
+            let _ = target;
+            output_guard
+                .take()
+                .expect("transaction acquired its output guard")
+                .write(&bytes)
+                .map_err(|e| format!("cannot write {output}: {e}"))?;
+            return to_json(
+                &serde_json::json!({"receipt":receipt,"path":output,"bytes":bytes.len()}),
+            );
+        }
+    }
 
     // Capabilities that need page geometry; the facade explains which formats
     // have it rather than failing with a parse error.
@@ -315,14 +387,24 @@ fn run_tool_in(
                     // output path lets an agent overwrite anything the server
                     // can write.
                     let target = sandbox.resolve_write(out)?;
-                    std::fs::write(&target, &bytes)
+                    #[cfg(not(target_arch = "wasm32"))]
+                    crate::file_io::write_atomic(&target, &bytes)
                         .map_err(|e| format!("cannot write {out}: {e}"))?;
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let _ = target;
+                        return Err("filesystem output is unavailable in the browser".to_string());
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
                     Ok(json!({ "path": out, "bytes": bytes.len() }).to_string())
                 }
                 // ADF is binary; returning it as lossy text would hand back a
                 // corrupted document that looks like it worked.
-                None if to.eq_ignore_ascii_case("adf") => {
-                    Err("converting to adf requires an 'output' path".to_string())
+                None if ["adf", "xlsx", "ods", "docx"]
+                    .iter()
+                    .any(|format| to.eq_ignore_ascii_case(format)) =>
+                {
+                    Err(format!("converting to {to} requires an 'output' path"))
                 }
                 None => Ok(String::from_utf8_lossy(&bytes).into_owned()),
             }
@@ -474,6 +556,155 @@ mod sandbox_tests {
             fs::read(&victim).unwrap(),
             b"ORIGINAL",
             "the refusal must leave the file untouched"
+        );
+    }
+
+    #[test]
+    fn transactions_preview_commit_reopen_and_refuse_stale_or_unconfined_output() {
+        let served = TempDir::new("transactions");
+        let elsewhere = TempDir::new("transaction-outside");
+        let source = served.path().join("source.md");
+        let output = served.path().join("result.adf");
+        let victim = elsewhere.path().join("untouched.adf");
+        fs::write(&source, b"# Report\n\nOriginal forecast.\n").unwrap();
+        fs::write(&victim, b"UNCHANGED").unwrap();
+        let sandbox = Sandbox::with_root(served.path());
+        let state: Value = serde_json::from_str(
+            &run_tool_in("edit_state", &json!({"path":source}), &sandbox).unwrap(),
+        )
+        .unwrap();
+        let request = json!({"idempotency_key":"mcp-forecast","base_revision":state["revision"],"actor":999,"commands":[{"command":"replace_block","target":state["blocks"][1][0],"block":crate::doc::Block::paragraph("MCP forecast.")}]});
+        let preview = run_tool_in(
+            "preview_transaction",
+            &json!({"path":source,"transaction":request}),
+            &sandbox,
+        )
+        .unwrap();
+        assert!(preview.contains("MCP forecast."));
+        let reviewed: Value = serde_json::from_str(&preview).unwrap();
+        assert_eq!(
+            reviewed["preview"]["diff"][0]["target"],
+            state["blocks"][1][0]
+        );
+        assert_eq!(
+            reviewed["preview"]["diff"][0]["before"],
+            state["blocks"][1][1]
+        );
+        assert!(!output.exists());
+        let refused = run_tool_in(
+            "execute_transaction",
+            &json!({"path":source,"transaction":request,"output":victim}),
+            &sandbox,
+        )
+        .unwrap_err();
+        assert!(refused.contains("outside the permitted roots"));
+        assert_eq!(fs::read(&victim).unwrap(), b"UNCHANGED");
+        let held = crate::file_io::WriteGuard::acquire(&output).unwrap();
+        let blocked = run_tool_in(
+            "execute_transaction",
+            &json!({"path":source,"transaction":request,"output":output}),
+            &sandbox,
+        )
+        .unwrap_err();
+        assert!(blocked.contains("lock output"));
+        assert!(!output.exists());
+        drop(held);
+        let response: Value = serde_json::from_str(
+            &run_tool_in(
+                "execute_transaction",
+                &json!({"path":source,"transaction":request,"output":output}),
+                &sandbox,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            response["receipt"]["operations"][0]["actor"],
+            crate::editing::AGENT_ACTOR
+        );
+        let saved = fs::read(&output).unwrap();
+        let repeated: Value = serde_json::from_str(
+            &run_tool_in(
+                "execute_transaction",
+                &json!({"path":output,"transaction":request,"output":output}),
+                &sandbox,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(repeated["receipt"]["replayed"], true);
+        assert_eq!(
+            repeated["receipt"]["transaction"],
+            response["receipt"]["transaction"]
+        );
+        assert_eq!(fs::read(&output).unwrap(), saved);
+        let mut unkeyed = request.clone();
+        unkeyed.as_object_mut().unwrap().remove("idempotency_key");
+        assert!(
+            Document::open(&saved)
+                .unwrap()
+                .extract_text()
+                .contains("MCP forecast.")
+        );
+        assert!(
+            run_tool_in(
+                "execute_transaction",
+                &json!({"path":output,"transaction":unkeyed,"output":output}),
+                &sandbox
+            )
+            .unwrap_err()
+            .contains("revision")
+        );
+        assert_eq!(fs::read(&output).unwrap(), saved);
+        run_tool_in("execute_transaction",&json!({"path":output,"output":output,"transaction":{"base_revision":response["receipt"]["revision"],"commands":[{"command":"undo","transaction":response["receipt"]["transaction"]}]}}),&sandbox).unwrap();
+        assert!(
+            Document::open(&fs::read(&output).unwrap())
+                .unwrap()
+                .extract_text()
+                .contains("Original forecast.")
+        );
+        assert_eq!(
+            fs::read(source).unwrap(),
+            b"# Report\n\nOriginal forecast.\n"
+        );
+    }
+
+    #[test]
+    fn ods_conversion_requires_binary_output_and_writes_inside_root() {
+        let served = TempDir::new("ods-convert");
+        let source = served.path().join("source.adf");
+        let output = served.path().join("out.ods");
+        let mut sheet = crate::sheet::Sheet::new("Literal");
+        sheet.set(crate::sheet::Cell::new(
+            0,
+            0,
+            crate::sheet::Value::Number(4.0),
+        ));
+        let book = crate::sheet::Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = crate::adf::write::AdfWriter::new().write_workbook(
+            &book,
+            &crate::doc::SemanticDoc::default(),
+            "adf",
+        );
+        fs::write(&source, &bytes).unwrap();
+        let sandbox = Sandbox::with_root(served.path());
+        assert!(
+            run_tool_in("convert", &json!({"path":source,"to":"ods"}), &sandbox)
+                .unwrap_err()
+                .contains("requires an 'output' path")
+        );
+        run_tool_in(
+            "convert",
+            &json!({"path":source,"to":"ods","output":output}),
+            &sandbox,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(&output).unwrap(),
+            crate::writer::ods(&book).unwrap()
         );
     }
 

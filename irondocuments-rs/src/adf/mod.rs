@@ -82,7 +82,9 @@ pub const VERSION_MAJOR: u16 = 1;
 /// opens a v1.2 file unharmed: it ignores the reserved word the profile lives
 /// in and skips the chunk kinds it does not know, which is what the forward
 /// compatibility rules already promised.
-pub const VERSION_MINOR: u16 = 2;
+// Minor 3 adds typed cell operations; older decoders cannot replay those tags.
+// Minor 4 adds restoration, cell clearing and durable transaction groups.
+pub const VERSION_MINOR: u16 = 4;
 
 /// Size of the fixed header, in bytes.
 pub const HEADER_LEN: usize = 64;

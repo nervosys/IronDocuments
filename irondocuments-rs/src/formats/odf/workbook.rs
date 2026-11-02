@@ -1,0 +1,645 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Strict, bounded typed import of literal-cell ODS workbooks.
+use crate::{
+    PdfError,
+    container::zip::ZipArchive,
+    doc::SemanticDoc,
+    sheet::{Cell, Sheet, Value, Workbook},
+    xml::{Element, Event, Reader, ns},
+};
+use std::collections::{HashMap, HashSet};
+fn refuse(why: &str) -> PdfError {
+    PdfError::Unsupported(format!("typed ODS import: {why}"))
+}
+fn repeat(e: &Element, key: &str) -> Result<u32, PdfError> {
+    match e.attr_local(key) {
+        None => Ok(1),
+        Some(s) => s
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| refuse("invalid repeat count")),
+    }
+}
+fn xml_ok(reader: &Reader<'_>) -> Result<(), PdfError> {
+    if let Some(error) = reader.error() {
+        Err(refuse(error))
+    } else {
+        Ok(())
+    }
+}
+#[derive(Default)]
+struct TableStyle {
+    hidden: Option<bool>,
+    parent: Option<String>,
+    unsupported: bool,
+}
+fn styles(bytes: &[u8], map: &mut HashMap<String, TableStyle>) -> Result<(), PdfError> {
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err(refuse("style XML exceeds 64 MiB"));
+    }
+    let mut reader = Reader::new(bytes);
+    let mut current = None;
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::Start(e) if e.is(ns::ODF_STYLE, "style") => {
+                current = None;
+                if e.attr_local("family") == Some("table") {
+                    let name = e
+                        .attr_local("name")
+                        .ok_or_else(|| refuse("table style has no name"))?
+                        .to_string();
+                    map.insert(
+                        name.clone(),
+                        TableStyle {
+                            parent: e.attr_local("parent-style-name").map(str::to_string),
+                            ..Default::default()
+                        },
+                    );
+                    if map.len() > 4096 {
+                        return Err(refuse("table style count exceeds 4096"));
+                    }
+                    current = Some(name);
+                }
+            }
+            Event::Start(e) if e.is(ns::ODF_STYLE, "table-properties") => {
+                if let Some(name) = &current {
+                    let style = map.get_mut(name).unwrap();
+                    style.hidden = match e.attr_local("display") {
+                        Some("false") => Some(true),
+                        Some("true") => Some(false),
+                        None => None,
+                        _ => return Err(refuse("invalid table display style")),
+                    };
+                    style.unsupported = e.attrs.iter().any(|(k, _)| {
+                        !k.starts_with("xmlns") && k.rsplit(':').next() != Some("display")
+                    });
+                }
+            }
+            Event::End(name) if name.rsplit(':').next() == Some("style") => current = None,
+            _ => {}
+        }
+    }
+    xml_ok(&reader)
+}
+fn visibility(style: Option<&str>, map: &HashMap<String, TableStyle>) -> Result<bool, PdfError> {
+    let mut current = style;
+    let mut seen = HashSet::new();
+    let mut hidden = None;
+    while let Some(name) = current {
+        if !seen.insert(name) || seen.len() > 64 {
+            return Err(refuse("cyclic table style inheritance"));
+        }
+        let value = map
+            .get(name)
+            .ok_or_else(|| refuse("unresolved table style"))?;
+        if value.unsupported {
+            return Err(refuse("unsupported table styling"));
+        }
+        if hidden.is_none() {
+            hidden = value.hidden;
+        }
+        current = value.parent.as_deref();
+    }
+    Ok(hidden.unwrap_or(false))
+}
+fn hidden(e: &Element) -> Result<bool, PdfError> {
+    match e.attr_local("visibility") {
+        None | Some("visible") => Ok(false),
+        Some("collapse" | "filter") => Ok(true),
+        _ => Err(refuse("unknown visibility")),
+    }
+}
+fn bytes(cell: &Cell) -> usize {
+    (match &cell.value {
+        Value::Text(text) => text.len(),
+        _ => 0,
+    }) + cell.href.as_ref().map_or(0, String::len)
+}
+fn allowed(e: &Element, names: &[&str]) -> Result<(), PdfError> {
+    if e.attrs.iter().any(|(name, _)| {
+        !name.starts_with("xmlns") && !names.contains(&name.rsplit(':').next().unwrap_or(name))
+    }) {
+        Err(refuse("unsupported authored attributes"))
+    } else {
+        Ok(())
+    }
+}
+fn cell(
+    reader: &mut Reader<'_>,
+    e: &Element,
+    formats: &super::numbers::Catalog,
+) -> Result<Option<Cell>, PdfError> {
+    if e.attr_local("formula").is_some() || e.attr_local("content-validation-name").is_some() {
+        return Err(refuse("formulas and validation are not implemented"));
+    }
+    for key in [
+        "number-matrix-columns-spanned",
+        "number-matrix-rows-spanned",
+    ] {
+        if e.attr_local(key).is_some() {
+            return Err(refuse("merged or matrix cells are not implemented"));
+        }
+    }
+    allowed(
+        e,
+        &[
+            "value-type",
+            "value",
+            "boolean-value",
+            "string-value",
+            "number-columns-repeated",
+            "number-columns-spanned",
+            "number-rows-spanned",
+            "style-name",
+        ],
+    )?;
+    let number_format = match e.attr_local("style-name") {
+        Some(name) => Some(
+            formats
+                .resolve(name)
+                .ok_or_else(|| refuse("unsupported cell number style"))?,
+        ),
+        None => None,
+    };
+    let mut text = String::new();
+    let mut href = None;
+    let mut paragraphs = 0;
+    let mut explicit = false;
+    let mut inside_p = false;
+    let mut closed = false;
+    let mut in_link = false;
+    let mut outside = false;
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::End(name) if name == e.qname => {
+                closed = true;
+                break;
+            }
+            Event::Start(child) if child.is(ns::ODF_TEXT, "p") => {
+                if paragraphs > 0 {
+                    text.push('\n');
+                }
+                if child.attr_local("style-name").is_some() {
+                    return Err(refuse("styled cell paragraphs are not implemented"));
+                }
+                paragraphs += 1;
+                inside_p = true;
+                explicit = true;
+            }
+            Event::End(name) if name.rsplit(':').next() == Some("p") => inside_p = false,
+            Event::Start(child) if child.is(ns::ODF_TEXT, "s") => {
+                let count = repeat(&child, "c")?;
+                if count > 1_048_576 {
+                    return Err(refuse("text space expansion exceeds limit"));
+                }
+                if !in_link {
+                    outside = true;
+                }
+                text.extend(std::iter::repeat_n(' ', count as usize));
+            }
+            Event::Start(child) if child.is(ns::ODF_TEXT, "tab") => {
+                if !in_link {
+                    outside = true;
+                }
+                text.push('\t');
+            }
+            Event::Start(child) if child.is(ns::ODF_TEXT, "line-break") => {
+                if !in_link {
+                    outside = true;
+                }
+                text.push('\n');
+            }
+            Event::Start(child) if child.is(ns::ODF_TEXT, "a") => {
+                if href.is_some() || child.attr_local("style-name").is_some() {
+                    return Err(refuse("multiple or styled cell links are not implemented"));
+                }
+                in_link = true;
+                href = Some(
+                    child
+                        .attr_local("href")
+                        .ok_or_else(|| refuse("cell link has no target"))?
+                        .to_string(),
+                );
+            }
+            Event::End(name) if name.rsplit(':').next() == Some("a") => in_link = false,
+            Event::Start(_) => return Err(refuse("unsupported cell content")),
+            Event::Text(value) if inside_p => {
+                if !in_link && !value.is_empty() {
+                    outside = true;
+                }
+                text.push_str(&value);
+            }
+            _ => {}
+        }
+        if text.len() > 4 * 1024 * 1024 {
+            return Err(refuse("cell text exceeds 4 MiB"));
+        }
+    }
+    if !closed {
+        return Err(refuse("truncated table cell"));
+    }
+    if href.is_some() && outside {
+        return Err(refuse("partially linked cell content is not implemented"));
+    }
+    let value = match e.attr_local("value-type") {
+        Some("float") => {
+            let value = e
+                .attr_local("value")
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| refuse("invalid numeric value"))?;
+            Value::Number(value)
+        }
+        Some("boolean") => Value::Bool(match e.attr_local("boolean-value") {
+            Some("true" | "1") => true,
+            Some("false" | "0") => false,
+            _ => return Err(refuse("invalid boolean value")),
+        }),
+        Some("string") => Value::Text(e.attr_local("string-value").unwrap_or(&text).to_string()),
+        None if !text.is_empty() => Value::Text(text),
+        None => Value::Empty,
+        _ => {
+            return Err(refuse(
+                "date, time, currency, percentage and error types are not implemented",
+            ));
+        }
+    };
+    if matches!(value, Value::Empty) && !explicit && href.is_none() && number_format.is_none() {
+        return Ok(None);
+    }
+    let mut cell = Cell::new(0, 0, value);
+    cell.href = href;
+    cell.number_format = number_format;
+    Ok(Some(cell))
+}
+fn worksheet(
+    reader: &mut Reader<'_>,
+    e: &Element,
+    map: &HashMap<String, TableStyle>,
+    stored: &mut usize,
+    text_budget: &mut usize,
+    formats: &super::numbers::Catalog,
+) -> Result<Sheet, PdfError> {
+    allowed(e, &["name", "style-name"])?;
+    let name = e
+        .attr_local("name")
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| refuse("worksheet has no name"))?;
+    let mut sheet = Sheet::new(name);
+    sheet.hidden = visibility(e.attr_local("style-name"), map)?;
+    let mut covered = HashSet::new();
+    let mut row = 0u32;
+    let mut column_definition = 0u32;
+    let mut closed = false;
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::End(name) if name == e.qname => {
+                closed = true;
+                break;
+            }
+            Event::Start(column) if column.is(ns::ODF_TABLE, "table-column") => {
+                if column.attr_local("style-name").is_some()
+                    || column.attr_local("default-cell-style-name").is_some()
+                {
+                    return Err(refuse("column styles and widths are not implemented"));
+                }
+                allowed(&column, &["number-columns-repeated", "visibility"])?;
+                let count = repeat(&column, "number-columns-repeated")?;
+                let end = column_definition
+                    .checked_add(count)
+                    .filter(|n| *n <= 16384)
+                    .ok_or_else(|| refuse("column declarations exceed worksheet bounds"))?;
+                if hidden(&column)? {
+                    sheet.hidden_columns.extend(column_definition..end);
+                }
+                column_definition = end;
+            }
+            Event::Start(start) if start.is(ns::ODF_TABLE, "table-row") => {
+                if start.attr_local("style-name").is_some()
+                    || start.attr_local("default-cell-style-name").is_some()
+                {
+                    return Err(refuse("row styles are not implemented"));
+                }
+                allowed(&start, &["number-rows-repeated", "visibility"])?;
+                let rows = repeat(&start, "number-rows-repeated")?;
+                let end = row
+                    .checked_add(rows)
+                    .filter(|n| *n <= 1048576)
+                    .ok_or_else(|| refuse("row repeats exceed worksheet bounds"))?;
+                let mut cells = Vec::new();
+                let mut row_bytes = 0usize;
+                let mut column = 0u32;
+                let mut row_closed = false;
+                while let Some(event) = reader.read_event() {
+                    match event {
+                        Event::End(name) if name == start.qname => {
+                            row_closed = true;
+                            break;
+                        }
+                        Event::Start(e) if e.is(ns::ODF_TABLE, "covered-table-cell") => {
+                            allowed(&e, &["number-columns-repeated"])?;
+                            if !e.self_closing || rows != 1 {
+                                return Err(refuse(
+                                    "nonempty or repeated covered cells are not implemented",
+                                ));
+                            }
+                            let count = repeat(&e, "number-columns-repeated")?;
+                            let next = column
+                                .checked_add(count)
+                                .filter(|n| *n <= 16384)
+                                .ok_or_else(|| refuse("covered cells exceed bounds"))?;
+                            if covered.len() + count as usize > 250000 {
+                                return Err(refuse("covered area exceeds limit"));
+                            }
+                            for c in column..next {
+                                covered.insert((row, c));
+                            }
+                            column = next;
+                        }
+                        Event::Start(start_cell) if start_cell.is(ns::ODF_TABLE, "table-cell") => {
+                            let count = repeat(&start_cell, "number-columns-repeated")?;
+                            let next = column
+                                .checked_add(count)
+                                .filter(|n| *n <= 16384)
+                                .ok_or_else(|| refuse("cell repeats exceed worksheet bounds"))?;
+                            let width = repeat(&start_cell, "number-columns-spanned")?;
+                            let height = repeat(&start_cell, "number-rows-spanned")?;
+                            let merged = width > 1 || height > 1;
+                            if merged {
+                                if count != 1 || rows != 1 {
+                                    return Err(refuse(
+                                        "repeated merged anchors are not implemented",
+                                    ));
+                                }
+                                sheet.merges.push(crate::sheet::Range {
+                                    first_row: row,
+                                    first_column: column,
+                                    last_row: row
+                                        .checked_add(height - 1)
+                                        .ok_or_else(|| refuse("merge row overflow"))?,
+                                    last_column: column
+                                        .checked_add(width - 1)
+                                        .ok_or_else(|| refuse("merge column overflow"))?,
+                                });
+                            }
+                            let value = cell(reader, &start_cell, formats)?
+                                .or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
+                            if let Some(value) = value {
+                                row_bytes = row_bytes
+                                    .saturating_add(bytes(&value).saturating_mul(count as usize));
+                                if row_bytes > 16 * 1024 * 1024 {
+                                    return Err(refuse("row text expansion exceeds 16 MiB"));
+                                }
+                                if cells.len() + count as usize > 250000 {
+                                    return Err(refuse("cell repeat expansion exceeds limit"));
+                                }
+                                for c in column..next {
+                                    let mut value = value.clone();
+                                    value.column = c;
+                                    cells.push(value);
+                                }
+                            }
+                            column = next;
+                        }
+                        Event::Start(_) => return Err(refuse("unsupported row structure")),
+                        _ => {}
+                    }
+                }
+                if !row_closed {
+                    return Err(refuse("truncated table row"));
+                }
+                if hidden(&start)? {
+                    if sheet.hidden_rows.len() + rows as usize > 100000 {
+                        return Err(refuse("hidden row metadata exceeds limit"));
+                    }
+                    sheet.hidden_rows.extend(row..end);
+                }
+                let added = cells
+                    .len()
+                    .checked_mul(rows as usize)
+                    .ok_or_else(|| refuse("cell expansion exceeds limit"))?;
+                if stored.saturating_add(added) > 250000 {
+                    return Err(refuse("workbook cell expansion exceeds 250000 cells"));
+                }
+                *stored += added;
+                *text_budget = text_budget.saturating_add(row_bytes.saturating_mul(rows as usize));
+                if *text_budget > 16 * 1024 * 1024 {
+                    return Err(refuse("workbook text expansion exceeds 16 MiB"));
+                }
+                if cells.is_empty() {
+                    row = end;
+                    continue;
+                }
+                for r in row..end {
+                    for c in &cells {
+                        let mut c = c.clone();
+                        c.row = r;
+                        sheet.cells.push(c);
+                    }
+                }
+                row = end;
+            }
+            Event::Start(_) => return Err(refuse("unsupported worksheet structure")),
+            _ => {}
+        }
+    }
+    if !closed {
+        return Err(refuse("truncated worksheet"));
+    }
+    let positions = crate::ods_merges::positions(&sheet)?;
+    let expected: HashSet<_> = positions
+        .iter()
+        .filter_map(|(pos, index)| {
+            let m = &sheet.merges[*index];
+            (*pos != (m.first_row, m.first_column)).then_some(*pos)
+        })
+        .collect();
+    if expected != covered {
+        return Err(refuse("covered-cell markers do not match merge ranges"));
+    }
+    Ok(sheet)
+}
+pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
+    let archive = ZipArchive::open(data)?;
+    let content = archive.read("content.xml")?;
+    if content.len() > 64 * 1024 * 1024 {
+        return Err(refuse("content XML exceeds 64 MiB"));
+    }
+    std::str::from_utf8(&content).map_err(|_| refuse("content XML must be UTF-8"))?;
+    let mut formats = super::numbers::Catalog::default();
+    if let Some(bytes) = archive.read_optional("styles.xml") {
+        formats.read(&bytes);
+    }
+    formats.read(&content);
+    let mut table_styles = HashMap::new();
+    if let Some(bytes) = archive.read_optional("styles.xml") {
+        styles(&bytes, &mut table_styles)?;
+    }
+    styles(&content, &mut table_styles)?;
+    let mut reader = Reader::new(&content);
+    let mut book = Workbook::default();
+    let mut stored = 0;
+    let mut text_budget = 0;
+    let mut root_closed = false;
+    let mut names = HashSet::new();
+    let mut spreadsheet = false;
+    let mut in_spreadsheet = false;
+    while let Some(event) = reader.read_event() {
+        if let Event::End(ref name) = event {
+            match name.rsplit(':').next() {
+                Some("document-content") => root_closed = true,
+                Some("spreadsheet") => in_spreadsheet = false,
+                _ => {}
+            }
+        }
+        if let Event::Start(e) = event {
+            if e.is(ns::ODF_OFFICE, "spreadsheet") {
+                spreadsheet = true;
+                in_spreadsheet = true;
+                continue;
+            }
+            if e.is(ns::ODF_TABLE, "table") && spreadsheet {
+                if book.sheets.len() >= 128 {
+                    return Err(refuse("worksheet count exceeds 128"));
+                }
+                let sheet = worksheet(
+                    &mut reader,
+                    &e,
+                    &table_styles,
+                    &mut stored,
+                    &mut text_budget,
+                    &formats,
+                )?;
+                if !names.insert(sheet.name.to_lowercase()) {
+                    return Err(refuse("duplicate worksheet name"));
+                }
+                book.sheets.push(sheet);
+            } else if in_spreadsheet {
+                return Err(refuse("unsupported spreadsheet-level content"));
+            }
+        }
+    }
+    xml_ok(&reader)?;
+    if !root_closed || !spreadsheet || book.sheets.is_empty() {
+        return Err(refuse("no worksheets found"));
+    }
+    let mut view_positions = 0usize;
+    for sheet in &book.sheets {
+        let used_rows = sheet.rows().count();
+        let (_, columns) = sheet.extent();
+        view_positions = view_positions.saturating_add(used_rows.saturating_mul(columns as usize));
+        if view_positions > 1_000_000 {
+            return Err(refuse(
+                "document view expansion exceeds one million positions",
+            ));
+        }
+    }
+    let mut semantic = super::read_metadata(&archive);
+    semantic.sections = book
+        .sheets
+        .iter()
+        .filter(|s| !s.hidden)
+        .map(Sheet::to_section)
+        .collect();
+    Ok((book, semantic))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn package(styles: &str, table: &str) -> Vec<u8> {
+        let content = format!(
+            "<office:document-content xmlns:office=\"{office}\" xmlns:table=\"{table_ns}\" xmlns:text=\"{text}\" xmlns:style=\"{style}\" xmlns:xlink=\"{link}\"><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:spreadsheet>{table}</office:spreadsheet></office:body></office:document-content>",
+            office = ns::ODF_OFFICE,
+            table_ns = ns::ODF_TABLE,
+            text = ns::ODF_TEXT,
+            style = ns::ODF_STYLE,
+            link = ns::XLINK
+        );
+        crate::container::zip_write::write(&[
+            (
+                "mimetype".into(),
+                b"application/vnd.oasis.opendocument.spreadsheet".to_vec(),
+            ),
+            ("content.xml".into(), content.into_bytes()),
+        ])
+        .unwrap()
+    }
+    #[test]
+    fn repeats_preserve_sparse_addresses_types_and_hidden_metadata() {
+        let data = package(
+            "",
+            r#"<table:table table:name="Typed"><table:table-column table:number-columns-repeated="2" table:visibility="collapse"/><table:table-row table:number-rows-repeated="3"/><table:table-row table:visibility="collapse"><table:table-cell table:number-columns-repeated="2"/><table:table-cell office:value-type="string"><text:p>001<text:s text:c="2"/> x<text:tab/>y<text:line-break/>z</text:p></table:table-cell><table:table-cell office:value-type="boolean" office:boolean-value="true"/></table:table-row><table:table-row><table:table-cell office:value-type="float" office:value="2.5" table:number-columns-repeated="2"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let sheet = &book.sheets[0];
+        assert_eq!(sheet.hidden_columns, vec![0, 1]);
+        assert_eq!(sheet.hidden_rows, vec![3]);
+        assert_eq!(sheet.cells.len(), 4);
+        assert_eq!(
+            sheet.cell(3, 2).unwrap().value,
+            Value::Text("001   x\ty\nz".into())
+        );
+        assert_eq!(sheet.cell(3, 3).unwrap().value, Value::Bool(true));
+        assert_eq!(sheet.cell(4, 1).unwrap().value, Value::Number(2.5));
+    }
+    #[test]
+    fn style_inheritance_respects_child_visibility_and_detects_cycles() {
+        let data = package(
+            r#"<style:style style:name="Parent" style:family="table"><style:table-properties table:display="false"/></style:style><style:style style:name="Child" style:family="table" style:parent-style-name="Parent"><style:table-properties table:display="true"/></style:style>"#,
+            r#"<table:table table:name="Hidden" table:style-name="Parent"/><table:table table:name="Shown" table:style-name="Child"/>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        assert!(book.sheets[0].hidden);
+        assert!(!book.sheets[1].hidden);
+        let cyclic = package(
+            r#"<style:style style:name="Cycle" style:family="table" style:parent-style-name="Cycle"/>"#,
+            r#"<table:table table:name="Cycle" table:style-name="Cycle"/>"#,
+        );
+        assert!(parse(&cyclic).is_err());
+    }
+    #[test]
+    fn missing_and_orphan_covered_markers_are_refused() {
+        for body in [
+            r#"<table:table-row><table:table-cell table:number-columns-spanned="2"/><table:table-cell/></table:table-row>"#,
+            r#"<table:table-row><table:covered-table-cell/></table:table-row>"#,
+        ] {
+            let data = package(
+                "",
+                &format!("<table:table table:name=\"Malformed\">{body}</table:table>"),
+            );
+            assert!(parse(&data).is_err());
+        }
+    }
+
+    #[test]
+    fn unsupported_and_expanding_content_is_refused() {
+        for cell in [
+            r#"<table:table-cell office:value-type="float" office:value="NaN"/>"#,
+            r#"<table:table-cell table:formula="of:=1+2" office:value-type="float" office:value="3"/>"#,
+            r#"<table:table-cell table:style-name="Unknown"/>"#,
+            r#"<table:table-cell table:number-columns-repeated="0"/>"#,
+            r#"<table:table-cell table:number-matrix-columns-spanned="2"/>"#,
+            r#"<table:table-cell office:value-type="date" office:date-value="2026-01-01"/>"#,
+            r#"<table:table-cell><text:p>partial<text:a xlink:href="https://example.com">link</text:a></text:p></table:table-cell>"#,
+        ] {
+            let data = package(
+                "",
+                &format!(
+                    "<table:table table:name=\"Test\"><table:table-row>{cell}</table:table-row></table:table>"
+                ),
+            );
+            assert!(parse(&data).is_err(), "{cell}");
+        }
+        let data = package(
+            "",
+            r#"<table:table table:name="Repeat"><table:table-row table:number-rows-repeated="1048576"><table:table-cell office:value-type="string" office:string-value="large"/></table:table-row></table:table>"#,
+        );
+        assert!(parse(&data).is_err());
+        let truncated =
+            crate::container::zip_write::write(&[("content.xml".into(), b"<root/>".to_vec())])
+                .unwrap();
+        assert!(parse(&truncated).is_err());
+    }
+}

@@ -380,16 +380,30 @@ impl AdfWriter {
 /// The op log is the last thing in the file precisely so that this is possible:
 /// a one-word edit to a 500 MB document writes the bytes of that edit plus a
 /// new header, not 500 MB.
-pub fn append_ops(file: &mut Vec<u8>, log: &OpLog, since: Option<super::oplog::OpId>) {
-    let segment = log.encode_since(since);
-    if segment.is_empty() {
-        return;
-    }
-
+pub fn append_ops(file: &mut Vec<u8>, log: &OpLog, _since: Option<super::oplog::OpId>) {
     let mut header = match Header::read(file) {
         Ok(header) => header,
         Err(_) => return,
     };
+    let persisted = if header.oplog_len == 0 {
+        OpLog::new()
+    } else {
+        let start = header.oplog_offset as usize;
+        let Some(end) = start.checked_add(header.oplog_len as usize) else {
+            return;
+        };
+        let Some(bytes) = file.get(start..end) else {
+            return;
+        };
+        let Ok(persisted) = OpLog::parse(bytes) else {
+            return;
+        };
+        persisted
+    };
+    let segment = log.encode_missing(&persisted);
+    if segment.is_empty() {
+        return;
+    }
 
     // A file written without a log has no log region yet; start one at the end.
     if header.oplog_offset == 0 {
@@ -400,6 +414,7 @@ pub fn append_ops(file: &mut Vec<u8>, log: &OpLog, since: Option<super::oplog::O
     }
 
     file.extend_from_slice(&segment);
+    header.version_minor = header.version_minor.max(VERSION_MINOR);
     header.oplog_len += segment.len() as u64;
 
     let mut head = Writer::new();

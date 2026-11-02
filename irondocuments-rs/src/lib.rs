@@ -10,21 +10,28 @@
 pub mod adf;
 pub mod agent_ops;
 pub mod calc;
+pub mod command;
 pub mod container;
 pub mod crypt;
 pub mod detect;
 pub mod doc;
 pub mod document;
+pub mod editing;
 pub mod engine;
 pub mod figures;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod file_io;
 pub mod font;
 pub mod formats;
 pub mod formula;
+pub mod history;
+pub mod id;
 pub mod image;
 pub mod layout;
 #[cfg(feature = "cli")]
 pub mod mcp;
 pub mod ocr;
+mod ods_merges;
 pub mod ontology;
 pub mod parser;
 pub mod sandbox;
@@ -35,6 +42,9 @@ pub mod tables;
 pub mod testing;
 pub mod text_norm;
 pub mod typeset;
+pub mod writer;
+mod writer_docx;
+mod writer_ods;
 pub mod xml;
 
 #[cfg(feature = "wasm")]
@@ -571,13 +581,15 @@ fn build_ontology_inner() -> serde_json::Value {
             "version": "irondoc --version"
         },
         "commands": [
+            {"name":"state","description":"Read editable root block IDs, typed workbook cells, and a schema-2 revision token.","usage":"irondoc state <FILE>","parameters":[{"name":"file","type":"string","required":true}]},
+            {"name":"transaction","description":"Preview or apply a typed transaction through the shared runtime. Applying writes native ADF to an explicit output path; previews write nothing.","usage":"irondoc transaction <FILE> --request request.json (--preview | --output result.adf)","parameters":[{"name":"file","type":"string","required":true},{"name":"--request","type":"string","required":true},{"name":"--preview","type":"boolean","required":false},{"name":"--output","type":"string","required":false}]},
             {
                 "name": "convert",
-                "description": "Convert a document to another format. 'adf' writes the engine's own binary format — chunk-indexed, carrying a retrieval index and per-block provenance recorded during import — and is the only target that can later be searched by index or checked with `verify`. Reading is far wider than writing: there are no OOXML or ODF writers.",
-                "usage": "irondoc convert <FILE> --to adf|markdown|html|text|json [--sanitize] [--output path]",
+                "description": "Convert a document to ADF or a text target, export typed workbooks to XLSX/CSV, or export a supported prose subset to DOCX. Writers preserve modeled content only; DOCX refuses unsupported modeled objects. ODF writers are not implemented.",
+                "usage": "irondoc convert <FILE> --to adf|markdown|html|text|json|csv|xlsx|docx [--sanitize] [--output path]",
                 "parameters": [
                     { "name": "file", "type": "string", "required": true, "description": "Path to the document" },
-                    { "name": "--to", "type": "enum", "values": ["adf", "markdown", "html", "text", "json"], "default": "markdown", "description": "Target format" },
+                    { "name": "--to", "type": "enum", "values": ["adf", "markdown", "html", "text", "json", "csv", "xlsx", "docx"], "default": "markdown", "description": "Target format" },
                     { "name": "--sanitize", "type": "boolean", "required": false, "description": "Drop hidden text (prompt-injection defense)" },
                     { "name": "--output", "type": "string", "required": false, "description": "Write to a file. Required for 'adf', which is binary." }
                 ]

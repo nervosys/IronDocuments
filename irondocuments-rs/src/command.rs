@@ -1,0 +1,959 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Atomic block and workbook commands shared by human and agent clients.
+//! Prose commands currently address the root block sequence.
+
+use crate::adf::oplog::{Actor, Change, OpLog};
+use crate::doc::Block;
+use crate::id::NodeId;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum Command {
+    InsertBlock {
+        after: Option<NodeId>,
+        block: Block,
+    },
+    ReplaceBlock {
+        target: NodeId,
+        block: Block,
+    },
+    DeleteBlock {
+        target: NodeId,
+    },
+    SetCell {
+        sheet: u32,
+        cell: crate::sheet::Cell,
+    },
+    Recalculate,
+    RestoreBlock {
+        target: NodeId,
+    },
+    ClearCell {
+        sheet: u32,
+        row: u32,
+        column: u32,
+    },
+    Undo {
+        transaction: NodeId,
+    },
+    Redo {
+        transaction: NodeId,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Transaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    pub actor: u64,
+    pub base_revision: Option<Revision>,
+    pub timestamp: u64,
+    pub commands: Vec<Command>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSet {
+    /// True when a persisted request was recognized without new operations.
+    #[serde(default)]
+    pub replayed: bool,
+    pub transaction: Option<NodeId>,
+    pub revision: Option<Revision>,
+    pub operations: Vec<NodeId>,
+    pub changed_nodes: Vec<NodeId>,
+    pub changed_cells: Vec<(u32, u32, u32)>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub because: String,
+}
+
+/// Authority is supplied by the trusted host, never by transaction JSON.
+#[derive(Debug, Clone, Copy)]
+pub struct EditAuthority {
+    pub actor: u64,
+    pub can_edit: bool,
+}
+
+/// A complete-history token, not merely the highest Lamport clock.
+/// Older unseen operations and actor metadata changes invalidate this token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Revision {
+    pub head: NodeId,
+    pub fingerprint: [u8; 32],
+}
+
+pub fn revision(log: &OpLog) -> Option<Revision> {
+    log.ops().next_back().map(|op| Revision {
+        head: op.id,
+        fingerprint: crate::adf::sha256::sha256(&log.encode()),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Preview {
+    pub base_revision: Option<Revision>,
+    pub receipt: ChangeSet,
+    /// Proposed root blocks; workbook edits use the typed workbook below.
+    pub blocks: Vec<(NodeId, Block)>,
+    pub workbook: Option<crate::sheet::Workbook>,
+    /// Net modeled changes, in stable identity/address order. Includes hidden
+    /// content and cached formula values; absence is represented by null.
+    pub diff: Vec<SemanticChange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SemanticChange {
+    Block {
+        target: NodeId,
+        before: Option<Box<Block>>,
+        after: Option<Box<Block>>,
+        before_index: Option<usize>,
+        after_index: Option<usize>,
+    },
+    Cell {
+        sheet: u32,
+        row: u32,
+        column: u32,
+        before: Option<crate::sheet::Cell>,
+        after: Option<crate::sheet::Cell>,
+    },
+}
+
+fn semantic_diff(
+    log: &OpLog,
+    workbook: Option<&crate::sheet::Workbook>,
+    staged: &Staged,
+    blocks: &[(NodeId, Block)],
+) -> Vec<SemanticChange> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let original = log.materialize_with_ids(NodeId::ROOT);
+    let before: BTreeMap<_, _> = original
+        .iter()
+        .enumerate()
+        .map(|(i, (id, block))| (*id, (i, block)))
+        .collect();
+    let after: BTreeMap<_, _> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, (id, block))| (*id, (i, block)))
+        .collect();
+    let mut diff = Vec::new();
+    for target in staged
+        .receipt
+        .changed_nodes
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+    {
+        let old = before.get(&target);
+        let new = after.get(&target);
+        // Compare the full modeled block, including runs and hidden content.
+        // Unchanged peers whose positions shift are not separate edits.
+        if serde_json::to_value(old.map(|(_, block)| block)).expect("serializable block")
+            == serde_json::to_value(new.map(|(_, block)| block)).expect("serializable block")
+        {
+            continue;
+        }
+        diff.push(SemanticChange::Block {
+            target,
+            before: old.map(|(_, block)| Box::new((*block).clone())),
+            after: new.map(|(_, block)| Box::new((*block).clone())),
+            before_index: old.map(|(i, _)| *i),
+            after_index: new.map(|(i, _)| *i),
+        });
+    }
+    for (sheet, row, column) in staged
+        .receipt
+        .changed_cells
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+    {
+        let cell = |book: Option<&crate::sheet::Workbook>| {
+            book.and_then(|book| book.sheets.get(sheet as usize))
+                .and_then(|sheet| sheet.cell(row, column))
+                .cloned()
+        };
+        let before = cell(workbook);
+        let after = cell(staged.workbook.as_ref());
+        if before != after {
+            diff.push(SemanticChange::Cell {
+                sheet,
+                row,
+                column,
+                before,
+                after,
+            });
+        }
+    }
+    diff
+}
+
+/// Run exactly the commit validation and calculation on disposable state.
+/// No history, actors, cells, saved markers, or UI state are mutated.
+pub fn preview(
+    log: &OpLog,
+    workbook: Option<&crate::sheet::Workbook>,
+    actor: Actor,
+    authority: EditAuthority,
+    transaction: Transaction,
+) -> Result<Preview, Refusal> {
+    let base_revision = transaction.base_revision;
+    let staged = stage(log, workbook, actor, authority, transaction)?;
+    let blocks = staged.log.materialize_with_ids(NodeId::ROOT);
+    let diff = semantic_diff(log, workbook, &staged, &blocks);
+    Ok(Preview {
+        base_revision,
+        receipt: staged.receipt,
+        blocks,
+        workbook: staged.workbook,
+        diff,
+    })
+}
+
+/// Validate and stage a complete batch before replacing the live log.
+pub fn execute(
+    log: &mut OpLog,
+    actor: Actor,
+    authority: EditAuthority,
+    transaction: Transaction,
+) -> Result<ChangeSet, Refusal> {
+    execute_with_workbook(log, None, actor, authority, transaction)
+}
+
+/// Stage workbook and block changes together before committing either.
+pub fn execute_with_workbook(
+    log: &mut OpLog,
+    workbook: Option<&mut crate::sheet::Workbook>,
+    actor: Actor,
+    authority: EditAuthority,
+    transaction: Transaction,
+) -> Result<ChangeSet, Refusal> {
+    let staged = stage(log, workbook.as_deref(), actor, authority, transaction)?;
+    if !staged.receipt.replayed && !staged.receipt.operations.is_empty() {
+        *log = staged.log;
+        if let (Some(destination), Some(updated)) = (workbook, staged.workbook) {
+            *destination = updated;
+        }
+    }
+    Ok(staged.receipt)
+}
+
+struct Staged {
+    log: OpLog,
+    workbook: Option<crate::sheet::Workbook>,
+    receipt: ChangeSet,
+}
+
+/// Shared staging avoids a second full log/workbook copy for dry runs.
+fn stage(
+    log: &OpLog,
+    workbook: Option<&crate::sheet::Workbook>,
+    actor: Actor,
+    authority: EditAuthority,
+    mut transaction: Transaction,
+) -> Result<Staged, Refusal> {
+    let refuse = |because: &str| Refusal {
+        because: because.into(),
+    };
+    if !authority.can_edit || authority.actor != transaction.actor || actor.id != transaction.actor
+    {
+        return Err(refuse("the caller lacks editing authority for this actor"));
+    }
+    if actor.id == 0 {
+        return Err(refuse("actor zero is reserved for the root"));
+    }
+    let current_revision = revision(log);
+    let retry = transaction
+        .idempotency_key
+        .as_ref()
+        .map(|key| {
+            if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
+                return Err(refuse(
+                    "idempotency_key must contain 1–256 UTF-8 bytes without control characters",
+                ));
+            }
+            let bytes = serde_json::to_vec(&(
+                transaction.actor,
+                transaction.base_revision,
+                &transaction.commands,
+            ))
+            .map_err(|_| refuse("the request cannot be fingerprinted"))?;
+            Ok((key.clone(), crate::adf::sha256::sha256(&bytes)))
+        })
+        .transpose()?;
+    if let Some((key, fingerprint)) = &retry {
+        let matches: Vec<_> = log
+            .ops()
+            .filter_map(|op| {
+                if op.author != transaction.actor {
+                    return None;
+                }
+                let Change::Transaction { entry } = &op.change else {
+                    return None;
+                };
+                entry
+                    .retry
+                    .as_ref()
+                    .filter(|retry| retry.key == *key)
+                    .map(|retry| (op.id, retry))
+            })
+            .collect();
+        if matches.len() > 1 {
+            return Err(refuse(
+                "the idempotency key has divergent committed records; resolve history before retrying",
+            ));
+        }
+        if let Some((id, saved)) = matches.first() {
+            if saved.fingerprint != *fingerprint {
+                return Err(refuse(
+                    "the idempotency key was already used for a different request",
+                ));
+            }
+            let mut receipt = saved.receipt.clone();
+            receipt.transaction = Some(*id);
+            receipt.revision = current_revision;
+            receipt.replayed = true;
+            return Ok(Staged {
+                log: log.clone(),
+                workbook: workbook.cloned(),
+                receipt,
+            });
+        }
+    }
+    if current_revision != transaction.base_revision {
+        return Err(refuse(
+            "the document revision changed; refresh before retrying",
+        ));
+    }
+    let (commands, action) = crate::history::expand(log, workbook, &transaction.commands)?;
+    transaction.commands = commands;
+    let mut history = crate::history::Entry {
+        operations: Vec::new(),
+        undo: Vec::new(),
+        redo: Vec::new(),
+        action,
+        before: [0; 32],
+        after: [0; 32],
+        retry: None,
+    };
+    let budget = transaction
+        .commands
+        .iter()
+        .try_fold(1_u64, |total, command| {
+            let operations = if matches!(command, Command::Recalculate) {
+                workbook
+                    .map_or(0, |book| book.cell_count() as u64)
+                    .saturating_add(transaction.commands.len() as u64)
+            } else {
+                1
+            };
+            total.checked_add(operations)
+        });
+    if budget
+        .and_then(|budget| {
+            log.ops()
+                .next_back()
+                .map_or(0, |op| op.id.counter)
+                .checked_add(budget)
+        })
+        .is_none()
+    {
+        return Err(refuse("the operation counter is exhausted"));
+    }
+    let mut staged = log.clone();
+    if workbook.is_some()
+        && transaction.commands.iter().any(|command| {
+            !matches!(
+                command,
+                Command::SetCell { .. } | Command::ClearCell { .. } | Command::Recalculate
+            )
+        })
+    {
+        return Err(refuse(
+            "workbooks require typed cell commands, not display-block edits",
+        ));
+    }
+    let mut staged_workbook = workbook.cloned();
+    let mut result = ChangeSet {
+        replayed: false,
+        transaction: None,
+        revision: current_revision,
+        operations: Vec::new(),
+        changed_nodes: Vec::new(),
+        changed_cells: Vec::new(),
+        warnings: Vec::new(),
+    };
+    for command in transaction.commands {
+        if matches!(command, Command::Recalculate) {
+            let Some(book) = staged_workbook.as_mut() else {
+                return Err(refuse("recalculation requires a typed workbook"));
+            };
+            let previous = book.clone();
+            let report = crate::calc::recalculate(book);
+            result
+                .warnings
+                .extend(report.cycles.iter().map(|(sheet, cell)| {
+                    format!("circular formula {sheet}!{cell}: cached value preserved")
+                }));
+            result
+                .warnings
+                .extend(report.unparsed.iter().map(|(sheet, cell, why)| {
+                    format!("formula {sheet}!{cell} could not be parsed: {why}")
+                }));
+            for (sheet, (before, after)) in previous.sheets.iter().zip(&book.sheets).enumerate() {
+                for (old, updated) in before.cells.iter().zip(&after.cells) {
+                    if old != updated {
+                        history.undo.push(Command::SetCell {
+                            sheet: sheet as u32,
+                            cell: old.clone(),
+                        });
+                        history.redo.push(Command::SetCell {
+                            sheet: sheet as u32,
+                            cell: updated.clone(),
+                        });
+                        let operation = staged.push(
+                            transaction.actor,
+                            transaction.timestamp,
+                            Change::SetCell {
+                                sheet: sheet as u32,
+                                cell: updated.clone(),
+                            },
+                        );
+                        result.operations.push(operation);
+                        let address = (sheet as u32, updated.row, updated.column);
+                        if !result.changed_cells.contains(&address) {
+                            result.changed_cells.push(address);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let live = staged.materialize_with_ids(NodeId::ROOT);
+        let exists = |id: NodeId| live.iter().any(|(node, _)| *node == id);
+        let mut redo = command.clone();
+        let mut inverse = None;
+        let (change, target) = match command {
+            Command::Undo { .. } | Command::Redo { .. } => {
+                return Err(refuse("nested undo/redo history is invalid"));
+            }
+            Command::Recalculate => unreachable!("recalculation is processed above"),
+            Command::ClearCell { sheet, row, column } => {
+                if row >= 1_048_576 || column >= 16_384 {
+                    return Err(refuse("the cell is outside supported worksheet bounds"));
+                }
+                let Some(worksheet) = staged_workbook
+                    .as_mut()
+                    .and_then(|book| book.sheets.get_mut(sheet as usize))
+                else {
+                    return Err(refuse("the typed worksheet does not exist"));
+                };
+                let Some(old) = worksheet.clear(row, column) else {
+                    return Err(refuse("the cell to clear does not exist"));
+                };
+                inverse = Some(Command::SetCell { sheet, cell: old });
+                let address = (sheet, row, column);
+                if !result.changed_cells.contains(&address) {
+                    result.changed_cells.push(address);
+                }
+                (Change::ClearCell { sheet, row, column }, None)
+            }
+            Command::RestoreBlock { target } => {
+                if !staged.deleted().contains(&target) || !staged.ops().any(|op| {
+                    op.id == target
+                        && matches!(op.change,Change::Insert {parent,..} if parent==NodeId::ROOT)
+                }) {
+                    return Err(refuse("the restore target is not a deleted root block"));
+                }
+                inverse = Some(Command::DeleteBlock { target });
+                (Change::Restore { target }, Some(target))
+            }
+            Command::SetCell { sheet, cell } => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                let Some(worksheet) = book.sheets.get_mut(sheet as usize) else {
+                    return Err(refuse("the worksheet does not exist"));
+                };
+                if cell.row >= 1_048_576 || cell.column >= 16_384 {
+                    return Err(refuse("the cell is outside supported worksheet bounds"));
+                }
+                if matches!(cell.value, crate::sheet::Value::Number(n) if !n.is_finite()) {
+                    return Err(refuse("numeric cells must contain finite values"));
+                }
+                let address = (sheet, cell.row, cell.column);
+                inverse = Some(match worksheet.cell(cell.row, cell.column) {
+                    Some(old) => Command::SetCell {
+                        sheet,
+                        cell: old.clone(),
+                    },
+                    None => Command::ClearCell {
+                        sheet,
+                        row: cell.row,
+                        column: cell.column,
+                    },
+                });
+                worksheet.set(cell.clone());
+                if !result.changed_cells.contains(&address) {
+                    result.changed_cells.push(address);
+                }
+                (Change::SetCell { sheet, cell }, None)
+            }
+            Command::InsertBlock { after, block } => {
+                if after.is_some_and(|id| !exists(id)) {
+                    return Err(refuse("the insertion anchor is absent or deleted"));
+                }
+                (
+                    Change::Insert {
+                        parent: NodeId::ROOT,
+                        left: after,
+                        block,
+                    },
+                    None,
+                )
+            }
+            Command::ReplaceBlock { target, block } => {
+                if !exists(target) {
+                    return Err(refuse("the replacement target is absent or deleted"));
+                }
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: live.iter().find(|(id, _)| *id == target).unwrap().1.clone(),
+                });
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::DeleteBlock { target } => {
+                if !exists(target) {
+                    return Err(refuse("the deletion target is absent or deleted"));
+                }
+                inverse = Some(Command::RestoreBlock { target });
+                (Change::Delete { target }, Some(target))
+            }
+        };
+        let is_cell = matches!(change, Change::SetCell { .. } | Change::ClearCell { .. });
+        let is_insert = matches!(change, Change::Insert { .. });
+        let operation = staged.push(transaction.actor, transaction.timestamp, change);
+        if is_insert {
+            inverse = Some(Command::DeleteBlock { target: operation });
+            redo = Command::RestoreBlock { target: operation };
+        }
+        history
+            .undo
+            .push(inverse.expect("every staged edit has an inverse"));
+        history.redo.push(redo);
+        let changed = target.unwrap_or(operation);
+        result.operations.push(operation);
+        if !is_cell && !result.changed_nodes.contains(&changed) {
+            result.changed_nodes.push(changed);
+        }
+    }
+    if !result.operations.is_empty() {
+        history.before = crate::history::fingerprint(log, workbook, &result.operations, &staged);
+        history.after = crate::history::fingerprint(
+            &staged,
+            staged_workbook.as_ref(),
+            &result.operations,
+            &staged,
+        );
+        history.operations = result.operations.clone();
+        history.undo.reverse();
+        if let Some((key, fingerprint)) = retry {
+            // Revision includes this record, so persist only the receipt's
+            // non-circular fields and return the live revision on retries.
+            let mut receipt = result.clone();
+            receipt.revision = None;
+            history.retry = Some(Box::new(crate::history::Retry {
+                key,
+                fingerprint,
+                receipt,
+            }));
+        }
+        if serde_json::to_vec(&history)
+            .map_err(|_| refuse("transaction history cannot be encoded"))?
+            .len()
+            > 64 * 1024 * 1024
+        {
+            return Err(refuse(
+                "transaction history exceeds the 64 MiB record limit",
+            ));
+        }
+        result.transaction = Some(staged.push(
+            transaction.actor,
+            transaction.timestamp,
+            Change::Transaction { entry: history },
+        ));
+        staged.register_actor(actor);
+        result.revision = revision(&staged);
+    } else if retry.is_some() {
+        return Err(refuse(
+            "idempotency keys require a transaction with content operations",
+        ));
+    }
+    Ok(Staged {
+        log: staged,
+        workbook: staged_workbook,
+        receipt: result,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent() -> Actor {
+        Actor {
+            id: 2,
+            name: "agent".into(),
+            is_agent: true,
+        }
+    }
+    fn authority() -> EditAuthority {
+        EditAuthority {
+            actor: 2,
+            can_edit: true,
+        }
+    }
+
+    #[test]
+    fn idempotency_keys_are_actor_scoped_and_divergent_merged_keys_refuse() {
+        let mut log = OpLog::new();
+        let request = Transaction {
+            idempotency_key: Some("shared".into()),
+            actor: 2,
+            base_revision: None,
+            timestamp: 1,
+            commands: vec![Command::InsertBlock {
+                after: None,
+                block: Block::paragraph("left"),
+            }],
+        };
+        let mut left = log.clone();
+        execute(&mut left, agent(), authority(), request.clone()).unwrap();
+        let mut divergent = request.clone();
+        divergent.commands = vec![Command::InsertBlock {
+            after: None,
+            block: Block::paragraph("right"),
+        }];
+        // Give the other branch a distinct clock while retaining the same base.
+        divergent.timestamp = 2;
+        let mut right = log.clone();
+        // Same actor with a divergent operation payload merges by operation ID;
+        // distinct counters are needed to retain both conflicting markers.
+        right.push(
+            7,
+            0,
+            Change::Insert {
+                parent: NodeId::ROOT,
+                left: None,
+                block: Block::paragraph("seed"),
+            },
+        );
+        right.push(
+            7,
+            0,
+            Change::Insert {
+                parent: NodeId::ROOT,
+                left: None,
+                block: Block::paragraph("second seed"),
+            },
+        );
+        divergent.base_revision = revision(&right);
+        execute(&mut right, agent(), authority(), divergent).unwrap();
+        left.merge(&right);
+        let before = left.encode();
+        assert!(
+            execute(&mut left, agent(), authority(), request.clone())
+                .unwrap_err()
+                .because
+                .contains("divergent")
+        );
+        assert_eq!(left.encode(), before);
+        execute(&mut log, agent(), authority(), request.clone()).unwrap();
+        let mut other = request;
+        other.actor = 3;
+        other.base_revision = revision(&log);
+        let receipt = execute(
+            &mut log,
+            Actor {
+                id: 3,
+                name: "other".into(),
+                is_agent: true,
+            },
+            EditAuthority {
+                actor: 3,
+                can_edit: true,
+            },
+            other,
+        )
+        .unwrap();
+        assert!(!receipt.replayed);
+    }
+
+    #[test]
+    fn merging_older_history_invalidates_a_request_even_when_the_head_is_unchanged() {
+        let mut log = crate::adf::oplog::from_blocks(
+            &[
+                Block::paragraph("one"),
+                Block::paragraph("two"),
+                Block::paragraph("three"),
+            ],
+            1,
+            0,
+        );
+        let old = revision(&log);
+        let request = Transaction {
+            idempotency_key: None,
+            actor: 2,
+            base_revision: old,
+            timestamp: 7,
+            commands: vec![Command::InsertBlock {
+                after: None,
+                block: Block::paragraph("stale insertion"),
+            }],
+        };
+        log.apply(crate::adf::oplog::Op {
+            id: NodeId {
+                counter: 1,
+                actor: 7,
+            },
+            author: 7,
+            timestamp: 1,
+            change: Change::Insert {
+                parent: NodeId::ROOT,
+                left: None,
+                block: Block::paragraph("merged older edit"),
+            },
+        });
+        assert_eq!(old.unwrap().head, revision(&log).unwrap().head);
+        assert_ne!(old, revision(&log));
+        let before = log.encode();
+        assert!(
+            execute(&mut log, agent(), authority(), request)
+                .unwrap_err()
+                .because
+                .contains("revision")
+        );
+        assert_eq!(before, log.encode());
+    }
+
+    #[test]
+    fn revisions_include_payload_and_canonicalize_history_order() {
+        let left = crate::adf::oplog::from_blocks(&[Block::paragraph("left")], 1, 0);
+        let right = crate::adf::oplog::from_blocks(&[Block::paragraph("right")], 1, 0);
+        assert_eq!(
+            revision(&left).unwrap().head,
+            revision(&right).unwrap().head
+        );
+        assert_ne!(revision(&left), revision(&right));
+        let mut reordered = OpLog::new();
+        for actor in left.actors() {
+            reordered.register_actor(actor.clone());
+        }
+        for op in left.ops().rev() {
+            reordered.apply(op.clone());
+        }
+        assert_eq!(revision(&left), revision(&reordered));
+    }
+
+    #[test]
+    fn prose_preview_is_nonmutating_and_matches_commit() {
+        let mut log = crate::adf::oplog::from_blocks(&[Block::paragraph("original")], 1, 0);
+        let target = log.materialize_with_ids(NodeId::ROOT)[0].0;
+        let request = Transaction {
+            idempotency_key: None,
+            actor: 2,
+            base_revision: revision(&log),
+            timestamp: 9,
+            commands: vec![Command::ReplaceBlock {
+                target,
+                block: Block::paragraph("proposed"),
+            }],
+        };
+        let before = log.encode();
+        let proposed = preview(&log, None, agent(), authority(), request.clone()).unwrap();
+        assert_eq!(before, log.encode());
+        assert!(log.actor(2).is_none());
+        let mut text = String::new();
+        crate::doc::block_text_into(&proposed.blocks[0].1, &mut text);
+        assert!(text.contains("proposed"));
+        let receipt = execute(&mut log, agent(), authority(), request).unwrap();
+        assert_eq!(proposed.receipt, receipt);
+    }
+
+    #[test]
+    fn workbook_preview_calculates_without_changing_live_cells() {
+        use crate::sheet::{Cell, Sheet, Value, Workbook};
+        let mut sheet = Sheet::new("Budget");
+        sheet.set(Cell::computed(0, 1, "A1*2", Value::Number(0.0)));
+        let mut book = Workbook {
+            sheets: vec![sheet],
+            defined_names: vec![],
+        };
+        let mut log = OpLog::new();
+        let request = Transaction {
+            idempotency_key: None,
+            actor: 2,
+            base_revision: None,
+            timestamp: 8,
+            commands: vec![
+                Command::SetCell {
+                    sheet: 0,
+                    cell: Cell::new(0, 0, Value::Number(4.0)),
+                },
+                Command::Recalculate,
+            ],
+        };
+        let proposed = preview(&log, Some(&book), agent(), authority(), request.clone()).unwrap();
+        let diff = serde_json::to_value(&proposed.diff).unwrap();
+        assert_eq!(diff.as_array().unwrap().len(), 2);
+        assert_eq!(diff[0]["kind"], "cell");
+        assert!(diff[0]["before"].is_null());
+        assert_eq!(
+            diff[1]["before"]["value"],
+            serde_json::to_value(Value::Number(0.0)).unwrap()
+        );
+        assert_eq!(
+            diff[1]["after"]["value"],
+            serde_json::to_value(Value::Number(8.0)).unwrap()
+        );
+        assert_eq!(diff[1]["before"]["formula"], diff[1]["after"]["formula"]);
+        assert!(log.is_empty());
+        assert!(book.sheets[0].cell(0, 0).is_none());
+        assert_eq!(book.sheets[0].cell(0, 1).unwrap().value, Value::Number(0.0));
+        assert_eq!(
+            proposed.workbook.as_ref().unwrap().sheets[0]
+                .cell(0, 1)
+                .unwrap()
+                .value,
+            Value::Number(8.0)
+        );
+        let receipt =
+            execute_with_workbook(&mut log, Some(&mut book), agent(), authority(), request)
+                .unwrap();
+        assert_eq!(proposed.receipt, receipt);
+        assert_eq!(
+            serde_json::to_value(&book).unwrap(),
+            serde_json::to_value(proposed.workbook.unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn preview_enforces_authority_and_invalid_batches_and_noops_do_not_register_actors() {
+        let mut log = OpLog::new();
+        let before = log.encode();
+        let request = Transaction {
+            idempotency_key: None,
+            actor: 2,
+            base_revision: None,
+            timestamp: 1,
+            commands: vec![],
+        };
+        assert!(
+            preview(
+                &log,
+                None,
+                agent(),
+                EditAuthority {
+                    actor: 2,
+                    can_edit: false
+                },
+                request.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            preview(
+                &log,
+                None,
+                agent(),
+                authority(),
+                Transaction {
+                    commands: vec![Command::DeleteBlock {
+                        target: NodeId::ROOT
+                    }],
+                    ..request.clone()
+                }
+            )
+            .is_err()
+        );
+        execute(&mut log, agent(), authority(), request).unwrap();
+        assert_eq!(before, log.encode());
+    }
+
+    #[test]
+    fn a_failed_batch_leaves_content_history_and_actors_unchanged() {
+        let mut log = crate::adf::oplog::from_blocks(&[Block::paragraph("original")], 1, 0);
+        let before = log.encode();
+        let request = Transaction {
+            idempotency_key: None,
+            actor: 2,
+            base_revision: revision(&log),
+            timestamp: 1,
+            commands: vec![
+                Command::InsertBlock {
+                    after: None,
+                    block: Block::paragraph("must roll back"),
+                },
+                Command::DeleteBlock {
+                    target: NodeId::ROOT,
+                },
+            ],
+        };
+        assert!(
+            execute(
+                &mut log,
+                Actor {
+                    id: 2,
+                    name: "agent".into(),
+                    is_agent: true
+                },
+                EditAuthority {
+                    actor: 2,
+                    can_edit: true
+                },
+                request
+            )
+            .is_err()
+        );
+        assert_eq!(before, log.encode());
+    }
+
+    #[test]
+    fn receipts_name_changed_nodes_and_stale_requests_are_refused() {
+        let mut log = crate::adf::oplog::from_blocks(&[Block::paragraph("original")], 1, 0);
+        let target = log.materialize_with_ids(NodeId::ROOT)[0].0;
+        let request = Transaction {
+            idempotency_key: None,
+            actor: 1,
+            base_revision: revision(&log),
+            timestamp: 1,
+            commands: vec![Command::ReplaceBlock {
+                target,
+                block: Block::paragraph("updated"),
+            }],
+        };
+        let actor = Actor {
+            id: 1,
+            name: "user".into(),
+            is_agent: false,
+        };
+        let authority = EditAuthority {
+            actor: 1,
+            can_edit: true,
+        };
+        let result = execute(&mut log, actor.clone(), authority, request.clone()).unwrap();
+        assert_eq!(result.changed_nodes, vec![target]);
+        assert!(
+            execute(&mut log, actor, authority, request)
+                .unwrap_err()
+                .because
+                .contains("revision")
+        );
+    }
+}

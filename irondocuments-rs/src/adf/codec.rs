@@ -352,6 +352,30 @@ pub fn decode_block_standalone(bytes: &[u8]) -> Result<Block, AdfError> {
     read_block(&mut reader, &heap, 0)
 }
 
+/// A self-contained cell record for a mergeable workbook edit.
+pub fn encode_cell_standalone(cell: &SheetCell) -> Vec<u8> {
+    let mut table = StringTable::new();
+    let sheet = Sheet {
+        cells: vec![cell.clone()],
+        ..Sheet::default()
+    };
+    let body = encode_sheet(&sheet, &mut table);
+    let mut out = Writer::new();
+    out.bytes_with_len(&table.encode());
+    out.bytes_with_len(&body);
+    out.bytes
+}
+
+pub fn decode_cell_standalone(bytes: &[u8]) -> Result<SheetCell, AdfError> {
+    let mut reader = Reader::new(bytes);
+    let heap = StringHeap::parse(reader.bytes_with_len()?)?;
+    let mut sheet = decode_sheet(reader.bytes_with_len()?, &heap)?;
+    if sheet.cells.len() != 1 {
+        return Err(AdfError::Malformed("cell operation must contain one cell"));
+    }
+    Ok(sheet.cells.remove(0))
+}
+
 // ---------------------------------------------------------------------------
 // Blocks
 // ---------------------------------------------------------------------------

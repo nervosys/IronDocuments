@@ -25,16 +25,30 @@ use irondocuments::doc::Block;
 /// Listed as data so `ontology::capabilities` and the dispatcher below cannot
 /// disagree about what exists — a test asserts they match.
 pub const ACTIONS: &[&str] = &[
+    "create",
     "open",
     "open_bytes",
     "search",
     "search_similar",
     "get_blocks",
+    "get_revision",
+    "get_workbook",
+    "get_cell_region",
+    "execute_transaction",
+    "preview_transaction",
+    "preview_block_edit",
+    "undo",
+    "redo",
     "insert_block",
     "replace_block",
     "delete_block",
     "goto_page",
     "save",
+    "prepare_save",
+    "acknowledge_save",
+    "cancel_save",
+    "recovery_snapshot",
+    "restore_recovery",
     "export",
     "capabilities",
 ];
@@ -44,37 +58,91 @@ pub const ACTIONS: &[&str] = &[
 /// `session` is `None` before a document is open; actions needing one say so
 /// rather than silently doing nothing.
 pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> Value {
+    execute_as(session, action, params, ACTOR_AGENT)
+}
+
+/// Actor selection is supplied by the host, never by request parameters.
+pub(crate) fn execute_as(
+    session: &mut Option<Session>,
+    action: &str,
+    params: &Value,
+    actor_id: u64,
+) -> Value {
+    if matches!(
+        action,
+        "create" | "open" | "open_bytes" | "restore_recovery"
+    ) && session.as_ref().is_some_and(Session::is_dirty)
+    {
+        return error("save the current changes before opening or creating another document");
+    }
+    if action == "create" {
+        let Some(kind) = params.get("kind").and_then(Value::as_str) else {
+            return error("create requires document, spreadsheet or presentation kind");
+        };
+        return match Session::create(kind) {
+            Ok(created) => {
+                let summary = describe(&created);
+                *session = Some(created);
+                summary
+            }
+            Err(why) => error(&why.to_string()),
+        };
+    }
     // `open` is the only action that can run without a document.
     if action == "open" {
         let Some(path) = params.get("path").and_then(Value::as_str) else {
             return error("open requires a 'path' parameter");
         };
-        return match read_document(path) {
-            Ok(bytes) => match Session::open(bytes) {
-                Ok(opened) => {
-                    let summary = describe(&opened);
-                    *session = Some(opened);
-                    summary
-                }
-                Err(why) => error(&format!("could not open {path}: {why}")),
-            },
+        return match open_document(path) {
+            Ok(opened) => {
+                let summary = describe(&opened);
+                *session = Some(opened);
+                summary
+            }
             Err(why) => error(&why),
         };
     }
     // Opening from bytes works everywhere, and is the only way in on platforms
     // with no filesystem — a browser, or Android handing back a content URI.
-    if action == "open_bytes" {
+    if matches!(action, "open_bytes" | "restore_recovery") {
         let Some(values) = params.get("bytes").and_then(Value::as_array) else {
             return error("open_bytes requires a 'bytes' array");
         };
+        if action == "restore_recovery" && values.len() > crate::session::MAX_RECOVERY_BYTES {
+            return error("recovery snapshot exceeds the 64 MiB limit");
+        }
         let bytes: Vec<u8> = values
             .iter()
-            .filter_map(|value| value.as_u64().map(|byte| byte as u8))
+            .filter_map(|value| value.as_u64().and_then(|byte| u8::try_from(byte).ok()))
             .collect();
         if bytes.len() != values.len() {
             return error("'bytes' must contain only integers in 0..=255");
         }
-        return match Session::open(bytes) {
+        let opened = if action == "restore_recovery" {
+            if params.get("schema").and_then(Value::as_u64) != Some(1) {
+                return error("recovery schema must be 1");
+            }
+            let checksum = match params
+                .get("sha256")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<[u8; 32]>(value).ok())
+            {
+                Some(checksum) => checksum,
+                None => return error("recovery requires a 32-byte SHA-256 checksum"),
+            };
+            let revision = match params
+                .get("revision")
+                .cloned()
+                .map(serde_json::from_value::<Option<irondocuments::command::Revision>>)
+            {
+                Some(Ok(revision)) => revision,
+                _ => return error("recovery requires a complete revision token or null"),
+            };
+            Session::restore_recovery(bytes, checksum, revision)
+        } else {
+            Session::open(bytes)
+        };
+        return match opened {
             Ok(opened) => {
                 let summary = describe(&opened);
                 *session = Some(opened);
@@ -87,11 +155,106 @@ pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> V
         return crate::ontology::capabilities();
     }
 
+    if action == "preview_block_edit" {
+        if session.is_none() {
+            return error("no document is open");
+        }
+        let request = match block_edit_request(params, actor_id) {
+            Ok(request) => request,
+            Err(reason) => return error(&reason),
+        };
+        let mut result = execute_as(session, "preview_transaction", &request, actor_id);
+        if result.get("error").is_none() {
+            result["request"] = request;
+        }
+        return result;
+    }
+
     let Some(session) = session.as_mut() else {
         return error("no document is open; call 'open' first");
     };
 
     match action {
+        "get_cell_region" => {
+            crate::workbook_view::query(session, params).unwrap_or_else(|reason| error(&reason))
+        }
+        "get_workbook" => match session.workbook() {
+            Some(workbook) => {
+                json!({ "revision": irondocuments::command::revision(session.log()), "history": irondocuments::history::items(session.log()), "workbook": workbook })
+            }
+            None => error("this document has no typed workbook"),
+        },
+        "execute_transaction" | "preview_transaction" | "undo" | "redo" => {
+            let generated = if matches!(action, "undo" | "redo") {
+                if params.get("idempotency_key").is_some() && params.get("transaction").is_none() {
+                    return error("idempotent undo/redo requires an explicit transaction id");
+                }
+                let Some(base) = params.get("base_revision") else {
+                    return error("undo/redo requires base_revision from get_blocks/get_workbook");
+                };
+                let transaction = match params.get("transaction") {
+                    Some(value) => match serde_json::from_value::<OpId>(value.clone()) {
+                        Ok(id) => Some(id),
+                        Err(_) => return error("transaction must be a transaction id"),
+                    },
+                    None => irondocuments::history::next(session.log(), action == "redo"),
+                };
+                let Some(transaction) = transaction else {
+                    return error("no transaction is available for undo/redo");
+                };
+                let mut generated = json!({"base_revision":base,"commands":[if action=="undo" {irondocuments::command::Command::Undo {transaction}}else{irondocuments::command::Command::Redo {transaction}}]});
+                if let Some(key) = params.get("idempotency_key") {
+                    generated["idempotency_key"] = key.clone();
+                }
+                Some(generated)
+            } else {
+                None
+            };
+            let params = generated.as_ref().unwrap_or(params);
+            let transaction =
+                match irondocuments::editing::request(params, actor_id, crate::now_millis()) {
+                    Ok(request) => request,
+                    Err(refusal) => {
+                        return json!({"error":refusal.because,"because":refusal.because});
+                    }
+                };
+            let actor = session.log().actor(actor_id).cloned().unwrap_or_else(|| {
+                irondocuments::adf::oplog::Actor {
+                    id: actor_id,
+                    name: if actor_id == crate::session::ACTOR_USER {
+                        "user"
+                    } else {
+                        "agent"
+                    }
+                    .into(),
+                    is_agent: actor_id != crate::session::ACTOR_USER,
+                }
+            });
+            if action == "preview_transaction" {
+                return match session.preview_transaction(
+                    actor,
+                    irondocuments::command::EditAuthority {
+                        actor: actor_id,
+                        can_edit: true,
+                    },
+                    transaction,
+                ) {
+                    Ok(preview) => json!({"preview":preview}),
+                    Err(refusal) => json!({"error":refusal.because,"because":refusal.because}),
+                };
+            }
+            match session.execute_transaction(
+                actor,
+                irondocuments::command::EditAuthority {
+                    actor: actor_id,
+                    can_edit: true,
+                },
+                transaction,
+            ) {
+                Ok(receipt) => json!({ "receipt": receipt }),
+                Err(refusal) => json!({ "error": refusal.because, "because": refusal.because }),
+            }
+        }
         "search" => match params.get("query").and_then(Value::as_str) {
             Some(query) => json!({ "hits": hits_to_json(&session.search(query)) }),
             None => error("search requires a 'query' parameter"),
@@ -124,6 +287,8 @@ pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> V
         }
 
         "get_blocks" => json!({
+            "history": irondocuments::history::items(session.log()),
+            "revision": irondocuments::command::revision(session.log()),
             "blocks": session
                 .blocks()
                 .iter()
@@ -160,13 +325,29 @@ pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> V
             }
 
             let mut left = after;
-            let mut inserted = Vec::new();
+            let mut counter = session
+                .log()
+                .ops()
+                .next_back()
+                .map_or(0, |op| op.id.counter);
+            let mut commands = Vec::with_capacity(blocks.len());
             for block in blocks {
-                let id = session.insert_block(ACTOR_AGENT, left, block);
-                inserted.push(op_id_to_json(id));
-                left = Some(id);
+                commands.push(irondocuments::command::Command::InsertBlock { after: left, block });
+                let Some(next) = counter.checked_add(1) else {
+                    return error("the operation counter is exhausted");
+                };
+                counter = next;
+                left = Some(OpId {
+                    counter,
+                    actor: actor_id,
+                });
             }
-            json!({ "inserted": inserted })
+            match session.apply_commands(actor_id, commands) {
+                Ok(receipt) => {
+                    json!({ "inserted": receipt.operations.into_iter().map(op_id_to_json).collect::<Vec<_>>() })
+                }
+                Err(refusal) => json!({ "error": refusal.because, "because": refusal.because }),
+            }
         }
 
         "replace_block" => {
@@ -179,13 +360,17 @@ pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> V
             let Some(block) = parse_markdown_blocks(markdown).into_iter().next() else {
                 return error("'markdown' parsed to no blocks");
             };
-            json!({ "replaced": op_id_to_json(session.replace_block(ACTOR_AGENT, target, block)) })
+            match session.replace_block(actor_id, target, block) {
+                Ok(id) => json!({ "replaced": op_id_to_json(id) }),
+                Err(refusal) => json!({ "error": refusal.because, "because": refusal.because }),
+            }
         }
 
         "delete_block" => match params.get("target").and_then(op_id_from_json) {
-            Some(target) => {
-                json!({ "deleted": op_id_to_json(session.delete_block(ACTOR_AGENT, target)) })
-            }
+            Some(target) => match session.delete_block(actor_id, target) {
+                Ok(id) => json!({ "deleted": op_id_to_json(id) }),
+                Err(refusal) => json!({ "error": refusal.because, "because": refusal.because }),
+            },
             None => error("delete_block requires a 'target' op id"),
         },
 
@@ -197,16 +382,58 @@ pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> V
             None => error("goto_page requires a 'page' parameter"),
         },
 
-        "save" => {
-            let bytes = match session.save() {
-                Ok(bytes) => bytes,
-                Err(why) => return error(&format!("could not save: {why}")),
+        "get_revision" => {
+            json!({"revision":irondocuments::command::revision(session.log()),"dirty":session.is_dirty()})
+        }
+        "recovery_snapshot" => match session.recovery_snapshot() {
+            Ok(snapshot) => {
+                json!({"schema":1,"revision":snapshot.revision,"sha256":snapshot.sha256,"bytes":snapshot.bytes,"byte_count":snapshot.bytes.len(),"title":session.title(),"dirty":session.is_dirty()})
+            }
+            Err(why) => error(&format!("could not checkpoint: {why}")),
+        },
+        "prepare_save" => match session.prepare_save() {
+            Ok(delivery) => {
+                json!({"token":delivery.token,"revision":delivery.revision,"sha256":delivery.sha256,"bytes":delivery.bytes,"byte_count":delivery.bytes.len(),"acknowledgement_required":true})
+            }
+            Err(why) => error(&format!("could not prepare save: {why}")),
+        },
+        "acknowledge_save" | "cancel_save" => {
+            let Some(token) = params.get("token").and_then(Value::as_str) else {
+                return error("save acknowledgement/cancellation requires a token");
             };
-            let path = params
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or("document.adf");
-            write_document(path, &bytes)
+            let result = if action == "acknowledge_save" {
+                session.acknowledge_save(token)
+            } else {
+                session.cancel_save(token)
+            };
+            match result {
+                Ok(()) => {
+                    json!({"token":token,"acknowledged":action=="acknowledge_save","dirty":session.is_dirty()})
+                }
+                Err(why) => error(&why.to_string()),
+            }
+        }
+        "save" => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let path = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(std::path::Path::new);
+                match session.save_file(path) {
+                    Ok((path, length)) => json!({"path":path,"bytes":length}),
+                    Err(why) => error(&format!("could not save: {why}")),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                match session.prepare_save() {
+                    Ok(delivery) => {
+                        json!({"token":delivery.token,"revision":delivery.revision,"sha256":delivery.sha256,"bytes":delivery.bytes,"byte_count":delivery.bytes.len(),"acknowledgement_required":true})
+                    }
+                    Err(why) => error(&format!("could not prepare save: {why}")),
+                }
+            }
         }
 
         "export" => {
@@ -214,8 +441,45 @@ pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> V
                 .get("to")
                 .and_then(Value::as_str)
                 .unwrap_or("markdown");
+            if to.eq_ignore_ascii_case("csv") {
+                let sheet = match params.get("sheet") {
+                    None => 0,
+                    Some(value) => match value.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                        Some(index) => index,
+                        None => return error("CSV sheet must be a nonnegative integer"),
+                    },
+                };
+                let Some(workbook) = session.workbook() else {
+                    return error("this document has no typed workbook");
+                };
+                return match irondocuments::writer::csv(workbook, sheet) {
+                    Ok(content) => json!({"format":"csv","sheet":sheet,"content":content,
+                        "revision":irondocuments::command::revision(session.log()),
+                        "warnings":["CSV contains one visible worksheet, excludes hidden rows and columns, and uses cached formula values. Types, formatting, links, workbook structure and edit history are not preserved."]}),
+                    Err(why) => error(&why.to_string()),
+                };
+            }
+            if to.eq_ignore_ascii_case("xlsx")
+                || to.eq_ignore_ascii_case("docx")
+                || to.eq_ignore_ascii_case("ods")
+            {
+                let result = if to.eq_ignore_ascii_case("xlsx") {
+                    session.export_xlsx()
+                } else if to.eq_ignore_ascii_case("ods") {
+                    session.export_ods()
+                } else {
+                    session.export_docx()
+                };
+                return match result {
+                    Ok(bytes) => json!({ "format": to, "bytes": bytes,
+                        "revision":irondocuments::command::revision(session.log()),
+                        "warnings": if to.eq_ignore_ascii_case("ods") { vec!["ODS exports literal typed cells, links, visibility and validated merge ranges only; fixed-decimal number formats are preserved; formulas, other number formats, errors, widths, frozen panes and names are refused. Supported literal ODS reopens as a typed editable workbook; unsupported features retain document reading only. Native history and unsupported source package objects are not preserved."] } else { vec!["Exports modeled content only; original package parts and unsupported features are not preserved."] } }),
+                    Err(why) => error(&why.to_string()),
+                };
+            }
             match session.export(to) {
-                Ok(text) => json!({ "format": to, "content": text }),
+                Ok(text) => json!({ "format": to, "content": text,
+                    "revision":irondocuments::command::revision(session.log()) }),
                 Err(why) => error(&why.to_string()),
             }
         }
@@ -232,31 +496,84 @@ pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> V
 // platforms the shell reads and writes, and the core moves bytes.
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_document(path: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|why| format!("could not read {path}: {why}"))
+fn open_document(path: &str) -> Result<Session, String> {
+    Session::open_file(std::path::Path::new(path))
+        .map_err(|why| format!("could not open {path}: {why}"))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn read_document(_path: &str) -> Result<Vec<u8>, String> {
+fn open_document(_path: &str) -> Result<Session, String> {
     Err("this platform has no filesystem; use 'open_bytes' instead".to_string())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn write_document(path: &str, bytes: &[u8]) -> Value {
-    match std::fs::write(path, bytes) {
-        Ok(()) => json!({ "path": path, "bytes": bytes.len() }),
-        Err(why) => error(&format!("could not write {path}: {why}")),
+fn block_edit_request(params: &Value, actor: u64) -> Result<Value, String> {
+    use irondocuments::command::Command;
+    let base = params
+        .get("base_revision")
+        .ok_or("block preview requires base_revision")?;
+    let revision: Option<irondocuments::command::Revision> =
+        serde_json::from_value(base.clone())
+            .map_err(|_| "block preview requires a complete revision token or null".to_string())?;
+    let operation = params["operation"]
+        .as_str()
+        .ok_or("choose insert, replace or delete")?;
+    let target = || {
+        params
+            .get("target")
+            .and_then(op_id_from_json)
+            .ok_or_else(|| "a valid target block ID is required".to_string())
+    };
+    let mut commands = Vec::new();
+    if operation == "delete" {
+        commands.push(Command::DeleteBlock { target: target()? });
+    } else {
+        let markdown = params["markdown"]
+            .as_str()
+            .ok_or("Markdown content is required")?;
+        if markdown.len() > 1024 * 1024 {
+            return Err("block draft exceeds the 1 MiB limit".into());
+        }
+        let blocks = parse_markdown_blocks(markdown);
+        if blocks.is_empty() {
+            return Err("write at least one Markdown block".into());
+        }
+        if blocks.len() > 256 {
+            return Err("block draft exceeds the 256-block limit".into());
+        }
+        if operation == "replace" {
+            if blocks.len() != 1 {
+                return Err("replace requires exactly one Markdown block; insert additional blocks separately".into());
+            }
+            commands.push(Command::ReplaceBlock {
+                target: target()?,
+                block: blocks.into_iter().next().unwrap(),
+            });
+        } else if operation == "insert" {
+            let mut after = match params.get("after") {
+                None | Some(Value::Null) => None,
+                Some(value) => {
+                    Some(op_id_from_json(value).ok_or("after must be a valid block ID or null")?)
+                }
+            };
+            // Predicted insertion IDs derive from the requested base so an
+            // identical keyed preview remains identical after commit/reopen.
+            let mut counter = revision.map_or(0, |revision| revision.head.counter);
+            for block in blocks {
+                commands.push(Command::InsertBlock { after, block });
+                counter = counter
+                    .checked_add(1)
+                    .ok_or("the operation counter is exhausted")?;
+                after = Some(OpId { counter, actor });
+            }
+        } else {
+            return Err("choose insert, replace or delete".into());
+        }
     }
-}
-
-/// The document is still serialised — the shell hands the bytes to a download
-/// or a share sheet. Reporting a path that was never written would be a lie.
-#[cfg(target_arch = "wasm32")]
-fn write_document(_path: &str, bytes: &[u8]) -> Value {
-    json!({
-        "bytes": bytes.len(),
-        "note": "returned to the host; this platform has no filesystem"
-    })
+    let mut request = json!({"base_revision":base,"commands":commands});
+    if let Some(key) = params.get("idempotency_key") {
+        request["idempotency_key"] = key.clone();
+    }
+    Ok(request)
 }
 
 /// Parse Markdown into blocks, reusing the engine's own reader.
@@ -314,11 +631,345 @@ fn error(message: &str) -> Value {
 mod tests {
     use super::*;
 
+    #[test]
+    fn human_markdown_preview_commits_exact_batch_with_user_attribution() {
+        let mut session = opened();
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        let before = session.as_ref().unwrap().log().encode();
+        let params = json!({"operation":"insert","after":state["blocks"][1]["id"],"markdown":"## Human heading\n\nHuman paragraph","base_revision":state["revision"],"idempotency_key":"human-draft"});
+        let preview = execute_as(
+            &mut session,
+            "preview_block_edit",
+            &params,
+            crate::session::ACTOR_USER,
+        );
+        assert!(preview.get("preview").is_some(), "{preview}");
+        assert_eq!(preview["preview"]["diff"].as_array().unwrap().len(), 2);
+        assert_eq!(session.as_ref().unwrap().log().encode(), before);
+        assert!(!session.as_ref().unwrap().is_dirty());
+        let committed = execute_as(
+            &mut session,
+            "execute_transaction",
+            &preview["request"],
+            crate::session::ACTOR_USER,
+        );
+        assert!(committed.get("receipt").is_some(), "{committed}");
+        assert_eq!(
+            committed["receipt"]["operations"][0]["actor"],
+            crate::session::ACTOR_USER
+        );
+        let repeated = execute_as(
+            &mut session,
+            "execute_transaction",
+            &preview["request"],
+            crate::session::ACTOR_USER,
+        );
+        assert_eq!(repeated["receipt"]["replayed"], true);
+        let regenerated = execute_as(
+            &mut session,
+            "preview_block_edit",
+            &params,
+            crate::session::ACTOR_USER,
+        );
+        assert_eq!(regenerated["request"], preview["request"]);
+        assert_eq!(regenerated["preview"]["receipt"]["replayed"], true);
+        assert_eq!(regenerated["preview"]["diff"], json!([]));
+        let blocks = execute(&mut session, "get_blocks", &json!({}));
+        let human = blocks["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["text"] == "Human heading")
+            .unwrap();
+        assert_eq!(human["by_agent"], false);
+    }
+
+    #[test]
+    fn block_preview_refuses_stale_multi_replacement_and_invalid_anchor_without_mutation() {
+        let mut session = opened();
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        let before = session.as_ref().unwrap().log().encode();
+        for params in [
+            json!({"operation":"replace","target":state["blocks"][1]["id"],"markdown":"First\n\nSecond","base_revision":state["revision"]}),
+            json!({"operation":"insert","after":{"counter":"bad"},"markdown":"Draft","base_revision":state["revision"]}),
+            json!({"operation":"insert","markdown":"Draft"}),
+            json!({"operation":"delete","target":state["blocks"][1]["id"],"base_revision":null}),
+            json!({"operation":"insert","markdown":"a\n\n".repeat(257),"base_revision":state["revision"]}),
+            json!({"operation":"insert","markdown":"a".repeat(1024*1024+1),"base_revision":state["revision"]}),
+        ] {
+            let result = execute(&mut session, "preview_block_edit", &params);
+            assert!(result.get("error").is_some(), "{result}");
+            assert_eq!(session.as_ref().unwrap().log().encode(), before);
+        }
+    }
+
+    #[test]
+    fn recovery_action_validates_schema_and_cannot_replace_pending_work() {
+        let mut source = opened();
+        execute(
+            &mut source,
+            "insert_block",
+            &json!({"markdown":"Recovery action."}),
+        );
+        let snapshot = execute(&mut source, "recovery_snapshot", &json!({}));
+        let mut restored = None;
+        let mut wrong = snapshot.clone();
+        wrong["schema"] = json!(2);
+        assert!(
+            execute(&mut restored, "restore_recovery", &wrong)
+                .get("error")
+                .is_some()
+        );
+        assert!(restored.is_none());
+        let result = execute(&mut restored, "restore_recovery", &snapshot);
+        assert!(result.get("error").is_none(), "{result}");
+        assert!(restored.as_ref().unwrap().is_dirty());
+        let before = restored.as_ref().unwrap().log().encode();
+        assert!(
+            execute(&mut restored, "restore_recovery", &snapshot)
+                .get("error")
+                .is_some()
+        );
+        assert_eq!(restored.as_ref().unwrap().log().encode(), before);
+    }
+
+    #[test]
+    fn save_delivery_actions_expose_snapshot_and_require_matching_acknowledgement() {
+        let mut session = opened();
+        execute(
+            &mut session,
+            "insert_block",
+            &json!({"markdown":"To deliver."}),
+        );
+        let delivery = execute(&mut session, "prepare_save", &json!({}));
+        assert_eq!(delivery["acknowledgement_required"], true);
+        assert!(delivery["bytes"].as_array().is_some());
+        assert_eq!(delivery["sha256"].as_array().unwrap().len(), 32);
+        assert!(session.as_ref().unwrap().is_dirty());
+        assert!(
+            execute(&mut session, "acknowledge_save", &json!({}))
+                .get("error")
+                .is_some()
+        );
+        assert!(
+            execute(
+                &mut session,
+                "acknowledge_save",
+                &json!({"token":"unknown"})
+            )
+            .get("error")
+            .is_some()
+        );
+        let ack = execute(
+            &mut session,
+            "acknowledge_save",
+            &json!({"token":delivery["token"]}),
+        );
+        assert_eq!(ack["dirty"], false);
+        let pending = execute(&mut session, "prepare_save", &json!({}));
+        let cancelled = execute(
+            &mut session,
+            "cancel_save",
+            &json!({"token":pending["token"]}),
+        );
+        assert_eq!(cancelled["acknowledged"], false);
+    }
+
+    #[test]
+    fn lifecycle_actions_refuse_to_discard_unsaved_edits() {
+        let mut session = opened();
+        execute(
+            &mut session,
+            "insert_block",
+            &json!({"markdown":"Pending work."}),
+        );
+        let before = session.as_ref().unwrap().log().encode();
+        for (action, params) in [
+            ("create", json!({"kind":"document"})),
+            ("open", json!({"path":"other.adf"})),
+            ("open_bytes", json!({"bytes":b"Replacement."})),
+        ] {
+            let refused = execute(&mut session, action, &params);
+            assert!(
+                refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("save the current changes")
+            );
+            assert_eq!(session.as_ref().unwrap().log().encode(), before);
+            assert!(session.as_ref().unwrap().is_dirty());
+        }
+    }
+
     fn opened() -> Option<Session> {
         Some(
             Session::open(b"# Report\n\nRevenue grew across EMEA.\n\n- Hiring on plan\n".to_vec())
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn preview_keeps_session_clean_and_commit_uses_the_same_commands() {
+        let mut session = opened();
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        let before = session.as_ref().unwrap().log().encode();
+        let request = json!({"base_revision":state["revision"],"commands":[{"command":"replace_block","target":state["blocks"][1]["id"],"block":Block::paragraph("Previewed forecast")}]});
+        let proposed = execute(&mut session, "preview_transaction", &request);
+        assert_eq!(proposed["preview"]["diff"][0]["kind"], "block");
+        assert_eq!(
+            proposed["preview"]["diff"][0]["target"],
+            state["blocks"][1]["id"]
+        );
+        assert!(
+            proposed["preview"]["receipt"]["operations"]
+                .as_array()
+                .is_some()
+        );
+        assert_eq!(before, session.as_ref().unwrap().log().encode());
+        assert!(!session.as_ref().unwrap().is_dirty());
+        assert!(
+            !session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Previewed forecast")
+        );
+        let committed = execute(&mut session, "execute_transaction", &request);
+        assert!(committed.get("receipt").is_some());
+        assert!(session.as_ref().unwrap().is_dirty());
+        assert!(
+            session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Previewed forecast")
+        );
+        let stale = execute(&mut session, "preview_transaction", &request);
+        assert!(stale["because"].as_str().unwrap().contains("revision"));
+    }
+
+    #[test]
+    fn persisted_retry_keeps_reader_clean_and_preview_has_no_new_diff() {
+        let mut session = opened();
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        let request = json!({"idempotency_key":"reader-edit","base_revision":state["revision"],"commands":[{"command":"replace_block","target":state["blocks"][1]["id"],"block":Block::paragraph("Retry forecast.")}]});
+        let first = execute(&mut session, "execute_transaction", &request);
+        let bytes = session.as_mut().unwrap().save().unwrap();
+        let before = session.as_ref().unwrap().log().encode();
+        let repeated = execute(&mut session, "execute_transaction", &request);
+        assert_eq!(repeated["receipt"]["replayed"], true);
+        assert_eq!(
+            repeated["receipt"]["transaction"],
+            first["receipt"]["transaction"]
+        );
+        assert!(!session.as_ref().unwrap().is_dirty());
+        assert_eq!(session.as_ref().unwrap().log().encode(), before);
+        assert_eq!(session.as_mut().unwrap().save().unwrap(), bytes);
+        let preview = execute(&mut session, "preview_transaction", &request);
+        assert_eq!(preview["preview"]["receipt"]["replayed"], true);
+        assert!(preview["preview"]["diff"].as_array().unwrap().is_empty());
+        let undo = json!({"idempotency_key":"reader-undo","base_revision":first["receipt"]["revision"],"transaction":first["receipt"]["transaction"]});
+        let undone = execute(&mut session, "undo", &undo);
+        assert_eq!(undone["receipt"]["replayed"], false);
+        let bytes = session.as_mut().unwrap().save().unwrap();
+        let repeated = execute(&mut session, "undo", &undo);
+        assert_eq!(repeated["receipt"]["replayed"], true);
+        assert!(!session.as_ref().unwrap().is_dirty());
+        assert_eq!(session.as_mut().unwrap().save().unwrap(), bytes);
+    }
+
+    #[test]
+    fn agent_undo_redo_requires_revisions_and_restores_content() {
+        let mut session = opened();
+        let before = execute(&mut session, "get_blocks", &json!({}));
+        let request = json!({"base_revision":before["revision"],"commands":[{"command":"replace_block","target":before["blocks"][1]["id"],"block":Block::paragraph("Undoable forecast.")}]});
+        let receipt = execute(&mut session, "execute_transaction", &request);
+        assert!(receipt["receipt"]["transaction"].is_object());
+        assert!(
+            execute(&mut session, "undo", &json!({}))
+                .get("error")
+                .is_some()
+        );
+        assert!(
+            execute(
+                &mut session,
+                "undo",
+                &json!({"base_revision":before["revision"]})
+            )
+            .get("error")
+            .is_some()
+        );
+        let current = execute(&mut session, "get_blocks", &json!({}));
+        let undo = execute(
+            &mut session,
+            "undo",
+            &json!({"base_revision":current["revision"]}),
+        );
+        assert!(undo.get("receipt").is_some());
+        assert!(
+            session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Revenue grew")
+        );
+        let current = execute(&mut session, "get_blocks", &json!({}));
+        let redo = execute(
+            &mut session,
+            "redo",
+            &json!({"base_revision":current["revision"]}),
+        );
+        assert!(redo.get("receipt").is_some());
+        assert!(
+            session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Undoable forecast.")
+        );
+    }
+
+    #[test]
+    fn agent_transactions_are_atomic_and_revision_aware() {
+        let mut session = opened();
+        let blocks = execute(&mut session, "get_blocks", &json!({}));
+        let target = blocks["blocks"][1]["id"].clone();
+        let request = json!({
+            "base_revision": blocks["revision"],
+            "commands": [{ "command": "replace_block", "target": target,
+                "block": irondocuments::doc::Block::paragraph("Changed forecast") }]
+        });
+        let response = execute(&mut session, "execute_transaction", &request);
+        assert_eq!(response["receipt"]["changed_nodes"][0], target);
+        let stale = execute(&mut session, "execute_transaction", &request);
+        assert!(stale["because"].as_str().unwrap().contains("revision"));
+        let current = execute(&mut session, "get_blocks", &json!({}));
+        let failed = execute(
+            &mut session,
+            "execute_transaction",
+            &json!({
+                "base_revision": current["revision"],
+                "commands": [
+                    { "command": "delete_block", "target": target },
+                    { "command": "delete_block", "target": { "counter": 0, "actor": 0 } }
+                ]
+            }),
+        );
+        assert!(failed["because"].is_string());
+        assert_eq!(current, execute(&mut session, "get_blocks", &json!({})));
+    }
+
+    #[test]
+    fn open_bytes_rejects_values_larger_than_a_byte() {
+        let mut session = None;
+        assert!(
+            execute(&mut session, "open_bytes", &json!({ "bytes": [256] }))["error"].is_string()
+        );
+        assert!(session.is_none());
     }
 
     #[test]
@@ -467,8 +1118,67 @@ Body text.
         let ok = execute(&mut session, "export", &json!({ "to": "markdown" }));
         assert!(ok["content"].as_str().unwrap().contains("Report"));
 
-        let bad = execute(&mut session, "export", &json!({ "to": "docx" }));
-        assert!(bad.get("error").is_some(), "we do not write OOXML");
+        let docx = execute(&mut session, "export", &json!({ "to": "docx" }));
+        assert!(docx["bytes"].as_array().is_some());
+        let bad = execute(&mut session, "export", &json!({ "to": "pptx" }));
+        assert!(bad.get("error").is_some());
+    }
+
+    #[test]
+    fn csv_export_selects_a_sheet_without_mutating_history_or_delivery() {
+        use irondocuments::{
+            adf::write::AdfWriter,
+            doc::SemanticDoc,
+            sheet::{Cell, Sheet, Value as CellValue, Workbook},
+        };
+        let mut first = Sheet::new("First");
+        first.set(Cell::new(0, 0, CellValue::Text("First value".into())));
+        let mut second = Sheet::new("Second");
+        second.set(Cell::new(0, 0, CellValue::Number(7.0)));
+        let mut hidden = Sheet::new("Hidden");
+        hidden.hidden = true;
+        let bytes = AdfWriter::new().write_workbook(
+            &Workbook {
+                sheets: vec![first, second, hidden],
+                ..Default::default()
+            },
+            &SemanticDoc::default(),
+            "adf",
+        );
+        let mut session = Some(Session::open(bytes).unwrap());
+        let revision = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
+        let edited = execute(
+            &mut session,
+            "execute_transaction",
+            &json!({"base_revision":revision,"commands":[{"command":"set_cell","sheet":1,"cell":{"row":0,"column":0,"value":{"type":"number","value":8.0}}}]}),
+        );
+        assert!(edited.get("error").is_none(), "{edited}");
+        let delivery = execute(&mut session, "prepare_save", &json!({}));
+        let before = session.as_ref().unwrap().log().encode();
+        let result = execute(&mut session, "export", &json!({"to":"CSV","sheet":1}));
+        assert_eq!(result["content"], "8\r\n");
+        assert_eq!(result["sheet"], 1);
+        assert!(!result["warnings"].as_array().unwrap().is_empty());
+        for sheet in [json!(-1), json!(1.5), json!("1"), json!(2), json!(99)] {
+            assert!(
+                execute(&mut session, "export", &json!({"to":"csv","sheet":sheet}))
+                    .get("error")
+                    .is_some()
+            );
+        }
+        assert!(execute(&mut session, "export", &json!({"to":"xlsx"}))["bytes"].is_array());
+        assert_eq!(session.as_ref().unwrap().log().encode(), before);
+        assert!(session.as_ref().unwrap().is_dirty());
+        assert!(
+            execute(
+                &mut session,
+                "acknowledge_save",
+                &json!({"token":delivery["token"]})
+            )["acknowledged"]
+                .as_bool()
+                .unwrap()
+        );
+        assert!(!session.as_ref().unwrap().is_dirty());
     }
 
     #[test]

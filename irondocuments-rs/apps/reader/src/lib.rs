@@ -12,9 +12,10 @@
 //! boundary and are worth stating, because both are easy to reintroduce by
 //! accident:
 //!
-//! - **No filesystem.** [`session::Session::open`] takes bytes. A browser has
+//! - **Portable loading takes bytes.** [`session::Session::open`] takes bytes. A browser has
 //!   no paths, and Android's content URIs are not paths either. Reading a file
-//!   is the shell's job.
+//!   is the shell's job. Native-only file saving and recovery adapters are
+//!   compiled separately from the browser core.
 //! - **No wall clock by default.** `SystemTime::now` panics on
 //!   `wasm32-unknown-unknown`. Timestamps come from [`now_millis`], which is
 //!   real on native and zero on wasm — and nothing depends on it for
@@ -24,8 +25,12 @@
 pub mod actions;
 pub mod canvas;
 pub mod glyphs;
+pub mod mobile;
 pub mod ontology;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod recovery;
 pub mod session;
+mod workbook_view;
 
 /// The browser and mobile-web shell.
 #[cfg(target_arch = "wasm32")]
@@ -37,7 +42,7 @@ pub mod web;
 pub mod android;
 
 /// The iOS shell, same shape again — a C ABI for Swift rather than JNI.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", test))]
 pub mod apple;
 
 /// Milliseconds since the Unix epoch.

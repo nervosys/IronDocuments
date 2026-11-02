@@ -33,10 +33,20 @@ final class ViewController: UIViewController {
         search.returnKeyType = .search
         search.delegate = self
 
-        let searchRow = UIStackView(arrangedSubviews: [search, button("Save", #selector(save))])
+        let searchRow = UIStackView(arrangedSubviews: [search, button("Save", #selector(save)), button("Recover", #selector(recover))])
         searchRow.spacing = 8
 
         status.text = "Open a document to begin."
+        do {
+            let base = try FileManager.default.url(for: .applicationSupportDirectory,
+                in: .userDomainMask, appropriateFor: nil, create: true)
+            let recovery = Reader.configureRecovery(base.appendingPathComponent("IronDocuments/recovery", isDirectory: true))
+            if let error = recovery["error"] as? String { status.text = "Recovery unavailable: \(error)" }
+            else if let entries = recovery["recoveries"] as? [[String: Any]], !entries.isEmpty {
+                status.text = "\(entries.count) recovery checkpoint(s) available. Tap Recover."
+            }
+        } catch { status.text = "Recovery unavailable: \(error.localizedDescription)" }
+
         status.font = .preferredFont(forTextStyle: .footnote)
         status.textColor = .secondaryLabel
         status.adjustsFontSizeToFitWidth = true
@@ -74,6 +84,7 @@ final class ViewController: UIViewController {
     /// The document picker, not a path: iOS sandboxes the filesystem, which is
     /// exactly why the core opens from bytes.
     @objc private func pickDocument() {
+        guard !Reader.isDirty else { status.text = "Save current changes before opening another document."; return }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data])
         picker.delegate = self
         present(picker, animated: true)
@@ -90,15 +101,73 @@ final class ViewController: UIViewController {
         page.setNeedsDisplay()
     }
 
-    @objc private func save() {
-        let bytes = Reader.save()
-        guard !bytes.isEmpty else { status.text = "Nothing to save."; return }
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        showRecoveryError()
+    }
 
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("document.adf")
-        try? bytes.write(to: url)
-        status.text = "Saved \(bytes.count) bytes."
-        present(UIActivityViewController(activityItems: [url], applicationActivities: nil),
-                animated: true)
+    func showRecoveryError() {
+        if let error = Reader.execute("recovery_status")["error"] as? String {
+            status.text = "\(status.text ?? "") — Recovery unavailable: \(error)"
+        }
+    }
+
+    @objc private func recover() {
+        let result = Reader.execute("list_recoveries")
+        if let error = result["error"] as? String { status.text = error; return }
+        guard let records = result["recoveries"] as? [[String: Any]], !records.isEmpty else {
+            status.text = "No recovery checkpoints available."; return
+        }
+        let choices = UIAlertController(title: "Recovery checkpoints", message: nil, preferredStyle: .actionSheet)
+        for record in records {
+            guard let id = record["id"] as? String else { continue }
+            let title = record["title"] as? String ?? "Untitled"
+            let updated = (record["updated"] as? NSNumber)?.doubleValue ?? 0
+            let label = "\(title) — \(Date(timeIntervalSince1970: updated / 1000).description) (\(id.prefix(8)))"
+            choices.addAction(UIAlertAction(title: label, style: .default) { [weak self] _ in
+                let review = UIAlertController(title: title, message: "Restore unsaved work or discard this checkpoint?", preferredStyle: .alert)
+                review.addAction(UIAlertAction(title: "Restore", style: .default) { _ in
+                    let restored = Reader.execute("restore_checkpoint", ["id": id])
+                    self?.status.text = restored["error"] as? String ?? "Restored as unsaved work."
+                    self?.showRecoveryError()
+                    self?.page.setNeedsDisplay()
+                })
+                review.addAction(UIAlertAction(title: "Discard checkpoint", style: .destructive) { _ in
+                    let discarded = Reader.execute("discard_checkpoint", ["id": id])
+                    self?.status.text = discarded["error"] as? String ?? "Checkpoint discarded; open contents unchanged."
+                })
+                review.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                self?.present(review, animated: true)
+            })
+        }
+        choices.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        choices.popoverPresentationController?.sourceView = view
+        choices.popoverPresentationController?.sourceRect = view.bounds
+        present(choices, animated: true)
+    }
+
+    @objc private func save() {
+        var delivery: Reader.SaveDelivery?
+        do {
+            let prepared = try Reader.prepareSave()
+            delivery = prepared
+            let directory = try FileManager.default.url(for: .documentDirectory,
+                in: .userDomainMask, appropriateFor: nil, create: true)
+            let url = directory.appendingPathComponent("document-\(UUID().uuidString).adf")
+            try prepared.bytes.write(to: url, options: .atomic)
+            let acknowledgement = Reader.execute("acknowledge_save", ["token": prepared.token])
+            status.text = acknowledgement["error"] != nil
+                ? "Saved local copy; newer edits remain unsaved."
+                : "Saved \(prepared.bytes.count) bytes to app documents."
+            let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            share.popoverPresentationController?.sourceView = view
+            share.popoverPresentationController?.sourceRect = view.bounds
+            showRecoveryError()
+            present(share, animated: true)
+        } catch {
+            if let prepared = delivery { Reader.execute("cancel_save", ["token": prepared.token]) }
+            status.text = "Could not save: \(error.localizedDescription)"
+        }
     }
 }
 

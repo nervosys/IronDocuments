@@ -35,6 +35,9 @@ enum Pane {
 
 struct App {
     session: Option<Session>,
+    recovery: Option<irondoc_reader::recovery::RecoveryStore>,
+    recovery_id: String,
+    checkpoint_revision: Option<serde_json::Value>,
     status: String,
     pane: Pane,
     query: String,
@@ -59,6 +62,7 @@ struct App {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
+    New(&'static str),
     Open(String),
     NextPage,
     PreviousPage,
@@ -70,13 +74,19 @@ enum Msg {
     SelectBlock(usize),
     DeleteSelected,
     Save,
+    Undo,
+    Redo,
     Export(String),
+    Recover,
 }
 
 impl App {
     fn new() -> App {
         App {
             session: None,
+            recovery: None,
+            recovery_id: irondoc_reader::recovery::RecoveryStore::new_id(),
+            checkpoint_revision: None,
             status: "No document open. Pass a path on the command line.".into(),
             pane: Pane::Page,
             query: String::new(),
@@ -90,11 +100,94 @@ impl App {
         }
     }
 
+    fn checkpoint_current(&mut self) {
+        let (Some(store), Some(session)) = (&self.recovery, &self.session) else {
+            return;
+        };
+        let result = if session.is_dirty() {
+            let revision = actions::execute(
+                &mut self.session,
+                "get_revision",
+                &serde_json::json!({}),
+            )["revision"]
+                .clone();
+            if self.checkpoint_revision.as_ref() == Some(&revision) {
+                return;
+            }
+            match store.checkpoint(&self.recovery_id, self.session.as_ref().unwrap()) {
+                Ok(()) => {
+                    self.checkpoint_revision = Some(revision);
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        } else if self.checkpoint_revision.is_some() {
+            match store.remove(&self.recovery_id) {
+                Ok(()) => {
+                    self.checkpoint_revision = None;
+                    self.recovery_id = irondoc_reader::recovery::RecoveryStore::new_id();
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            self.status
+                .push_str(&format!(" — Recovery unavailable: {error}"));
+        }
+    }
+
+    fn recovery_action(&mut self, action: &str, params: &serde_json::Value) -> serde_json::Value {
+        let result = (|| -> std::result::Result<serde_json::Value, String> {
+            let store = self
+                .recovery
+                .as_ref()
+                .ok_or("Native recovery is unavailable")?;
+            if action == "discard_checkpoint" {
+                let id = params["id"].as_str().ok_or("A recovery ID is required")?;
+                store.remove(id).map_err(|e| e.to_string())?;
+                if id == self.recovery_id {
+                    self.checkpoint_revision = None;
+                }
+                return Ok(serde_json::json!({"discarded":id}));
+            }
+            let entries = if action == "restore_checkpoint" {
+                Vec::new()
+            } else {
+                store.list().map_err(|e| e.to_string())?
+            };
+            if action == "list_recoveries" {
+                return Ok(serde_json::json!({"recoveries":entries}));
+            }
+            if self.session.as_ref().is_some_and(Session::is_dirty) {
+                return Err("Save current changes before restoring recovery".into());
+            }
+            let id = if action == "restore_checkpoint" {
+                params["id"].as_str().ok_or("A recovery ID is required")?
+            } else {
+                entries
+                    .first()
+                    .and_then(|e| e["id"].as_str())
+                    .ok_or("No recovery checkpoints available")?
+            };
+            self.session = Some(store.restore(id).map_err(|e| e.to_string())?);
+            self.selected = None;
+            self.hits.clear();
+            self.recovery_id = irondoc_reader::recovery::RecoveryStore::new_id();
+            self.checkpoint_revision = None;
+            Ok(serde_json::json!({"restored":id,"dirty":true}))
+        })();
+        result.unwrap_or_else(|error| serde_json::json!({"error":error}))
+    }
+
     fn open_path(&mut self, path: &str) {
-        match std::fs::read(path)
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| Session::open(bytes).map_err(|e| e.to_string()))
-        {
+        if self.session.as_ref().is_some_and(Session::is_dirty) {
+            self.status = "Save the current changes before opening another document.".into();
+            return;
+        }
+        match Session::open_file(std::path::Path::new(path)).map_err(|e| e.to_string()) {
             Ok(session) => {
                 self.status = format!(
                     "{} — {}, {} page(s)",
@@ -117,6 +210,28 @@ impl Model for App {
 
     fn update(&mut self, msg: Msg) -> Command<Msg> {
         match msg {
+            Msg::New(kind) => {
+                if self.session.as_ref().is_some_and(Session::is_dirty) {
+                    self.status =
+                        "Save the current changes before creating another document.".into();
+                } else {
+                    match Session::create(kind) {
+                        Ok(session) => {
+                            self.session = Some(session);
+                            self.selected = None;
+                            self.hits.clear();
+                            self.pane = Pane::Page;
+                            self.status = format!("Created a new {kind}.");
+                        }
+                        Err(why) => self.status = why.to_string(),
+                    }
+                }
+            }
+            Msg::Recover => {
+                let result =
+                    self.recovery_action("restore_latest_recovery", &serde_json::json!({}));
+                self.status = result.to_string();
+            }
             Msg::Open(path) => self.open_path(&path),
             Msg::ShowPane(pane) => self.pane = pane,
             Msg::SetQuery(query) => self.query = query,
@@ -154,31 +269,67 @@ impl Model for App {
                 if let (Some(session), Some(index)) = (&mut self.session, self.selected)
                     && let Some(id) = session.blocks().get(index).map(|(id, _)| *id)
                 {
-                    session.delete_block(ACTOR_USER, id);
-                    self.status = "Deleted a block.".into();
-                    self.selected = None;
+                    match session.delete_block(ACTOR_USER, id) {
+                        Ok(_) => {
+                            self.status = "Deleted a block.".into();
+                            self.selected = None;
+                        }
+                        Err(refusal) => self.status = refusal.because,
+                    }
+                }
+            }
+            Msg::Undo | Msg::Redo => {
+                if let Some(session) = &mut self.session {
+                    self.status = match session.undo_or_redo(ACTOR_USER, msg == Msg::Redo) {
+                        Ok(_) => {
+                            self.selected = None;
+                            if msg == Msg::Redo {
+                                "Redid a transaction.".into()
+                            } else {
+                                "Undid a transaction.".into()
+                            }
+                        }
+                        Err(refusal) => refusal.because,
+                    };
                 }
             }
             Msg::Save => {
                 if let Some(session) = &mut self.session {
-                    self.status = match session.save() {
-                        Ok(bytes) => match std::fs::write("document.adf", &bytes) {
-                            Ok(()) => format!("Saved {} bytes to document.adf", bytes.len()),
-                            Err(why) => format!("Could not write document.adf: {why}"),
-                        },
+                    self.status = match session.save_file(None) {
+                        Ok((path, length)) => format!("Saved {length} bytes to {}", path.display()),
                         Err(why) => format!("Could not save: {why}"),
                     };
                 }
             }
             Msg::Export(to) => {
                 if let Some(session) = &self.session {
-                    self.status = match session.export(&to) {
-                        Ok(text) => format!("Exported {} characters of {to}", text.len()),
+                    let output = if to == "xlsx" {
+                        session.export_xlsx()
+                    } else if to == "ods" {
+                        session.export_ods()
+                    } else if to == "docx" {
+                        session.export_docx()
+                    } else {
+                        session.export(&to).map(String::into_bytes)
+                    };
+                    self.status = match output {
+                        Ok(bytes) => {
+                            let extension = if to == "markdown" { "md" } else { &to };
+                            let path = format!("document.{extension}");
+                            match irondocuments::file_io::write_atomic(
+                                std::path::Path::new(&path),
+                                &bytes,
+                            ) {
+                                Ok(()) => format!("Exported {path}."),
+                                Err(why) => format!("Could not write {path}: {why}"),
+                            }
+                        }
                         Err(why) => format!("Could not export: {why}"),
                     };
                 }
             }
         }
+        self.checkpoint_current();
         Command::None
     }
 
@@ -256,6 +407,11 @@ impl Model for App {
 
     fn register_ontology(&self, registry: &mut OntologyRegistry) {
         ontology::register(registry);
+        registry.register_schema(dewey::ontology::WidgetSchema::new(
+            "NativeRecovery",
+            "Native checkpoints: list_recoveries; restore_latest_recovery; restore_checkpoint(id); discard_checkpoint(id). Restoration requires a clean session and leaves restored work unsaved.",
+            SemanticRole::Container,
+        ));
     }
 
     fn execute_action(
@@ -265,8 +421,25 @@ impl Model for App {
         params: &serde_json::Value,
     ) -> serde_json::Value {
         // Straight into the same session the buttons drive — see `actions`.
-        let result = actions::execute(&mut self.session, action, params);
-        self.status = format!("Agent: {action}");
+        let result = if action == "capabilities" {
+            native_capabilities()
+        } else if matches!(
+            action,
+            "list_recoveries"
+                | "restore_latest_recovery"
+                | "restore_checkpoint"
+                | "discard_checkpoint"
+        ) {
+            self.recovery_action(action, params)
+        } else {
+            actions::execute(&mut self.session, action, params)
+        };
+        self.status = result
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Agent: {action}"));
+        self.checkpoint_current();
         result
     }
 
@@ -297,6 +470,13 @@ impl App {
                 Constraint::Length(70.0),
                 Constraint::Fill(1.0),
                 Constraint::Length(80.0),
+                Constraint::Length(75.0),
+                Constraint::Length(75.0),
+                Constraint::Length(75.0),
+                Constraint::Length(80.0),
+                Constraint::Length(65.0),
+                Constraint::Length(65.0),
+                Constraint::Length(75.0),
             ],
         )
         .split(area);
@@ -350,6 +530,48 @@ impl App {
             .render(columns[5], frame);
 
         self.button("Save [s]", "save", Msg::Save, columns[6], frame);
+        self.button(
+            "New doc",
+            "new_document",
+            Msg::New("document"),
+            columns[7],
+            frame,
+        );
+        self.button(
+            "New cells",
+            "new_spreadsheet",
+            Msg::New("spreadsheet"),
+            columns[8],
+            frame,
+        );
+        self.button(
+            "New slides",
+            "new_presentation",
+            Msg::New("presentation"),
+            columns[9],
+            frame,
+        );
+        let target = if self.session.as_ref().and_then(Session::workbook).is_some() {
+            "xlsx"
+        } else {
+            "docx"
+        };
+        self.button(
+            "Export",
+            "export",
+            Msg::Export(target.into()),
+            columns[10],
+            frame,
+        );
+        self.button("Undo", "undo", Msg::Undo, columns[11], frame);
+        self.button("Redo", "redo", Msg::Redo, columns[12], frame);
+        self.button(
+            "Recover",
+            "restore_latest_recovery",
+            Msg::Recover,
+            columns[13],
+            frame,
+        );
     }
 
     /// The outline's own controls, shown only where they apply.
@@ -506,22 +728,43 @@ fn truncate(text: &str, limit: usize) -> String {
     out
 }
 
+fn native_capabilities() -> serde_json::Value {
+    let mut capabilities = ontology::capabilities();
+    for action in [
+        "list_recoveries",
+        "restore_latest_recovery",
+        "restore_checkpoint",
+        "discard_checkpoint",
+    ] {
+        capabilities["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(action));
+    }
+    capabilities["native_recovery"] = serde_json::json!({"restore_checkpoint":{"id":"recovery ID"},"discard_checkpoint":{"id":"recovery ID"},"automatic_checkpoint":"after desktop mutations; confirmed saves clear this window checkpoint"});
+    capabilities
+}
+
 fn main() -> std::result::Result<(), eframe::Error> {
     // Agent discovery without launching a window: an agent can ask what this
     // program does before deciding to drive it.
     if std::env::args().any(|arg| arg == "--capabilities") {
-        println!("{:#}", ontology::capabilities());
+        println!("{:#}", native_capabilities());
         return Ok(());
     }
 
     let mut app = App::new();
+    match irondoc_reader::recovery::RecoveryStore::user_default() {
+        Ok(store) => app.recovery = Some(store),
+        Err(error) => app.status = format!("Recovery unavailable: {error}"),
+    }
     if let Some(path) = std::env::args().nth(1) {
         app.open_path(&path);
     }
 
     Program::new(app)
         .with_options(ProgramOptions {
-            width: 1100.0,
+            width: 1400.0,
             height: 800.0,
             ..Default::default()
         })
@@ -532,6 +775,111 @@ fn main() -> std::result::Result<(), eframe::Error> {
 mod tests {
     use super::*;
     use dewey::event::{KeyEventKind, KeyModifiers};
+
+    #[test]
+    fn desktop_checkpoints_agent_edits_restores_and_clears_only_owned_record() {
+        use irondoc_reader::recovery::RecoveryStore;
+        let root = std::env::temp_dir().join(RecoveryStore::new_id());
+        let mut app = App::new();
+        app.recovery = Some(RecoveryStore::new(root.clone()));
+        app.session = Some(Session::create("document").unwrap());
+        let edited = app.execute_action(
+            "edit",
+            "insert_block",
+            &serde_json::json!({"markdown":"Recovered desktop edit"}),
+        );
+        assert!(edited.get("error").is_none(), "{edited}");
+        let first_id = app.recovery_id.clone();
+        assert!(app.session.as_ref().unwrap().is_dirty());
+        let mut reopened = App::new();
+        reopened.recovery = Some(RecoveryStore::new(root.clone()));
+        let result = reopened.execute_action(
+            "recovery",
+            "restore_checkpoint",
+            &serde_json::json!({"id":first_id}),
+        );
+        assert!(result.get("error").is_none(), "{result}");
+        assert!(reopened.session.as_ref().unwrap().is_dirty());
+        assert!(
+            reopened
+                .session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Recovered desktop edit")
+        );
+        let refusal = reopened.execute_action(
+            "recovery",
+            "restore_latest_recovery",
+            &serde_json::json!({}),
+        );
+        assert!(refusal.get("error").is_some());
+        let output = root.join("confirmed.adf");
+        let saved = reopened.execute_action("save", "save", &serde_json::json!({"path":output}));
+        assert!(saved.get("error").is_none(), "{saved}");
+        let entries = app.recovery.as_ref().unwrap().list().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["id"], first_id);
+        let discarded =
+            app.recovery_action("discard_checkpoint", &serde_json::json!({"id":first_id}));
+        assert!(discarded.get("error").is_none());
+        for entry in std::fs::read_dir(&root).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_save_refuses_disk_conflict_and_agent_save_as_preserves_pending_edits() {
+        let directory =
+            std::env::temp_dir().join(format!("irondoc-desktop-conflict-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("opened.adf");
+        let mut seed = Session::open(b"# Report\n\nOriginal.\n".to_vec()).unwrap();
+        std::fs::write(&path, seed.save().unwrap()).unwrap();
+        let mut app = App::new();
+        app.open_path(path.to_str().unwrap());
+        let session = app.session.as_mut().unwrap();
+        session
+            .replace_block(
+                ACTOR_USER,
+                session.blocks()[1].0,
+                irondocuments::doc::Block::paragraph("Local work."),
+            )
+            .unwrap();
+        std::fs::write(&path, b"External replacement").unwrap();
+        let _ = app.update(Msg::Save);
+        assert!(app.status.contains("changed since open"));
+        assert!(app.session.as_ref().unwrap().is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), b"External replacement");
+        app.open_path(path.to_str().unwrap());
+        assert!(app.status.contains("Save the current changes"));
+        assert!(
+            app.session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Local work.")
+        );
+        let recovery = directory.join("recovered.adf");
+        let result = app.execute_action("save", "save", &serde_json::json!({"path":recovery}));
+        assert!(result.get("error").is_none(), "{result}");
+        assert!(!app.session.as_ref().unwrap().is_dirty());
+        assert!(
+            Session::open_file(&recovery)
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Local work.")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"External replacement");
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        std::fs::remove_dir(directory).unwrap();
+    }
 
     fn key(code: KeyCode, kind: KeyEventKind) -> Event {
         Event::Key(KeyEvent {

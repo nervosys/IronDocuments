@@ -24,6 +24,10 @@ enum Reader {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
     }
 
+    static func configureRecovery(_ directory: URL) -> [String: Any] {
+        json(take(irondoc_configure_recovery(directory.path)))
+    }
+
     /// Open a document from bytes. iOS gives security-scoped URLs, not paths.
     static func open(_ data: Data) -> [String: Any] {
         let text = data.withUnsafeBytes { buffer in
@@ -35,7 +39,9 @@ enum Reader {
     /// Run an action — the same names the other shells and any agent use.
     @discardableResult
     static func execute(_ action: String, _ params: [String: Any] = [:]) -> [String: Any] {
-        let encoded = (try? JSONSerialization.data(withJSONObject: params)) ?? Data("{}".utf8)
+        guard let encoded = try? JSONSerialization.data(withJSONObject: params) else {
+            return ["error": "Action parameters could not be encoded as JSON"]
+        }
         return json(take(irondoc_execute(action, String(decoding: encoded, as: UTF8.self))))
     }
 
@@ -45,14 +51,23 @@ enum Reader {
         return ((try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [[String: Any]]) ?? []
     }
 
-    /// Serialise to ADF. Two calls: ask the size, allocate, fill.
-    static func save() -> Data {
-        let size = irondoc_save(nil, 0)
-        guard size > 0 else { return Data() }
-        var buffer = [UInt8](repeating: 0, count: size)
-        _ = buffer.withUnsafeMutableBufferPointer { irondoc_save($0.baseAddress, size) }
-        return Data(buffer)
+    struct SaveDelivery {
+        let token: String
+        let bytes: Data
     }
+
+    static func prepareSave() throws -> SaveDelivery {
+        let packet = execute("prepare_save")
+        guard let token = packet["token"] as? String,
+              let values = packet["bytes"] as? [NSNumber] else {
+            throw NSError(domain: "IronDocuments", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: packet["error"] as? String ?? "Could not prepare save"])
+        }
+        return SaveDelivery(token: token, bytes: Data(values.map { $0.uint8Value }))
+    }
+
+    /// Compatibility bytes; preparation never acknowledges persistence.
+    static func save() -> Data { (try? prepareSave().bytes) ?? Data() }
 
     static var isDirty: Bool { irondoc_is_dirty() }
 

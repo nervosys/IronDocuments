@@ -22,13 +22,12 @@ use std::os::raw::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
-use crate::actions;
 use crate::canvas::{RecordingPainter, Transform};
 use crate::session::Session;
 
 /// The open document. One per process, behind a mutex — UIKit calls in from the
 /// main thread and background queues alike.
-static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static SESSION: Mutex<crate::mobile::MobileHost> = Mutex::new(crate::mobile::MobileHost::new());
 
 /// Hand a string to the caller, who must free it with [`irondoc_string_free`].
 fn into_c(value: String) -> *mut c_char {
@@ -39,6 +38,31 @@ fn into_c(value: String) -> *mut c_char {
 
 fn failure(message: &str) -> *mut c_char {
     into_c(serde_json::json!({ "error": message }).to_string())
+}
+
+/// Configure app-private recovery storage; not an agent action.
+///
+/// # Safety
+/// `directory` must be null or a valid NUL-terminated UTF-8 path.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn irondoc_configure_recovery(directory: *const c_char) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        if directory.is_null() {
+            return failure("recovery directory is required");
+        }
+        let Ok(directory) = (unsafe { CStr::from_ptr(directory) }).to_str() else {
+            return failure("recovery directory must be UTF-8");
+        };
+        let Ok(mut guard) = SESSION.lock() else {
+            return failure("the document lock is poisoned");
+        };
+        into_c(
+            guard
+                .configure_recovery(std::path::PathBuf::from(directory))
+                .to_string(),
+        )
+    }))
+    .unwrap_or_else(|_| failure("panicked while configuring recovery"))
 }
 
 /// Open a document from bytes.
@@ -56,24 +80,10 @@ pub unsafe extern "C" fn irondoc_open(data: *const u8, len: usize) -> *mut c_cha
         }
         let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
 
-        match Session::open(bytes) {
-            Ok(session) => {
-                let summary = serde_json::json!({
-                    "ok": true,
-                    "title": session.title(),
-                    "format": session.format().id(),
-                    "pages": session.page_count(),
-                })
-                .to_string();
-                if let Ok(mut guard) = SESSION.lock() {
-                    *guard = Some(session);
-                }
-                into_c(summary)
-            }
-            Err(why) => {
-                into_c(serde_json::json!({ "ok": false, "error": why.to_string() }).to_string())
-            }
-        }
+        let Ok(mut guard) = SESSION.lock() else {
+            return failure("the document lock is poisoned");
+        };
+        into_c(guard.open(bytes).to_string())
     }))
     .unwrap_or_else(|_| failure("panicked while opening the document"))
 }
@@ -97,17 +107,19 @@ pub unsafe extern "C" fn irondoc_execute(
         let params: serde_json::Value = if params.is_null() {
             serde_json::json!({})
         } else {
-            unsafe { CStr::from_ptr(params) }
-                .to_str()
-                .ok()
-                .and_then(|text| serde_json::from_str(text).ok())
-                .unwrap_or_else(|| serde_json::json!({}))
+            let Ok(text) = (unsafe { CStr::from_ptr(params) }).to_str() else {
+                return failure("parameters must be UTF-8 JSON");
+            };
+            let Ok(value) = serde_json::from_str(text) else {
+                return failure("parameters must be valid JSON");
+            };
+            value
         };
 
         let Ok(mut guard) = SESSION.lock() else {
             return failure("the document lock is poisoned");
         };
-        into_c(actions::execute(&mut guard, action, &params).to_string())
+        into_c(guard.execute(action, &params).to_string())
     }))
     .unwrap_or_else(|_| failure("panicked while executing the action"))
 }
@@ -150,11 +162,12 @@ pub extern "C" fn irondoc_render_page(width: f32, height: f32, zoom: f32) -> *mu
     .unwrap_or_else(|_| failure("panicked while rendering"))
 }
 
-/// Serialise to ADF.
+/// Prepare a frozen ADF delivery without acknowledging persistence.
 ///
 /// Two-call protocol: pass a null `out` to learn the length, allocate, call
-/// again. Returning an owned buffer would need a second free function and a
-/// lifetime rule for Swift to get wrong.
+/// again. The fill call copies the same pending bytes even if content changed
+/// between calls. Hosts should use the token-bearing save action and acknowledge
+/// only after completing the external write.
 ///
 /// # Safety
 /// `out` must be null, or point to at least `capacity` writable bytes.
@@ -164,12 +177,7 @@ pub unsafe extern "C" fn irondoc_save(out: *mut u8, capacity: usize) -> usize {
         let Ok(mut guard) = SESSION.lock() else {
             return 0;
         };
-        let Some(session) = guard.as_mut() else {
-            return 0;
-        };
-        let Ok(bytes) = session.save() else {
-            return 0;
-        };
+        let bytes = crate::mobile::legacy_save(&mut guard.session, out.is_null());
 
         if !out.is_null() && capacity >= bytes.len() {
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
@@ -191,7 +199,7 @@ pub extern "C" fn irondoc_is_dirty() -> bool {
 /// What this build can do, for an agent driving the app.
 #[unsafe(no_mangle)]
 pub extern "C" fn irondoc_capabilities() -> *mut c_char {
-    catch_unwind(|| into_c(crate::ontology::capabilities().to_string()))
+    catch_unwind(|| into_c(crate::mobile::MobileHost::capabilities().to_string()))
         .unwrap_or_else(|_| failure("panicked while describing capabilities"))
 }
 
@@ -203,5 +211,66 @@ pub extern "C" fn irondoc_capabilities() -> *mut c_char {
 pub unsafe extern "C" fn irondoc_string_free(pointer: *mut c_char) {
     if !pointer.is_null() {
         drop(unsafe { CString::from_raw(pointer) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn returned(pointer: *mut c_char) -> serde_json::Value {
+        let text = unsafe { CStr::from_ptr(pointer) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { irondoc_string_free(pointer) };
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn c_abi_size_and_fill_preserve_frozen_bytes_and_dirty_open_guard() {
+        SESSION.lock().unwrap().session = Some(Session::open(b"# Original".to_vec()).unwrap());
+        let action = CString::new("insert_block").unwrap();
+        let params = CString::new(r#"{"markdown":"Pending edit"}"#).unwrap();
+        assert!(
+            returned(unsafe { irondoc_execute(action.as_ptr(), params.as_ptr()) })
+                .get("error")
+                .is_none()
+        );
+        let size = unsafe { irondoc_save(std::ptr::null_mut(), 0) };
+        assert!(size > 0);
+        assert!(irondoc_is_dirty());
+        let expected = SESSION
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .pending_save_bytes()
+            .unwrap()
+            .to_vec();
+        let later = CString::new(r#"{"markdown":"Later edit"}"#).unwrap();
+        returned(unsafe { irondoc_execute(action.as_ptr(), later.as_ptr()) });
+        let undo = CString::new("undo").unwrap();
+        let malformed = CString::new("{").unwrap();
+        assert!(
+            returned(unsafe { irondoc_execute(undo.as_ptr(), malformed.as_ptr()) })
+                .get("error")
+                .is_some()
+        );
+        let mut small = vec![42; size - 1];
+        assert_eq!(
+            unsafe { irondoc_save(small.as_mut_ptr(), small.len()) },
+            size
+        );
+        assert!(small.iter().all(|b| *b == 42));
+        let mut bytes = vec![0; size];
+        assert_eq!(unsafe { irondoc_save(bytes.as_mut_ptr(), size) }, size);
+        assert_eq!(bytes, expected);
+        let replacement = b"# Replacement";
+        assert_eq!(
+            returned(unsafe { irondoc_open(replacement.as_ptr(), replacement.len()) })["ok"],
+            false
+        );
+        assert!(irondoc_is_dirty());
+        SESSION.lock().unwrap().session = None;
     }
 }

@@ -22,12 +22,15 @@ object Reader {
         System.loadLibrary("irondoc_reader")
     }
 
+    private external fun nativeConfigureRecovery(directory: String): String
     private external fun nativeOpen(data: ByteArray): String
     private external fun nativeExecute(action: String, params: String): String
     private external fun nativeRenderPage(width: Float, height: Float, zoom: Float): String
     private external fun nativeSave(): ByteArray
     private external fun nativeIsDirty(): Boolean
     private external fun nativeCapabilities(): String
+
+    fun configureRecovery(directory: String): JSONObject = JSONObject(nativeConfigureRecovery(directory))
 
     /** Open a document from bytes. Android gives content URIs, not paths. */
     fun open(bytes: ByteArray): JSONObject = JSONObject(nativeOpen(bytes))
@@ -40,7 +43,18 @@ object Reader {
     fun renderPage(width: Float, height: Float, zoom: Float): JSONArray =
         JSONArray(nativeRenderPage(width, height, zoom))
 
-    /** Serialise to ADF, for the Storage Access Framework or a share sheet. */
+    data class SaveDelivery(val token: String, val bytes: ByteArray)
+
+    /** Prepare frozen bytes. Only acknowledge after the host completes its write. */
+    fun prepareSave(): SaveDelivery {
+        val packet = execute("prepare_save")
+        if (packet.has("error")) throw IllegalStateException(packet.getString("error"))
+        val values = packet.getJSONArray("bytes")
+        val bytes = ByteArray(values.length()) { index -> values.getInt(index).toByte() }
+        return SaveDelivery(packet.getString("token"), bytes)
+    }
+
+    /** Compatibility bytes; leaves edits dirty. Prefer prepareSave for its token. */
     fun save(): ByteArray = nativeSave()
 
     fun isDirty(): Boolean = nativeIsDirty()

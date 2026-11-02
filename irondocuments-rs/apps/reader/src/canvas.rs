@@ -2515,8 +2515,10 @@ mod render_report {
             height: h,
             pixels: &pixels,
         };
-        let mut painter = RecordingPainter::default();
-        painter.raster_scale = 4.0;
+        let mut painter = RecordingPainter {
+            raster_scale: 4.0,
+            ..RecordingPainter::default()
+        };
         painter.draw_image(
             Rect {
                 x: 0.0,
@@ -3154,7 +3156,7 @@ mod render_report {
             ("glyphs lost with those runs", c.glyphs_dropped_blank_text),
         ];
         let mut rows: Vec<(&str, usize)> = rows.into_iter().filter(|r| r.1 > 0).collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
         eprintln!("-- declined, most frequent first:");
         for (what, n) in &rows {
             eprintln!("  {n:>7}  {what}");

@@ -59,11 +59,34 @@ pub fn capabilities() -> serde_json::Value {
             .iter()
             .map(|format| format.id())
             .collect::<Vec<_>>(),
-        "writes": ["adf", "markdown", "html", "text"],
+        "writes": ["adf", "markdown", "html", "text", "csv", "xlsx", "ods", "docx"],
         // Taken from the dispatcher's own list, so this cannot advertise an
         // action the app does not implement.
         "actions": crate::actions::ACTIONS,
         "operations": [
+            {"name":"get_cell_region","summary":"Read a sparse bounded workbook window without mutating state. Hidden sheets/rows/columns are excluded unless include_hidden is explicitly true.","arguments":{"sheet":"optional worksheet index; defaults to first visible","row":"zero-based origin, default 0","column":"zero-based origin, default 0","rows":"1–50, default 20","columns":"1–25, default 8","include_hidden":"boolean, default false"},"limits":"at most 500 window positions, 128 sheet summaries, 256 intersecting merges; truncation flags require conservative editing","returns":"complete revision, visible indices, populated typed cells, sheet summaries, merges and hidden index metadata"},
+            {"name":"preview_block_edit","summary":"Parse an insert, whole-block replacement or deletion into an exact typed transaction and validate a read-only preview. Replace requires exactly one Markdown block; insertion accepts up to 256 blocks and 1 MiB of Markdown. Commit the returned request through execute_transaction at the same revision.","arguments":{"operation":"insert | replace | delete","base_revision":"required complete revision or null","markdown":"required for insert/replace","target":"block ID for replace/delete","after":"optional block ID or null for insert","idempotency_key":"optional retry key retained in the generated request"},"returns":"request and semantic preview, or a refusal without mutation"},
+            { "name": "create", "summary": "Create a native document, workbook or slide document in the same reader.", "arguments": { "kind": "document | spreadsheet | presentation" } },
+            { "name": "open_bytes", "summary": "Open a document from supplied bytes; the only way in on platforms with no filesystem.", "arguments": { "bytes": "array of integers 0..=255" }, "returns": "an open summary, or a refusal naming why the bytes could not be opened" },
+            { "name": "get_blocks", "summary": "Read the current root blocks with their stable IDs, attribution and edit history, plus the complete revision to pass as base_revision.", "returns": "history, revision and blocks" },
+            { "name": "goto_page", "summary": "Move the viewport to a page. Changes view state only; never the document.", "arguments": { "page": "required page number" }, "returns": "the page now shown and the page count" },
+            { "name": "capabilities", "summary": "Describe this application: formats read and written, every operation, and the concurrency model.", "returns": "this description" },
+            { "name": "get_workbook", "summary": "Read the current typed workbook and revision; unavailable for documents without a cell model." },
+            { "name":"get_revision", "summary":"Read the complete history revision and dirty flag without serializing blocks or workbook content." },
+            {
+                "name": "execute_transaction",
+                "summary": "Atomically edit blocks or typed workbook cells at an expected revision. The host assigns the agent actor; optional idempotency keys recognize committed retries; invalid or stale new batches leave state unchanged.",
+                "arguments": { "idempotency_key": "optional actor-scoped durable retry key; keep the original base and commands", "base_revision": "complete revision token from get_blocks/get_workbook or null; old operation-id-only tokens are refused", "commands": "insert_block, replace_block, delete_block, restore_block, set_cell, clear_cell or recalculate; undo/redo must each be a standalone command naming an original transaction id. Workbooks accept cell commands and their undo/redo only." },
+                "returns": "receipt with current revision, original operation/transaction ids, changed identities and replayed flag, or a refusal with because"
+            },
+            {
+                "name": "preview_transaction",
+                "summary": "Validate and calculate a proposed transaction without changing session state. Uses the same authority and revision checks as commit.",
+                "arguments": {"idempotency_key":"optional actor-scoped durable retry key; preview does not reserve it", "base_revision":"complete revision token from get_blocks/get_workbook or null", "commands":"same typed command array as execute_transaction"},
+                "returns":"preview with base revision, proposed receipt, root blocks, typed workbook, and diff containing full before/after modeled blocks and cells; commit by resubmitting the commands at this base revision"
+            },
+            {"name":"undo","summary":"Undo a recorded edit transaction through the shared executor; restores prior content and refuses divergent later work.","arguments":{"base_revision":"complete token from get_blocks/get_workbook","idempotency_key":"optional durable retry key; requires explicit transaction id","transaction":"optional original edit transaction id; defaults to most recent active edit"}},
+            {"name":"redo","summary":"Redo a previously undone edit through the shared executor; refuses divergent later work.","arguments":{"base_revision":"complete token from get_blocks/get_workbook","idempotency_key":"optional durable retry key; requires explicit transaction id","transaction":"optional original edit transaction id; defaults to most recently undone edit"}},
             {
                 "name": "open",
                 "summary": "Open a document from a path.",
@@ -95,12 +118,37 @@ pub fn capabilities() -> serde_json::Value {
             { "name": "delete_block", "arguments": { "target": "op id" } },
             {
                 "name": "save",
-                "summary": "Write ADF. An ADF document is appended to rather \
-                            than rewritten, so the cost is the size of the edit."
+                "summary": "Save native ADF. Native hosts use guarded replacement at the opened/last-saved target; imports default to a sibling .adf. Conflicts preserve pending state. Browser hosts return bytes.",
+                "arguments": {"path":"optional native save-as destination; a new destination must not already exist"},
+                "limitations":"Native save checks content/existence since open or last successful save and cooperative locks; programs ignoring locks can race final verification/rename. Browser hosts must confirm delivery themselves."
+            },
+            {
+                "name":"recovery_snapshot",
+                "summary":"Return schema-1 native ADF recovery bytes, revision and checksum without changing dirty state, saved baseline, or pending save delivery. Maximum 64 MiB."
+            },
+            {
+                "name":"restore_recovery",
+                "summary":"Restore validated native history as unsaved work. Requires matching checksum/revision and refuses to replace an already dirty session.",
+                "arguments":{"schema":"1","bytes":"native ADF byte array, at most 64 MiB","sha256":"32-byte checksum","revision":"complete revision token or null"}
+            },
+            {
+                "name":"prepare_save",
+                "summary":"Prepare validated frozen ADF bytes with a token, revision and SHA-256 checksum without changing the saved baseline or dirty state. Replaces any earlier pending delivery."
+            },
+            {
+                "name":"acknowledge_save",
+                "summary":"A trusted host confirms delivery of prepared bytes. Refuses stale or superseded tokens; duplicate acknowledgement cannot clear later edits.",
+                "arguments":{"token":"token returned by prepare_save (or browser save)"}
+            },
+            {
+                "name":"cancel_save",
+                "summary":"Release the matching pending delivery without acknowledging it or discarding edits.",
+                "arguments":{"token":"pending save token"}
             },
             {
                 "name": "export",
-                "arguments": { "to": "markdown | html | text" }
+                "arguments": { "to": "markdown | html | text | csv | xlsx | ods | docx", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
+                "limitations": "ODS writes literal typed cells, links, visibility, validated merge ranges and fixed-decimal number formats (0 through six decimal places); unsupported modeled fields are refused and literal ODS reimport is supported; unsupported features retain document reading only. XLSX writes typed workbook fields only; CSV supports a single visible sheet and uses cached formula results. DOCX supports prose runs, headings, simple lists and tables; unsupported modeled content is refused. Binary exports return bytes with fidelity warnings."
             }
         ],
         "concurrency": {
@@ -153,7 +201,8 @@ mod tests {
         // Writing is deliberately narrower than reading; advertising otherwise
         // would have agents attempt saves that cannot work.
         let writes = capabilities["writes"].as_array().unwrap();
-        assert!(!writes.iter().any(|f| f == "docx"));
+        assert!(writes.iter().any(|f| f == "docx"));
+        assert!(!writes.iter().any(|f| f == "pptx"));
     }
 
     #[test]
@@ -169,10 +218,18 @@ mod tests {
             .map(|op| op["name"].as_str().unwrap())
             .collect();
 
-        for name in documented {
+        for name in &documented {
             assert!(
-                crate::actions::ACTIONS.contains(&name),
+                crate::actions::ACTIONS.contains(name),
                 "'{name}' is documented but not dispatchable"
+            );
+        }
+        // The other direction: an action an agent can call but cannot discover
+        // is a hidden door. Four were found in exactly that state.
+        for action in crate::actions::ACTIONS {
+            assert!(
+                documented.contains(action),
+                "'{action}' is dispatchable but not documented"
             );
         }
     }

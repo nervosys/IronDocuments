@@ -9,6 +9,7 @@
 <title>IronDocuments Reader</title>
 <style>
   :root { color-scheme: light dark; --bg: #1b1b1f; --fg: #e8e8ea; --panel: #26262b; --accent: #4a9eff; }
+  [hidden] { display:none !important; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; overflow: hidden;
     background: var(--bg); color: var(--fg);
@@ -35,12 +36,35 @@
   .hit { padding: 12px; margin-bottom: 8px; border-radius: 8px; background: var(--panel); }
   .hit small { opacity: .6; }
 
+  #blockEditor { position: absolute; inset: 0; overflow: auto; padding: 16px;
+    background: var(--bg); touch-action: pan-y; }
+  #blockEditor h2 { margin-top: 0; }
+  #blockEditor label { display: block; margin: 12px 0; }
+  #blockEditor select, #blockEditor textarea { display: block; width: 100%; min-height: 44px;
+    background: var(--panel); color: var(--fg); border: 1px solid #777; border-radius: 6px; padding: 8px; font: inherit; }
+  #blockEditor textarea { min-height: 140px; }
+  #blockEditor pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #editReview article { border-top: 1px solid #777; padding-top: 8px; }
+  .editActions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button:disabled { opacity: .5; cursor: default; }
   #status { padding: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom));
     background: var(--panel); font-size: 13px; opacity: .85;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#cellEditor { position:absolute; inset:0; overflow:auto; padding:16px; background:var(--bg); touch-action:pan-y; }
+#cellEditor label { display:block; margin:12px 0; } #cellValue, #rangePaste { width:100%; min-height:80px; } #cellGrid { overflow:auto; max-height:280px; touch-action:pan-x pan-y; } #cellGrid button { min-width:110px; } #cellReview { white-space:pre-wrap; overflow-wrap:anywhere; } #stage { touch-action:auto; }
+#exportDialog { width:min(600px,calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; color:var(--fg); background:var(--bg); border:1px solid #777; border-radius:8px; }
+#exportDialog label { display:block; margin:12px 0; } #exportSummary { white-space:pre-wrap; overflow-wrap:anywhere; } #exportDialog select { max-width:100%; min-height:44px; }
+#cellGrid table { border-collapse:collapse; } #cellGrid th { padding:6px; background:var(--panel); } #cellGrid td { border:1px solid #666; vertical-align:top; } #cellGrid td button { width:100%; height:100%; white-space:pre-wrap; overflow-wrap:anywhere; } #cellGrid td[data-merge] { background:var(--panel); } #cellGrid caption { text-align:left; padding:6px; } #cellGrid pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+#cellGrid button:focus-visible { outline:3px solid var(--accent); outline-offset:-3px; }
 </style>
 </head>
 <body>
+<dialog id="exportDialog" aria-labelledby="exportTitle"><h2 id="exportTitle">Export a copy</h2>
+<label>Format <select id="exportFormat"><option value="xlsx">XLSX workbook</option><option value="ods">ODS literal workbook</option><option value="csv">CSV worksheet</option><option value="docx">DOCX document</option><option value="markdown">Markdown</option><option value="html">HTML</option><option value="text">Plain text</option></select></label>
+<label id="exportSheetLabel" hidden>Visible worksheet <select id="exportSheet"></select></label>
+<p>Save keeps the native document and edit history. Export writes an exchange copy of committed content.</p>
+<pre id="exportSummary" role="status" aria-live="polite"></pre>
+<div class="editActions"><button id="exportPrepare">Prepare export</button><button id="exportDeliver" disabled>Write export</button><button id="exportClose">Close</button></div></dialog>
 <div id="app">
   <div id="toolbar">
     <label class="file">Open<input id="file" type="file" hidden /></label>
@@ -50,17 +74,58 @@
     <button id="zoomOut" aria-label="Zoom out">−</button>
     <button id="zoomIn" aria-label="Zoom in">+</button>
     <input id="query" placeholder="Search…" enterkeyhint="search" />
-    <button id="save">Save</button>
+    <button id="newDocument">New document</button>
+    <button id="newWorkbook">New workbook</button><button id="editCells">Cells</button>
+    <button id="editBlocks">Edit blocks</button>
+    <button id="undoEdit">Undo</button>
+    <button id="redoEdit">Redo</button>
+    <button id="save">Save</button><button id="exportOpen">Export</button>
+    <button id="confirmSave" hidden>Confirm download saved</button>
+    <button id="cancelSave" hidden>Cancel save</button>
+    <select id="recoveryEntries" aria-label="Unsaved recovery snapshots" hidden></select>
+    <button id="restoreRecovery" hidden>Restore recovery</button>
+    <button id="discardRecovery" hidden>Discard recovery</button>
   </div>
   <div id="stage">
     <canvas id="page"></canvas>
     <div id="results"></div>
+    <section id="cellEditor" aria-label="Workbook editor" hidden><h2>Edit workbook cells</h2>
+<label>Sheet <select id="cellSheet"></select></label><label><input type="checkbox" id="cellHidden"> Inspect hidden cells and sheets</label>
+<label>Address <input id="cellAddress" value="A1"></label><button id="cellGo">Go</button><div id="cellGrid"></div>
+<label>Type <select id="cellType"><option value="number">Number</option><option value="text">Text</option><option value="bool">Boolean</option><option value="formula">Formula</option><option value="empty">Empty value</option><option value="clear">Clear cell</option></select></label>
+<label>Value or formula <textarea id="cellValue"></textarea></label><label><input type="checkbox" id="cellRecalculate" checked> Recalculate formulas</label>
+<details id="rangeEditor"><summary>Paste or clear a range</summary>
+<p>Paste rectangular tab-separated rows. Text mode preserves all values literally. Typed mode converts numbers, booleans and empty fields. Formulas are evaluated only in the explicit formula mode. Value edits preserve formats and links; clear removes them.</p>
+<label>Paste start or clear range <input id="rangeAddress" value="A1" placeholder="A1 or A1:B2"></label>
+<label>Paste interpretation <select id="rangeMode"><option value="text">Literal text</option><option value="typed">Typed values (formulas remain text)</option><option value="formulas">Typed values and formulas</option></select></label>
+<label>Tab-separated values <textarea id="rangePaste"></textarea></label>
+<button id="rangePreview">Preview paste</button><button id="rangeClear">Preview clear range</button></details>
+<div class="editActions"><button id="cellPreview">Preview</button><button id="cellApply" disabled>Apply</button><button id="cellRefresh">Refresh draft base</button><button id="cellDiscard">Discard</button></div><pre id="cellReview"></pre></section>
+    <section id="blockEditor" aria-label="Block editor" hidden>
+      <h2>Edit document blocks</h2>
+      <p>Write a Markdown draft, then preview the complete block changes before applying.</p>
+      <p>Save keeps edits in a native document copy.</p>
+      <label>Change <select id="editOperation"><option value="insert">Insert blocks</option><option value="replace">Replace one block</option><option value="delete">Delete one block</option></select></label>
+      <label id="editTargetLabel">Insert after <select id="editTarget"></select></label>
+      <pre id="editCurrent" aria-label="Current visible block text"></pre>
+      <label>Markdown draft <textarea id="editMarkdown" spellcheck="true"></textarea></label>
+      <div class="editActions">
+        <button id="previewDraft">Preview changes</button><button id="applyDraft" disabled>Apply draft</button>
+        <button id="discardDraft">Discard draft</button><button id="refreshDraft">Refresh document</button>
+      </div>
+      <div id="editReview" aria-label="Proposed changes" hidden></div>
+    </section>
   </div>
-  <div id="status">Loading…</div>
+  <div id="status" role="status" aria-live="polite">Loading…</div>
+  <div id="recoveryStatus" role="status" aria-live="polite"></div>
 </div>
 
 <script type="module">
 import init, { WebReader } from "./pkg/irondoc_reader.js";
+import { RecoveryStore } from "./recovery.js";
+import { ExportPanel } from "./export.js";
+import { WorkbookEditor } from "./workbook-editor.js";
+import { BlockEditor } from "./editor.js";
 
 const canvas   = document.getElementById("page");
 const ctx      = canvas.getContext("2d");
@@ -69,6 +134,8 @@ const results  = document.getElementById("results");
 const position = document.getElementById("position");
 
 let reader, zoom = 1;
+let blockEditor, workbookEditor, exportPanel;
+const hasDrafts = () => blockEditor?.hasDraft() || workbookEditor?.hasDraft();
 
 await init();
 reader = new WebReader();
@@ -130,7 +197,7 @@ function glyphTile(op) {
 function render() {
   const { width, height } = resize();
   ctx.clearRect(0, 0, width, height);
-  if (!reader.page_count()) return;
+  if (!reader.page_count()) { position.textContent = "—"; return; }
 
   // In step with the sender, which drops its record of what we hold once a
   // recording pushes it past the same bound. It then re-inlines every mask,
@@ -240,12 +307,132 @@ let repairing = false;
 
 // One vocabulary: the browser calls the same action names the desktop app and
 // any agent use.
-const act = (action, params = {}) => JSON.parse(reader.execute(action, JSON.stringify(params)));
+const recoveryStore = new RecoveryStore();
+const recoveryStatus = document.getElementById("recoveryStatus");
+const recoveryEntries = document.getElementById("recoveryEntries");
+const restoreRecovery = document.getElementById("restoreRecovery");
+const discardRecovery = document.getElementById("discardRecovery");
+const newRecoveryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+let recoveryId = newRecoveryId();
+let restoredRecoveryId = null;
+let lastCheckpointRevision = null;
+let recoveryTimer;
+let recoveryQueue = Promise.resolve();
+function queueRecovery(work) {
+  recoveryQueue = recoveryQueue.then(work).catch((error) => {
+    recoveryStatus.textContent = `Recovery unavailable: ${error.message}. Pending edits remain in memory.`;
+    return { ok: false, error: error.message };
+  });
+  return recoveryQueue;
+}
+async function refreshRecovery() {
+  const entries = await recoveryStore.list();
+  const selected = recoveryEntries.value;
+  recoveryEntries.replaceChildren(...entries.map((entry) => {
+    const option = document.createElement("option");
+    option.value = entry.id;
+    option.textContent = `${entry.title || "Untitled"} — ${new Date(entry.updatedAt).toLocaleString()}`;
+    return option;
+  }));
+  if (entries.some((entry) => entry.id === selected)) recoveryEntries.value = selected;
+  recoveryEntries.hidden = restoreRecovery.hidden = discardRecovery.hidden = entries.length === 0;
+  return entries;
+}
+function flushRecovery() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = undefined;
+  return queueRecovery(async () => {
+    if (!reader.is_dirty()) return { ok: true, checkpointed: false };
+    const revision = JSON.parse(reader.execute("get_revision", "{}")).revision;
+    const checkpointId = recoveryId;
+    const key = `${checkpointId}:${JSON.stringify(revision)}`;
+    if (key === lastCheckpointRevision) return { ok: true, checkpointed: true, id: checkpointId, revision };
+    const snapshot = JSON.parse(reader.execute("recovery_snapshot", "{}"));
+    if (snapshot.error) throw new Error(snapshot.error);
+    await recoveryStore.put({ ...snapshot, id: checkpointId, bytes: new Uint8Array(snapshot.bytes), updatedAt: Date.now() });
+    lastCheckpointRevision = key;
+    recoveryStatus.textContent = "Unsaved recovery updated on this browser.";
+    await refreshRecovery();
+    return { ok: true, checkpointed: true, id: checkpointId, revision: snapshot.revision };
+  });
+}
+function scheduleRecovery() {
+  if (recoveryTimer !== undefined) return;
+  recoveryTimer = setTimeout(() => { recoveryTimer = undefined; flushRecovery(); }, 500);
+}
+function retireRecovery() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = undefined;
+  const ids = [recoveryId, restoredRecoveryId].filter(Boolean);
+  recoveryId = newRecoveryId();
+  restoredRecoveryId = null;
+  lastCheckpointRevision = null;
+  queueRecovery(async () => {
+    for (const id of ids) await recoveryStore.remove(id);
+    recoveryStatus.textContent = "Save confirmed; this document's recovery cleared.";
+    await refreshRecovery();
+  });
+}
+const dispatch = (action, params = {}, user = false) => {
+  if (["create", "open", "open_bytes", "restore_recovery"].includes(action) && hasDrafts()) {
+    return { error: "Apply or discard the current block draft before replacing the document." };
+  }
+  const result = JSON.parse(user ? reader.execute_user(action, JSON.stringify(params)) : reader.execute(action, JSON.stringify(params)));
+  if (!result.error) {
+    if (["create", "open", "open_bytes", "restore_recovery"].includes(action)) { blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); }
+    if (action === "acknowledge_save" && result.acknowledged && !result.dirty) retireRecovery();
+    else if (reader.is_dirty() && !["recovery_snapshot", "prepare_save", "cancel_save"].includes(action)) scheduleRecovery();
+  }
+  return result;
+};
+const act = (action, params = {}) => dispatch(action, params);
+const actUser = (action, params = {}) => dispatch(action, params, true);
+blockEditor = new BlockEditor({ act: actUser, render, status, hasOtherDraft: () => workbookEditor?.hasDraft(), onHistory: () => workbookEditor?.view && workbookEditor.refresh() });
+workbookEditor = new WorkbookEditor({ act: actUser, render, status });
+exportPanel = new ExportPanel({ act: actUser, status, hasDrafts });
+document.getElementById("newWorkbook").onclick = () => { const result=actUser("create",{kind:"spreadsheet"}); status.textContent=result.error||"Created workbook."; if(!result.error){clearDelivery();render();workbookEditor.open();} };
+document.getElementById("newDocument").onclick = () => {
+  const result = actUser("create", { kind: "document" });
+  status.textContent = result.error || "Created a new document.";
+  if (!result.error) { clearDelivery(); results.classList.remove("visible"); render(); blockEditor.open(); }
+};
+restoreRecovery.onclick = async () => {
+  try {
+    const record = await recoveryStore.get(recoveryEntries.value);
+    if (!record) throw new Error("This recovery was removed by another tab.");
+    const result = act("restore_recovery", { ...record, bytes: Array.from(record.bytes) });
+    if (result.error) throw new Error(result.error);
+    restoredRecoveryId = record.id;
+    lastCheckpointRevision = null;
+    status.textContent = "Recovered unsaved work. Save to keep a separate document.";
+    clearDelivery();
+    render();
+    await flushRecovery();
+  } catch (error) { recoveryStatus.textContent = `Could not restore recovery: ${error.message}`; }
+};
+discardRecovery.onclick = async () => {
+  const id = recoveryEntries.value;
+  await queueRecovery(async () => {
+    await recoveryStore.remove(id);
+    if (id === recoveryId) lastCheckpointRevision = null;
+    if (id === restoredRecoveryId) restoredRecoveryId = null;
+    recoveryStatus.textContent = "Selected recovery discarded; the open document is unchanged.";
+    await refreshRecovery();
+  });
+};
+queueRecovery(async () => {
+  const entries = await refreshRecovery();
+  recoveryStatus.textContent = entries.length ? "Unsaved recovery available. Select one to restore or discard." : "Browser recovery ready.";
+});
 
 document.getElementById("file").addEventListener("change", async (event) => {
   const file = event.target.files[0];
   if (!file) return;
-  const info = JSON.parse(reader.open(new Uint8Array(await file.arrayBuffer())));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (hasDrafts()) { status.textContent = "Apply or discard the current block draft before opening another document."; return; }
+  const info = JSON.parse(reader.open(bytes));
+  if (info.ok) { blockEditor.reset(); workbookEditor.reset(); exportPanel.reset(); }
+  if (info.ok) clearDelivery();
   status.textContent = info.ok
     ? `${info.title} — ${info.format}, ${info.pages} page(s)`
     : `Could not open: ${info.error}`;
@@ -271,14 +458,61 @@ document.getElementById("query").addEventListener("change", (event) => {
   status.textContent = `${hits.length} result(s)`;
 });
 
-document.getElementById("save").onclick = () => {
-  const bytes = reader.save();
-  if (!bytes.length) { status.textContent = "Nothing to save."; return; }
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.nervosys.adf" }));
-  const link = Object.assign(document.createElement("a"), { href: url, download: "document.adf" });
-  link.click();
-  URL.revokeObjectURL(url);
-  status.textContent = `Saved ${bytes.length} bytes.`;
+let pendingDelivery = null;
+const saveButton = document.getElementById("save");
+const confirmSave = document.getElementById("confirmSave");
+const cancelSave = document.getElementById("cancelSave");
+function clearDelivery() {
+  pendingDelivery = null;
+  confirmSave.hidden = cancelSave.hidden = true;
+}
+function acknowledgeDelivery(token) {
+  const result = act("acknowledge_save", { token });
+  if (result.error) throw new Error(result.error);
+  clearDelivery();
+  status.textContent = result.dirty ? "Saved snapshot; newer edits remain unsaved." : "Save confirmed.";
+}
+confirmSave.onclick = () => {
+  if (!pendingDelivery) return;
+  try { acknowledgeDelivery(pendingDelivery); }
+  catch (error) { status.textContent = error.message; }
+};
+cancelSave.onclick = () => {
+  if (pendingDelivery) act("cancel_save", { token: pendingDelivery });
+  clearDelivery();
+  status.textContent = "Save confirmation cancelled; pending edits are retained.";
+};
+saveButton.onclick = async () => {
+  saveButton.disabled = true;
+  if (pendingDelivery) act("cancel_save", { token: pendingDelivery });
+  clearDelivery();
+  let token = null;
+  let written = false;
+  try {
+    const handle = typeof window.showSaveFilePicker === "function"
+      ? await window.showSaveFilePicker({ suggestedName: "document.adf" }) : null;
+    const delivery = act("prepare_save");
+    if (delivery.error) throw new Error(delivery.error);
+    token = delivery.token;
+    const bytes = new Uint8Array(delivery.bytes);
+    if (handle) {
+      const writable = await handle.createWritable();
+      try { await writable.write(bytes); await writable.close(); written = true; }
+      catch (error) { if (typeof writable.abort === "function") await writable.abort().catch(() => {}); throw error; }
+      acknowledgeDelivery(token);
+    } else {
+      const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.nervosys.adf" }));
+      const link = Object.assign(document.createElement("a"), { href: url, download: "document.adf" });
+      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+      pendingDelivery = token;
+      confirmSave.hidden = cancelSave.hidden = false;
+      status.textContent = `Download started (${bytes.length} bytes). Confirm after it is saved.`;
+    }
+  } catch (error) {
+    if (token) act("cancel_save", { token });
+    status.textContent = written ? `File written; ${error.message}`
+      : error.name === "AbortError" ? "Save cancelled; pending edits are retained." : `Could not save: ${error.message}`;
+  } finally { saveButton.disabled = false; }
 };
 
 // --- touch -----------------------------------------------------------------
@@ -297,7 +531,7 @@ canvas.addEventListener("touchend", (e) => {
 
 window.addEventListener("resize", render);
 window.addEventListener("beforeunload", (event) => {
-  if (reader.is_dirty()) event.preventDefault();
+  if (reader.is_dirty() || hasDrafts()) event.preventDefault();
 });
 
 function escapeHtml(text) {
@@ -306,7 +540,8 @@ function escapeHtml(text) {
 
 // Expose the action surface so an agent driving the page has the same
 // vocabulary as one driving the desktop app.
-window.apdf = { act, render, capabilities: () => JSON.parse(reader.capabilities()) };
+window.apdf = { act, render, flushRecovery, refreshRecovery, isDirty: () => reader.is_dirty(), capabilities: () => JSON.parse(reader.capabilities()) };
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushRecovery(); });
 </script>
 </body>
 </html>

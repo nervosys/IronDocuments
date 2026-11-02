@@ -14,8 +14,12 @@
 #include <stddef.h>
 
 char  *irondoc_open(const unsigned char *data, size_t len);
+char  *irondoc_configure_recovery(const char *directory);
 char  *irondoc_execute(const char *action, const char *params);
 char  *irondoc_render_page(float width, float height, float zoom);
+// Compatibility: null output prepares a frozen delivery; fill copies that
+// pending delivery. Neither call acknowledges persistence. Prefer execute
+// "prepare_save" and "acknowledge_save" with the returned token.
 size_t irondoc_save(unsigned char *out, size_t capacity);
 bool   irondoc_is_dirty(void);
 char  *irondoc_capabilities(void);

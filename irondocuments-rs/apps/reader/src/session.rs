@@ -14,15 +14,41 @@ use std::sync::{Arc, Mutex};
 
 use irondocuments::adf::oplog::{Actor, Change, OpId, OpLog};
 use irondocuments::adf::{AdfDoc, AdfWriter};
+use irondocuments::command::{Command, Refusal};
 use irondocuments::detect::Format;
 use irondocuments::doc::{Block, SemanticDoc};
 use irondocuments::document::Document;
 use irondocuments::{PdfError, engine::DisplayList};
 
 /// Actor id used for edits made through the user interface.
-pub const ACTOR_USER: u64 = 1;
+pub const ACTOR_USER: u64 = irondocuments::editing::USER_ACTOR;
 /// Actor id used for edits made by an agent over the protocol.
-pub const ACTOR_AGENT: u64 = 2;
+pub const ACTOR_AGENT: u64 = irondocuments::editing::AGENT_ACTOR;
+
+static NEXT_DELIVERY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Frozen native bytes for a host download/share operation. Preparing does
+/// not acknowledge delivery or change the session's persistence baseline.
+pub struct SaveDelivery {
+    pub token: String,
+    pub revision: Option<irondocuments::command::Revision>,
+    pub sha256: [u8; 32],
+    pub bytes: Vec<u8>,
+}
+
+struct PendingDelivery {
+    token: String,
+    revision: Option<irondocuments::command::Revision>,
+    bytes: Vec<u8>,
+}
+
+pub struct RecoverySnapshot {
+    pub revision: Option<irondocuments::command::Revision>,
+    pub sha256: [u8; 32],
+    pub bytes: Vec<u8>,
+}
+
+pub const MAX_RECOVERY_BYTES: usize = 64 * 1024 * 1024;
 
 /// One search hit, with enough context to navigate and to cite.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,7 +74,12 @@ pub struct Session {
     /// Original bytes, kept so a save can append to an ADF file rather than
     /// rewriting it, and so re-detection never has to guess.
     source: Vec<u8>,
+    pending_delivery: Option<PendingDelivery>,
+    last_delivery: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    save_target: Option<(std::path::PathBuf, irondocuments::file_io::FileVersion)>,
     log: OpLog,
+    workbook: Option<irondocuments::sheet::Workbook>,
     /// Highest operation present when the file was opened, so a save writes
     /// only what came after it.
     saved_mark: Option<OpId>,
@@ -67,6 +98,44 @@ pub struct Session {
 }
 
 impl Session {
+    /// Create native content using the same lifecycle as imported files.
+    pub fn create(kind: &str) -> Result<Session, PdfError> {
+        let metadata = SemanticDoc {
+            title: Some("Untitled".into()),
+            ..Default::default()
+        };
+        let bytes = match kind {
+            "spreadsheet" => AdfWriter::new().write_workbook(
+                &irondocuments::sheet::Workbook {
+                    sheets: vec![irondocuments::sheet::Sheet::new("Sheet1")],
+                    ..Default::default()
+                },
+                &metadata,
+                "adf",
+            ),
+            "document" | "presentation" => AdfWriter::new().write(
+                &SemanticDoc {
+                    sections: vec![irondocuments::doc::Section {
+                        kind: if kind == "presentation" {
+                            irondocuments::doc::SectionKind::Slide
+                        } else {
+                            irondocuments::doc::SectionKind::Flow
+                        },
+                        ..Default::default()
+                    }],
+                    ..metadata
+                },
+                "adf",
+            ),
+            _ => {
+                return Err(PdfError::Unsupported(
+                    "create expects document, spreadsheet or presentation".into(),
+                ));
+            }
+        };
+        Session::open(bytes)
+    }
+
     /// Open a document from bytes.
     pub fn open(bytes: Vec<u8>) -> Result<Session, PdfError> {
         let document = Document::open(&bytes)?;
@@ -74,35 +143,32 @@ impl Session {
         // interpreting one per glyph per frame would be paid sixty times a
         // second for an answer that never changes.
         let fonts = crate::glyphs::FontSet::load(&bytes);
+        let workbook = irondocuments::agent_ops::workbook_of(&bytes, &document).ok();
 
         // An ADF file brings its own history; anything else is seeded from its
         // blocks so it is editable — and mergeable — from the first keystroke
         // rather than only after a save.
-        let log = match document.format() {
-            Format::Adf => AdfDoc::open(&bytes)
+        let log = irondocuments::editing::load_log(&bytes, &document)?;
+        let persisted_mark = if document.format() == Format::Adf {
+            AdfDoc::open(&bytes)
                 .and_then(|adf| adf.oplog())
-                .unwrap_or_default(),
-            _ => {
-                // Derived from geometry when the format carries no authored
-                // structure, so a PDF is editable and searchable here rather
-                // than opening as an empty document.
-                let blocks = top_level_blocks(&document.semantic_view());
-                let mut log = irondocuments::adf::oplog::from_blocks(&blocks, ACTOR_USER, 0);
-                log.register_actor(Actor {
-                    id: ACTOR_USER,
-                    name: "user".into(),
-                    is_agent: false,
-                });
-                log
-            }
+                .ok()
+                .and_then(|log| log.ops().next_back().map(|op| op.id))
+        } else {
+            log.ops().next_back().map(|op| op.id)
         };
-        let saved_mark = log.ops().next_back().map(|op| op.id);
+        let saved_mark = persisted_mark;
 
         Ok(Session {
             document,
             fonts,
             source: bytes,
+            pending_delivery: None,
+            last_delivery: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            save_target: None,
             log,
+            workbook,
             saved_mark,
             page: 1,
             zoom: 1.0,
@@ -133,6 +199,11 @@ impl Session {
 
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Hosts call this when delivery of serialized bytes fails.
+    pub fn mark_unsaved(&mut self) {
+        self.dirty = true;
     }
 
     pub fn title(&self) -> String {
@@ -244,6 +315,30 @@ impl Session {
         &self.log
     }
 
+    pub fn workbook(&self) -> Option<&irondocuments::sheet::Workbook> {
+        self.workbook.as_ref()
+    }
+
+    pub fn export_xlsx(&self) -> Result<Vec<u8>, PdfError> {
+        let workbook = self
+            .workbook
+            .as_ref()
+            .ok_or_else(|| PdfError::Unsupported("this document has no typed workbook".into()))?;
+        irondocuments::writer::xlsx(workbook)
+    }
+
+    pub fn export_ods(&self) -> Result<Vec<u8>, PdfError> {
+        let workbook = self
+            .workbook
+            .as_ref()
+            .ok_or_else(|| PdfError::Unsupported("this document has no typed workbook".into()))?;
+        irondocuments::writer::ods(workbook)
+    }
+
+    pub fn export_docx(&self) -> Result<Vec<u8>, PdfError> {
+        irondocuments::writer::docx(&self.materialized())
+    }
+
     /// Who last touched a node, and when.
     pub fn attribution(&self, node: OpId) -> Option<(String, bool, u64)> {
         self.log
@@ -289,7 +384,9 @@ impl Session {
         if query.trim().is_empty() {
             return Vec::new();
         }
-        if self.document.format() == Format::Adf
+        if !self.dirty
+            && self.log.is_empty()
+            && self.document.format() == Format::Adf
             && let Ok(adf) = AdfDoc::open(&self.source)
             && let Ok(hits) = adf.search(query)
             && !hits.is_empty()
@@ -310,6 +407,10 @@ impl Session {
 
     /// Semantic search, available when the document carries embeddings.
     pub fn search_similar(&self, query: &[f32], limit: usize) -> Vec<Hit> {
+        // Embeddings describe the saved snapshot, never unsaved edits.
+        if self.dirty {
+            return Vec::new();
+        }
         let Ok(adf) = AdfDoc::open(&self.source) else {
             return Vec::new();
         };
@@ -328,7 +429,7 @@ impl Session {
 
     /// Linear fallback: every block whose text contains all the query's terms.
     fn scan(&self, query: &str) -> Vec<Hit> {
-        let semantic = self.document.semantic_view();
+        let semantic = self.materialized();
         let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
 
         let mut hits = Vec::new();
@@ -355,59 +456,158 @@ impl Session {
     // Editing
     // ------------------------------------------------------------------
 
-    /// Insert a block after `after`, or at the start when `after` is `None`.
-    pub fn insert_block(&mut self, author: u64, after: Option<OpId>, block: Block) -> OpId {
-        self.ensure_actor(author);
-        self.dirty = true;
-        self.log.push(
-            author,
-            crate::now_millis(),
-            Change::Insert {
-                parent: OpId::ROOT,
-                left: after,
-                block,
-            },
+    /// Apply a validated batch atomically. The host supplies actor authority.
+    pub fn preview_transaction(
+        &self,
+        actor: Actor,
+        authority: irondocuments::command::EditAuthority,
+        transaction: irondocuments::command::Transaction,
+    ) -> Result<irondocuments::command::Preview, Refusal> {
+        irondocuments::command::preview(
+            &self.log,
+            self.workbook.as_ref(),
+            actor,
+            authority,
+            transaction,
         )
+    }
+
+    /// Apply a validated batch atomically. The host supplies actor authority.
+    pub fn execute_transaction(
+        &mut self,
+        actor: Actor,
+        authority: irondocuments::command::EditAuthority,
+        transaction: irondocuments::command::Transaction,
+    ) -> Result<irondocuments::command::ChangeSet, irondocuments::command::Refusal> {
+        let changes = irondocuments::command::execute_with_workbook(
+            &mut self.log,
+            self.workbook.as_mut(),
+            actor,
+            authority,
+            transaction,
+        )?;
+        if !changes.replayed && !changes.operations.is_empty() {
+            self.dirty = true;
+            self.refresh_content();
+        }
+        Ok(changes)
+    }
+
+    /// Insert a block after `after`, or at the start when `after` is `None`.
+    pub fn insert_block(
+        &mut self,
+        author: u64,
+        after: Option<OpId>,
+        block: Block,
+    ) -> Result<OpId, Refusal> {
+        self.apply_commands(author, vec![Command::InsertBlock { after, block }])
+            .map(|receipt| receipt.operations[0])
     }
 
     /// Replace a node's content.
-    pub fn replace_block(&mut self, author: u64, target: OpId, block: Block) -> OpId {
-        self.ensure_actor(author);
-        self.dirty = true;
-        self.log.push(
-            author,
-            crate::now_millis(),
-            Change::Replace { target, block },
-        )
+    pub fn replace_block(
+        &mut self,
+        author: u64,
+        target: OpId,
+        block: Block,
+    ) -> Result<OpId, Refusal> {
+        self.apply_commands(author, vec![Command::ReplaceBlock { target, block }])
+            .map(|receipt| receipt.operations[0])
     }
 
     /// Delete a node.
-    pub fn delete_block(&mut self, author: u64, target: OpId) -> OpId {
-        self.ensure_actor(author);
-        self.dirty = true;
-        self.log
-            .push(author, crate::now_millis(), Change::Delete { target })
+    pub fn delete_block(&mut self, author: u64, target: OpId) -> Result<OpId, Refusal> {
+        self.apply_commands(author, vec![Command::DeleteBlock { target }])
+            .map(|receipt| receipt.operations[0])
     }
 
     /// Merge edits made elsewhere — another window, another device, an agent
     /// working on a copy. Convergence is the log's property, not this method's.
     pub fn merge(&mut self, other: &OpLog) {
         self.log.merge(other);
+        if let Some(workbook) = self.workbook.as_mut() {
+            // Replay the complete sorted log so conflicting cells converge
+            // regardless of which branch was merged first.
+            for op in self.log.ops() {
+                if let Change::ClearCell { sheet, row, column } = &op.change
+                    && let Some(target) = workbook.sheets.get_mut(*sheet as usize)
+                {
+                    target.clear(*row, *column);
+                }
+                if let Change::SetCell { sheet, cell } = &op.change
+                    && let Some(target) = workbook.sheets.get_mut(*sheet as usize)
+                {
+                    target.set(cell.clone());
+                }
+            }
+        }
         self.dirty = true;
+        self.refresh_content();
     }
 
-    fn ensure_actor(&mut self, id: u64) {
-        if self.log.actor(id).is_none() {
-            self.log.register_actor(Actor {
-                id,
-                name: if id == ACTOR_AGENT {
-                    "agent".into()
-                } else {
-                    "user".into()
-                },
-                is_agent: id == ACTOR_AGENT,
-            });
+    fn refresh_content(&mut self) {
+        let semantic = self.materialized();
+        self.document.replace_semantic(semantic);
+        if let Ok(mut textures) = self.textures.lock() {
+            textures.clear();
         }
+        self.page = self.page.clamp(1, self.page_count());
+    }
+
+    /// Convenience for trusted in-process clients using the current revision.
+    pub fn undo_or_redo(
+        &mut self,
+        actor: u64,
+        redo: bool,
+    ) -> Result<irondocuments::command::ChangeSet, Refusal> {
+        let transaction = irondocuments::history::next(&self.log, redo).ok_or_else(|| Refusal {
+            because: if redo {
+                "nothing to redo"
+            } else {
+                "nothing to undo"
+            }
+            .into(),
+        })?;
+        self.apply_commands(
+            actor,
+            vec![if redo {
+                Command::Redo { transaction }
+            } else {
+                Command::Undo { transaction }
+            }],
+        )
+    }
+
+    /// Convenience for trusted in-process clients using the current revision.
+    pub fn apply_commands(
+        &mut self,
+        id: u64,
+        commands: Vec<Command>,
+    ) -> Result<irondocuments::command::ChangeSet, Refusal> {
+        let actor = self.log.actor(id).cloned().unwrap_or_else(|| Actor {
+            id,
+            name: if id == ACTOR_AGENT {
+                "agent".into()
+            } else {
+                "user".into()
+            },
+            is_agent: id == ACTOR_AGENT,
+        });
+        let transaction = irondocuments::command::Transaction {
+            idempotency_key: None,
+            actor: id,
+            base_revision: irondocuments::command::revision(&self.log),
+            timestamp: crate::now_millis(),
+            commands,
+        };
+        self.execute_transaction(
+            actor,
+            irondocuments::command::EditAuthority {
+                actor: id,
+                can_edit: true,
+            },
+            transaction,
+        )
     }
 
     // ------------------------------------------------------------------
@@ -419,20 +619,213 @@ impl Session {
     /// An ADF document that only gained edits is **appended to**; anything else
     /// is written fresh, because it is being converted rather than updated.
     pub fn save(&mut self) -> Result<Vec<u8>, PdfError> {
-        let bytes = if self.document.format() == Format::Adf {
+        let bytes = self.save_bytes();
+        let reopened = Document::open(&bytes)?;
+        self.accept_save(bytes.clone(), reopened);
+        Ok(bytes)
+    }
+
+    fn save_bytes(&self) -> Vec<u8> {
+        if self.document.format() == Format::Adf {
             let mut file = self.source.clone();
             irondocuments::adf::write::append_ops(&mut file, &self.log, self.saved_mark);
             file
+        } else if let Some(workbook) = &self.workbook {
+            AdfWriter::new()
+                .with_oplog(self.log.clone())
+                .write_workbook(workbook, &self.materialized(), self.document.format().id())
         } else {
             let semantic = self.materialized();
             AdfWriter::new()
                 .with_oplog(self.log.clone())
                 .write(&semantic, self.document.format().id())
-        };
+        }
+    }
 
+    fn accept_save(&mut self, bytes: Vec<u8>, reopened: Document) {
+        self.pending_delivery = None;
+        self.last_delivery = None;
+        // Keep the accumulated bytes: the next append must start from this
+        // save, not the original file, or earlier saved edits disappear.
+        self.source = bytes;
+        self.document = reopened;
         self.saved_mark = self.log.ops().next_back().map(|op| op.id);
         self.dirty = false;
-        Ok(bytes)
+    }
+
+    pub fn prepare_save(&mut self) -> Result<SaveDelivery, PdfError> {
+        use std::sync::atomic::Ordering;
+        let bytes = self.save_bytes();
+        Document::open(&bytes)?;
+        let nonce = NEXT_DELIVERY
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                value.checked_add(1)
+            })
+            .map_err(|_| PdfError::Unsupported("save delivery identifiers exhausted".into()))?;
+        let token = format!("save-{nonce:016x}");
+        let revision = irondocuments::command::revision(&self.log);
+        let sha256 = irondocuments::adf::sha256::sha256(&bytes);
+        self.pending_delivery = Some(PendingDelivery {
+            token: token.clone(),
+            revision,
+            bytes: bytes.clone(),
+        });
+        Ok(SaveDelivery {
+            token,
+            revision,
+            sha256,
+            bytes,
+        })
+    }
+
+    /// Checkpoint durable history without preparing or acknowledging a save.
+    pub fn recovery_snapshot(&self) -> Result<RecoverySnapshot, PdfError> {
+        let bytes = self.save_bytes();
+        if bytes.len() > MAX_RECOVERY_BYTES {
+            return Err(PdfError::Unsupported(
+                "recovery snapshot exceeds the 64 MiB limit".into(),
+            ));
+        }
+        Document::open(&bytes)?;
+        Ok(RecoverySnapshot {
+            revision: irondocuments::command::revision(&self.log),
+            sha256: irondocuments::adf::sha256::sha256(&bytes),
+            bytes,
+        })
+    }
+
+    pub fn restore_recovery(
+        bytes: Vec<u8>,
+        checksum: [u8; 32],
+        revision: Option<irondocuments::command::Revision>,
+    ) -> Result<Self, PdfError> {
+        if bytes.len() > MAX_RECOVERY_BYTES || !AdfDoc::sniff(&bytes) {
+            return Err(PdfError::Unsupported(
+                "recovery requires native ADF within the 64 MiB limit".into(),
+            ));
+        }
+        if irondocuments::adf::sha256::sha256(&bytes) != checksum {
+            return Err(PdfError::Unsupported(
+                "recovery checksum does not match; stored data was not restored".into(),
+            ));
+        }
+        let mut session = Self::open(bytes)?;
+        if irondocuments::command::revision(&session.log) != revision {
+            return Err(PdfError::Unsupported(
+                "recovery revision does not match stored history".into(),
+            ));
+        }
+        session.mark_unsaved();
+        Ok(session)
+    }
+
+    pub fn pending_save_token(&self) -> Option<&str> {
+        self.pending_delivery
+            .as_ref()
+            .map(|delivery| delivery.token.as_str())
+    }
+
+    #[cfg(any(test, target_os = "android", target_os = "ios"))]
+    pub(crate) fn pending_save_bytes(&self) -> Option<&[u8]> {
+        self.pending_delivery
+            .as_ref()
+            .map(|delivery| delivery.bytes.as_slice())
+    }
+
+    pub fn acknowledge_save(&mut self, token: &str) -> Result<(), PdfError> {
+        let Some(pending) = &self.pending_delivery else {
+            if self.last_delivery.as_deref() == Some(token) {
+                return Ok(());
+            }
+            return Err(PdfError::Unsupported(
+                "no matching save delivery is pending".into(),
+            ));
+        };
+        if pending.token != token {
+            return Err(PdfError::Unsupported(
+                "the save delivery token is unknown or superseded".into(),
+            ));
+        }
+        if pending.revision != irondocuments::command::revision(&self.log) {
+            return Err(PdfError::Unsupported(
+                "the document changed after preparing the save; newer edits remain unsaved".into(),
+            ));
+        }
+        let reopened = Document::open(&pending.bytes)?;
+        let pending = self
+            .pending_delivery
+            .take()
+            .expect("validated pending delivery");
+        self.accept_save(pending.bytes, reopened);
+        self.last_delivery = Some(pending.token);
+        Ok(())
+    }
+
+    pub fn cancel_save(&mut self, token: &str) -> Result<(), PdfError> {
+        if self.pending_save_token() != Some(token) {
+            return Err(PdfError::Unsupported(
+                "no matching save delivery is pending".into(),
+            ));
+        }
+        self.pending_delivery = None;
+        Ok(())
+    }
+
+    /// Native lifecycle with a save-since-open baseline. Imports are converted
+    /// to sibling ADF files; existing sibling outputs are never assumed ours.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_file(path: &std::path::Path) -> Result<Self, PdfError> {
+        let path = path.canonicalize()?;
+        let bytes = std::fs::read(&path)?;
+        let baseline = irondocuments::file_io::FileVersion::from_bytes(&bytes);
+        let mut session = Self::open(bytes)?;
+        session.save_target = Some(if session.format() == Format::Adf {
+            (path, baseline)
+        } else {
+            (
+                path.with_extension("adf"),
+                irondocuments::file_io::FileVersion::absent(),
+            )
+        });
+        Ok(session)
+    }
+
+    /// Only acknowledge the save after guarded replacement succeeds. Failure
+    /// preserves source bytes, history, saved mark, format, and dirty state.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn save_file(
+        &mut self,
+        requested: Option<&std::path::Path>,
+    ) -> Result<(std::path::PathBuf, usize), PdfError> {
+        use irondocuments::file_io::{FileVersion, WriteGuard};
+        let path = requested
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.save_target.as_ref().map(|(path, _)| path.clone()))
+            .unwrap_or_else(|| std::path::PathBuf::from("document.adf"));
+        let name = path
+            .file_name()
+            .ok_or_else(|| PdfError::Unsupported("save path has no file name".into()))?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .canonicalize()?;
+        let path = parent.join(name);
+        let expected = self
+            .save_target
+            .as_ref()
+            .filter(|(target, _)| *target == path)
+            .map(|(_, version)| version.clone())
+            .unwrap_or_else(FileVersion::absent);
+        let guard = WriteGuard::acquire(&path)?.expect(&expected)?;
+        let bytes = self.save_bytes();
+        let reopened = Document::open(&bytes)?;
+        let baseline = FileVersion::from_bytes(&bytes);
+        let length = bytes.len();
+        guard.write(&bytes)?;
+        self.accept_save(bytes, reopened);
+        self.save_target = Some((path.clone(), baseline));
+        Ok((path, length))
     }
 
     /// The document as the edit log currently describes it.
@@ -441,6 +834,10 @@ impl Session {
     /// from the log, because the log is the authority once editing starts.
     pub fn materialized(&self) -> SemanticDoc {
         let mut semantic = self.document.semantic_view().into_owned();
+        if let Some(workbook) = &self.workbook {
+            semantic.sections = workbook.to_semantic().sections;
+            return semantic;
+        }
         let blocks = self.log.materialize(OpId::ROOT);
 
         match semantic.sections.first_mut() {
@@ -457,6 +854,19 @@ impl Session {
     pub fn export(&self, to: &str) -> Result<String, PdfError> {
         let semantic = self.materialized();
         Ok(match to.to_ascii_lowercase().as_str() {
+            "csv" => {
+                let workbook = self
+                    .workbook
+                    .as_ref()
+                    .ok_or_else(|| PdfError::Unsupported("CSV requires a typed workbook".into()))?;
+                if workbook.sheets.len() != 1 {
+                    return Err(PdfError::Unsupported(
+                        "CSV represents one sheet; select it explicitly through the workbook API"
+                            .into(),
+                    ));
+                }
+                irondocuments::writer::csv(workbook, 0)?
+            }
             "markdown" | "md" => irondocuments::doc::to_markdown(&semantic),
             "html" => irondocuments::doc::to_html(&semantic),
             "text" | "txt" => semantic.text(),
@@ -469,20 +879,6 @@ impl Session {
     }
 }
 
-/// Every top-level block across every section, flattened.
-///
-/// The edit log is a single ordered list, while a document may have several
-/// sections. Flattening loses section boundaries for editing purposes, which is
-/// correct for reflowable text and wrong for slides — noted here because it is
-/// the first thing to revisit when slide editing lands.
-fn top_level_blocks(semantic: &SemanticDoc) -> Vec<Block> {
-    semantic
-        .sections
-        .iter()
-        .flat_map(|section| section.blocks.iter().cloned())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,6 +888,486 @@ mod tests {
 
     fn session() -> Session {
         Session::open(MARKDOWN.as_bytes().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn recovery_restores_history_as_unsaved_work_without_acknowledging_delivery() {
+        let mut opened = session();
+        let edit = opened
+            .insert_block(ACTOR_AGENT, None, Block::paragraph("Recovered work."))
+            .unwrap();
+        let delivery = opened.prepare_save().unwrap();
+        let source = opened.source.clone();
+        let saved_mark = opened.saved_mark;
+        let snapshot = opened.recovery_snapshot().unwrap();
+        assert_eq!(opened.pending_save_token(), Some(delivery.token.as_str()));
+        assert_eq!(opened.source, source);
+        assert_eq!(opened.saved_mark, saved_mark);
+        assert!(opened.is_dirty());
+        let mut recovered =
+            Session::restore_recovery(snapshot.bytes, snapshot.sha256, snapshot.revision).unwrap();
+        assert!(recovered.is_dirty());
+        assert!(recovered.pending_save_token().is_none());
+        assert_eq!(recovered.log.encode(), opened.log.encode());
+        assert!(recovered.blocks().iter().any(|(id, _)| *id == edit));
+        recovered.undo_or_redo(ACTOR_AGENT, false).unwrap();
+        assert!(
+            !recovered
+                .export("text")
+                .unwrap()
+                .contains("Recovered work.")
+        );
+    }
+
+    #[test]
+    fn recovery_refuses_corruption_wrong_revision_and_non_native_payloads() {
+        let opened = session();
+        let snapshot = opened.recovery_snapshot().unwrap();
+        let mut corrupted = snapshot.bytes.clone();
+        let last = corrupted.len() - 1;
+        corrupted[last] ^= 1;
+        assert!(Session::restore_recovery(corrupted, snapshot.sha256, snapshot.revision).is_err());
+        assert!(Session::restore_recovery(snapshot.bytes, snapshot.sha256, None).is_err());
+        assert!(Session::restore_recovery(MARKDOWN.as_bytes().to_vec(), [0; 32], None).is_err());
+    }
+
+    #[test]
+    fn preparing_and_cancelling_delivery_preserves_pending_persistence_state() {
+        let mut opened = session();
+        opened
+            .insert_block(ACTOR_USER, None, Block::paragraph("Pending."))
+            .unwrap();
+        let source = opened.source.clone();
+        let mark = opened.saved_mark;
+        let history = opened.log.encode();
+        let format = opened.format();
+        let delivery = opened.prepare_save().unwrap();
+        assert_eq!(
+            delivery.sha256,
+            irondocuments::adf::sha256::sha256(&delivery.bytes)
+        );
+        assert!(
+            Session::open(delivery.bytes)
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Pending.")
+        );
+        assert!(opened.is_dirty());
+        assert_eq!(opened.source, source);
+        assert_eq!(opened.saved_mark, mark);
+        assert_eq!(opened.log.encode(), history);
+        assert_eq!(opened.format(), format);
+        opened.cancel_save(&delivery.token).unwrap();
+        assert!(opened.pending_save_token().is_none());
+        assert!(opened.is_dirty());
+        assert_eq!(opened.source, source);
+        assert!(opened.acknowledge_save(&delivery.token).is_err());
+    }
+
+    #[test]
+    fn delivery_acknowledgement_accepts_exact_snapshot_and_duplicates_cannot_clear_new_edits() {
+        let mut opened = session();
+        opened
+            .insert_block(ACTOR_USER, None, Block::paragraph("Delivered."))
+            .unwrap();
+        let delivery = opened.prepare_save().unwrap();
+        opened.acknowledge_save(&delivery.token).unwrap();
+        assert!(!opened.is_dirty());
+        assert_eq!(opened.source, delivery.bytes);
+        assert_eq!(opened.format(), Format::Adf);
+        assert_eq!(opened.save().unwrap(), delivery.bytes);
+        // Byte-oriented save invalidates delivery tokens; prepare once more.
+        let delivery = opened.prepare_save().unwrap();
+        opened.acknowledge_save(&delivery.token).unwrap();
+        opened
+            .insert_block(ACTOR_USER, None, Block::paragraph("Later work."))
+            .unwrap();
+        let source = opened.source.clone();
+        opened.acknowledge_save(&delivery.token).unwrap();
+        assert!(opened.is_dirty());
+        assert_eq!(opened.source, source);
+    }
+
+    #[test]
+    fn newer_edits_and_superseded_tickets_refuse_acknowledgement() {
+        let mut opened = session();
+        opened
+            .insert_block(ACTOR_USER, None, Block::paragraph("First."))
+            .unwrap();
+        let first = opened.prepare_save().unwrap();
+        opened
+            .insert_block(ACTOR_USER, None, Block::paragraph("Later."))
+            .unwrap();
+        let source = opened.source.clone();
+        assert!(
+            opened
+                .acknowledge_save(&first.token)
+                .unwrap_err()
+                .to_string()
+                .contains("changed after preparing")
+        );
+        assert!(opened.is_dirty());
+        assert_eq!(opened.source, source);
+        let second = opened.prepare_save().unwrap();
+        assert_ne!(first.token, second.token);
+        assert!(opened.acknowledge_save(&first.token).is_err());
+        assert!(opened.cancel_save(&first.token).is_err());
+        opened.acknowledge_save(&second.token).unwrap();
+        assert!(!opened.is_dirty());
+        assert!(opened.export("text").unwrap().contains("Later."));
+    }
+
+    #[test]
+    fn independent_sessions_do_not_share_delivery_tokens() {
+        let mut left = session();
+        let mut right = session();
+        let a = left.prepare_save().unwrap();
+        let b = right.prepare_save().unwrap();
+        assert_ne!(a.token, b.token);
+        assert!(right.acknowledge_save(&a.token).is_err());
+        assert_eq!(right.pending_save_token(), Some(b.token.as_str()));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn native_directory() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "irondoc-reader-save-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cleanup_native(directory: &std::path::Path) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_file());
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_saves_retain_the_opened_path_and_refresh_the_baseline() {
+        let directory = native_directory();
+        let path = directory.join("report.adf");
+        std::fs::write(&path, session().save().unwrap()).unwrap();
+        let mut opened = Session::open_file(&path).unwrap();
+        for text in ["First edit.", "Second edit."] {
+            let target = opened.blocks()[1].0;
+            opened
+                .replace_block(ACTOR_USER, target, Block::paragraph(text))
+                .unwrap();
+            let (saved, length) = opened.save_file(None).unwrap();
+            assert_eq!(saved, path.canonicalize().unwrap());
+            assert_eq!(length, std::fs::read(&path).unwrap().len());
+            assert!(!opened.is_dirty());
+            assert!(
+                Session::open_file(&path)
+                    .unwrap()
+                    .export("text")
+                    .unwrap()
+                    .contains(text)
+            );
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        opened.save_file(None).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        cleanup_native(&directory);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disk_conflict_preserves_exact_session_state_and_save_as_recovers_edits() {
+        let directory = native_directory();
+        let path = directory.join("report.adf");
+        std::fs::write(&path, session().save().unwrap()).unwrap();
+        let mut opened = Session::open_file(&path).unwrap();
+        opened
+            .replace_block(
+                ACTOR_USER,
+                opened.blocks()[1].0,
+                Block::paragraph("Unsaved work."),
+            )
+            .unwrap();
+        let source = opened.source.clone();
+        let log = opened.log.encode();
+        let mark = opened.saved_mark;
+        let target = opened.save_target.clone();
+        let mut external = Session::open_file(&path).unwrap();
+        external
+            .replace_block(
+                ACTOR_AGENT,
+                external.blocks()[1].0,
+                Block::paragraph("External work."),
+            )
+            .unwrap();
+        external.save_file(None).unwrap();
+        let disk = std::fs::read(&path).unwrap();
+        assert!(
+            opened
+                .save_file(None)
+                .unwrap_err()
+                .to_string()
+                .contains("changed since open")
+        );
+        assert_eq!(opened.source, source);
+        assert_eq!(opened.log.encode(), log);
+        assert_eq!(opened.saved_mark, mark);
+        assert_eq!(opened.save_target, target);
+        assert!(opened.is_dirty());
+        assert_eq!(std::fs::read(&path).unwrap(), disk);
+        let recovery = directory.join("recovered.adf");
+        opened.save_file(Some(&recovery)).unwrap();
+        assert!(!opened.is_dirty());
+        assert!(
+            Session::open_file(&recovery)
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Unsaved work.")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), disk);
+        cleanup_native(&directory);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn imports_use_sibling_adf_and_refuse_existing_unowned_outputs() {
+        let directory = native_directory();
+        let path = directory.join("report.md");
+        std::fs::write(&path, MARKDOWN).unwrap();
+        let output = path.with_extension("adf");
+        std::fs::write(&output, b"existing output").unwrap();
+        let mut opened = Session::open_file(&path).unwrap();
+        opened
+            .insert_block(ACTOR_USER, None, Block::paragraph("Added."))
+            .unwrap();
+        let source = opened.source.clone();
+        assert!(opened.save_file(None).is_err());
+        assert_eq!(opened.source, source);
+        assert_ne!(opened.format(), Format::Adf);
+        assert!(opened.is_dirty());
+        assert_eq!(std::fs::read(&output).unwrap(), b"existing output");
+        std::fs::remove_file(&output).unwrap();
+        let (saved, _) = opened.save_file(None).unwrap();
+        assert_eq!(saved, output.canonicalize().unwrap());
+        assert_eq!(opened.format(), Format::Adf);
+        assert_eq!(std::fs::read(&path).unwrap(), MARKDOWN.as_bytes());
+        cleanup_native(&directory);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_lock_refusal_keeps_pending_state_and_allows_retry() {
+        let directory = native_directory();
+        let path = directory.join("report.adf");
+        let mut opened = session();
+        opened
+            .insert_block(ACTOR_USER, None, Block::paragraph("Pending."))
+            .unwrap();
+        let source = opened.source.clone();
+        let held = irondocuments::file_io::WriteGuard::acquire(&path).unwrap();
+        assert!(opened.save_file(Some(&path)).is_err());
+        assert!(opened.is_dirty());
+        assert_eq!(opened.source, source);
+        assert!(opened.save_target.is_none());
+        assert!(!path.exists());
+        drop(held);
+        opened.save_file(Some(&path)).unwrap();
+        assert!(!opened.is_dirty());
+        cleanup_native(&directory);
+    }
+
+    #[test]
+    fn concurrent_cell_edits_converge_in_memory_and_after_save() {
+        use irondocuments::sheet::{Cell, Value};
+        let mut left = Session::create("spreadsheet").unwrap();
+        let mut right = Session::open(left.save().unwrap()).unwrap();
+        left.apply_commands(
+            ACTOR_USER,
+            vec![Command::SetCell {
+                sheet: 0,
+                cell: Cell::new(0, 0, Value::Number(10.0)),
+            }],
+        )
+        .unwrap();
+        right
+            .apply_commands(
+                ACTOR_AGENT,
+                vec![Command::SetCell {
+                    sheet: 0,
+                    cell: Cell::new(0, 0, Value::Number(20.0)),
+                }],
+            )
+            .unwrap();
+        let left_log = left.log().clone();
+        left.merge(right.log());
+        right.merge(&left_log);
+        assert_eq!(
+            left.workbook().unwrap().sheets[0].cell(0, 0),
+            right.workbook().unwrap().sheets[0].cell(0, 0)
+        );
+        let reopened = Session::open(left.save().unwrap()).unwrap();
+        assert_eq!(
+            left.workbook().unwrap().sheets[0].cell(0, 0),
+            reopened.workbook().unwrap().sheets[0].cell(0, 0)
+        );
+    }
+
+    #[test]
+    fn new_content_uses_the_same_lifecycle_and_recalculation_is_logged() {
+        use irondocuments::sheet::{Cell, Value};
+        let mut opened = Session::create("spreadsheet").unwrap();
+        let changes = opened
+            .apply_commands(
+                ACTOR_AGENT,
+                vec![
+                    Command::SetCell {
+                        sheet: 0,
+                        cell: Cell::computed(0, 0, "2*3", Value::Number(0.0)),
+                    },
+                    Command::Recalculate,
+                ],
+            )
+            .unwrap();
+        assert_eq!(changes.operations.len(), 2);
+        assert_eq!(
+            opened.workbook().unwrap().sheets[0]
+                .cell(0, 0)
+                .unwrap()
+                .value,
+            Value::Number(6.0)
+        );
+        let restored = Session::open(opened.save().unwrap()).unwrap();
+        assert_eq!(
+            restored.workbook().unwrap().sheets[0]
+                .cell(0, 0)
+                .unwrap()
+                .value,
+            Value::Number(6.0)
+        );
+        let mut document = Session::create("document").unwrap();
+        document
+            .insert_block(ACTOR_USER, None, Block::paragraph("New report"))
+            .unwrap();
+        assert!(
+            Session::open(document.save().unwrap())
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("New report")
+        );
+        assert!(Session::create("presentation").is_ok());
+        assert!(Session::create("unknown").is_err());
+    }
+
+    #[test]
+    fn workbook_transactions_persist_formulas_and_update_search() {
+        use irondocuments::sheet::{Cell, Sheet, Value, Workbook};
+        let mut sheet = Sheet::new("Budget");
+        sheet.set(Cell::new(0, 0, Value::Text("original label".into())));
+        sheet.set(Cell::computed(0, 1, "2*3", Value::Number(6.0)));
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = irondocuments::writer::xlsx(&book).unwrap();
+        let mut opened = Session::open(bytes).unwrap();
+        let receipt = opened
+            .apply_commands(
+                ACTOR_AGENT,
+                vec![Command::SetCell {
+                    sheet: 0,
+                    cell: Cell::new(0, 0, Value::Text("updated label".into())),
+                }],
+            )
+            .unwrap();
+        assert_eq!(receipt.changed_cells, vec![(0, 0, 0)]);
+        assert!(opened.search("original").is_empty());
+        assert_eq!(opened.search("updated").len(), 1);
+        assert!(
+            opened
+                .delete_block(ACTOR_USER, opened.blocks()[0].0)
+                .is_err()
+        );
+        let native = opened.save().unwrap();
+        let adf = AdfDoc::open(&native).unwrap();
+        assert_eq!(adf.profile(), irondocuments::adf::Profile::Spreadsheet);
+        assert_eq!(
+            adf.workbook().unwrap().sheets[0]
+                .cell(0, 1)
+                .unwrap()
+                .formula
+                .as_deref(),
+            Some("2*3")
+        );
+        assert!(adf.search("original").unwrap().is_empty());
+        assert_eq!(adf.search("updated").unwrap().len(), 1);
+        opened
+            .apply_commands(
+                ACTOR_USER,
+                vec![Command::SetCell {
+                    sheet: 0,
+                    cell: Cell::computed(0, 1, "3*3", Value::Number(9.0)),
+                }],
+            )
+            .unwrap();
+        let reopened = Session::open(opened.save().unwrap()).unwrap();
+        assert_eq!(
+            reopened.workbook().unwrap().sheets[0]
+                .cell(0, 1)
+                .unwrap()
+                .value,
+            Value::Number(9.0)
+        );
+        let exchanged = reopened.export_xlsx().unwrap();
+        let roundtrip = irondocuments::formats::parse_workbook(&exchanged, Format::Xlsx)
+            .unwrap()
+            .0;
+        assert_eq!(
+            roundtrip.sheets[0].cell(0, 1).unwrap().formula.as_deref(),
+            Some("3*3")
+        );
+    }
+
+    #[test]
+    fn a_failed_cell_batch_leaves_workbook_and_history_unchanged() {
+        use irondocuments::sheet::{Cell, Sheet, Value, Workbook};
+        let book = Workbook {
+            sheets: vec![Sheet::new("Budget")],
+            ..Default::default()
+        };
+        let mut opened =
+            Session::open(AdfWriter::new().write_workbook(&book, &SemanticDoc::default(), "adf"))
+                .unwrap();
+        let before = opened.log.encode();
+        assert!(
+            opened
+                .apply_commands(
+                    ACTOR_AGENT,
+                    vec![
+                        Command::SetCell {
+                            sheet: 0,
+                            cell: Cell::new(0, 0, Value::Number(1.0))
+                        },
+                        Command::SetCell {
+                            sheet: 1,
+                            cell: Cell::new(0, 0, Value::Number(2.0))
+                        },
+                    ]
+                )
+                .is_err()
+        );
+        assert_eq!(opened.log.encode(), before);
+        assert!(opened.workbook().unwrap().sheets[0].cells.is_empty());
+        assert!(!opened.is_dirty());
     }
 
     #[test]
@@ -541,7 +1417,9 @@ mod tests {
     fn editing_marks_the_session_dirty_and_shows_in_the_blocks() {
         let mut session = session();
         let last = session.blocks().last().map(|(id, _)| *id);
-        session.insert_block(ACTOR_USER, last, Block::paragraph("appended"));
+        session
+            .insert_block(ACTOR_USER, last, Block::paragraph("appended"))
+            .unwrap();
 
         assert!(session.is_dirty());
         let blocks = session.blocks();
@@ -555,7 +1433,9 @@ mod tests {
     #[test]
     fn an_agent_edit_is_attributed_to_the_agent() {
         let mut session = session();
-        let node = session.insert_block(ACTOR_AGENT, None, Block::paragraph("by the agent"));
+        let node = session
+            .insert_block(ACTOR_AGENT, None, Block::paragraph("by the agent"))
+            .unwrap();
 
         let (name, is_agent, _) = session.attribution(node).unwrap();
         assert_eq!(name, "agent");
@@ -566,14 +1446,16 @@ mod tests {
     fn deleting_removes_a_block() {
         let mut session = session();
         let first = session.blocks()[0].0;
-        session.delete_block(ACTOR_USER, first);
+        session.delete_block(ACTOR_USER, first).unwrap();
         assert_eq!(session.blocks().len(), 2);
     }
 
     #[test]
     fn saving_produces_an_adf_document_that_reopens_with_the_edits() {
         let mut session = session();
-        session.insert_block(ACTOR_USER, None, Block::paragraph("inserted first"));
+        session
+            .insert_block(ACTOR_USER, None, Block::paragraph("inserted first"))
+            .unwrap();
         let saved = session.save().unwrap();
 
         assert!(!session.is_dirty(), "saving should clear the dirty flag");
@@ -598,11 +1480,137 @@ mod tests {
 
         let mut second = first;
         let before = second.save().unwrap().len();
-        second.insert_block(ACTOR_USER, None, Block::paragraph("a small edit"));
+        second
+            .insert_block(ACTOR_USER, None, Block::paragraph("a small edit"))
+            .unwrap();
         let after = second.save().unwrap().len();
 
         let grew = after - before;
         assert!(grew < 512, "a one-block edit grew the file by {grew} bytes");
+    }
+
+    #[test]
+    fn repeated_saves_preserve_every_edit_and_a_clean_save_is_identical() {
+        let mut session = session();
+        session.save().unwrap();
+        assert_eq!(session.format(), Format::Adf);
+        session
+            .insert_block(ACTOR_USER, None, Block::paragraph("first saved edit"))
+            .unwrap();
+        let first = session.save().unwrap();
+        session
+            .insert_block(ACTOR_AGENT, None, Block::paragraph("second saved edit"))
+            .unwrap();
+        let second = session.save().unwrap();
+        assert!(second.len() > first.len());
+        assert_eq!(second, session.save().unwrap());
+        let current = Document::open(&second).unwrap().semantic_view().text();
+        assert!(current.contains("first saved edit"));
+        assert!(current.contains("second saved edit"));
+        assert!(current.contains("Revenue"));
+        let reopened = Session::open(second).unwrap();
+        let (node, _) = reopened
+            .blocks()
+            .into_iter()
+            .find(|(_, block)| {
+                let mut text = String::new();
+                irondocuments::doc::block_text_into(block, &mut text);
+                text.contains("second saved edit")
+            })
+            .unwrap();
+        assert!(reopened.attribution(node).unwrap().1);
+    }
+
+    #[test]
+    fn saving_a_merged_operation_below_the_saved_clock_keeps_it() {
+        let mut session = session();
+        session.save().unwrap();
+        let mut remote = session.log.clone();
+        remote.push(
+            ACTOR_AGENT,
+            0,
+            irondocuments::adf::oplog::Change::Insert {
+                parent: OpId::ROOT,
+                left: None,
+                block: Block::paragraph("remote concurrent edit"),
+            },
+        );
+        for _ in 0..3 {
+            session
+                .insert_block(ACTOR_USER, None, Block::paragraph("local change"))
+                .unwrap();
+        }
+        session.save().unwrap();
+        session.merge(&remote);
+        let reopened = Session::open(session.save().unwrap()).unwrap();
+        assert!(
+            reopened
+                .export("text")
+                .unwrap()
+                .contains("remote concurrent edit")
+        );
+    }
+
+    #[test]
+    fn converted_native_documents_without_logs_remain_editable() {
+        let semantic = session().materialized();
+        let bytes = AdfWriter::new().write(&semantic, "markdown");
+        let mut opened = Session::open(bytes).unwrap();
+        assert_eq!(opened.blocks().len(), 3);
+        opened
+            .insert_block(ACTOR_AGENT, None, Block::paragraph("new content"))
+            .unwrap();
+        let bytes = opened.save().unwrap();
+        let reopened = Session::open(bytes).unwrap();
+        assert!(reopened.export("text").unwrap().contains("Revenue"));
+        assert!(reopened.export("text").unwrap().contains("new content"));
+    }
+
+    #[test]
+    fn searching_after_replacement_does_not_return_snapshot_text() {
+        let mut opened = session();
+        opened.save().unwrap();
+        let target = opened.blocks()[1].0;
+        opened
+            .replace_block(ACTOR_AGENT, target, Block::paragraph("Updated forecast"))
+            .unwrap();
+        assert!(opened.search("Revenue").is_empty());
+        assert_eq!(opened.search("forecast").len(), 1);
+        let bytes = opened.save().unwrap();
+        let adf = AdfDoc::open(&bytes).unwrap();
+        assert!(adf.search("Revenue").unwrap().is_empty());
+        assert_eq!(adf.search("forecast").unwrap().len(), 1);
+        assert!(adf.search_similar(&[1.0], 1).is_err());
+    }
+
+    #[test]
+    fn saving_multiple_sections_does_not_duplicate_later_sections() {
+        let semantic = SemanticDoc {
+            sections: vec![
+                irondocuments::doc::Section {
+                    blocks: vec![Block::paragraph("first section")],
+                    ..Default::default()
+                },
+                irondocuments::doc::Section {
+                    blocks: vec![Block::paragraph("second section")],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let mut opened = Session::open(AdfWriter::new().write(&semantic, "adf")).unwrap();
+        opened
+            .insert_block(
+                ACTOR_AGENT,
+                None,
+                Block::paragraph("first-section addition"),
+            )
+            .unwrap();
+        let bytes = opened.save().unwrap();
+        let current = AdfDoc::open(&bytes).unwrap().to_semantic().unwrap();
+        assert_eq!(current.sections.len(), 2);
+        assert_eq!(current.text().matches("second section").count(), 1);
+        assert_eq!(current.sections[1].blocks.len(), 1);
     }
 
     #[test]
@@ -620,8 +1628,11 @@ mod tests {
         let mut left = session();
         let mut right = session();
 
-        left.insert_block(ACTOR_USER, None, Block::paragraph("from the user"));
-        right.insert_block(ACTOR_AGENT, None, Block::paragraph("from the agent"));
+        left.insert_block(ACTOR_USER, None, Block::paragraph("from the user"))
+            .unwrap();
+        right
+            .insert_block(ACTOR_AGENT, None, Block::paragraph("from the agent"))
+            .unwrap();
 
         left.merge(right.log());
         let markdown = left.export("markdown").unwrap();
@@ -633,7 +1644,8 @@ mod tests {
     fn export_rejects_a_format_it_cannot_write() {
         let session = session();
         assert!(session.export("markdown").is_ok());
-        assert!(session.export("docx").is_err(), "we do not write OOXML");
+        assert!(session.export("pptx").is_err());
+        assert!(session.export_docx().is_ok());
     }
 
     #[test]
@@ -662,6 +1674,79 @@ mod tests {
 
         // Search works on a format with no embedded index, via the scan path.
         assert!(session.search("the").len() <= session.blocks().len() + 64);
+    }
+
+    #[test]
+    fn reader_and_headless_clients_share_import_ids_revisions_and_semantics() {
+        let bytes = MARKDOWN.as_bytes().to_vec();
+        let mut session = Session::open(bytes.clone()).unwrap();
+        let mut editor = irondocuments::editing::Editor::open(&bytes, None).unwrap();
+        assert_eq!(
+            serde_json::to_value(irondocuments::command::revision(session.log())).unwrap(),
+            editor.state()["revision"]
+        );
+        let target = session.blocks()[1].0;
+        assert_eq!(
+            serde_json::to_value(target).unwrap(),
+            editor.state()["blocks"][1][0]
+        );
+        let request = irondocuments::command::Transaction {
+            idempotency_key: None,
+            actor: ACTOR_AGENT,
+            base_revision: irondocuments::command::revision(session.log()),
+            timestamp: 12,
+            commands: vec![Command::ReplaceBlock {
+                target,
+                block: Block::paragraph("Shared forecast."),
+            }],
+        };
+        let actor = irondocuments::editing::agent();
+        let authority = irondocuments::command::EditAuthority {
+            actor: ACTOR_AGENT,
+            can_edit: true,
+        };
+        let left = session
+            .execute_transaction(actor.clone(), authority, request.clone())
+            .unwrap();
+        let right = editor.execute(actor, authority, request).unwrap();
+        assert_eq!(left, right);
+        let saved = editor.save("report.md").unwrap();
+        assert_eq!(
+            Session::open(saved).unwrap().export("text").unwrap(),
+            session.export("text").unwrap()
+        );
+    }
+
+    #[test]
+    fn reader_history_controls_and_cell_undo_persist() {
+        let mut prose = session();
+        let original = prose.blocks();
+        let id = original[1].0;
+        prose.delete_block(ACTOR_USER, id).unwrap();
+        prose.undo_or_redo(ACTOR_USER, false).unwrap();
+        assert_eq!(prose.blocks()[1].0, id);
+        prose.undo_or_redo(ACTOR_USER, true).unwrap();
+        assert!(!prose.blocks().iter().any(|(node, _)| *node == id));
+        let mut book = Session::create("spreadsheet").unwrap();
+        book.apply_commands(
+            ACTOR_AGENT,
+            vec![Command::SetCell {
+                sheet: 0,
+                cell: irondocuments::sheet::Cell::new(
+                    0,
+                    0,
+                    irondocuments::sheet::Value::Number(12.5),
+                ),
+            }],
+        )
+        .unwrap();
+        book = Session::open(book.save().unwrap()).unwrap();
+        book.undo_or_redo(ACTOR_USER, false).unwrap();
+        assert!(book.workbook().unwrap().sheets[0].cell(0, 0).is_none());
+        book = Session::open(book.save().unwrap()).unwrap();
+        assert!(book.workbook().unwrap().sheets[0].cell(0, 0).is_none());
+        book.undo_or_redo(ACTOR_USER, true).unwrap();
+        assert!(book.workbook().unwrap().sheets[0].cell(0, 0).is_some());
     }
 
     #[test]

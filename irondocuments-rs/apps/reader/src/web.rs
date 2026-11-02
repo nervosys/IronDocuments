@@ -44,6 +44,9 @@ impl WebReader {
     /// Open a document from bytes the host read — a file input, a fetch, a
     /// share intent. There are no paths here.
     pub fn open(&mut self, bytes: &[u8]) -> String {
+        if self.is_dirty() {
+            return serde_json::json!({"ok":false,"error":"save and acknowledge current changes before opening another document"}).to_string();
+        }
         match Session::open(bytes.to_vec()) {
             Ok(session) => {
                 let summary = format!(
@@ -68,10 +71,31 @@ impl WebReader {
     /// Strings rather than `JsValue` so the boundary stays trivially testable
     /// and has one representation instead of two.
     pub fn execute(&mut self, action: &str, params: &str) -> String {
-        let params: serde_json::Value =
-            serde_json::from_str(params).unwrap_or(serde_json::json!({}));
+        let Ok(params) = serde_json::from_str::<serde_json::Value>(params) else {
+            return serde_json::json!({"error":"parameters must be valid JSON"}).to_string();
+        };
+        if !params.is_object() {
+            return serde_json::json!({"error":"parameters must be a JSON object"}).to_string();
+        }
         let result = actions::execute(&mut self.session, action, &params);
         result.to_string()
+    }
+
+    /// Human controls share dispatch and validation while recording the user actor.
+    pub fn execute_user(&mut self, action: &str, params: &str) -> String {
+        let Ok(params) = serde_json::from_str::<serde_json::Value>(params) else {
+            return serde_json::json!({"error":"parameters must be valid JSON"}).to_string();
+        };
+        if !params.is_object() {
+            return serde_json::json!({"error":"parameters must be a JSON object"}).to_string();
+        }
+        actions::execute_as(
+            &mut self.session,
+            action,
+            &params,
+            crate::session::ACTOR_USER,
+        )
+        .to_string()
     }
 
     /// Paint the current page and return the recording for the host to replay.
@@ -151,12 +175,21 @@ impl WebReader {
         self.session.as_ref().is_some_and(Session::is_dirty)
     }
 
-    /// Serialise to ADF for the host to download or share.
+    /// Prepare ADF bytes without clearing dirty state. Prefer the prepare_save
+    /// action for a token/checksum response. Legacy hosts can read save_token.
     pub fn save(&mut self) -> Vec<u8> {
         self.session
             .as_mut()
-            .and_then(|session| session.save().ok())
+            .and_then(|session| session.prepare_save().ok().map(|delivery| delivery.bytes))
             .unwrap_or_default()
+    }
+
+    pub fn save_token(&self) -> String {
+        self.session
+            .as_ref()
+            .and_then(Session::pending_save_token)
+            .unwrap_or_default()
+            .to_string()
     }
 
     /// What this build can do, for an agent driving the page.

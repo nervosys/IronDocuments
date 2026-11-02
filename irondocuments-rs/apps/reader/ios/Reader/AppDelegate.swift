@@ -14,4 +14,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         self.window = window
         return true
     }
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        Reader.execute("checkpoint_recovery")
+    }
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        (window?.rootViewController as? ViewController)?.showRecoveryError()
+    }
 }

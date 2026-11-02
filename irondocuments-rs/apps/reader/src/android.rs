@@ -27,7 +27,6 @@ use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jstring};
 
-use crate::actions;
 use crate::canvas::{RecordingPainter, Transform};
 use crate::session::Session;
 
@@ -36,7 +35,7 @@ use crate::session::Session;
 /// One per process, behind a mutex: Android calls in from the UI thread and
 /// from background threads, and a document being edited from two at once must
 /// serialise rather than race.
-static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static SESSION: Mutex<crate::mobile::MobileHost> = Mutex::new(crate::mobile::MobileHost::new());
 
 /// Build a Java string, falling back to a JSON error that the caller can parse.
 ///
@@ -56,6 +55,30 @@ fn error_json(env: &JNIEnv, message: &str) -> jstring {
     to_jstring(env, serde_json::json!({ "error": message }).to_string())
 }
 
+/// Platform-only configuration; the directory comes from Android app-private storage.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_nervosys_irondoc_Reader_nativeConfigureRecovery(
+    mut env: JNIEnv,
+    _class: JClass,
+    directory: JString,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(directory) = env.get_string(&directory) else {
+            return error_json(&env, "recovery directory must be a string");
+        };
+        let Ok(mut guard) = SESSION.lock() else {
+            return error_json(&env, "the document lock is poisoned");
+        };
+        to_jstring(
+            &env,
+            guard
+                .configure_recovery(std::path::PathBuf::from(String::from(directory)))
+                .to_string(),
+        )
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
 /// Open a document from bytes the host read.
 ///
 /// Bytes rather than a path: Android hands out content URIs, which are not
@@ -71,25 +94,10 @@ pub extern "system" fn Java_ai_nervosys_irondoc_Reader_nativeOpen(
             return error_json(&env, "could not read the supplied bytes");
         };
 
-        match Session::open(bytes) {
-            Ok(session) => {
-                let summary = serde_json::json!({
-                    "ok": true,
-                    "title": session.title(),
-                    "format": session.format().id(),
-                    "pages": session.page_count(),
-                })
-                .to_string();
-                if let Ok(mut guard) = SESSION.lock() {
-                    *guard = Some(session);
-                }
-                to_jstring(&env, summary)
-            }
-            Err(why) => to_jstring(
-                &env,
-                serde_json::json!({ "ok": false, "error": why.to_string() }).to_string(),
-            ),
-        }
+        let Ok(mut guard) = SESSION.lock() else {
+            return error_json(&env, "the document lock is poisoned");
+        };
+        to_jstring(&env, guard.open(bytes).to_string())
     }));
     result.unwrap_or(std::ptr::null_mut())
 }
@@ -109,19 +117,17 @@ pub extern "system" fn Java_ai_nervosys_irondoc_Reader_nativeExecute(
         };
         let action: String = action.into();
 
-        let params: serde_json::Value = env
-            .get_string(&params)
-            .ok()
-            .and_then(|text| serde_json::from_str(&String::from(text)).ok())
-            .unwrap_or_else(|| serde_json::json!({}));
+        let Ok(text) = env.get_string(&params) else {
+            return error_json(&env, "parameters must be a JSON string");
+        };
+        let Ok(params) = serde_json::from_str::<serde_json::Value>(&String::from(text)) else {
+            return error_json(&env, "parameters must be valid JSON");
+        };
 
         let Ok(mut guard) = SESSION.lock() else {
             return error_json(&env, "the document lock is poisoned");
         };
-        to_jstring(
-            &env,
-            actions::execute(&mut guard, &action, &params).to_string(),
-        )
+        to_jstring(&env, guard.execute(&action, &params).to_string())
     }));
     result.unwrap_or(std::ptr::null_mut())
 }
@@ -182,7 +188,7 @@ pub extern "system" fn Java_ai_nervosys_irondoc_Reader_nativeSave(
         let bytes = SESSION
             .lock()
             .ok()
-            .and_then(|mut guard| guard.as_mut().and_then(|session| session.save().ok()))
+            .map(|mut guard| crate::mobile::legacy_save(&mut guard.session, true))
             .unwrap_or_default();
 
         env.byte_array_from_slice(&bytes)
@@ -212,7 +218,7 @@ pub extern "system" fn Java_ai_nervosys_irondoc_Reader_nativeCapabilities(
     _class: JClass,
 ) -> jstring {
     catch_unwind(AssertUnwindSafe(|| {
-        to_jstring(&env, crate::ontology::capabilities().to_string())
+        to_jstring(&env, crate::mobile::MobileHost::capabilities().to_string())
     }))
     .unwrap_or(std::ptr::null_mut())
 }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package ai.nervosys.irondoc
 
+import android.util.AtomicFile
+import java.io.File
+import android.app.AlertDialog
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -76,6 +79,7 @@ class MainActivity : Activity() {
         }
         searchRow.addView(query, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         searchRow.addView(button("Save") { save() })
+        searchRow.addView(button("Recover") { recover() })
 
         page = PageView(this).apply {
             onSwipePage = { delta -> turn(delta) }
@@ -88,12 +92,17 @@ class MainActivity : Activity() {
         root.addView(page, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         root.addView(status, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(root)
+        val recovery = Reader.configureRecovery(File(filesDir, "recovery").absolutePath)
+        if (recovery.has("error")) status.text = "Recovery unavailable: ${recovery.optString("error")}" else {
+            val count = recovery.optJSONArray("recoveries")?.length() ?: 0
+            if (count > 0) status.text = "$count recovery checkpoint(s) available. Tap Recover."
+        }
     }
 
     private fun button(label: String, onClick: () -> Unit) =
         Button(this).apply {
             text = label
-            setOnClickListener { onClick(); page.invalidate() }
+            setOnClickListener { onClick(); showRecoveryError(); page.invalidate() }
         }
 
     /**
@@ -102,6 +111,7 @@ class MainActivity : Activity() {
      * core opens from bytes.
      */
     private fun pickDocument() {
+        if (Reader.isDirty()) { status.text = "Save current changes before opening another document."; return }
         startActivityForResult(
             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -141,13 +151,73 @@ class MainActivity : Activity() {
     }
 
     private fun save() {
-        val bytes = Reader.save()
-        if (bytes.isEmpty()) { status.text = "Nothing to save."; return }
-        // Written to app-private storage; a share sheet is the natural next
-        // step and needs no further Rust.
-        openFileOutput("document.adf", MODE_PRIVATE).use { it.write(bytes) }
-        status.text = "Saved ${bytes.size} bytes."
-        Toast.makeText(this, "Saved document.adf", Toast.LENGTH_SHORT).show()
+        var delivery: Reader.SaveDelivery? = null
+        try {
+            val prepared = Reader.prepareSave()
+            delivery = prepared
+            val output = AtomicFile(File(filesDir, "document.adf"))
+            val stream = output.startWrite()
+            try {
+                stream.write(prepared.bytes)
+                stream.flush()
+                stream.fd.sync()
+                output.finishWrite(stream)
+            } catch (error: Exception) {
+                output.failWrite(stream)
+                throw error
+            }
+            check(output.openRead().use { it.readBytes() }.contentEquals(prepared.bytes)) {
+                "Saved file did not match the prepared document"
+            }
+            val acknowledgement = Reader.execute("acknowledge_save", JSONObject().put("token", prepared.token))
+            status.text = if (acknowledgement.has("error"))
+                "Saved local copy; newer edits remain unsaved: ${acknowledgement.optString("error")}" else
+                "Saved ${prepared.bytes.size} bytes to app storage."
+        } catch (error: Exception) {
+            delivery?.let { Reader.execute("cancel_save", JSONObject().put("token", it.token)) }
+            status.text = "Could not save: ${error.message}"
+        }
+    }
+
+    private fun showRecoveryError() {
+        val recovery = Reader.execute("recovery_status")
+        if (recovery.has("error")) status.text = "${status.text} — Recovery unavailable: ${recovery.optString("error")}"
+    }
+
+    private fun recover() {
+        val result = Reader.execute("list_recoveries")
+        if (result.has("error")) { status.text = result.optString("error"); return }
+        val records = result.optJSONArray("recoveries")
+        if (records == null || records.length() == 0) { status.text = "No recovery checkpoints available."; return }
+        val labels = Array(records.length()) { index ->
+            val record = records.getJSONObject(index)
+            "${record.optString("title", "Untitled")} — ${java.util.Date(record.optLong("updated"))} (${record.optString("id").take(8)})"
+        }
+        AlertDialog.Builder(this).setTitle("Recovery checkpoints").setItems(labels) { _, index ->
+            val id = records.getJSONObject(index).getString("id")
+            AlertDialog.Builder(this).setTitle(labels[index])
+                .setPositiveButton("Restore") { _, _ ->
+                    val restored = Reader.execute("restore_checkpoint", JSONObject().put("id", id))
+                    status.text = if (restored.has("error")) restored.optString("error") else "Restored as unsaved work."
+                    showRecoveryError()
+                    page.invalidate()
+                }
+                .setNeutralButton("Discard checkpoint") { _, _ ->
+                    val discarded = Reader.execute("discard_checkpoint", JSONObject().put("id", id))
+                    status.text = if (discarded.has("error")) discarded.optString("error") else "Checkpoint discarded; open contents unchanged."
+                }
+                .setNegativeButton("Cancel", null).show()
+        }.setNegativeButton("Cancel", null).show()
+    }
+
+    override fun onStop() {
+        Reader.execute("checkpoint_recovery")
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        showRecoveryError()
     }
 
     // Deprecated in favour of OnBackPressedDispatcher, which lives in AndroidX.

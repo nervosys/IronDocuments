@@ -126,9 +126,11 @@ recorded. Record the limits.
 
 Can run in parallel with Stage 4 once Stage 2a/2b are stable.
 
-- [ ] **ODS writer emits formulas** (today it refuses a workbook with formulas;
-      blocks LibreOffice/OpenOffice round-trip of edited sheets).  Compatibility:
-      PDF, MS Office, OpenOffice, LibreOffice are standing requirements.
+- [x] ODS reads and writes formulas (`odf_formula.rs`, `of:=` syntax; root must
+      declare `xmlns:of` or LibreOffice reports Err:510). Validated against real
+      LibreOffice: `IRON_LO_OUT=<dir> cargo test --test structural_edit -- --ignored`,
+      then `soffice --headless --convert-to csv`. Still refused on ODS write:
+      column widths, frozen panes, defined names.
 - [ ] Typed XLS import (ODS and XLSX already typed); remove the "sheet refuses" paths.
 - [ ] Structural edits: insert/delete rows and columns (engine API done in
       `sheet_edit.rs`; `structural_edit` Command, durable in the op log as ADF 1.5,

@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Formula syntax conversion between the engine's A1 form and OpenDocument's
+//! `of:=` form, so a formula survives a trip through LibreOffice/OpenOffice.
+//!
+//! Engine:  `SUM(A1:B2)+Data!C3`, arguments separated by `,`
+//! ODF:     `of:=SUM([.A1:.B2])+[$Data.C3]`, arguments separated by `;`
+//!
+//! Only what the engine itself can evaluate is converted. Anything else
+//! (other formula namespaces, unterminated references) is refused with `None`
+//! so a caller can report the loss instead of storing a mangled formula.
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'
+}
+
+fn is_ref(word: &str) -> bool {
+    let w = word.replace('$', "");
+    let letters = w.chars().take_while(char::is_ascii_alphabetic).count();
+    let digits = &w[letters..];
+    (1..=3).contains(&letters)
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && crate::sheet::parse_a1(word).is_some()
+}
+
+fn needs_quotes(name: &str) -> bool {
+    name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn quote(name: &str) -> String {
+    format!("'{}'", name.replace('\'', "''"))
+}
+
+/// Engine A1 formula text (without a leading `=`) to the ODF form.
+pub fn to_odf(formula: &str) -> String {
+    let chars: Vec<char> = formula.trim_start_matches('=').chars().collect();
+    let mut out = String::from("of:=");
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            out.push(c);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                i += 1;
+                if chars[i - 1] == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c == ',' {
+            out.push(';');
+            i += 1;
+            continue;
+        }
+        if !(is_word(c) || c == '\'') {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut qualifier: Option<String> = None;
+        let mut j = i;
+        if c == '\'' {
+            let mut name = String::new();
+            j += 1;
+            while j < chars.len() {
+                if chars[j] == '\'' {
+                    if chars.get(j + 1) == Some(&'\'') {
+                        name.push('\'');
+                        j += 2;
+                        continue;
+                    }
+                    break;
+                }
+                name.push(chars[j]);
+                j += 1;
+            }
+            if chars.get(j) == Some(&'\'') && chars.get(j + 1) == Some(&'!') {
+                qualifier = Some(name);
+                j += 2;
+            } else {
+                let end = (j + 1).min(chars.len());
+                out.extend(&chars[start..end]);
+                i = end;
+                continue;
+            }
+        } else {
+            let mut k = j;
+            while k < chars.len() && is_word(chars[k]) {
+                k += 1;
+            }
+            if chars.get(k) == Some(&'!') {
+                qualifier = Some(chars[j..k].iter().collect());
+                j = k + 1;
+            }
+        }
+        let mut k = j;
+        while k < chars.len() && is_word(chars[k]) {
+            k += 1;
+        }
+        let word: String = chars[j..k].iter().collect();
+        let preceded = start > 0 && is_word(chars[start - 1]);
+        if !is_ref(&word) || chars.get(k) == Some(&'(') || preceded {
+            let end = k.max(start + 1);
+            out.extend(&chars[start..end]);
+            i = end;
+            continue;
+        }
+        let mut second = None;
+        let mut end = k;
+        if chars.get(k) == Some(&':') {
+            let mut m = k + 1;
+            while m < chars.len() && is_word(chars[m]) {
+                m += 1;
+            }
+            let w: String = chars[k + 1..m].iter().collect();
+            if is_ref(&w) {
+                second = Some(w);
+                end = m;
+            }
+        }
+        out.push('[');
+        if let Some(q) = &qualifier {
+            out.push('$');
+            if needs_quotes(q) {
+                out.push_str(&quote(q));
+            } else {
+                out.push_str(q);
+            }
+        }
+        out.push('.');
+        out.push_str(&word);
+        if let Some(w) = second {
+            out.push_str(":.");
+            out.push_str(&w);
+        }
+        out.push(']');
+        i = end;
+    }
+    out
+}
+
+/// ODF formula text to the engine's A1 form (no leading `=`).
+///
+/// Returns `None` for formulas in another namespace or with malformed
+/// references.
+pub fn from_odf(formula: &str) -> Option<String> {
+    let body = formula
+        .strip_prefix("of:=")
+        .or_else(|| formula.strip_prefix('='))?;
+    let chars: Vec<char> = body.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '"' => {
+                out.push(c);
+                i += 1;
+                while i < chars.len() {
+                    out.push(chars[i]);
+                    i += 1;
+                    if chars[i - 1] == '"' {
+                        break;
+                    }
+                }
+            }
+            ';' => {
+                out.push(',');
+                i += 1;
+            }
+            '[' => {
+                let mut j = i + 1;
+                let mut quoted = false;
+                while j < chars.len() && (quoted || chars[j] != ']') {
+                    if chars[j] == '\'' {
+                        quoted = !quoted;
+                    }
+                    j += 1;
+                }
+                if j >= chars.len() {
+                    return None;
+                }
+                let inner: String = chars[i + 1..j].iter().collect();
+                out.push_str(&reference(&inner)?);
+                i = j + 1;
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Convert the inside of `[...]`: `.A1`, `$Sheet.A1:.B2`, `$'My Sheet'.A1`.
+fn reference(inner: &str) -> Option<String> {
+    let chars: Vec<char> = inner.chars().collect();
+    let mut parts: Vec<(Option<String>, String)> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let mut sheet = None;
+        if chars[i] == '$' && chars.get(i + 1).is_some_and(|c| *c != '.') {
+            // A sheet name, possibly quoted, ending at the next '.'.
+            i += 1;
+            let mut name = String::new();
+            if chars.get(i) == Some(&'\'') {
+                i += 1;
+                while i < chars.len() {
+                    if chars[i] == '\'' {
+                        if chars.get(i + 1) == Some(&'\'') {
+                            name.push('\'');
+                            i += 2;
+                            continue;
+                        }
+                        i += 1;
+                        break;
+                    }
+                    name.push(chars[i]);
+                    i += 1;
+                }
+            } else {
+                while i < chars.len() && chars[i] != '.' {
+                    name.push(chars[i]);
+                    i += 1;
+                }
+            }
+            sheet = Some(name);
+        }
+        if chars.get(i) != Some(&'.') {
+            return None;
+        }
+        i += 1;
+        let start = i;
+        while i < chars.len() && chars[i] != ':' {
+            i += 1;
+        }
+        let cell: String = chars[start..i].iter().collect();
+        if !is_ref(&cell) {
+            return None;
+        }
+        parts.push((sheet, cell));
+        if chars.get(i) == Some(&':') {
+            i += 1;
+        }
+    }
+    let qualify = |sheet: &Option<String>| match sheet {
+        Some(s) if needs_quotes(s) => format!("{}!", quote(s)),
+        Some(s) => format!("{s}!"),
+        None => String::new(),
+    };
+    match parts.as_slice() {
+        [(s, a)] => Some(format!("{}{a}", qualify(s))),
+        // A range written `[$S.A1:.B2]`; the second part inherits the sheet.
+        [(s, a), (_, b)] => Some(format!("{}{a}:{b}", qualify(s))),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_to_odf() {
+        assert_eq!(to_odf("SUM(A1:B2)+C3"), "of:=SUM([.A1:.B2])+[.C3]");
+        assert_eq!(to_odf("Data!A2*2"), "of:=[$Data.A2]*2");
+        assert_eq!(to_odf("'My Sheet'!$A$1"), "of:=[$'My Sheet'.$A$1]");
+        assert_eq!(to_odf("IF(A1>0,\"a,b\",LOG10(A1))"), "of:=IF([.A1]>0;\"a,b\";LOG10([.A1]))");
+        assert_eq!(to_odf("Sheet2!A1:B2"), "of:=[$Sheet2.A1:.B2]");
+    }
+
+    #[test]
+    fn odf_to_engine() {
+        assert_eq!(from_odf("of:=SUM([.A1:.B2])+[.C3]").unwrap(), "SUM(A1:B2)+C3");
+        assert_eq!(from_odf("of:=[$Data.A2]*2").unwrap(), "Data!A2*2");
+        assert_eq!(from_odf("of:=[$'My Sheet'.$A$1]").unwrap(), "'My Sheet'!$A$1");
+        assert_eq!(from_odf("of:=IF([.A1]>0;\"a;b\";1)").unwrap(), "IF(A1>0,\"a;b\",1)");
+        assert_eq!(from_odf("of:=[$Sheet2.A1:.B2]").unwrap(), "Sheet2!A1:B2");
+    }
+
+    #[test]
+    fn round_trips() {
+        for f in [
+            "SUM(A1:A5)",
+            "Data!A2*2",
+            "'It''s'!B7+1",
+            "IF(AND(A1>1,B1<2),\"x\",\"y\")",
+            "MAX(Data!A1:A3,Other!B2)",
+        ] {
+            assert_eq!(from_odf(&to_odf(f)).unwrap(), f, "{f}");
+        }
+    }
+
+    #[test]
+    fn foreign_or_broken_formulas_are_refused() {
+        assert!(from_odf("oooc:=1+1").is_none());
+        assert!(from_odf("of:=[.A1").is_none());
+        assert!(from_odf("of:=[.notacell]").is_none());
+    }
+}

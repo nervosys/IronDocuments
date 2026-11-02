@@ -108,11 +108,6 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             return Err(fail("ODS writer exceeds one million total grid positions"));
         }
         for cell in &sheet.cells {
-            if cell.formula.is_some() {
-                return Err(fail(
-                    "ODS formulas are not implemented; export refused rather than flattening them",
-                ));
-            }
             if let Some(format) = &cell.number_format {
                 if crate::formats::odf::numbers::decimals(format).is_none() {
                     return Err(fail("unsupported ODS number format"));
@@ -150,7 +145,7 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         merge_maps.push(merge_map);
     }
     let mut body = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet>",
     );
     let mut number_styles = String::new();
     for (index, format) in formats.iter().enumerate() {
@@ -230,6 +225,13 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                         escaped(t)?
                     ),
                     Value::Error(_) => unreachable!("validated before serialization"),
+                };
+                let attrs = match &cell.formula {
+                    Some(f) => format!(
+                        " table:formula=\"{}\"{attrs}",
+                        escaped(&crate::odf_formula::to_odf(f))?
+                    ),
+                    None => attrs,
                 };
                 let style = cell
                     .number_format
@@ -410,14 +412,11 @@ mod tests {
         let mut book = base();
         book.sheets[0].set(Cell::new(0, 0, Value::Number(f64::NAN)));
         assert!(ods(&book).is_err());
-        for (formula, format) in [(Some("A1+1".into()), None), (None, Some("#,##0.00".into()))] {
-            let mut book = base();
-            let mut cell = Cell::new(0, 0, Value::Number(1.0));
-            cell.formula = formula;
-            cell.number_format = format;
-            book.sheets[0].set(cell);
-            assert!(ods(&book).is_err());
-        }
+        let mut book = base();
+        let mut cell = Cell::new(0, 0, Value::Number(1.0));
+        cell.number_format = Some("#,##0.00".into());
+        book.sheets[0].set(cell);
+        assert!(ods(&book).is_err());
         let mut book = base();
         book.sheets[0].set(Cell::new(4096, 0, Value::Number(1.0)));
         assert!(ods(&book).is_err());

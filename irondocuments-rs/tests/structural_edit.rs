@@ -103,11 +103,11 @@ fn an_edited_workbook_still_exports_to_office_formats() {
     assert_eq!(formula(&xlsx, 0, 4).as_deref(), Some("SUM(A1:A4)"));
     assert_eq!(formula(&xlsx, 1, 0).as_deref(), Some("Data!A3*2"));
 
-    // KNOWN GAP (Stage 3/4): the ODS writer refuses workbooks with formulas
-    // rather than flattening them. LibreOffice compatibility needs it; until
-    // then the refusal must stay explicit, not silent.
-    let ods = irondocuments::agent_ops::convert(&document, "b.adf", "ods");
-    assert!(ods.is_err(), "ODS export of formulas is refused until implemented");
+    let ods_bytes = irondocuments::agent_ops::convert(&document, "b.adf", "ods").unwrap();
+    let ods = reopen(&ods_bytes, "out.ods");
+    assert_eq!(formula(&ods, 0, 4).as_deref(), Some("SUM(A1:A4)"));
+    assert_eq!(formula(&ods, 1, 0).as_deref(), Some("Data!A3*2"));
+    assert_eq!(ods.sheets[0].cell(2, 0).unwrap().value, Value::Number(2.0));
 }
 
 #[test]
@@ -202,5 +202,24 @@ fn out_of_bounds_edits_are_refused() {
             },
         );
         assert!(refusal.is_err(), "at {at} count {count} must be refused");
+    }
+}
+
+/// External validation against a real LibreOffice. Ignored by default: set
+/// `IRON_LO_OUT` to a directory and run with `--ignored`, then open the files
+/// with `soffice --headless --convert-to csv` and compare.
+#[test]
+#[ignore = "needs LibreOffice; writes files for it to open"]
+fn writes_an_edited_workbook_for_libreoffice() {
+    let Ok(dir) = std::env::var("IRON_LO_OUT") else {
+        return;
+    };
+    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    run(&mut editor, vec![insert_row()]);
+    let saved = editor.save("b.xlsx").unwrap();
+    let document = Document::open_with_hint(&saved, Some("b.adf")).unwrap();
+    for (ext, name) in [("ods", "edited.ods"), ("xlsx", "edited.xlsx")] {
+        let bytes = irondocuments::agent_ops::convert(&document, "b.adf", ext).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join(name), bytes).unwrap();
     }
 }

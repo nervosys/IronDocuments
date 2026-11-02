@@ -130,9 +130,16 @@ fn cell(
     e: &Element,
     formats: &super::numbers::Catalog,
 ) -> Result<Option<Cell>, PdfError> {
-    if e.attr_local("formula").is_some() || e.attr_local("content-validation-name").is_some() {
-        return Err(refuse("formulas and validation are not implemented"));
+    if e.attr_local("content-validation-name").is_some() {
+        return Err(refuse("validation is not implemented"));
     }
+    let formula = match e.attr_local("formula") {
+        Some(f) => Some(
+            crate::odf_formula::from_odf(f)
+                .ok_or_else(|| refuse("unsupported formula syntax or namespace"))?,
+        ),
+        None => None,
+    };
     for key in [
         "number-matrix-columns-spanned",
         "number-matrix-rows-spanned",
@@ -148,6 +155,7 @@ fn cell(
             "value",
             "boolean-value",
             "string-value",
+            "formula",
             "number-columns-repeated",
             "number-columns-spanned",
             "number-rows-spanned",
@@ -265,10 +273,18 @@ fn cell(
             ));
         }
     };
-    if matches!(value, Value::Empty) && !explicit && href.is_none() && number_format.is_none() {
+    if matches!(value, Value::Empty)
+        && !explicit
+        && href.is_none()
+        && number_format.is_none()
+        && formula.is_none()
+    {
         return Ok(None);
     }
-    let mut cell = Cell::new(0, 0, value);
+    let mut cell = match formula {
+        Some(f) => Cell::computed(0, 0, f, value),
+        None => Cell::new(0, 0, value),
+    };
     cell.href = href;
     cell.number_format = number_format;
     Ok(Some(cell))
@@ -614,10 +630,22 @@ mod tests {
     }
 
     #[test]
+    fn formulas_are_read_into_engine_syntax_with_their_cached_value() {
+        let data = package(
+            "",
+            r#"<table:table table:name="F"><table:table-row><table:table-cell office:value-type="float" office:value="3"/><table:table-cell table:formula="of:=SUM([.A1:.A1];[$Other.B2])" office:value-type="float" office:value="3"><text:p>3</text:p></table:table-cell></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let cell = book.sheets[0].cell(0, 1).unwrap();
+        assert_eq!(cell.formula.as_deref(), Some("SUM(A1:A1,Other!B2)"));
+        assert_eq!(cell.value, Value::Number(3.0));
+    }
+
+    #[test]
     fn unsupported_and_expanding_content_is_refused() {
         for cell in [
             r#"<table:table-cell office:value-type="float" office:value="NaN"/>"#,
-            r#"<table:table-cell table:formula="of:=1+2" office:value-type="float" office:value="3"/>"#,
+            r#"<table:table-cell table:formula="oooc:=1+2" office:value-type="float" office:value="3"/>"#,
             r#"<table:table-cell table:style-name="Unknown"/>"#,
             r#"<table:table-cell table:number-columns-repeated="0"/>"#,
             r#"<table:table-cell table:number-matrix-columns-spanned="2"/>"#,

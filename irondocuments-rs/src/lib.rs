@@ -45,6 +45,7 @@ pub mod text_norm;
 pub mod typeset;
 pub mod writer;
 mod writer_docx;
+mod odf_formula;
 mod writer_ods;
 pub mod xml;
 

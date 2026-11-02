@@ -27,15 +27,34 @@ use crate::{PdfError, doc};
 /// establish what kind of file it holds before it can look something up.
 pub fn search(data: &[u8], document: &Document, query: &str) -> Result<Value, PdfError> {
     let hits: Vec<Value> = if AdfDoc::sniff(data) {
-        AdfDoc::open(data)?
-            .search(query)?
+        let adf = AdfDoc::open(data)?;
+        // Search answers in current positions (a stale index is rebuilt from
+        // the live blocks), so a hit's block indexes the live sequence. Name
+        // the node only when the live block at that index says the same thing:
+        // a wrong identity is worse than none, and null means "cannot say".
+        let live = adf
+            .oplog()
+            .map(|log| log.materialize_with_ids(crate::id::NodeId::ROOT))
+            .unwrap_or_default();
+        adf.search(query)?
             .into_iter()
             .map(|(chunk, text)| {
+                let block = chunk.blocks[0];
+                let node = (chunk.section == 0)
+                    .then(|| live.get(block as usize))
+                    .flatten()
+                    .filter(|(_, candidate)| {
+                        let mut body = String::new();
+                        doc::block_text_into(candidate, &mut body);
+                        body.trim() == text.trim()
+                    })
+                    .map(|(id, _)| json!({ "counter": id.counter, "actor": id.actor }));
                 json!({
                     "section": chunk.section,
-                    "block": chunk.blocks[0],
+                    "block": block,
                     "kind": "body",
                     "text": text,
+                    "node": node,
                 })
             })
             .collect()

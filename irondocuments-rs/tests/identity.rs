@@ -250,3 +250,34 @@ fn the_cli_cites_by_node_across_an_insertion() {
     assert!(String::from_utf8_lossy(&bad.stderr).contains("counter:actor"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_search_hit_names_the_node_it_found_after_an_insertion_above_it() {
+    let (editor, bytes) = edited();
+    let alpha = node_of(&editor, "Alpha.");
+    let document = irondocuments::document::Document::open(&bytes).unwrap();
+
+    let found = agent_ops::search(&bytes, &document, "Alpha").unwrap();
+    let hit = &found["hits"][0];
+
+    assert_eq!(hit["block"], 2, "current position, not import position: {hit}");
+    assert_eq!(hit["node"]["counter"], alpha.counter, "{hit}");
+    assert_eq!(hit["node"]["actor"], alpha.actor, "{hit}");
+    // Citing that hit by node verifies; the pair is closed end to end.
+    let id: NodeId = serde_json::from_value(hit["node"].clone()).unwrap();
+    let verdict = agent_ops::verify_node(&bytes, "Alpha.", id).unwrap();
+    assert_eq!(verdict["status"], "matched");
+}
+
+#[test]
+fn a_search_hit_with_no_history_names_no_node() {
+    let document = irondocuments::document::Document::open_with_hint(MARKDOWN, Some("r.md")).unwrap();
+    let bytes = agent_ops::write_adf(
+        &document.semantic_view(),
+        "r.md",
+        irondocuments::detect::Format::Markdown,
+    );
+    let doc = irondocuments::document::Document::open(&bytes).unwrap();
+    let found = agent_ops::search(&bytes, &doc, "Alpha").unwrap();
+    assert!(found["hits"][0]["node"].is_null(), "{found}");
+}

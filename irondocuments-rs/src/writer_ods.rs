@@ -44,8 +44,11 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     if workbook.sheets.is_empty() || workbook.sheets.iter().all(|s| s.hidden) {
         return Err(fail("ODS requires a visible worksheet"));
     }
-    if !workbook.defined_names.is_empty() {
-        return Err(fail("ODS named ranges are not implemented"));
+    if workbook.defined_names.iter().any(|n| n.sheet.is_some()) {
+        return Err(fail("ODS sheet-scoped names are not implemented"));
+    }
+    if workbook.defined_names.iter().any(|n| n.name.trim().is_empty()) {
+        return Err(fail("a defined name is empty"));
     }
     if workbook.sheets.len() > 128 {
         return Err(fail("ODS writer supports at most 128 sheets"));
@@ -259,6 +262,26 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             }
         }
         body.push_str("</table:table>");
+    }
+    if !workbook.defined_names.is_empty() {
+        // Workbook-scoped names, as expressions in ODF formula syntax. The base
+        // address anchors relative references and is the first sheet's A1.
+        let first = workbook.sheets.first().map_or("", |s| s.name.as_str());
+        let base = if first.chars().all(|c| c.is_alphanumeric() || c == '_') && !first.is_empty() {
+            format!("${first}.$A$1")
+        } else {
+            format!("$'{}'.$A$1", first.replace('\'', "''"))
+        };
+        body.push_str("<table:named-expressions>");
+        for name in &workbook.defined_names {
+            body.push_str(&format!(
+                "<table:named-expression table:name=\"{}\" table:expression=\"{}\" table:base-cell-address=\"{}\"/>",
+                escaped(&name.name)?,
+                escaped(&crate::odf_formula::to_odf(&name.refers_to))?,
+                escaped(&base)?
+            ));
+        }
+        body.push_str("</table:named-expressions>");
     }
     body.push_str("</office:spreadsheet></office:body></office:document-content>");
     let manifest = format!(

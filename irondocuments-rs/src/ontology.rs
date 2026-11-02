@@ -104,9 +104,9 @@ fn capabilities() -> Vec<Capability> {
         // -- reading a document ------------------------------------------
         read("document.edit_state","state","Read editable root blocks, typed cells and a complete revision token.")
             .reachable(Invocation::machine("edit_state")),
-        Capability::cli_read("document.transaction_preview","preview_transaction","Preview typed prose/cell commands and full before/after modeled block/cell diffs without writing; validates authority and revisions using the commit executor.")
+        Capability::cli_read("document.transaction_preview","preview_transaction","Preview typed prose, cell and structural_edit (insert/delete rows or columns) commands and full before/after modeled block/cell diffs without writing; validates authority and revisions using the commit executor.")
             .on_surface(SurfaceKind::Machine).requiring(local()),
-        Capability::cli_read("document.transaction_apply","transaction","Apply typed prose/cell commands and atomically write native ADF to an explicit authorized path. Optional idempotency keys recognize persisted retries; invalid or stale new batches leave files unchanged.")
+        Capability::cli_read("document.transaction_apply","transaction","Apply typed prose, cell and structural_edit (insert/delete rows or columns) commands and atomically write native ADF to an explicit authorized path. Optional idempotency keys recognize persisted retries; invalid or stale new batches leave files unchanged.")
             .mutating(local(),false)
             .reachable(Invocation::machine("execute_transaction")),
         read(

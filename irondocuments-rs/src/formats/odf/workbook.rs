@@ -515,6 +515,39 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                 in_spreadsheet = true;
                 continue;
             }
+            if in_spreadsheet && e.is(ns::ODF_TABLE, "named-expressions") {
+                continue;
+            }
+            if in_spreadsheet
+                && (e.is(ns::ODF_TABLE, "named-expression") || e.is(ns::ODF_TABLE, "named-range"))
+            {
+                if book.defined_names.len() >= 4096 {
+                    return Err(refuse("defined name count exceeds 4096"));
+                }
+                let name = e
+                    .attr_local("name")
+                    .filter(|n| !n.trim().is_empty())
+                    .ok_or_else(|| refuse("defined name has no name"))?;
+                let refers_to = if let Some(expression) = e.attr_local("expression") {
+                    crate::odf_formula::from_odf(expression)
+                } else if let Some(address) = e.attr_local("cell-range-address") {
+                    let address = if address.starts_with(['$', '.', '\'']) {
+                        address.to_string()
+                    } else {
+                        format!("${address}")
+                    };
+                    crate::odf_formula::from_odf(&format!("of:=[{address}]"))
+                } else {
+                    None
+                }
+                .ok_or_else(|| refuse("unsupported defined-name expression"))?;
+                book.defined_names.push(crate::sheet::DefinedName {
+                    name: name.to_string(),
+                    refers_to,
+                    sheet: None,
+                });
+                continue;
+            }
             if e.is(ns::ODF_TABLE, "table") && spreadsheet {
                 if book.sheets.len() >= 128 {
                     return Err(refuse("worksheet count exceeds 128"));

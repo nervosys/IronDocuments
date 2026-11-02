@@ -223,3 +223,26 @@ fn writes_an_edited_workbook_for_libreoffice() {
         std::fs::write(std::path::Path::new(&dir).join(name), bytes).unwrap();
     }
 }
+
+#[test]
+fn defined_names_survive_ods_export() {
+    let mut wb = book();
+    wb.defined_names.push(irondocuments::sheet::DefinedName {
+        name: "Third".into(),
+        refers_to: "Data!$A$3".into(),
+        sheet: None,
+    });
+    wb.sheets[1].set(Cell::computed(1, 0, "Third*10", Value::Number(30.0)));
+    let editor = Editor::open(&irondocuments::writer::xlsx(&wb).unwrap(), Some("n.xlsx")).unwrap();
+    let saved = editor.save("n.xlsx").unwrap();
+    let document = Document::open_with_hint(&saved, Some("n.adf")).unwrap();
+    let ods = irondocuments::agent_ops::convert(&document, "n.adf", "ods").unwrap();
+    let back = reopen(&ods, "n.ods");
+    assert_eq!(back.defined_names.len(), 1);
+    assert_eq!(back.defined_names[0].name, "Third");
+    assert_eq!(back.defined_names[0].refers_to, "Data!$A$3");
+    assert_eq!(formula(&back, 1, 1).as_deref(), Some("Third*10"));
+    if let Ok(dir) = std::env::var("IRON_LO_OUT") {
+        std::fs::write(std::path::Path::new(&dir).join("names.ods"), ods).unwrap();
+    }
+}

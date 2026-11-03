@@ -51,6 +51,14 @@ impl Workbook {
     }
 }
 
+/// Centimetres occupied by one character of [`Sheet::column_widths`].
+///
+/// Column widths are stored in character units, as XLSX states them. OpenDocument
+/// states them in physical length, so the ODS writer and reader convert with this
+/// one constant: 7 px per character at 96 dpi is 7 / 96 in = 0.1905 cm. A
+/// three-decimal `cm` value round-trips to within 0.003 character.
+pub const CM_PER_CHAR_UNIT: f64 = 0.1905;
+
 /// One worksheet.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Sheet {

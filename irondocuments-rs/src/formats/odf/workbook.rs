@@ -4,7 +4,7 @@ use crate::{
     PdfError,
     container::zip::ZipArchive,
     doc::SemanticDoc,
-    sheet::{Cell, Sheet, Value, Workbook},
+    sheet::{CM_PER_CHAR_UNIT, Cell, Sheet, Value, Workbook},
     xml::{Element, Event, Reader, ns},
 };
 use std::collections::{HashMap, HashSet};
@@ -34,17 +34,66 @@ struct TableStyle {
     parent: Option<String>,
     unsupported: bool,
 }
-fn styles(bytes: &[u8], map: &mut HashMap<String, TableStyle>) -> Result<(), PdfError> {
+/// Converts an ODF length such as `2.258cm` into character units.
+fn length_in_chars(value: &str) -> Result<f64, PdfError> {
+    let split = value
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(value.len());
+    let (number, unit) = value.split_at(split);
+    let number: f64 = number.parse().map_err(|_| refuse("invalid column width"))?;
+    let cm = match unit {
+        "cm" => number,
+        "mm" => number / 10.0,
+        "in" => number * 2.54,
+        "pt" => number * 2.54 / 72.0,
+        _ => return Err(refuse("unsupported column width unit")),
+    };
+    if !cm.is_finite() || cm < 0.0 {
+        return Err(refuse("invalid column width"));
+    }
+    Ok(cm / CM_PER_CHAR_UNIT)
+}
+/// The width of a `table-column` style. Only the width and LibreOffice's default
+/// `break-before="auto"` are understood; any other property is refused.
+fn column_width(e: &Element) -> Result<f64, PdfError> {
+    let mut width = None;
+    for (key, value) in &e.attrs {
+        if key.starts_with("xmlns") {
+            continue;
+        }
+        match key.rsplit(':').next() {
+            Some("column-width") => width = Some(length_in_chars(value)?),
+            Some("break-before") if value == "auto" => {}
+            _ => return Err(refuse("unsupported column styling")),
+        }
+    }
+    width.ok_or_else(|| refuse("column style has no width"))
+}
+/// Reads table styles (visibility) and column styles (width, in character units)
+/// from one XML part. Both maps are keyed by style name.
+fn styles(
+    bytes: &[u8],
+    map: &mut HashMap<String, TableStyle>,
+    columns: &mut HashMap<String, f64>,
+) -> Result<(), PdfError> {
     if bytes.len() > 64 * 1024 * 1024 {
         return Err(refuse("style XML exceeds 64 MiB"));
     }
     let mut reader = Reader::new(bytes);
     let mut current = None;
+    let mut current_column: Option<String> = None;
     while let Some(event) = reader.read_event() {
         match event {
             Event::Start(e) if e.is(ns::ODF_STYLE, "style") => {
                 current = None;
-                if e.attr_local("family") == Some("table") {
+                current_column = None;
+                if e.attr_local("family") == Some("table-column") {
+                    current_column = Some(
+                        e.attr_local("name")
+                            .ok_or_else(|| refuse("column style has no name"))?
+                            .to_string(),
+                    );
+                } else if e.attr_local("family") == Some("table") {
                     let name = e
                         .attr_local("name")
                         .ok_or_else(|| refuse("table style has no name"))?
@@ -76,7 +125,18 @@ fn styles(bytes: &[u8], map: &mut HashMap<String, TableStyle>) -> Result<(), Pdf
                     });
                 }
             }
-            Event::End(name) if name.rsplit(':').next() == Some("style") => current = None,
+            Event::Start(e) if e.is(ns::ODF_STYLE, "table-column-properties") => {
+                if let Some(name) = &current_column {
+                    columns.insert(name.clone(), column_width(&e)?);
+                    if columns.len() > 4096 {
+                        return Err(refuse("column style count exceeds 4096"));
+                    }
+                }
+            }
+            Event::End(name) if name.rsplit(':').next() == Some("style") => {
+                current = None;
+                current_column = None;
+            }
             _ => {}
         }
     }
@@ -293,6 +353,7 @@ fn worksheet(
     reader: &mut Reader<'_>,
     e: &Element,
     map: &HashMap<String, TableStyle>,
+    columns: &HashMap<String, f64>,
     stored: &mut usize,
     text_budget: &mut usize,
     formats: &super::numbers::Catalog,
@@ -315,12 +376,13 @@ fn worksheet(
                 break;
             }
             Event::Start(column) if column.is(ns::ODF_TABLE, "table-column") => {
-                if column.attr_local("style-name").is_some()
-                    || column.attr_local("default-cell-style-name").is_some()
-                {
-                    return Err(refuse("column styles and widths are not implemented"));
+                if column.attr_local("default-cell-style-name").is_some() {
+                    return Err(refuse("column default cell styles are not implemented"));
                 }
-                allowed(&column, &["number-columns-repeated", "visibility"])?;
+                allowed(
+                    &column,
+                    &["number-columns-repeated", "visibility", "style-name"],
+                )?;
                 let count = repeat(&column, "number-columns-repeated")?;
                 let end = column_definition
                     .checked_add(count)
@@ -328,6 +390,15 @@ fn worksheet(
                     .ok_or_else(|| refuse("column declarations exceed worksheet bounds"))?;
                 if hidden(&column)? {
                     sheet.hidden_columns.extend(column_definition..end);
+                }
+                if let Some(style) = column.attr_local("style-name") {
+                    let width = *columns
+                        .get(style)
+                        .ok_or_else(|| refuse("unresolved column style"))?;
+                    if sheet.column_widths.len() < end as usize {
+                        sheet.column_widths.resize(end as usize, 0.0);
+                    }
+                    sheet.column_widths[column_definition as usize..end as usize].fill(width);
                 }
                 column_definition = end;
             }
@@ -489,10 +560,11 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
     }
     formats.read(&content);
     let mut table_styles = HashMap::new();
+    let mut column_styles = HashMap::new();
     if let Some(bytes) = archive.read_optional("styles.xml") {
-        styles(&bytes, &mut table_styles)?;
+        styles(&bytes, &mut table_styles, &mut column_styles)?;
     }
-    styles(&content, &mut table_styles)?;
+    styles(&content, &mut table_styles, &mut column_styles)?;
     let mut reader = Reader::new(&content);
     let mut book = Workbook::default();
     let mut stored = 0;
@@ -556,6 +628,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                     &mut reader,
                     &e,
                     &table_styles,
+                    &column_styles,
                     &mut stored,
                     &mut text_budget,
                     &formats,
@@ -647,6 +720,39 @@ mod tests {
             r#"<table:table table:name="Cycle" table:style-name="Cycle"/>"#,
         );
         assert!(parse(&cyclic).is_err());
+    }
+    #[test]
+    fn column_styles_read_as_widths_in_character_units() {
+        let data = package(
+            r#"<style:style style:name="co1" style:family="table-column"><style:table-column-properties xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" fo:break-before="auto" style:column-width="1.905cm"/></style:style><style:style style:name="co2" style:family="table-column"><style:table-column-properties style:column-width="0.5in"/></style:style>"#,
+            r#"<table:table table:name="W"><table:table-column table:style-name="co1" table:number-columns-repeated="2"/><table:table-column table:style-name="co2" table:visibility="collapse"/><table:table-column/></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let sheet = &book.sheets[0];
+        assert_eq!(sheet.column_widths.len(), 3);
+        assert!((sheet.column_widths[0] - 10.0).abs() < 1e-9);
+        assert!((sheet.column_widths[1] - 10.0).abs() < 1e-9);
+        assert!((sheet.column_widths[2] - 1.27 / CM_PER_CHAR_UNIT).abs() < 1e-9);
+        assert_eq!(sheet.hidden_columns, vec![2]);
+        // Column styles that the reader cannot express are refused, not dropped.
+        let unresolved = package(
+            "",
+            r#"<table:table table:name="U"><table:table-column table:style-name="missing"/></table:table>"#,
+        );
+        assert!(parse(&unresolved).is_err());
+        for style in [
+            r#"<style:table-column-properties style:column-width="10px"/>"#,
+            r#"<style:table-column-properties style:column-width="1cm" style:rel-column-width="1*"/>"#,
+            r#"<style:table-column-properties style:column-width="-1cm"/>"#,
+        ] {
+            let data = package(
+                &format!(
+                    r#"<style:style style:name="bad" style:family="table-column">{style}</style:style>"#
+                ),
+                r#"<table:table table:name="U"><table:table-column table:style-name="bad"/></table:table>"#,
+            );
+            assert!(parse(&data).is_err(), "{style}");
+        }
     }
     #[test]
     fn missing_and_orphan_covered_markers_are_refused() {

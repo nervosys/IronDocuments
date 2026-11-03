@@ -2,7 +2,7 @@
 //! Conservative literal-cell OpenDocument spreadsheet output.
 use crate::{
     PdfError,
-    sheet::{Value, Workbook},
+    sheet::{CM_PER_CHAR_UNIT, Value, Workbook},
 };
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
 fn escaped(text: &str) -> Result<String, PdfError> {
@@ -38,7 +38,11 @@ fn paragraph(text: &str) -> Result<String, PdfError> {
     }
     Ok(result)
 }
-/// Writes literals and visibility only. Unsupported fields are refused before packaging.
+/// The OpenDocument length for a column width in character units, as `X.XXXcm`.
+fn column_length(width: f64) -> String {
+    format!("{:.3}cm", width * CM_PER_CHAR_UNIT)
+}
+/// Writes literals, visibility and column widths only. Unsupported fields are refused before packaging.
 pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     let fail = |why: &str| PdfError::ExportError(why.into());
     if workbook.sheets.is_empty() || workbook.sheets.iter().all(|s| s.hidden) {
@@ -54,6 +58,7 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         return Err(fail("ODS writer supports at most 128 sheets"));
     }
     let mut formats = Vec::<String>::new();
+    let mut column_styles = Vec::<String>::new();
     let mut text_bytes = 0usize;
     let mut positions = 0u64;
     let mut names = std::collections::HashSet::new();
@@ -68,10 +73,22 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             return Err(fail("ODS text budget exceeds 4 MiB"));
         }
         escaped(&sheet.name)?;
-        if !sheet.column_widths.is_empty() || sheet.frozen.is_some() {
-            return Err(fail(
-                "ODS column widths and frozen panes are not implemented",
-            ));
+        if sheet.frozen.is_some() {
+            return Err(fail("ODS frozen panes are not implemented"));
+        }
+        if sheet
+            .column_widths
+            .iter()
+            .any(|w| !w.is_finite() || *w < 0.0)
+        {
+            return Err(fail("invalid ODS column width"));
+        }
+        // A width of zero means no width was stated, so it gets no style.
+        for width in sheet.column_widths.iter().copied().filter(|w| *w > 0.0) {
+            let length = column_length(width);
+            if !column_styles.contains(&length) {
+                column_styles.push(length);
+            }
         }
         if sheet
             .cells
@@ -99,6 +116,7 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         for &column in &sheet.hidden_columns {
             columns = columns.max(column.saturating_add(1));
         }
+        columns = columns.max(u32::try_from(sheet.column_widths.len()).unwrap_or(u32::MAX));
         rows = rows.max(1);
         columns = columns.max(1);
         if rows > 4096 || columns > 1024 || u64::from(rows) * u64::from(columns) > 250_000 {
@@ -155,6 +173,9 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         let d = crate::formats::odf::numbers::decimals(format).unwrap();
         number_styles.push_str(&format!("<number:number-style style:name=\"N{index}\"><number:number number:decimal-places=\"{d}\" number:min-integer-digits=\"1\" number:grouping=\"false\"/></number:number-style><style:style style:name=\"C{index}\" style:family=\"table-cell\" style:data-style-name=\"N{index}\"/>"));
     }
+    for (index, length) in column_styles.iter().enumerate() {
+        number_styles.push_str(&format!("<style:style style:name=\"co{index}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{length}\"/></style:style>"));
+    }
     body = body.replace(
         "</office:automatic-styles>",
         &format!("{number_styles}</office:automatic-styles>"),
@@ -170,12 +191,41 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                 ""
             }
         ));
-        for column in 0..columns {
-            body.push_str(if sheet.hidden_columns.contains(&column) {
-                "<table:table-column table:visibility=\"collapse\"/>"
+        // Adjacent columns that share a width and visibility become one repeated element.
+        let column_key = |column: u32| {
+            let width = sheet
+                .column_widths
+                .get(column as usize)
+                .copied()
+                .filter(|w| *w > 0.0)
+                .map(column_length);
+            (width, sheet.hidden_columns.contains(&column))
+        };
+        let mut column = 0;
+        while column < columns {
+            let key = column_key(column);
+            let mut end = column + 1;
+            while end < columns && column_key(end) == key {
+                end += 1;
+            }
+            let style = key
+                .0
+                .as_ref()
+                .and_then(|length| column_styles.iter().position(|s| s == length))
+                .map(|i| format!(" table:style-name=\"co{i}\""))
+                .unwrap_or_default();
+            let visibility = if key.1 {
+                " table:visibility=\"collapse\""
             } else {
-                "<table:table-column/>"
-            });
+                ""
+            };
+            let repeat = if end - column > 1 {
+                format!(" table:number-columns-repeated=\"{}\"", end - column)
+            } else {
+                String::new()
+            };
+            body.push_str(&format!("<table:table-column{style}{visibility}{repeat}/>"));
+            column = end;
         }
         for row in 0..rows {
             body.push_str(if sheet.hidden_rows.contains(&row) {
@@ -330,6 +380,38 @@ mod tests {
         assert!(!text.contains("hidden sheet"));
     }
     #[test]
+    fn column_widths_and_visibility_round_trip_through_ods() {
+        let mut sheet = Sheet::new("Widths");
+        sheet.set(Cell::new(0, 6, Value::Number(1.0)));
+        sheet.column_widths = vec![10.0, 0.0, 12.5, 12.5, 12.5];
+        sheet.hidden_columns = vec![4];
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        let (read, _) = crate::formats::odf::workbook::parse(&bytes).unwrap();
+        let sheet = &read.sheets[0];
+        assert_eq!(sheet.column_widths.len(), 5);
+        let want = [10.0, 0.0, 12.5, 12.5, 12.5];
+        for (got, want) in sheet.column_widths.iter().zip(want) {
+            assert!((got - want).abs() < 0.01, "{got} != {want}");
+        }
+        assert_eq!(sheet.hidden_columns, vec![4]);
+        assert_eq!(sheet.cell(0, 6).unwrap().value, Value::Number(1.0));
+        // Writing what was read gives the same widths again.
+        let again = ods(&read).unwrap();
+        let (reread, _) = crate::formats::odf::workbook::parse(&again).unwrap();
+        assert_eq!(reread.sheets[0].column_widths.len(), 5);
+        for (a, b) in reread.sheets[0]
+            .column_widths
+            .iter()
+            .zip(&sheet.column_widths)
+        {
+            assert!((a - b).abs() < 1e-9);
+        }
+    }
+    #[test]
     fn shared_conversion_uses_the_writer_and_preserves_typed_reimport() {
         let mut sheet = Sheet::new("Literal");
         sheet.set(Cell::new(0, 0, Value::Number(3.0)));
@@ -447,7 +529,13 @@ mod tests {
         book.sheets[0].set(Cell::new(0, 0, Value::Text("bad\u{0}".into())));
         assert!(ods(&book).is_err());
         let mut book = base();
-        book.sheets[0].column_widths = vec![10.0];
+        book.sheets[0].column_widths = vec![f64::NAN];
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].column_widths = vec![-1.0];
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].column_widths = vec![1.0; 1025];
         assert!(ods(&book).is_err());
         let mut book = base();
         book.sheets[0].frozen = Some((1, 1));

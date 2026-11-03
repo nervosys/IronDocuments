@@ -19,7 +19,7 @@
 //!   computed with one this build invented. The cell keeps its cached value and
 //!   the cycle is named in the report.
 //! - **An unsupported function preserves the stored result.** A formula that
-//!   calls a function this build does not implement (`MATCH`, `VLOOKUP`, ...)
+//!   calls a function this build does not implement (`OFFSET`, `INDIRECT`, ...)
 //!   cannot be recomputed, so writing `#NAME?` over the value the source cached
 //!   would destroy correct data. The cell keeps its cached value, is not counted
 //!   as a disagreement, and is named in [`RecalcReport::unsupported`]. Its
@@ -593,13 +593,18 @@ fn survey(workbook: &Workbook) -> (RecalcReport, Vec<Write>) {
                     }
                 }
                 Outcome::Value => {
-                    if !same_value(&computed, &cell.value) {
+                    let same = same_value(&computed, &cell.value);
+                    if !same {
                         report.disagreements.push(Disagreement {
                             sheet: sheet.name.clone(),
                             reference: cell.reference(),
                             cached: cell.value.clone(),
                             computed: computed.clone(),
                         });
+                    }
+                    // A stored blank is no result, so the computed value replaces it
+                    // even where it is not a disagreement.
+                    if !same || matches!(cell.value, Value::Empty) {
                         writes.push((index, cell.row, cell.column, computed));
                     }
                 }
@@ -637,8 +642,9 @@ pub fn recalculate(workbook: &mut Workbook) -> RecalcReport {
 }
 
 /// Whether a function is implemented. Every other name answers `#NAME?` and is
-/// reported as unsupported when a formula calls it. `IF`, `IFERROR` and the
-/// [`RANGE_FUNCTIONS`] are evaluated by [`Engine::call`]; the rest by [`apply`].
+/// reported as unsupported when a formula calls it. `IF`, `IFERROR`, `IFNA`,
+/// `CHOOSE`, the [`RANGE_FUNCTIONS`] and the [`LOOKUP_FUNCTIONS`] are evaluated
+/// by [`Engine::call`]; the rest by [`apply`].
 const IMPLEMENTED: &[&str] = &[
     "IF",
     "IFERROR",
@@ -677,6 +683,19 @@ const IMPLEMENTED: &[&str] = &[
     "MAXIFS",
     "MINIFS",
     "COUNTBLANK",
+    "IFNA",
+    "CHOOSE",
+    "MATCH",
+    "INDEX",
+    "VLOOKUP",
+    "HLOOKUP",
+    "LOOKUP",
+    "XLOOKUP",
+    "ROWS",
+    "COLUMNS",
+    "ROW",
+    "COLUMN",
+    "SUMPRODUCT",
 ];
 
 fn implements(name: &str) -> bool {
@@ -690,6 +709,9 @@ fn implements(name: &str) -> bool {
 /// floating-point sum in every workbook as a disagreement.
 fn same_value(left: &Value, right: &Value) -> bool {
     match (left, right) {
+        // A workbook that stored no result for a formula that yields zero from a
+        // blank reference has not drifted.
+        (Value::Number(number), Value::Empty) => *number == 0.0,
         (Value::Number(a), Value::Number(b)) => {
             let scale = a.abs().max(b.abs()).max(1.0);
             (a - b).abs() <= scale * 1e-9
@@ -720,6 +742,9 @@ struct Engine<'a> {
     state: HashMap<Address, State>,
     /// Formulas that call an unimplemented function, with that function's name.
     unsupported: HashMap<Address, String>,
+    /// The cell whose formula is being evaluated, which ROW() and COLUMN() with
+    /// no argument refer to.
+    here: Option<Address>,
 }
 
 impl<'a> Engine<'a> {
@@ -734,6 +759,7 @@ impl<'a> Engine<'a> {
                 .collect(),
             state: HashMap::new(),
             unsupported: HashMap::new(),
+            here: None,
         }
     }
 
@@ -835,7 +861,12 @@ impl<'a> Engine<'a> {
                         _ => cell.value.clone(),
                     }
                 }
-                None => self.eval(&expr, address.0),
+                None => {
+                    let outer = self.here.replace(address);
+                    let value = self.eval(&expr, address.0);
+                    self.here = outer;
+                    value
+                }
             },
             Err(why) => {
                 self.state.insert(address, State::Unparsed(why));
@@ -847,6 +878,13 @@ impl<'a> Engine<'a> {
         if matches!(self.state.get(&address), Some(State::Cycle)) {
             return self.cached(address);
         }
+        // A formula never shows a blank. A reference to an empty cell is zero,
+        // in Excel and LibreOffice alike; blank is what the reference was, and
+        // it stays blank inside an expression such as `INDEX(...)&""`.
+        let value = match value {
+            Value::Empty => Value::Number(0.0),
+            other => other,
+        };
         self.state.insert(address, State::Done(value.clone()));
         value
     }
@@ -983,8 +1021,35 @@ impl<'a> Engine<'a> {
                     other => other,
                 };
             }
+            "IFNA" => {
+                if args.len() != 2 {
+                    return Value::Error(CellError::Value);
+                }
+                let value = self.eval(&args[0], sheet);
+                return match value {
+                    Value::Error(CellError::NotAvailable) => self.eval(&args[1], sheet),
+                    other => other,
+                };
+            }
+            // Only the chosen value is evaluated, as IF does.
+            "CHOOSE" => {
+                if args.len() < 2 {
+                    return Value::Error(CellError::Value);
+                }
+                let index = match to_number(&self.eval(&args[0], sheet)) {
+                    Ok(number) => number.trunc(),
+                    Err(error) => return Value::Error(error),
+                };
+                if index < 1.0 || index > (args.len() - 1) as f64 {
+                    return Value::Error(CellError::Value);
+                }
+                return self.eval(&args[index as usize], sheet);
+            }
             _ if RANGE_FUNCTIONS.contains(&name) => {
                 return self.range_call(name, args, sheet);
+            }
+            _ if LOOKUP_FUNCTIONS.contains(&name) => {
+                return self.lookup_call(name, args, sheet);
             }
             _ => {}
         }
@@ -1992,6 +2057,694 @@ impl<'a> Engine<'a> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Lookup and reference functions
+// ---------------------------------------------------------------------------
+//
+// These take ranges, so they are evaluated from their argument expressions, as
+// the criteria functions are. A result is always one value. Where Excel would
+// return an array (a whole row from INDEX, several rows from ROW, a two-
+// dimensional return range for XLOOKUP) this build answers `#VALUE!` on purpose:
+// the engine has no array values, and a single cell is not what an array would
+// have been. Each rule below was checked against LibreOffice Calc (see
+// `criteria_case_file_results`, run on the lookup case):
+//
+// - Exact matching ignores case. Text is a wildcard pattern where Excel uses one:
+//   MATCH with type 0, VLOOKUP and HLOOKUP with FALSE, and XLOOKUP with match
+//   mode 2. A number matches only a number, a boolean only a boolean and text
+//   only text, so `2` does not find "2". An empty cell matches nothing.
+// - Approximate matching searches sorted data by binary search, in Excel's
+//   order: numbers, then text (ignoring case), then booleans. Blank cells and
+//   errors have no place in that order and are passed over. The answer is never
+//   of another kind than the lookup value: nothing numeric is returned for text.
+// - An error in the lookup value is the result. An error in the searched cells
+//   matches nothing.
+// - XLOOKUP's binary search modes (2 and -2) are a linear search in the same
+//   direction. On sorted data without duplicates the answers agree; with
+//   duplicates the search can return a different one of them.
+
+/// Functions evaluated from their argument ranges by [`Engine::lookup_result`].
+/// Each is also in [`IMPLEMENTED`].
+const LOOKUP_FUNCTIONS: &[&str] = &[
+    "MATCH",
+    "INDEX",
+    "VLOOKUP",
+    "HLOOKUP",
+    "LOOKUP",
+    "XLOOKUP",
+    "ROWS",
+    "COLUMNS",
+    "ROW",
+    "COLUMN",
+    "SUMPRODUCT",
+];
+
+/// What an exact lookup searches for, prepared once per lookup.
+enum Needle {
+    Number(f64),
+    Bool(bool),
+    /// Text as a pattern. Without wildcards each character is literal, so the
+    /// pattern is the text lowercased, as the cells are compared.
+    Text(Vec<Piece>),
+    /// An empty value, which no cell is taken to match.
+    Blank,
+}
+
+impl Needle {
+    /// The needle for a value. `wildcards` says whether `*`, `?` and `~` are
+    /// special in text.
+    fn new(value: &Value, wildcards: bool) -> Needle {
+        match value {
+            Value::Number(number) => Needle::Number(*number),
+            Value::Bool(flag) => Needle::Bool(*flag),
+            Value::Text(text) if wildcards => Needle::Text(compile_pattern(text)),
+            Value::Text(text) => Needle::Text(
+                text.chars()
+                    .flat_map(char::to_lowercase)
+                    .map(Piece::Literal)
+                    .collect(),
+            ),
+            Value::Empty | Value::Error(_) => Needle::Blank,
+        }
+    }
+
+    fn matches(&self, value: &Value, scratch: &mut Vec<char>) -> bool {
+        match (self, value) {
+            (Needle::Number(wanted), Value::Number(found)) => found == wanted,
+            (Needle::Bool(wanted), Value::Bool(found)) => found == wanted,
+            (Needle::Text(pattern), Value::Text(text)) => glob(pattern, text, scratch),
+            _ => false,
+        }
+    }
+}
+
+/// Excel's order for approximate lookups: numbers, then text (ignoring case),
+/// then booleans. Blank cells and errors have no place in it and compare with
+/// nothing.
+fn sort_order(left: &Value, right: &Value) -> Option<Ordering> {
+    fn rank(value: &Value) -> Option<u8> {
+        match value {
+            Value::Number(_) => Some(0),
+            Value::Text(_) => Some(1),
+            Value::Bool(_) => Some(2),
+            Value::Empty | Value::Error(_) => None,
+        }
+    }
+    let (a, b) = (rank(left)?, rank(right)?);
+    if a != b {
+        return Some(a.cmp(&b));
+    }
+    match (left, right) {
+        (Value::Number(x), Value::Number(y)) => x.partial_cmp(y),
+        (Value::Text(x), Value::Text(y)) => Some(
+            x.chars()
+                .flat_map(char::to_lowercase)
+                .cmp(y.chars().flat_map(char::to_lowercase)),
+        ),
+        (Value::Bool(x), Value::Bool(y)) => Some(x.cmp(y)),
+        _ => None,
+    }
+}
+
+/// Whether two values are of the same kind.
+fn same_kind(left: &Value, right: &Value) -> bool {
+    std::mem::discriminant(left) == std::mem::discriminant(right)
+}
+
+impl Area {
+    /// The number of rows.
+    fn rows(&self) -> u32 {
+        self.last_row - self.first_row + 1
+    }
+
+    /// The number of columns.
+    fn columns(&self) -> u32 {
+        self.last_column - self.first_column + 1
+    }
+
+    /// Whether the area is a single row or a single column.
+    fn is_line(&self) -> bool {
+        self.rows() == 1 || self.columns() == 1
+    }
+
+    /// How many cells a one-dimensional area holds.
+    fn line_len(&self) -> u32 {
+        if self.rows() == 1 {
+            self.columns()
+        } else {
+            self.rows()
+        }
+    }
+
+    /// The offset of the `index`th cell of a one-dimensional area.
+    fn position(&self, index: u32) -> (u32, u32) {
+        if self.rows() == 1 {
+            (0, index)
+        } else {
+            (index, 0)
+        }
+    }
+
+    /// The index in a one-dimensional area of a cell that lies in it: the
+    /// inverse of [`Area::position`].
+    fn index_of(&self, cell: &Cell) -> u32 {
+        if self.rows() == 1 {
+            cell.column - self.first_column
+        } else {
+            cell.row - self.first_row
+        }
+    }
+}
+
+/// The offset of the cell INDEX names in an array of `rows` by `columns`. With
+/// no column number, the row number counts along a single row, and down
+/// anything else. Zero stands for the whole of a dimension, which is an array
+/// unless that dimension holds one cell.
+fn index_position(
+    rows: u32,
+    columns: u32,
+    row: f64,
+    column: Option<f64>,
+) -> Result<(u32, u32), CellError> {
+    if row < 0.0 || column.is_some_and(|column| column < 0.0) {
+        return Err(CellError::Value);
+    }
+    let (row, column) = match column {
+        Some(column) => (row as u64, column as u64),
+        None if rows == 1 => (0, row as u64),
+        None => (row as u64, 0),
+    };
+    if row > u64::from(rows) || column > u64::from(columns) {
+        return Err(CellError::Ref);
+    }
+    match (row, column) {
+        (0, 0) => match rows == 1 && columns == 1 {
+            true => Ok((0, 0)),
+            false => Err(CellError::Value),
+        },
+        (0, column) if rows == 1 => Ok((0, column as u32 - 1)),
+        (row, 0) if columns == 1 => Ok((row as u32 - 1, 0)),
+        (0, _) | (_, 0) => Err(CellError::Value),
+        (row, column) => Ok((row as u32 - 1, column as u32 - 1)),
+    }
+}
+
+impl<'a> Engine<'a> {
+    /// The value at an offset from an area's top-left corner. A position that
+    /// holds no cell is blank.
+    fn read(&mut self, area: Area, row: u32, column: u32) -> Cow<'a, Value> {
+        let cell = self
+            .sheet(area.sheet)
+            .and_then(|sheet| sheet.cell(area.first_row + row, area.first_column + column));
+        match cell {
+            Some(cell) => self.value_at(area.sheet, cell),
+            None => Cow::Owned(Value::Empty),
+        }
+    }
+
+    /// The cells of a one-dimensional area that exist, with their index in the
+    /// area, in search order. Blank positions are not visited, which an exact
+    /// search cannot use. Cells are borrowed from the sheet, not copied.
+    fn cells_of(
+        &self,
+        area: Area,
+        reverse: bool,
+    ) -> Result<Box<dyn Iterator<Item = (u32, &'a Cell)> + 'a>, CellError> {
+        let sheet = self.sheet(area.sheet).ok_or(CellError::Ref)?;
+        let low = sheet
+            .cells
+            .partition_point(|cell| cell.row < area.first_row);
+        let high = sheet
+            .cells
+            .partition_point(|cell| cell.row <= area.last_row);
+        let span = &sheet.cells[low..high];
+        let inside =
+            move |cell: &&Cell| (area.first_column..=area.last_column).contains(&cell.column);
+        let indexed = move |cell: &'a Cell| (area.index_of(cell), cell);
+        if reverse {
+            Ok(Box::new(span.iter().rev().filter(inside).map(indexed)))
+        } else {
+            Ok(Box::new(span.iter().filter(inside).map(indexed)))
+        }
+    }
+
+    /// The first index (the last, when `reverse`) of a one-dimensional area that
+    /// holds an exact match for the needle.
+    fn find_exact(
+        &mut self,
+        area: Area,
+        needle: &Needle,
+        reverse: bool,
+    ) -> Result<Option<u32>, CellError> {
+        let mut scratch = Vec::new();
+        for (index, cell) in self.cells_of(area, reverse)? {
+            let value = self.value_at(area.sheet, cell);
+            if needle.matches(&value, &mut scratch) {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The approximate match in a one-dimensional area, by binary search: the
+    /// last value no greater than the needle in ascending data (no less than it,
+    /// in descending data). `None` when there is no such value, or when the value
+    /// found is of another kind than the needle.
+    fn find_sorted(
+        &mut self,
+        area: Area,
+        needle: &Value,
+        descending: bool,
+    ) -> Result<Option<u32>, CellError> {
+        // Binary search for the first position that is no longer on the needle's
+        // side. The data is sorted, so every position before it is on that side.
+        let (mut low, mut high) = (0u32, area.line_len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let (row, column) = area.position(middle);
+            let value = self.read(area, row, column);
+            let on_side = match sort_order(&value, needle) {
+                Some(relation) if descending => relation.is_ge(),
+                Some(relation) => relation.is_le(),
+                None => false,
+            };
+            if on_side {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if low == 0 {
+            return Ok(None);
+        }
+        let found = low - 1;
+        let (row, column) = area.position(found);
+        let value = self.read(area, row, column);
+        Ok(same_kind(&value, needle).then_some(found))
+    }
+
+    /// The nearest value on one side of the needle and of its kind: the largest
+    /// below it when `smaller`, otherwise the smallest above it. Where several
+    /// cells hold that value, the first in search order is kept.
+    fn find_nearest(
+        &mut self,
+        area: Area,
+        needle: &Value,
+        smaller: bool,
+        reverse: bool,
+    ) -> Result<Option<u32>, CellError> {
+        let mut best: Option<(u32, Cow<'a, Value>)> = None;
+        for (index, cell) in self.cells_of(area, reverse)? {
+            let value = self.value_at(area.sheet, cell);
+            if !same_kind(&value, needle) {
+                continue;
+            }
+            let Some(relation) = sort_order(&value, needle) else {
+                continue;
+            };
+            let wanted = match smaller {
+                true => relation.is_lt(),
+                false => relation.is_gt(),
+            };
+            if !wanted {
+                continue;
+            }
+            let better = match &best {
+                None => true,
+                Some((_, held)) => match sort_order(&value, held) {
+                    Some(order) => match smaller {
+                        true => order.is_gt(),
+                        false => order.is_lt(),
+                    },
+                    None => false,
+                },
+            };
+            if better {
+                best = Some((index, value));
+            }
+        }
+        Ok(best.map(|(index, _)| index))
+    }
+
+    fn lookup_call(&mut self, name: &str, args: &[Expr], sheet: usize) -> Value {
+        match self.lookup_result(name, args, sheet) {
+            Ok(value) => value,
+            Err(error) => Value::Error(error),
+        }
+    }
+
+    fn lookup_result(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        sheet: usize,
+    ) -> Result<Value, CellError> {
+        match name {
+            "MATCH" => self.match_function(args, sheet),
+            "INDEX" => self.index_function(args, sheet),
+            "VLOOKUP" => self.table_lookup(args, sheet, true),
+            "HLOOKUP" => self.table_lookup(args, sheet, false),
+            "LOOKUP" => self.lookup_vector(args, sheet),
+            "XLOOKUP" => self.xlookup(args, sheet),
+            "ROWS" => self.dimension(true, args, sheet),
+            "COLUMNS" => self.dimension(false, args, sheet),
+            "ROW" => self.position_of(true, args, sheet),
+            "COLUMN" => self.position_of(false, args, sheet),
+            "SUMPRODUCT" => self.sum_product(args, sheet),
+            _ => Err(CellError::Name),
+        }
+    }
+
+    /// A scalar argument, whose error (if it has one) is the result.
+    fn value_arg(&mut self, expr: &Expr, sheet: usize) -> Result<Value, CellError> {
+        match self.eval(expr, sheet) {
+            Value::Error(error) => Err(error),
+            value => Ok(value),
+        }
+    }
+
+    /// A numeric argument, truncated toward zero as counts and positions are.
+    fn number_arg(&mut self, expr: &Expr, sheet: usize) -> Result<f64, CellError> {
+        Ok(to_number(&self.eval(expr, sheet))?.trunc())
+    }
+
+    /// MATCH(lookup_value, lookup_array, [match_type]): the position of a value in
+    /// a row or column. Type 1, the default, finds the largest value no greater
+    /// than the lookup value in ascending data; type -1 the smallest no less than
+    /// it in descending data; type 0 the first exact match.
+    fn match_function(&mut self, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        if !(2..=3).contains(&args.len()) {
+            return Err(CellError::Value);
+        }
+        let needle = self.value_arg(&args[0], sheet)?;
+        let line = self.area(&args[1], sheet)?;
+        if !line.is_line() {
+            return Err(CellError::NotAvailable);
+        }
+        let kind = match args.get(2) {
+            Some(expr) => self.number_arg(expr, sheet)?,
+            None => 1.0,
+        };
+        let found = if kind == 0.0 {
+            self.find_exact(line, &Needle::new(&needle, true), false)?
+        } else {
+            self.find_sorted(line, &needle, kind < 0.0)?
+        };
+        found
+            .map(|index| Value::Number(f64::from(index) + 1.0))
+            .ok_or(CellError::NotAvailable)
+    }
+
+    /// INDEX(array, row_num, [column_num], [area_num]): the cell at a row and
+    /// column of an array. Zero for either means the whole of that dimension,
+    /// which is an array and so `#VALUE!` here unless it is one cell.
+    fn index_function(&mut self, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        if !(2..=4).contains(&args.len()) {
+            return Err(CellError::Value);
+        }
+        if let Some(expr) = args.get(3) {
+            match self.number_arg(expr, sheet)? {
+                number if number < 1.0 => return Err(CellError::Value),
+                number if number != 1.0 => return Err(CellError::Ref),
+                _ => {}
+            }
+        }
+        let row = self.number_arg(&args[1], sheet)?;
+        let column = match args.get(2) {
+            Some(expr) => Some(self.number_arg(expr, sheet)?),
+            None => None,
+        };
+        match self.area(&args[0], sheet) {
+            Ok(area) => {
+                let (row, column) = index_position(area.rows(), area.columns(), row, column)?;
+                Ok(self.read(area, row, column).into_owned())
+            }
+            // A single value is an array of one cell.
+            Err(CellError::Value) => {
+                index_position(1, 1, row, column)?;
+                self.value_arg(&args[0], sheet)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// VLOOKUP and HLOOKUP: find the value in the first column (or row) of a
+    /// table and return the cell a given number of columns (or rows) along.
+    fn table_lookup(
+        &mut self,
+        args: &[Expr],
+        sheet: usize,
+        vertical: bool,
+    ) -> Result<Value, CellError> {
+        if !(3..=4).contains(&args.len()) {
+            return Err(CellError::Value);
+        }
+        let needle = self.value_arg(&args[0], sheet)?;
+        let table = self.area(&args[1], sheet)?;
+        let index = self.number_arg(&args[2], sheet)?;
+        let approximate = match args.get(3) {
+            Some(expr) => to_bool(&self.eval(expr, sheet))?,
+            None => true,
+        };
+        let (width, key) = match vertical {
+            true => (
+                table.columns(),
+                Area {
+                    last_column: table.first_column,
+                    ..table
+                },
+            ),
+            false => (
+                table.rows(),
+                Area {
+                    last_row: table.first_row,
+                    ..table
+                },
+            ),
+        };
+        if index < 1.0 {
+            return Err(CellError::Value);
+        }
+        if index > f64::from(width) {
+            return Err(CellError::Ref);
+        }
+        let found = match approximate {
+            true => self.find_sorted(key, &needle, false)?,
+            false => self.find_exact(key, &Needle::new(&needle, true), false)?,
+        };
+        let Some(found) = found else {
+            return Err(CellError::NotAvailable);
+        };
+        let offset = index as u32 - 1;
+        let (row, column) = match vertical {
+            true => (found, offset),
+            false => (offset, found),
+        };
+        Ok(self.read(table, row, column).into_owned())
+    }
+
+    /// LOOKUP(lookup_value, lookup_vector, [result_vector]): the approximate match
+    /// of a sorted row or column, answered from the same position in the result
+    /// vector. Without one, a two-dimensional array is searched down its first
+    /// column (or along its first row, when it is wider than tall) and answered
+    /// from its last.
+    fn lookup_vector(&mut self, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        if !(2..=3).contains(&args.len()) {
+            return Err(CellError::Value);
+        }
+        let needle = self.value_arg(&args[0], sheet)?;
+        let vector = self.area(&args[1], sheet)?;
+        let result = match args.get(2) {
+            Some(expr) => Some(self.area(expr, sheet)?),
+            None => None,
+        };
+        if result.is_none() && !vector.is_line() {
+            let tall = vector.rows() >= vector.columns();
+            let key = match tall {
+                true => Area {
+                    last_column: vector.first_column,
+                    ..vector
+                },
+                false => Area {
+                    last_row: vector.first_row,
+                    ..vector
+                },
+            };
+            let Some(found) = self.find_sorted(key, &needle, false)? else {
+                return Err(CellError::NotAvailable);
+            };
+            let (row, column) = match tall {
+                true => (found, vector.columns() - 1),
+                false => (vector.rows() - 1, found),
+            };
+            return Ok(self.read(vector, row, column).into_owned());
+        }
+        let Some(found) = self.find_sorted(vector, &needle, false)? else {
+            return Err(CellError::NotAvailable);
+        };
+        match result {
+            Some(result) if found < result.line_len() => {
+                let (row, column) = result.position(found);
+                Ok(self.read(result, row, column).into_owned())
+            }
+            Some(_) => Err(CellError::NotAvailable),
+            None => {
+                let (row, column) = vector.position(found);
+                Ok(self.read(vector, row, column).into_owned())
+            }
+        }
+    }
+
+    /// XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found],
+    /// [match_mode], [search_mode]). Match mode 0 is exact, -1 exact or the next
+    /// smaller, 1 exact or the next larger, and 2 exact with wildcards. Search
+    /// mode 1 goes first to last and -1 last to first; the binary modes 2 and -2
+    /// are answered by the linear search in the same direction.
+    fn xlookup(&mut self, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        if !(3..=6).contains(&args.len()) {
+            return Err(CellError::Value);
+        }
+        let needle = self.value_arg(&args[0], sheet)?;
+        let lookup = self.area(&args[1], sheet)?;
+        let returned = self.area(&args[2], sheet)?;
+        if !lookup.is_line() || !returned.is_line() || lookup.line_len() != returned.line_len() {
+            return Err(CellError::Value);
+        }
+        let match_mode = match args.get(4) {
+            Some(expr) => self.number_arg(expr, sheet)?,
+            None => 0.0,
+        };
+        let search_mode = match args.get(5) {
+            Some(expr) => self.number_arg(expr, sheet)?,
+            None => 1.0,
+        };
+        if ![-1.0, 0.0, 1.0, 2.0].contains(&match_mode)
+            || ![-2.0, -1.0, 1.0, 2.0].contains(&search_mode)
+        {
+            return Err(CellError::Value);
+        }
+        let reverse = search_mode < 0.0;
+        let found = if match_mode == 0.0 || match_mode == 2.0 {
+            let needle_for = Needle::new(&needle, match_mode == 2.0);
+            self.find_exact(lookup, &needle_for, reverse)?
+        } else {
+            match self.find_exact(lookup, &Needle::new(&needle, false), reverse)? {
+                Some(index) => Some(index),
+                None => self.find_nearest(lookup, &needle, match_mode < 0.0, reverse)?,
+            }
+        };
+        match found {
+            Some(index) => {
+                let (row, column) = returned.position(index);
+                Ok(self.read(returned, row, column).into_owned())
+            }
+            None => match args.get(3) {
+                Some(expr) => Ok(self.eval(expr, sheet)),
+                None => Err(CellError::NotAvailable),
+            },
+        }
+    }
+
+    /// ROWS and COLUMNS. A single value counts as one cell.
+    fn dimension(&mut self, rows: bool, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        let [expr] = args else {
+            return Err(CellError::Value);
+        };
+        match self.area(expr, sheet) {
+            Ok(area) => {
+                let count = if rows { area.rows() } else { area.columns() };
+                Ok(Value::Number(f64::from(count)))
+            }
+            Err(CellError::Value) => Ok(Value::Number(1.0)),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// ROW and COLUMN: the row or column a reference lies in, or of the cell the
+    /// formula is in when there is no argument. A reference to several cells is
+    /// an array, so it is `#VALUE!`.
+    fn position_of(&mut self, row: bool, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        let number = match args {
+            [] => match self.here {
+                Some((_, here_row, here_column)) => match row {
+                    true => here_row,
+                    false => here_column,
+                },
+                None => return Err(CellError::Value),
+            },
+            [expr] => {
+                let area = self.area(expr, sheet)?;
+                if u64::from(area.rows()) * u64::from(area.columns()) != 1 {
+                    return Err(CellError::Value);
+                }
+                match row {
+                    true => area.first_row,
+                    false => area.first_column,
+                }
+            }
+            _ => return Err(CellError::Value),
+        };
+        Ok(Value::Number(f64::from(number) + 1.0))
+    }
+
+    /// SUMPRODUCT(array1, [array2], ...): the sum of the products of the cells at
+    /// the same position. A cell that is not a number adds nothing, as text and
+    /// booleans do in Excel; an error in any of the arrays is the result. All the
+    /// arrays must be ranges of the same shape.
+    fn sum_product(&mut self, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        if args.is_empty() {
+            return Err(CellError::Value);
+        }
+        let mut areas = Vec::with_capacity(args.len());
+        for expr in args {
+            areas.push(self.area(expr, sheet)?);
+        }
+        let shape = areas[0].shape();
+        if areas.iter().any(|area| area.shape() != shape) {
+            return Err(CellError::Value);
+        }
+        // The same merge as the criteria functions: walk the positions that hold a
+        // cell in any array, in order.
+        let mut streams = Vec::with_capacity(areas.len());
+        for area in &areas {
+            streams.push(self.stream(*area)?);
+        }
+        let mut heads: Vec<Option<((u32, u32), &'a Cell)>> = vec![None; streams.len()];
+        let mut total = 0.0;
+        loop {
+            let mut next: Option<(u32, u32)> = None;
+            for (head, stream) in heads.iter_mut().zip(streams.iter_mut()) {
+                *head = stream.peek().map(|cell| (stream.offset(cell), cell));
+                if let Some((place, _)) = *head {
+                    next = Some(next.map_or(place, |best| best.min(place)));
+                }
+            }
+            let Some(place) = next else { break };
+
+            let mut product = 1.0;
+            let mut all_numbers = true;
+            for (k, (head, stream)) in heads.iter().zip(streams.iter_mut()).enumerate() {
+                let value = match *head {
+                    Some((at, cell)) if at == place => {
+                        stream.at += 1;
+                        self.value_at(areas[k].sheet, cell)
+                    }
+                    _ => Cow::Owned(Value::Empty),
+                };
+                match value.as_ref() {
+                    Value::Number(number) => product *= *number,
+                    Value::Error(error) => return Err(*error),
+                    _ => all_numbers = false,
+                }
+            }
+            if all_numbers {
+                total += product;
+            }
+        }
+        Ok(Value::Number(total))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2114,9 +2867,7 @@ mod tests {
     /// Each of these is not implemented here, where LibreOffice computes an
     /// answer. Adding any of them means revisiting the criteria rules (whole
     /// cell, wildcards, case) together with this list.
-    const UNIMPLEMENTED: [&str; 7] = [
-        "MATCH", "VLOOKUP", "HLOOKUP", "XLOOKUP", "LOOKUP", "SEARCH", "FIND",
-    ];
+    const UNIMPLEMENTED: [&str; 4] = ["SEARCH", "FIND", "OFFSET", "INDIRECT"];
 
     #[test]
     fn the_unimplemented_functions_keep_the_stored_result_and_are_reported() {
@@ -2159,7 +2910,7 @@ mod tests {
     fn an_unsupported_function_keeps_the_cached_value_and_is_not_a_disagreement() {
         // The file says 42 and the formula cannot be computed: 42 stays, and
         // check says so rather than reporting a drift.
-        let workbook = with_cached_formula("VLOOKUP(2,A1:A3,1)", Value::Number(42.0));
+        let workbook = with_cached_formula("OFFSET(A1:A3,1,0)", Value::Number(42.0));
         let report = check(&workbook);
 
         assert_eq!(report.evaluated, 1);
@@ -2169,7 +2920,7 @@ mod tests {
             vec![(
                 "Sheet1".to_string(),
                 "J10".to_string(),
-                "VLOOKUP".to_string()
+                "OFFSET".to_string()
             )]
         );
     }
@@ -2179,11 +2930,11 @@ mod tests {
         // IFERROR turns the #NAME? into 0, and IF never evaluates the branch.
         // Neither hides the call, and neither lets it overwrite the stored 42.
         for formula in [
-            "IFERROR(MATCH(\"a\",A1:A3,0),0)",
-            "IF(FALSE, MATCH(\"a\",A1:A3,0), 1)",
-            "IF(TRUE, 1, MATCH(2,A1:A3,0))",
-            "1+SUM(A1, VLOOKUP(2,A1:A3,1))",
-            "-(IFERROR(1/0, XLOOKUP(1,A1:A3)))",
+            "IFERROR(OFFSET(A1,1,0),0)",
+            "IF(FALSE, OFFSET(A1,1,0), 1)",
+            "IF(TRUE, 1, INDIRECT(\"A1\"))",
+            "1+SUM(A1, OFFSET(A1,1,0))",
+            "-(IFERROR(1/0, OFFSET(A1,1,0)))",
         ] {
             let mut workbook = with_cached_formula(formula, Value::Number(42.0));
             let report = recalculate(&mut workbook);
@@ -2203,12 +2954,7 @@ mod tests {
         // A1 is preserved at 10. B1 doubles it: it is recomputed from 10, not
         // from anything the unsupported function would have produced.
         let mut sheet = Sheet::new("Sheet1");
-        sheet.set(Cell::computed(
-            0,
-            0,
-            "XLOOKUP(\"x\",A3:A4)",
-            Value::Number(10.0),
-        ));
+        sheet.set(Cell::computed(0, 0, "OFFSET(A3,1,0)", Value::Number(10.0)));
         sheet.set(Cell::computed(0, 1, "A1*2", Value::Number(999.0)));
         let mut workbook = Workbook {
             sheets: vec![sheet],
@@ -2234,7 +2980,7 @@ mod tests {
     fn a_new_formula_with_no_cached_value_is_name_and_is_reported() {
         // Nothing was stored, so nothing is kept: the cell shows #NAME? and the
         // report says why it is not a computed answer.
-        let mut workbook = with_cached_formula("MATCH(2,A1:A3,0)", Value::Empty);
+        let mut workbook = with_cached_formula("OFFSET(A1:A3,1,0)", Value::Empty);
         let report = recalculate(&mut workbook);
 
         assert_eq!(
@@ -2243,7 +2989,11 @@ mod tests {
         );
         assert_eq!(
             report.unsupported,
-            vec![("Sheet1".to_string(), "J10".to_string(), "MATCH".to_string())]
+            vec![(
+                "Sheet1".to_string(),
+                "J10".to_string(),
+                "OFFSET".to_string()
+            )]
         );
         assert!(report.disagreements.is_empty());
     }
@@ -2258,7 +3008,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: vec![crate::sheet::DefinedName {
                 name: "Lookup".into(),
-                refers_to: "XLOOKUP(2,Sheet1!A1:A1)".into(),
+                refers_to: "OFFSET(Sheet1!A1,1,0)".into(),
                 sheet: None,
             }],
         };
@@ -2277,11 +3027,7 @@ mod tests {
         );
         assert_eq!(
             report.unsupported,
-            vec![(
-                "Sheet1".to_string(),
-                "A2".to_string(),
-                "XLOOKUP".to_string()
-            )]
+            vec![("Sheet1".to_string(), "A2".to_string(), "OFFSET".to_string())]
         );
     }
 
@@ -2318,9 +3064,11 @@ mod tests {
         {
             assert_eq!(
                 implements(name),
-                // IF, IFERROR and the range functions are evaluated by `call`, not `apply`.
-                matches!(name, "IF" | "IFERROR")
+                // IF, IFERROR, IFNA, CHOOSE and the range and lookup functions are
+                // evaluated by `call`, not `apply`.
+                matches!(name, "IF" | "IFERROR" | "IFNA" | "CHOOSE")
                     || RANGE_FUNCTIONS.contains(&name)
+                    || LOOKUP_FUNCTIONS.contains(&name)
                     || apply(name, &[Value::Number(1.0)]) != Value::Error(CellError::Name),
                 "{name}"
             );
@@ -2339,7 +3087,7 @@ mod tests {
 
     #[test]
     fn an_unknown_function_is_a_name_error_not_a_failure() {
-        assert_eq!(eval("VLOOKUP(1,A1:A3,1)"), Value::Error(CellError::Name));
+        assert_eq!(eval("XYZZY(1,A1:A3,1)"), Value::Error(CellError::Name));
         // The rest of the sheet still computes.
         assert_eq!(eval("SUM(A1:A3)"), Value::Number(10.0));
     }
@@ -2835,6 +3583,347 @@ mod tests {
         );
         if !cfg!(debug_assertions) {
             assert!(elapsed.as_secs_f64() < 5.0, "{elapsed:?}");
+        }
+    }
+    /// A small table for the lookup tests: text in A, numbers in B, results in C,
+    /// and a descending column in D. D is blank except where a test says.
+    fn lookup_table() -> Vec<(u32, u32, Value, Option<&'static str>)> {
+        let mut cells = Vec::new();
+        for (row, (word, number)) in ["apple", "banana", "cherry", "date"]
+            .iter()
+            .zip([1.0, 3.0, 5.0, 7.0])
+            .enumerate()
+        {
+            let row = row as u32;
+            cells.push((row, 0, txt(word), None));
+            cells.push((row, 1, num(number), None));
+            cells.push((row, 2, num(10.0 * f64::from(row + 1)), None));
+        }
+        for (row, number) in [9.0, 7.0, 5.0, 3.0].into_iter().enumerate() {
+            cells.push((row as u32, 3, num(number), None));
+        }
+        // A horizontal table in rows 11 to 13: numbers, text, text.
+        for (column, number) in [1.0, 3.0, 5.0, 7.0].into_iter().enumerate() {
+            cells.push((10, column as u32, num(number), None));
+        }
+        for (column, word) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            cells.push((11, column as u32, txt(word), None));
+        }
+        for (column, word) in ["x", "y", "z", "w"].into_iter().enumerate() {
+            cells.push((12, column as u32, txt(word), None));
+        }
+        cells
+    }
+
+    /// Evaluate one formula placed at J21 over the given cells.
+    fn lookup_on(cells: &[(u32, u32, Value, Option<&str>)], formula: &str) -> Value {
+        let mut all = cells.to_vec();
+        all.push((20, 9, Value::Empty, Some(formula)));
+        let mut workbook = sheet_with(&all);
+        let report = recalculate(&mut workbook);
+        assert!(
+            report.unsupported.is_empty() && report.unparsed.is_empty(),
+            "{formula}"
+        );
+        workbook.sheets[0].cell(20, 9).unwrap().value.clone()
+    }
+
+    fn lookup(formula: &str) -> Value {
+        lookup_on(&lookup_table(), formula)
+    }
+
+    fn na() -> Value {
+        Value::Error(CellError::NotAvailable)
+    }
+
+    fn ref_error() -> Value {
+        Value::Error(CellError::Ref)
+    }
+
+    fn value_error() -> Value {
+        Value::Error(CellError::Value)
+    }
+
+    #[test]
+    fn match_finds_exact_approximate_and_descending_positions() {
+        assert_eq!(lookup("MATCH(3,B1:B4,0)"), num(2.0));
+        assert_eq!(lookup("MATCH(4,B1:B4,1)"), num(2.0));
+        assert_eq!(lookup("MATCH(7,B1:B4)"), num(4.0));
+        assert_eq!(lookup("MATCH(100,B1:B4,1)"), num(4.0));
+        assert_eq!(lookup("MATCH(0,B1:B4,1)"), na());
+        assert_eq!(lookup("MATCH(4,B1:B4,0)"), na());
+        // Text: whole, without regard to case, and wildcards only in exact mode.
+        assert_eq!(lookup("MATCH(\"BANANA\",A1:A4,0)"), num(2.0));
+        assert_eq!(lookup("MATCH(\"c*\",A1:A4,0)"), num(3.0));
+        assert_eq!(lookup("MATCH(\"c?erry\",A1:A4,0)"), num(3.0));
+        assert_eq!(lookup("MATCH(\"cherr\",A1:A4,1)"), num(2.0));
+        assert_eq!(lookup("MATCH(\"c*\",A1:A4,1)"), num(2.0));
+        // Descending data with type -1: the smallest value no less than the lookup.
+        assert_eq!(lookup("MATCH(9,D1:D4,-1)"), num(1.0));
+        assert_eq!(lookup("MATCH(6,D1:D4,-1)"), num(2.0));
+        assert_eq!(lookup("MATCH(10,D1:D4,-1)"), na());
+    }
+
+    #[test]
+    fn match_on_duplicates_takes_the_last_of_an_approximate_run_and_the_first_exact() {
+        let cells = [
+            (0, 0, num(1.0), None),
+            (1, 0, num(3.0), None),
+            (2, 0, num(3.0), None),
+            (3, 0, num(3.0), None),
+            (4, 0, num(5.0), None),
+        ];
+        assert_eq!(lookup_on(&cells, "MATCH(3,A1:A5,0)"), num(2.0));
+        assert_eq!(lookup_on(&cells, "MATCH(3,A1:A5,1)"), num(4.0));
+        assert_eq!(lookup_on(&cells, "MATCH(4,A1:A5,1)"), num(4.0));
+    }
+
+    #[test]
+    fn a_number_is_not_text_and_a_boolean_is_not_a_number() {
+        // Excel: `2` does not find "2", and TRUE does not find 1. LibreOffice
+        // coerces both, which is a deliberate difference (see the notes above).
+        let exact = [
+            (0, 0, num(2.0), None),
+            (1, 0, txt("2"), None),
+            (2, 0, Value::Bool(true), None),
+            (3, 0, num(1.0), None),
+        ];
+        assert_eq!(lookup_on(&exact, "MATCH(\"2\",A1:A4,0)"), num(2.0));
+        assert_eq!(lookup_on(&exact, "MATCH(2,A1:A4,0)"), num(1.0));
+        assert_eq!(lookup_on(&exact, "MATCH(TRUE,A1:A4,0)"), num(3.0));
+        assert_eq!(lookup_on(&exact, "MATCH(FALSE,A1:A4,0)"), na());
+
+        // Approximate, on data in Excel's order: numbers, text, booleans. A lookup
+        // is answered only by a value of its own kind.
+        let sorted = [
+            (0, 0, num(1.0), None),
+            (1, 0, num(2.0), None),
+            (2, 0, txt("apple"), None),
+            (3, 0, Value::Bool(true), None),
+        ];
+        assert_eq!(lookup_on(&sorted, "MATCH(2.5,A1:A4,1)"), num(2.0));
+        assert_eq!(lookup_on(&sorted, "MATCH(\"aardvark\",A1:A4,1)"), na());
+        assert_eq!(lookup_on(&sorted, "MATCH(\"zz\",A1:A4,1)"), num(3.0));
+        assert_eq!(lookup_on(&sorted, "MATCH(TRUE,A1:A4,1)"), num(4.0));
+        assert_eq!(lookup_on(&sorted, "MATCH(FALSE,A1:A4,1)"), na());
+    }
+
+    #[test]
+    fn an_empty_cell_matches_nothing_and_blanks_are_passed_over_when_approximate() {
+        // B5 and A5 are blank, below the sorted data.
+        assert_eq!(lookup("MATCH(0,B1:B5,0)"), na());
+        assert_eq!(lookup("MATCH(100,B1:B5,1)"), num(4.0));
+        assert_eq!(lookup("VLOOKUP(\"\",A1:B5,1,FALSE)"), na());
+    }
+
+    #[test]
+    fn vlookup_exact_approximate_and_column_bounds() {
+        assert_eq!(lookup("VLOOKUP(\"banana\",A1:C4,3,FALSE)"), num(20.0));
+        assert_eq!(lookup("VLOOKUP(\"bananas\",A1:C4,3)"), num(20.0));
+        assert_eq!(lookup("VLOOKUP(\"bananas\",A1:C4,3,FALSE)"), na());
+        assert_eq!(lookup("VLOOKUP(6,B1:C4,2)"), num(30.0));
+        assert_eq!(lookup("VLOOKUP(0,B1:C4,2)"), na());
+        assert_eq!(lookup("VLOOKUP(\"date\",A1:C4,4,FALSE)"), ref_error());
+        assert_eq!(lookup("VLOOKUP(\"date\",A1:C4,0,FALSE)"), value_error());
+        assert_eq!(lookup("VLOOKUP(\"date\",A1:C4,-1,FALSE)"), value_error());
+        // A column index is truncated, as Excel truncates it.
+        assert_eq!(lookup("VLOOKUP(\"date\",A1:C4,2.9,FALSE)"), num(7.0));
+    }
+
+    #[test]
+    fn a_blank_result_is_zero_and_stays_blank_inside_an_expression() {
+        // Column F is blank in every row of the table.
+        assert_eq!(lookup("VLOOKUP(\"banana\",A1:F4,6,FALSE)"), num(0.0));
+        assert_eq!(lookup("INDEX(F1:F4,2)"), num(0.0));
+        assert_eq!(lookup("INDEX(F1:F4,2)&\"x\""), txt("x"));
+        assert_eq!(lookup("F1"), num(0.0));
+    }
+
+    #[test]
+    fn hlookup_reads_the_first_row_of_a_table() {
+        assert_eq!(lookup("HLOOKUP(5,A11:D13,2,FALSE)"), txt("c"));
+        assert_eq!(lookup("HLOOKUP(6,A11:D13,3)"), txt("z"));
+        assert_eq!(lookup("HLOOKUP(2,A11:D13,1,FALSE)"), na());
+        assert_eq!(lookup("HLOOKUP(1,A11:D13,1)"), num(1.0));
+        assert_eq!(lookup("HLOOKUP(1,A11:D13,4,TRUE)"), ref_error());
+    }
+
+    #[test]
+    fn lookup_answers_from_its_result_vector_or_from_the_vector_itself() {
+        assert_eq!(lookup("LOOKUP(4,B1:B4)"), num(3.0));
+        assert_eq!(lookup("LOOKUP(4,B1:B4,C1:C4)"), num(20.0));
+        assert_eq!(lookup("LOOKUP(100,B1:B4,C1:C4)"), num(40.0));
+        assert_eq!(lookup("LOOKUP(0,B1:B4,C1:C4)"), na());
+        assert_eq!(lookup("LOOKUP(\"c\",A1:A4,C1:C4)"), num(20.0));
+        // A result vector shorter than the lookup vector has no answer there.
+        assert_eq!(lookup("LOOKUP(7,B1:B4,C1:C2)"), na());
+        // A two-dimensional array is searched down its first column and answered
+        // from its last.
+        assert_eq!(lookup("LOOKUP(6,B1:C4)"), num(30.0));
+    }
+
+    #[test]
+    fn xlookup_matches_by_mode_and_direction() {
+        assert_eq!(lookup("XLOOKUP(\"banana\",A1:A4,C1:C4)"), num(20.0));
+        assert_eq!(lookup("XLOOKUP(\"BANANA\",A1:A4,C1:C4)"), num(20.0));
+        assert_eq!(lookup("XLOOKUP(\"zzz\",A1:A4,C1:C4)"), na());
+        assert_eq!(lookup("XLOOKUP(\"zzz\",A1:A4,C1:C4,\"none\")"), txt("none"));
+        // Exact by default, so the wildcard is literal.
+        assert_eq!(lookup("XLOOKUP(\"b*\",A1:A4,C1:C4)"), na());
+        assert_eq!(lookup("XLOOKUP(\"b*\",A1:A4,C1:C4,\"none\",2)"), num(20.0));
+        assert_eq!(lookup("XLOOKUP(4,B1:B4,C1:C4,\"none\",-1)"), num(20.0));
+        assert_eq!(lookup("XLOOKUP(4,B1:B4,C1:C4,\"none\",1)"), num(30.0));
+        assert_eq!(lookup("XLOOKUP(4,B1:B4,C1:C4,\"none\",0)"), txt("none"));
+        assert_eq!(lookup("XLOOKUP(5,B1:B4,C1:C4,\"nf\",0,2)"), num(30.0));
+        assert_eq!(lookup("XLOOKUP(5,B1:B4,C1:C4,\"nf\",0,-2)"), num(30.0));
+        assert_eq!(lookup("XLOOKUP(5,B1:B4,A1:A4,\"nf\")"), txt("cherry"));
+        // Errors: an invalid mode, a two-dimensional lookup array, a size mismatch.
+        assert_eq!(lookup("XLOOKUP(2,B1:B4,C1:C4,\"nf\",0,7)"), value_error());
+        assert_eq!(lookup("XLOOKUP(5,B1:C4,C1:C4)"), value_error());
+        assert_eq!(lookup("XLOOKUP(5,B1:B4,C1:C3)"), value_error());
+        assert_eq!(
+            lookup("XLOOKUP(1/0,B1:B4,C1:C4)"),
+            Value::Error(CellError::Div0)
+        );
+    }
+
+    #[test]
+    fn xlookup_search_direction_picks_the_first_or_the_last_duplicate() {
+        let cells = [
+            (0, 0, num(3.0), None),
+            (1, 0, num(9.0), None),
+            (2, 0, num(3.0), None),
+            (0, 1, num(10.0), None),
+            (1, 1, num(90.0), None),
+            (2, 1, num(30.0), None),
+        ];
+        assert_eq!(lookup_on(&cells, "XLOOKUP(3,A1:A3,B1:B3)"), num(10.0));
+        assert_eq!(
+            lookup_on(&cells, "XLOOKUP(3,A1:A3,B1:B3,\"nf\",0,-1)"),
+            num(30.0)
+        );
+    }
+
+    #[test]
+    fn index_takes_positions_and_refuses_arrays_and_bad_positions() {
+        assert_eq!(lookup("INDEX(A1:A4,3)"), txt("cherry"));
+        assert_eq!(lookup("INDEX(A1:A4,2,0)"), txt("banana"));
+        assert_eq!(lookup("INDEX(A1:C4,2,3)"), num(20.0));
+        assert_eq!(lookup("INDEX(A1:A4,3,1,1)"), txt("cherry"));
+        assert_eq!(lookup("INDEX(A1:A4,3,1,2)"), ref_error());
+        assert_eq!(lookup("INDEX(A1:A4,5)"), ref_error());
+        assert_eq!(lookup("INDEX(A1:C4,5,1)"), ref_error());
+        assert_eq!(lookup("INDEX(A1:C4,-1,1)"), value_error());
+        // Whole rows and columns are arrays, which this build does not return.
+        assert_eq!(lookup("INDEX(A1:C4,2)"), value_error());
+        assert_eq!(lookup("INDEX(A1:C4,0,1)"), value_error());
+        assert_eq!(lookup("INDEX(A1:A4,0)"), value_error());
+        // A single value is an array of one cell.
+        assert_eq!(lookup("INDEX(5,1)"), num(5.0));
+        assert_eq!(lookup("INDEX(5,2)"), ref_error());
+    }
+
+    #[test]
+    fn choose_and_ifna() {
+        assert_eq!(lookup("CHOOSE(2,\"a\",\"b\",\"c\")"), txt("b"));
+        assert_eq!(lookup("CHOOSE(2.9,\"a\",\"b\",\"c\")"), txt("b"));
+        assert_eq!(lookup("CHOOSE(0,\"a\")"), value_error());
+        assert_eq!(lookup("CHOOSE(4,\"a\",\"b\")"), value_error());
+        assert_eq!(lookup("CHOOSE(1,1/0,2)"), Value::Error(CellError::Div0));
+        assert_eq!(lookup("CHOOSE(2,1/0,2)"), num(2.0));
+        assert_eq!(
+            lookup("IFNA(MATCH(\"zzz\",A1:A4,0),\"missing\")"),
+            txt("missing")
+        );
+        assert_eq!(lookup("IFNA(1/0,\"x\")"), Value::Error(CellError::Div0));
+        assert_eq!(lookup("IFNA(2,\"x\")"), num(2.0));
+    }
+
+    #[test]
+    fn rows_columns_row_and_column() {
+        assert_eq!(lookup("ROWS(A1:C4)"), num(4.0));
+        assert_eq!(lookup("COLUMNS(A1:C4)"), num(3.0));
+        assert_eq!(lookup("ROWS(A2)"), num(1.0));
+        assert_eq!(lookup("ROWS(5)"), num(1.0));
+        assert_eq!(lookup("ROW(B3)"), num(3.0));
+        assert_eq!(lookup("COLUMN(B3)"), num(2.0));
+        // With no argument, the cell the formula is in: J21.
+        assert_eq!(lookup("ROW()"), num(21.0));
+        assert_eq!(lookup("COLUMN()"), num(10.0));
+        // Several cells are an array.
+        assert_eq!(lookup("ROW(B1:B4)"), value_error());
+    }
+
+    #[test]
+    fn sumproduct_of_same_shaped_ranges() {
+        assert_eq!(lookup("SUMPRODUCT(B1:B4,C1:C4)"), num(500.0));
+        assert_eq!(lookup("SUMPRODUCT(B1:B4)"), num(16.0));
+        // Text adds nothing, as it does in Excel.
+        assert_eq!(lookup("SUMPRODUCT(A1:A4,C1:C4)"), num(0.0));
+        assert_eq!(lookup("SUMPRODUCT(B1:B4,C1:C3)"), value_error());
+        // Three arrays multiply position by position: 1*10*1 + 3*20*3 + 5*30*5.
+        assert_eq!(lookup("SUMPRODUCT(B1:B3,C1:C3,B1:B3)"), num(940.0));
+    }
+
+    /// The benchmark the lookup functions are held to: a 100,000-row table, with
+    /// 1,000 exact VLOOKUPs and 1,000 approximate ones over it. Run it in release:
+    /// `cargo test --release --lib lookup_benchmark -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark: run with --release --nocapture"]
+    fn lookup_benchmark_over_a_hundred_thousand_rows() {
+        const ROWS: u32 = 100_000;
+        let mut sheet = Sheet::new("Sheet1");
+        for row in 0..ROWS {
+            sheet.set(Cell::new(row, 0, num(f64::from(row + 1))));
+            sheet.set(Cell::new(row, 1, num(f64::from(2 * (row + 1)))));
+        }
+        let key_of = |index: u32| f64::from((index * 7919) % ROWS + 1);
+        let mut exact = sheet.clone();
+        let mut approximate = sheet;
+        for index in 0..1000u32 {
+            let key = key_of(index);
+            exact.set(Cell::computed(
+                index,
+                3,
+                format!("VLOOKUP({key},A1:B100000,2,FALSE)"),
+                Value::Empty,
+            ));
+            approximate.set(Cell::computed(
+                index,
+                3,
+                format!("VLOOKUP({},A1:B100000,2)", key + 0.5),
+                Value::Empty,
+            ));
+        }
+
+        for (label, sheet, approximate_match) in
+            [("exact", exact, false), ("approximate", approximate, true)]
+        {
+            let mut workbook = Workbook {
+                sheets: vec![sheet],
+                defined_names: Vec::new(),
+            };
+            let started = std::time::Instant::now();
+            let report = recalculate(&mut workbook);
+            let elapsed = started.elapsed();
+
+            assert!(report.unsupported.is_empty() && report.unparsed.is_empty());
+            for index in [0u32, 999] {
+                let key = key_of(index);
+                assert_eq!(
+                    workbook.sheets[0].cell(index, 3).unwrap().value,
+                    num(2.0 * key),
+                    "{label} {index}"
+                );
+            }
+            eprintln!(
+                "{label} VLOOKUP over 100,000 rows x 1,000 formulas ({}): {:.3} s",
+                if approximate_match { "TRUE" } else { "FALSE" },
+                elapsed.as_secs_f64()
+            );
+            if !cfg!(debug_assertions) {
+                assert!(elapsed.as_secs_f64() < 5.0, "{label}: {elapsed:?}");
+            }
         }
     }
 }

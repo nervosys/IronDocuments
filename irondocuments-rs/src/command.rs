@@ -933,13 +933,13 @@ mod tests {
         sheet.set(Cell::computed(
             0,
             1,
-            "XLOOKUP(\"x\",A1:A3)",
+            "OFFSET(A1,1,0)",
             Value::Number(42.0),
         ));
         // A drifted formula the engine can compute: it is recomputed and recorded.
         sheet.set(Cell::computed(0, 2, "A1*3", Value::Number(0.0)));
         // Nothing stored: it shows #NAME?, and that is recorded.
-        sheet.set(Cell::computed(0, 3, "VLOOKUP(2,A1:A3,1)", Value::Empty));
+        sheet.set(Cell::computed(0, 3, "INDIRECT(\"A1\")", Value::Empty));
         let mut book = Workbook {
             sheets: vec![sheet],
             defined_names: vec![],
@@ -957,11 +957,11 @@ mod tests {
                 .unwrap();
 
         assert!(receipt.warnings.contains(
-            &"formula Budget!B1 uses unsupported function XLOOKUP: cached value preserved"
+            &"formula Budget!B1 uses unsupported function OFFSET: cached value preserved"
                 .to_string()
         ));
         assert!(receipt.warnings.contains(
-            &"formula Budget!D1 uses unsupported function VLOOKUP: no cached value, so it shows #NAME?"
+            &"formula Budget!D1 uses unsupported function INDIRECT: no cached value, so it shows #NAME?"
                 .to_string()
         ));
         assert_eq!(

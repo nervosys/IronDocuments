@@ -152,8 +152,21 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       with LibreOffice's criteria rules, checked on a 151-formula case (`calc.rs`,
       `criteria_case_file_results`). 139 agree. The 12 that differ are all the
       error-cell rule: LibreOffice lets `<>`, wildcards and error text match an
-      error cell, and this build does not, by design. MATCH, INDEX, VLOOKUP,
-      HLOOKUP and XLOOKUP are still open.
+      error cell, and this build does not, by design. Batch 2 is done: MATCH,
+      INDEX, VLOOKUP, HLOOKUP, LOOKUP, XLOOKUP, ROWS, COLUMNS, ROW, COLUMN, CHOOSE,
+      IFNA and SUMPRODUCT, with Excel's rules, checked on a 190-formula lookup case
+      (`criteria_case_file_results`): 160 agree. The 30 that differ are deliberate.
+      LibreOffice matches the text "2" to the number 2, and TRUE to 1, where Excel
+      does not. It gives a different answer for approximate search on unsorted data
+      (no answer is defined there), answers `Err:502`/`Err:504` where Excel gives
+      `#VALUE!`, `#REF!` or `#N/A`, gives `#REF!` for INDEX of one value where Excel
+      returns the value, and counts TRUE as 1 in SUMPRODUCT. Array results (a whole
+      row, several ROW values, a two-dimensional XLOOKUP return) are `#VALUE!`.
+      Excel was not available here, so its side of each deliberate choice follows
+      its documented rules. Still open: OFFSET and INDIRECT (volatile; they stay
+      unimplemented and reported), SEARCH and FIND. Benchmark, 100,000 rows and
+      1,000 formulas: exact VLOOKUP 0.96 s (a linear scan, no index), approximate
+      VLOOKUP 0.015 s.
 - [ ] Benchmarks at 100k / 1M / 10M populated cells; publish limits.
 - [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
 

@@ -34,6 +34,15 @@ struct TableStyle {
     parent: Option<String>,
     unsupported: bool,
 }
+
+#[derive(Default)]
+struct CellStyle {
+    parent: Option<String>,
+    /// Carries a number, date or other data style, which would change how values read.
+    data: bool,
+    /// Carries formatting the reader does not express.
+    unsupported: bool,
+}
 /// Converts an ODF length such as `2.258cm` into character units.
 fn length_in_chars(value: &str) -> Result<f64, PdfError> {
     let split = value
@@ -53,6 +62,14 @@ fn length_in_chars(value: &str) -> Result<f64, PdfError> {
     }
     Ok(cm / CM_PER_CHAR_UNIT)
 }
+/// The named styles one workbook's worksheets resolve against.
+#[derive(Default)]
+struct Styles {
+    tables: HashMap<String, TableStyle>,
+    columns: HashMap<String, f64>,
+    cells: HashMap<String, CellStyle>,
+}
+
 /// The width of a `table-column` style. Only the width and LibreOffice's default
 /// `break-before="auto"` are understood; any other property is refused.
 fn column_width(e: &Element) -> Result<f64, PdfError> {
@@ -75,6 +92,7 @@ fn styles(
     bytes: &[u8],
     map: &mut HashMap<String, TableStyle>,
     columns: &mut HashMap<String, f64>,
+    cells: &mut HashMap<String, CellStyle>,
 ) -> Result<(), PdfError> {
     if bytes.len() > 64 * 1024 * 1024 {
         return Err(refuse("style XML exceeds 64 MiB"));
@@ -82,12 +100,39 @@ fn styles(
     let mut reader = Reader::new(bytes);
     let mut current = None;
     let mut current_column: Option<String> = None;
+    let mut current_cell: Option<String> = None;
     while let Some(event) = reader.read_event() {
         match event {
             Event::Start(e) if e.is(ns::ODF_STYLE, "style") => {
                 current = None;
                 current_column = None;
-                if e.attr_local("family") == Some("table-column") {
+                current_cell = None;
+                if e.attr_local("family") == Some("table-cell") {
+                    let name = e
+                        .attr_local("name")
+                        .ok_or_else(|| refuse("cell style has no name"))?
+                        .to_string();
+                    let data = e.attr_local("data-style-name").is_some();
+                    let unsupported = e.attrs.iter().any(|(k, _)| {
+                        !k.starts_with("xmlns")
+                            && !matches!(
+                                k.rsplit(':').next(),
+                                Some("name" | "family" | "parent-style-name" | "data-style-name")
+                            )
+                    });
+                    cells.insert(
+                        name.clone(),
+                        CellStyle {
+                            parent: e.attr_local("parent-style-name").map(str::to_string),
+                            data,
+                            unsupported,
+                        },
+                    );
+                    if cells.len() > 4096 {
+                        return Err(refuse("cell style count exceeds 4096"));
+                    }
+                    current_cell = Some(name);
+                } else if e.attr_local("family") == Some("table-column") {
                     current_column = Some(
                         e.attr_local("name")
                             .ok_or_else(|| refuse("column style has no name"))?
@@ -120,8 +165,14 @@ fn styles(
                         None => None,
                         _ => return Err(refuse("invalid table display style")),
                     };
-                    style.unsupported = e.attrs.iter().any(|(k, _)| {
-                        !k.starts_with("xmlns") && k.rsplit(':').next() != Some("display")
+                    // `lr-tb` is the default writing mode, so writing it out changes nothing.
+                    style.unsupported = e.attrs.iter().any(|(k, v)| {
+                        !k.starts_with("xmlns")
+                            && match k.rsplit(':').next() {
+                                Some("display") => false,
+                                Some("writing-mode") => v != "lr-tb",
+                                _ => true,
+                            }
                     });
                 }
             }
@@ -133,14 +184,48 @@ fn styles(
                     }
                 }
             }
+            // Any property inside a cell style counts as formatting, since the reader
+            // does not express cell formatting.
+            Event::Start(e)
+                if current_cell.is_some()
+                    && e.attrs.iter().any(|(k, _)| !k.starts_with("xmlns")) =>
+            {
+                if let Some(style) = current_cell.as_ref().and_then(|name| cells.get_mut(name)) {
+                    style.unsupported = true;
+                }
+            }
             Event::End(name) if name.rsplit(':').next() == Some("style") => {
                 current = None;
                 current_column = None;
+                current_cell = None;
             }
             _ => {}
         }
     }
     xml_ok(&reader)
+}
+
+/// Accepts a column or row default cell style only when it and its parents carry
+/// no number format and no formatting: then it cannot change how a value reads.
+fn default_cell(style: &str, map: &HashMap<String, CellStyle>) -> Result<(), PdfError> {
+    let mut current = Some(style);
+    let mut seen = HashSet::new();
+    while let Some(name) = current {
+        if !seen.insert(name) || seen.len() > 64 {
+            return Err(refuse("cyclic cell style inheritance"));
+        }
+        let value = map
+            .get(name)
+            .ok_or_else(|| refuse("unresolved default cell style"))?;
+        if value.data {
+            return Err(refuse("default cell style carries a number format"));
+        }
+        if value.unsupported {
+            return Err(refuse("default cell style carries unsupported formatting"));
+        }
+        current = value.parent.as_deref();
+    }
+    Ok(())
 }
 fn visibility(style: Option<&str>, map: &HashMap<String, TableStyle>) -> Result<bool, PdfError> {
     let mut current = style;
@@ -352,8 +437,7 @@ fn cell(
 fn worksheet(
     reader: &mut Reader<'_>,
     e: &Element,
-    map: &HashMap<String, TableStyle>,
-    columns: &HashMap<String, f64>,
+    styles: &Styles,
     stored: &mut usize,
     text_budget: &mut usize,
     formats: &super::numbers::Catalog,
@@ -364,7 +448,7 @@ fn worksheet(
         .filter(|n| !n.trim().is_empty())
         .ok_or_else(|| refuse("worksheet has no name"))?;
     let mut sheet = Sheet::new(name);
-    sheet.hidden = visibility(e.attr_local("style-name"), map)?;
+    sheet.hidden = visibility(e.attr_local("style-name"), &styles.tables)?;
     let mut covered = HashSet::new();
     let mut row = 0u32;
     let mut column_definition = 0u32;
@@ -376,13 +460,18 @@ fn worksheet(
                 break;
             }
             Event::Start(column) if column.is(ns::ODF_TABLE, "table-column") => {
-                if column.attr_local("default-cell-style-name").is_some() {
-                    return Err(refuse("column default cell styles are not implemented"));
-                }
                 allowed(
                     &column,
-                    &["number-columns-repeated", "visibility", "style-name"],
+                    &[
+                        "number-columns-repeated",
+                        "visibility",
+                        "style-name",
+                        "default-cell-style-name",
+                    ],
                 )?;
+                if let Some(style) = column.attr_local("default-cell-style-name") {
+                    default_cell(style, &styles.cells)?;
+                }
                 let count = repeat(&column, "number-columns-repeated")?;
                 let end = column_definition
                     .checked_add(count)
@@ -392,7 +481,8 @@ fn worksheet(
                     sheet.hidden_columns.extend(column_definition..end);
                 }
                 if let Some(style) = column.attr_local("style-name") {
-                    let width = *columns
+                    let width = *styles
+                        .columns
                         .get(style)
                         .ok_or_else(|| refuse("unresolved column style"))?;
                     if sheet.column_widths.len() < end as usize {
@@ -403,12 +493,20 @@ fn worksheet(
                 column_definition = end;
             }
             Event::Start(start) if start.is(ns::ODF_TABLE, "table-row") => {
-                if start.attr_local("style-name").is_some()
-                    || start.attr_local("default-cell-style-name").is_some()
-                {
+                if start.attr_local("style-name").is_some() {
                     return Err(refuse("row styles are not implemented"));
                 }
-                allowed(&start, &["number-rows-repeated", "visibility"])?;
+                allowed(
+                    &start,
+                    &[
+                        "number-rows-repeated",
+                        "visibility",
+                        "default-cell-style-name",
+                    ],
+                )?;
+                if let Some(style) = start.attr_local("default-cell-style-name") {
+                    default_cell(style, &styles.cells)?;
+                }
                 let rows = repeat(&start, "number-rows-repeated")?;
                 let end = row
                     .checked_add(rows)
@@ -561,10 +659,26 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
     formats.read(&content);
     let mut table_styles = HashMap::new();
     let mut column_styles = HashMap::new();
+    let mut cell_styles = HashMap::new();
     if let Some(bytes) = archive.read_optional("styles.xml") {
-        styles(&bytes, &mut table_styles, &mut column_styles)?;
+        styles(
+            &bytes,
+            &mut table_styles,
+            &mut column_styles,
+            &mut cell_styles,
+        )?;
     }
-    styles(&content, &mut table_styles, &mut column_styles)?;
+    styles(
+        &content,
+        &mut table_styles,
+        &mut column_styles,
+        &mut cell_styles,
+    )?;
+    let resolved = Styles {
+        tables: table_styles,
+        columns: column_styles,
+        cells: cell_styles,
+    };
     let mut reader = Reader::new(&content);
     let mut book = Workbook::default();
     let mut stored = 0;
@@ -627,8 +741,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                 let sheet = worksheet(
                     &mut reader,
                     &e,
-                    &table_styles,
-                    &column_styles,
+                    &resolved,
                     &mut stored,
                     &mut text_budget,
                     &formats,
@@ -754,6 +867,53 @@ mod tests {
             assert!(parse(&data).is_err(), "{style}");
         }
     }
+    #[test]
+    fn default_writing_mode_is_accepted_and_other_table_styling_is_refused() {
+        let data = package(
+            r#"<style:style style:name="ta1" style:family="table" style:master-page-name="Default"><style:table-properties table:display="true" style:writing-mode="lr-tb"/></style:style>"#,
+            r#"<table:table table:name="Default" table:style-name="ta1"/>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        assert!(!book.sheets[0].hidden);
+        let right_to_left = package(
+            r#"<style:style style:name="rl" style:family="table"><style:table-properties style:writing-mode="rl-tb"/></style:style>"#,
+            r#"<table:table table:name="Rtl" table:style-name="rl"/>"#,
+        );
+        assert!(parse(&right_to_left).is_err());
+    }
+
+    #[test]
+    fn plain_default_cell_styles_are_accepted_and_formatted_ones_refused() {
+        // LibreOffice's empty "Default" cell style, reached directly and through a parent.
+        let plain = package(
+            r#"<style:style style:name="Default" style:family="table-cell"/><style:style style:name="Child" style:family="table-cell" style:parent-style-name="Default"/>"#,
+            r#"<table:table table:name="P"><table:table-column table:default-cell-style-name="Default" table:number-columns-repeated="2"/><table:table-column table:default-cell-style-name="Child"/><table:table-row table:default-cell-style-name="Default"><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&plain).unwrap();
+        assert_eq!(book.sheets[0].cell(0, 0).unwrap().value, Value::Number(1.0));
+        // A number format would change how the column's values read.
+        let number =
+            r#"<style:style style:name="N" style:family="table-cell" style:data-style-name="N1"/>"#;
+        // A parent's number format is inherited, so the child is refused too.
+        let inherited = r#"<style:style style:name="Parent" style:family="table-cell" style:data-style-name="N1"/><style:style style:name="Child" style:family="table-cell" style:parent-style-name="Parent"/>"#;
+        // Cell formatting the reader does not express.
+        let background = r##"<style:style style:name="Bg" style:family="table-cell"><style:table-cell-properties xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" fo:background-color="#ff0000"/></style:style>"##;
+        for (styles, default) in [(number, "N"), (inherited, "Child"), (background, "Bg")] {
+            let data = package(
+                styles,
+                &format!(
+                    r#"<table:table table:name="R"><table:table-column table:default-cell-style-name="{default}"/></table:table>"#
+                ),
+            );
+            assert!(parse(&data).is_err(), "{default}");
+        }
+        let unresolved = package(
+            "",
+            r#"<table:table table:name="U"><table:table-row table:default-cell-style-name="missing"/></table:table>"#,
+        );
+        assert!(parse(&unresolved).is_err());
+    }
+
     #[test]
     fn missing_and_orphan_covered_markers_are_refused() {
         for body in [

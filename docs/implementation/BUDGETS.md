@@ -1,0 +1,64 @@
+# Performance budgets and supported environments (PROPOSED, Stage 1)
+
+Status: **proposed**. Budgets below are set from measurements in `BENCHMARKS.md`
+and need owner sign-off before they become gates. "Measured" means one run on the
+reference device; empty cells mean not yet measured. Later stages are tested
+against this table; a regression past a budget fails the stage gate.
+
+## Reference devices
+
+| Name | Spec | Role |
+|---|---|---|
+| desktop-ref | AMD Ryzen 9 9900X, 12c/24t, 94 GB RAM, Windows 11 | primary; the only one measured so far |
+| low-ref | **to be named** (e.g. 4-core, 8 GB laptop) | the budget that matters for "low memory" |
+| mobile-ref | **to be named** (Android emulator in repo is not a device) | mobile gate |
+| wasm-ref | **to be named** (Edge/Chrome current, 4 GB tab) | browser gate |
+
+Budgets are asserted on desktop-ref now and must be re-measured on low-ref
+before release; desktop-ref numbers alone prove nothing about low memory.
+
+## Spreadsheet budgets (release build)
+
+| Operation | 100k cells | 1M cells | Measured (1M) | Status |
+|---|---|---|---|---|
+| Build / import into memory | < 1 s | < 5 s | 0.11 s (sequential set) | met |
+| Single cell lookup | < 10 us | < 10 us | ~1.3 us | met |
+| Recalculate (1% formulas) | < 100 ms | < 1 s | 0.13 s | met |
+| Insert/delete row (structural edit) | < 100 ms | < 1 s | 0.19 s | met |
+| One agent edit (SetCell transaction) | < 50 ms | < 250 ms | not isolated | **unmeasured** |
+| 10k scattered edits, 10 transactions | < 10 s | < 60 s | 5.5 s / 74 s | 1M **missed** |
+| Save (ADF) | < 2 s | < 10 s | 8.3 s | met, tight |
+| Reopen + replay | < 2 s | < 5 s | 8.4 s | 1M **missed** |
+| xlsx export | < 1 s | < 5 s | 1.5 s | met |
+| In-memory size | <= 120 B/cell | <= 120 B/cell | 104 B/cell | met |
+
+Peak process memory during edits is not measured; target <= 3x in-memory size.
+10M cells: not measured, no budget set. Publish the limit once measured; until
+then the documented supported size is 1M cells.
+
+## Document budgets (prose, slides, PDF)
+
+| Operation | Budget | Measured |
+|---|---|---|
+| Open + detect (10 MB file) | < 500 ms | |
+| First page render (PDF, 1 page) | < 200 ms | |
+| Full-text search (100 pages) | < 50 ms | |
+| Single block edit transaction | < 20 ms | |
+| Save (ADF, 100 pages) | < 1 s | |
+| Peak memory, 100-page PDF open | < 200 MB | |
+
+These need a harness (Stage 2/4); do not claim them until measured.
+
+## Supported environments (proposed)
+
+- Desktop: Windows 10+ x64, macOS 13+ (arm64/x64), Linux x64 glibc 2.31+. Only Windows is exercised here.
+- Browsers (WASM): current and previous major of Chrome/Edge, Firefox, Safari. Only Edge is exercised here.
+- Android: API 26+ (builds and runs on the emulator in this repo).
+- iOS: 15+ (cannot be built on this machine; needs macOS).
+- Licensing: AGPL-3.0-or-later for the engine; distribution terms for bundled fonts still to be audited.
+
+## Open decisions (need the owner)
+
+1. Name low-ref, mobile-ref and wasm-ref devices.
+2. Accept or revise the numbers above.
+3. Whether 1M cells is the v1 supported spreadsheet size.

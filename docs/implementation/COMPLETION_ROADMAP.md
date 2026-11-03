@@ -69,9 +69,9 @@ Cheap, unblocks scope decisions, prevents building the wrong thing.
 - [ ] Legacy DOC/XLS/PPT and EPUB declared read/convert-only for v1.
 - [ ] Migration policy for the TypeScript API and existing aPDF files; `apdf`
       magic and tool names unchanged.
-- [ ] Measurable budgets on a named reference device: peak memory, open latency,
+- [~] Measurable budgets (PROPOSED in BUDGETS.md; devices unnamed, owner sign-off needed): peak memory, open latency,
       edit latency, render, search, save, recalc.
-- [ ] Supported environments: desktop OS list, browsers, Android API level, iOS
+- [~] Supported environments (proposed in BUDGETS.md): desktop OS list, browsers, Android API level, iOS
       version; licensing and distribution requirements.
 
 **Exit gate:** a published matrix and budget table that later stages are tested against.

@@ -164,9 +164,49 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       row, several ROW values, a two-dimensional XLOOKUP return) are `#VALUE!`.
       Excel was not available here, so its side of each deliberate choice follows
       its documented rules. Still open: OFFSET and INDIRECT (volatile; they stay
-      unimplemented and reported), SEARCH and FIND. Benchmark, 100,000 rows and
+      unimplemented and reported). Benchmark, 100,000 rows and
       1,000 formulas: exact VLOOKUP 0.96 s (a linear scan, no index), approximate
       VLOOKUP 0.015 s.
+      Empty arguments (`XLOOKUP(x,a,b,,0)`, `IF(A1,,2)`, `VLOOKUP(x,r,2,)`) parse as
+      missing arguments, not syntax errors. A number or count takes zero (`SUM(1,,2)`
+      is 3, `AVERAGE(1,,3)` is 4/3), text joining takes the empty string, IF, IFS and
+      CHOOSE return zero for an empty branch, and an empty if_not_found or result
+      vector is `#N/A`, all as LibreOffice does. A trailing empty range_lookup is
+      FALSE, so VLOOKUP is exact. An empty search_mode is `#VALUE!` (LibreOffice
+      Err:504). The forms survive the ODS round trip (`of:=IF([.A1];;2)`) and the
+      reference rewriter, with tests in `odf_formula.rs` and `sheet_edit.rs`.
+      Batch 3 is done: text, math, logical and date functions, with TEXT for the
+      number and date formats the format reader expresses. Added: LEFT RIGHT MID LEN
+      UPPER LOWER PROPER TRIM CONCAT CONCATENATE TEXTJOIN SUBSTITUTE REPLACE FIND
+      SEARCH (wildcards) EXACT REPT VALUE T TEXT; ROUND ROUNDUP ROUNDDOWN INT TRUNC
+      MOD ABS SIGN POWER SQRT EXP LN LOG LOG10 CEILING FLOOR PRODUCT MEDIAN MODE STDEV
+      VAR LARGE SMALL RANK PI; AND OR NOT XOR IFS SWITCH TRUE FALSE ISBLANK ISNUMBER
+      ISTEXT ISERROR ISNA ISLOGICAL; DATE YEAR MONTH DAY WEEKDAY EDATE EOMONTH DAYS.
+      Volatile TODAY, NOW and RAND are not added, nor DATEDIF. Checked on a 327-formula
+      case (`criteria_case_file_results`, formulas in column Z): 288 agree. Of the 39
+      that differ, 1 is the arity rule (CEILING with one argument, which Excel refuses
+      to enter; this build evaluates it, LibreOffice says Err:511). The rest follow
+      Excel where Excel and LibreOffice disagree, each stated in
+      `where_libreoffice_differs_this_build_follows_excel`: FIND and SEARCH of an empty
+      text give 1; VALUE(TRUE) is `#VALUE!`; TEXT(TRUE,"0") is "TRUE", and so is a
+      logical in CONCAT and TEXTJOIN; TEXT(-0.001,"0.00") keeps its minus sign;
+      SQRT, LN, LOG and POWER of a value outside their domain are `#NUM!`; the sign
+      rules of CEILING and FLOOR follow Excel's documentation (CEILING(-2.5,-2) is -2);
+      FLOOR with a zero step is `#DIV/0!`; MEDIAN, MODE and LARGE pass over logical
+      values in a range, and MODE with no repeat is `#N/A`; IFS with an unpaired final
+      argument is `#VALUE!`; the 1900 date system counts 1900-01-01 as 1, not 2, so
+      serials below 61 match Excel and not LibreOffice; DATE(20,1,1) is 1920 and
+      DATE(10000,1,1) is `#NUM!`; DAY(60) is 29 and DAY(0) is 0. Limits: TEXT reads
+      only the format subset of `formats::odf::numbers` (digit placeholders, `#,##0`,
+      decimals written as zeros, `%`, literal text, date and time fields; a bare `#`
+      and `;` sections are `#VALUE!`), so `TEXT(0.5,"#")` is `#VALUE!` where Excel and
+      LibreOffice give 1; text dates are not read by the date functions; argument
+      counts are not checked, so ABS(-3,) is evaluated where LibreOffice refuses it;
+      an empty IF branch joins as 0 (Excel's documented value for an omitted
+      value_if_true), where LibreOffice joins it as empty; SEARCH is quadratic in the
+      length of the text.
+      Excel was not available here: its side of each choice is its documented
+      behaviour, not a run.
 - [ ] Benchmarks at 100k / 1M / 10M populated cells; publish limits.
 - [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
 

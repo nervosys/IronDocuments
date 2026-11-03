@@ -486,10 +486,27 @@ pub(crate) fn format_number_text(text: &str) -> String {
 /// ODF stores a formatted value beside the number, and the two OOXML formats
 /// store only a number and a format to apply to it.
 pub(crate) fn format_date_serial(serial: f64) -> Option<String> {
+    let (y, m, d) = civil_from_serial(serial)?;
+    let fraction = serial - serial.trunc();
+
+    // A whole day is a date; a fraction of one carries a time.
+    if fraction.abs() < 1e-9 {
+        return Some(format!("{y:04}-{m:02}-{d:02}"));
+    }
+    let seconds = (fraction * 86_400.0).round() as i64;
+    let (hour, minute, second) = (seconds / 3600, (seconds / 60) % 60, seconds % 60);
+    Some(format!(
+        "{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}:{second:02}"
+    ))
+}
+
+/// The civil date (year, month, day) of a serial number in the 1900 system, or
+/// `None` outside the range a spreadsheet holds. The same convention as
+/// [`format_date_serial`], which is built on this.
+pub(crate) fn civil_from_serial(serial: f64) -> Option<(i64, u32, u32)> {
     if !serial.is_finite() || !(0.0..2_958_466.0).contains(&serial) {
         return None;
     }
-    let fraction = serial - serial.trunc();
     // Serial 60 is 1900-02-29, a date that never happened: the format keeps it
     // so that files written by its predecessors still agree. Everything from
     // 61 on is therefore one day ahead of a real calendar counted from
@@ -500,7 +517,48 @@ pub(crate) fn format_date_serial(serial: f64) -> Option<String> {
         true => serial.trunc() as i64 + 1,
         false => serial.trunc() as i64,
     };
+    Some(civil_from_days(days))
+}
 
+/// The serial number of a civil date in the 1900 system, the inverse of
+/// [`civil_from_serial`]. The month and day may overflow (`DATE(2024, 14, 0)`),
+/// as they do in a spreadsheet. `None` for a date before serial 0.
+pub(crate) fn serial_from_civil(year: i64, month: i64, day: i64) -> Option<f64> {
+    let year = match (0..1900).contains(&year) {
+        true => year + 1900,
+        false => year,
+    };
+    let month0 = month - 1;
+    let year = year + month0.div_euclid(12);
+    let month = month0.rem_euclid(12) + 1;
+    // Serial 60 is the day that never happened; a day counted past February 28
+    // in 1900 is that day, and every later one is the real calendar's.
+    if (year, month, day) == (1900, 2, 29) {
+        return Some(60.0);
+    }
+    let days = days_from_civil(year, month, 1) + (day - 1);
+    let serial = match days < 61 {
+        true => days - 1,
+        false => days,
+    };
+    (serial >= 0).then_some(serial as f64)
+}
+
+/// Whole days from 1899-12-30 to the civil date, proleptic Gregorian.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    // Howard Hinnant's algorithm counts from 1970-01-01; 25_569 days separate
+    // that from 1899-12-30.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468 + 25_569
+}
+
+/// The civil date of a whole serial day, counted from 1899-12-30.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
     // Days from 1899-12-30 to the civil date, by Howard Hinnant's algorithm.
     // 719_468 shifts a 1970 epoch to a 0000-03-01 era; 25_569 is 1899-12-30 in
     // days before 1970.
@@ -514,16 +572,7 @@ pub(crate) fn format_date_serial(serial: f64) -> Option<String> {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-
-    // A whole day is a date; a fraction of one carries a time.
-    if fraction.abs() < 1e-9 {
-        return Some(format!("{y:04}-{m:02}-{d:02}"));
-    }
-    let seconds = (fraction * 86_400.0).round() as i64;
-    let (hour, minute, second) = (seconds / 3600, (seconds / 60) % 60, seconds % 60);
-    Some(format!(
-        "{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}:{second:02}"
-    ))
+    (y, m as u32, d as u32)
 }
 
 /// Whether a spreadsheet number format shows a date or a time.
@@ -563,7 +612,7 @@ pub(crate) fn is_date_format(id: u32, code: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod date_tests {
-    use super::{format_date_serial, is_date_format};
+    use super::{civil_from_serial, format_date_serial, is_date_format, serial_from_civil};
 
     /// The serials a real workbook produced, against the dates its cells show.
     ///
@@ -584,6 +633,37 @@ mod date_tests {
         // A leap day that did happen, and the day after it.
         assert_eq!(format_date_serial(45351.0).as_deref(), Some("2024-02-29"));
         assert_eq!(format_date_serial(45352.0).as_deref(), Some("2024-03-01"));
+    }
+
+    /// The civil dates and serials the functions for DATE, YEAR and friends
+    /// share with the display, in both directions.
+    #[test]
+    fn civil_and_serial_dates_agree_in_the_excel_system() {
+        assert_eq!(serial_from_civil(1900, 1, 1), Some(1.0));
+        assert_eq!(serial_from_civil(1900, 2, 28), Some(59.0));
+        assert_eq!(serial_from_civil(1900, 3, 1), Some(61.0));
+        assert_eq!(serial_from_civil(2023, 3, 15), Some(45000.0));
+        // Months and days overflow into the next month and year.
+        assert_eq!(
+            serial_from_civil(2024, 14, 1),
+            serial_from_civil(2025, 2, 1)
+        );
+        assert_eq!(
+            serial_from_civil(2024, 2, 0),
+            serial_from_civil(2024, 1, 31)
+        );
+        // A year from 0 to 1899 is read as 1900 to 1999, as Excel reads it.
+        assert_eq!(serial_from_civil(20, 1, 1), serial_from_civil(1920, 1, 1));
+        assert_eq!(civil_from_serial(45000.0), Some((2023, 3, 15)));
+        assert_eq!(civil_from_serial(-1.0), None);
+        for serial in (61..60_000).step_by(37) {
+            let (year, month, day) = civil_from_serial(serial as f64).unwrap();
+            assert_eq!(
+                serial_from_civil(year, i64::from(month), i64::from(day)),
+                Some(serial as f64),
+                "{serial}"
+            );
+        }
     }
 
     /// A fraction of a day is a time of day.

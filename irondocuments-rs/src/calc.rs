@@ -41,7 +41,8 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use crate::formats::format_number;
+use crate::formats::odf::numbers::{Field as FormatField, Piece as FormatPiece, parse_code};
+use crate::formats::{civil_from_serial, format_number, serial_from_civil};
 use crate::sheet::{Cell, CellError, Sheet, Value, Workbook, parse_a1};
 
 /// How a formula failed to parse. Distinct from [`CellError`]: this is the
@@ -114,6 +115,11 @@ pub enum Expr {
         name: String,
         args: Vec<Expr>,
     },
+    /// An argument position left empty, as in `XLOOKUP(x, a, b,, 0)` or
+    /// `IF(A1,,2)`. Not a value of its own: each function decides what an empty
+    /// argument means, and most take it as the default (zero, or the empty
+    /// string where text is wanted). See [`Engine::call`].
+    Missing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -499,8 +505,15 @@ impl<'a> Parser<'a> {
             return Ok(args);
         }
         loop {
-            args.push(self.expression(0)?);
+            // An argument that is empty, because the next byte ends it, is a
+            // missing argument rather than a syntax error.
             self.skip_space();
+            if matches!(self.peek(), Some(b',' | b')')) {
+                args.push(Expr::Missing);
+            } else {
+                args.push(self.expression(0)?);
+                self.skip_space();
+            }
             match self.peek() {
                 Some(b',') => self.at += 1,
                 Some(b')') => {
@@ -643,8 +656,9 @@ pub fn recalculate(workbook: &mut Workbook) -> RecalcReport {
 
 /// Whether a function is implemented. Every other name answers `#NAME?` and is
 /// reported as unsupported when a formula calls it. `IF`, `IFERROR`, `IFNA`,
-/// `CHOOSE`, the [`RANGE_FUNCTIONS`] and the [`LOOKUP_FUNCTIONS`] are evaluated
-/// by [`Engine::call`]; the rest by [`apply`].
+/// `CHOOSE`, `IFS`, `SWITCH`, `TEXTJOIN`, `LARGE`, `SMALL`, `RANK`, the
+/// [`RANGE_FUNCTIONS`] and the [`LOOKUP_FUNCTIONS`] are evaluated by
+/// [`Engine::call`]; the rest by [`apply`].
 const IMPLEMENTED: &[&str] = &[
     "IF",
     "IFERROR",
@@ -696,6 +710,54 @@ const IMPLEMENTED: &[&str] = &[
     "ROW",
     "COLUMN",
     "SUMPRODUCT",
+    "ROUNDUP",
+    "ROUNDDOWN",
+    "TRUNC",
+    "MOD",
+    "SIGN",
+    "POWER",
+    "EXP",
+    "LN",
+    "LOG",
+    "LOG10",
+    "CEILING",
+    "FLOOR",
+    "PI",
+    "MEDIAN",
+    "MODE",
+    "STDEV",
+    "VAR",
+    "LARGE",
+    "SMALL",
+    "RANK",
+    "XOR",
+    "IFS",
+    "SWITCH",
+    "ISBLANK",
+    "ISNUMBER",
+    "ISTEXT",
+    "ISLOGICAL",
+    "ISERROR",
+    "ISNA",
+    "T",
+    "EXACT",
+    "REPT",
+    "PROPER",
+    "FIND",
+    "SEARCH",
+    "SUBSTITUTE",
+    "REPLACE",
+    "VALUE",
+    "TEXT",
+    "TEXTJOIN",
+    "DATE",
+    "YEAR",
+    "MONTH",
+    "DAY",
+    "WEEKDAY",
+    "EDATE",
+    "EOMONTH",
+    "DAYS",
 ];
 
 fn implements(name: &str) -> bool {
@@ -820,7 +882,8 @@ impl<'a> Engine<'a> {
             | Expr::Bool(_)
             | Expr::Error(_)
             | Expr::Ref { .. }
-            | Expr::Range { .. } => None,
+            | Expr::Range { .. }
+            | Expr::Missing => None,
         }
     }
 
@@ -941,6 +1004,11 @@ impl<'a> Engine<'a> {
             }
 
             Expr::Call { name, args } => self.call(name, args, sheet),
+
+            // Empty, as a blank cell is: zero beside a number, nothing beside
+            // text. A function that wants a different default takes the
+            // argument from `call` instead.
+            Expr::Missing => Value::Empty,
         }
     }
 
@@ -1004,9 +1072,9 @@ impl<'a> Engine<'a> {
                 }
                 return match to_bool(&condition) {
                     Err(error) => Value::Error(error),
-                    Ok(true) => self.eval(&args[1], sheet),
+                    Ok(true) => self.branch(&args[1], sheet),
                     Ok(false) => match args.get(2) {
-                        Some(otherwise) => self.eval(otherwise, sheet),
+                        Some(otherwise) => self.branch(otherwise, sheet),
                         None => Value::Bool(false),
                     },
                 };
@@ -1017,7 +1085,7 @@ impl<'a> Engine<'a> {
                 }
                 let value = self.eval(&args[0], sheet);
                 return match value {
-                    Value::Error(_) => self.eval(&args[1], sheet),
+                    Value::Error(_) => self.branch(&args[1], sheet),
                     other => other,
                 };
             }
@@ -1027,7 +1095,7 @@ impl<'a> Engine<'a> {
                 }
                 let value = self.eval(&args[0], sheet);
                 return match value {
-                    Value::Error(CellError::NotAvailable) => self.eval(&args[1], sheet),
+                    Value::Error(CellError::NotAvailable) => self.branch(&args[1], sheet),
                     other => other,
                 };
             }
@@ -1043,8 +1111,15 @@ impl<'a> Engine<'a> {
                 if index < 1.0 || index > (args.len() - 1) as f64 {
                     return Value::Error(CellError::Value);
                 }
-                return self.eval(&args[index as usize], sheet);
+                return self.branch(&args[index as usize], sheet);
             }
+            // IFS and SWITCH evaluate only the branch they choose, as IF does.
+            "IFS" => return self.ifs(args, sheet),
+            "SWITCH" => return self.switch(args, sheet),
+            // These read a range as positions, not only as the values in it.
+            "TEXTJOIN" => return self.text_join(args, sheet),
+            "LARGE" | "SMALL" => return self.kth(name == "LARGE", args, sheet),
+            "RANK" => return self.rank(args, sheet),
             _ if RANGE_FUNCTIONS.contains(&name) => {
                 return self.range_call(name, args, sheet);
             }
@@ -1054,11 +1129,203 @@ impl<'a> Engine<'a> {
             _ => {}
         }
 
+        // An empty argument is zero to a function that computes or counts, and
+        // the empty string to one that joins text. So `SUM(1,,2)` and
+        // `AVERAGE(1,,3)` see a zero, and `CONCATENATE("a",,"b")` is "ab", as in
+        // LibreOffice.
+        let empty = match name {
+            "CONCAT" | "CONCATENATE" => Value::Text(String::new()),
+            _ => Value::Number(0.0),
+        };
         let mut values = Vec::new();
         for arg in args {
-            values.extend(self.spread(arg, sheet));
+            match arg {
+                Expr::Missing => values.push(empty.clone()),
+                _ => values.extend(self.spread(arg, sheet)),
+            }
         }
         apply(name, &values)
+    }
+}
+
+impl<'a> Engine<'a> {
+    /// IFS(condition, value, ...): the value of the first true condition.
+    fn ifs(&mut self, args: &[Expr], sheet: usize) -> Value {
+        if args.is_empty() || args.len() % 2 == 1 {
+            return Value::Error(CellError::Value);
+        }
+        for pair in args.chunks(2) {
+            let condition = self.eval(&pair[0], sheet);
+            match to_bool(&condition) {
+                Err(error) => return Value::Error(error),
+                Ok(true) => return self.branch(&pair[1], sheet),
+                Ok(false) => {}
+            }
+        }
+        Value::Error(CellError::NotAvailable)
+    }
+
+    /// SWITCH(expression, value, result, ..., [default]): the result for the first
+    /// value equal to the expression, or the default, or `#N/A`.
+    fn switch(&mut self, args: &[Expr], sheet: usize) -> Value {
+        if args.len() < 3 {
+            return Value::Error(CellError::Value);
+        }
+        let subject = self.eval(&args[0], sheet);
+        if let Value::Error(error) = subject {
+            return Value::Error(error);
+        }
+        let pairs = (args.len() - 1) / 2;
+        for pair in 0..pairs {
+            let candidate = self.eval(&args[1 + 2 * pair], sheet);
+            match compare(BinaryOp::Equal, &subject, &candidate) {
+                Value::Bool(true) => return self.branch(&args[2 + 2 * pair], sheet),
+                Value::Error(error) => return Value::Error(error),
+                _ => {}
+            }
+        }
+        // An odd count after the expression leaves one argument over: the default.
+        match (args.len() - 1) % 2 {
+            1 => self.branch(&args[args.len() - 1], sheet),
+            _ => Value::Error(CellError::NotAvailable),
+        }
+    }
+
+    /// Every value a range holds, blank cells included as empty values, for a
+    /// function that counts positions. Other arguments are as [`Engine::spread`]
+    /// gives them.
+    fn spread_dense(&mut self, expr: &Expr, sheet: usize) -> Vec<Value> {
+        let Expr::Range {
+            sheet: name,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        } = expr
+        else {
+            return self.spread(expr, sheet);
+        };
+        let Some(index) = self.resolve_sheet(name, sheet) else {
+            return vec![Value::Error(CellError::Ref)];
+        };
+        let mut values = Vec::new();
+        for row in *first_row..=*last_row {
+            for column in *first_column..=*last_column {
+                values.push(self.value_of((index, row, column)));
+            }
+        }
+        values
+    }
+
+    /// TEXTJOIN(delimiter, ignore_empty, text, ...): the texts joined by the
+    /// delimiter. With `ignore_empty` true, empty texts are left out; without it
+    /// a blank cell in a range still takes its place as an empty text.
+    fn text_join(&mut self, args: &[Expr], sheet: usize) -> Value {
+        if args.len() < 3 {
+            return Value::Error(CellError::Value);
+        }
+        let delimiter = self.eval(&args[0], sheet);
+        if let Value::Error(error) = delimiter {
+            return Value::Error(error);
+        }
+        let ignore_empty = match to_bool(&self.eval(&args[1], sheet)) {
+            Ok(flag) => flag,
+            Err(error) => return Value::Error(error),
+        };
+        let mut parts = Vec::new();
+        for arg in &args[2..] {
+            for value in self.spread_dense(arg, sheet) {
+                if let Value::Error(error) = value {
+                    return Value::Error(error);
+                }
+                let text = to_text(&value);
+                if ignore_empty && text.is_empty() {
+                    continue;
+                }
+                parts.push(text);
+            }
+        }
+        Value::Text(parts.join(&to_text(&delimiter)))
+    }
+
+    /// The numbers a range or value holds, as the statistical functions read
+    /// them: text and blanks are passed over, and an error is the result.
+    fn numbers_in(&mut self, expr: &Expr, sheet: usize) -> Result<Vec<f64>, CellError> {
+        let mut numbers = Vec::new();
+        for value in self.spread(expr, sheet) {
+            match value {
+                Value::Error(error) => return Err(error),
+                Value::Number(number) => numbers.push(number),
+                _ => {}
+            }
+        }
+        Ok(numbers)
+    }
+
+    /// LARGE(array, k) and SMALL(array, k): the kth largest or smallest number.
+    fn kth(&mut self, largest: bool, args: &[Expr], sheet: usize) -> Value {
+        let [array, k] = args else {
+            return Value::Error(CellError::Value);
+        };
+        let result = (|| -> Result<Value, CellError> {
+            let mut numbers = self.numbers_in(array, sheet)?;
+            let k = self.number_arg(k, sheet)?;
+            if k < 1.0 || k > numbers.len() as f64 {
+                return Err(CellError::Num);
+            }
+            numbers.sort_by(f64::total_cmp);
+            let index = match largest {
+                true => numbers.len() - k as usize,
+                false => k as usize - 1,
+            };
+            Ok(Value::Number(numbers[index]))
+        })();
+        result.unwrap_or_else(Value::Error)
+    }
+
+    /// RANK(number, ref, [order]): the position of a number among the numbers of a
+    /// reference, largest first unless the order is non-zero. Ties share a rank.
+    fn rank(&mut self, args: &[Expr], sheet: usize) -> Value {
+        if !(2..=3).contains(&args.len()) {
+            return Value::Error(CellError::Value);
+        }
+        let result = (|| -> Result<Value, CellError> {
+            let needle = self.number_arg_exact(&args[0], sheet)?;
+            let numbers = self.numbers_in(&args[1], sheet)?;
+            let ascending = match args.get(2) {
+                Some(order) => self.number_arg(order, sheet)? != 0.0,
+                None => false,
+            };
+            if !numbers.contains(&needle) {
+                return Err(CellError::NotAvailable);
+            }
+            let ahead = numbers
+                .iter()
+                .filter(|&&number| match ascending {
+                    true => number < needle,
+                    false => number > needle,
+                })
+                .count();
+            Ok(Value::Number(ahead as f64 + 1.0))
+        })();
+        result.unwrap_or_else(Value::Error)
+    }
+
+    /// A number argument with its fraction kept, as RANK's number is compared
+    /// exactly rather than truncated.
+    fn number_arg_exact(&mut self, expr: &Expr, sheet: usize) -> Result<f64, CellError> {
+        to_number(&self.eval(expr, sheet))
+    }
+}
+
+impl<'a> Engine<'a> {
+    /// The value of a branch that IF, CHOOSE, IFS, SWITCH and the error tests take.
+    /// An empty branch is zero, as Excel documents for an omitted `value_if_true`.
+    fn branch(&mut self, expr: &Expr, sheet: usize) -> Value {
+        match expr {
+            Expr::Missing => Value::Number(0.0),
+            _ => self.eval(expr, sheet),
+        }
     }
 }
 
@@ -1201,14 +1468,6 @@ fn compare(op: BinaryOp, left: &Value, right: &Value) -> Value {
 /// it is reported as unsupported (see [`IMPLEMENTED`]). The list there must
 /// match the arms below; a test holds them together.
 fn apply(name: &str, args: &[Value]) -> Value {
-    /// Every argument as a number, propagating the first error.
-    fn numbers(args: &[Value]) -> Result<Vec<f64>, CellError> {
-        args.iter()
-            .filter(|value| !value.is_empty())
-            .map(to_number)
-            .collect()
-    }
-
     /// Only the arguments that are already numbers, which is what the
     /// aggregates use: text in a range is skipped rather than fatal.
     fn numeric(args: &[Value]) -> Result<Vec<f64>, CellError> {
@@ -1259,14 +1518,307 @@ fn apply(name: &str, args: &[Value]) -> Value {
                 }
             }
             "INT" => Value::Number(to_number(one(args)?)?.floor()),
-            "ROUND" => {
-                let values = numbers(args)?;
-                let (number, digits) = (
-                    *values.first().ok_or(CellError::Value)?,
-                    values.get(1).copied().unwrap_or(0.0),
-                );
-                let scale = 10f64.powi(digits as i32);
-                Value::Number((number * scale).round() / scale)
+            "ROUND" => Value::Number(round_digits(
+                to_number(one(args)?)?,
+                number_at(args, 1, 0.0)?,
+                Rounding::Nearest,
+            )),
+            "ROUNDUP" => Value::Number(round_digits(
+                to_number(one(args)?)?,
+                number_at(args, 1, 0.0)?,
+                Rounding::Up,
+            )),
+            "ROUNDDOWN" | "TRUNC" => Value::Number(round_digits(
+                to_number(one(args)?)?,
+                number_at(args, 1, 0.0)?,
+                Rounding::Down,
+            )),
+            "MOD" => {
+                let number = to_number(one(args)?)?;
+                let divisor = number_at(args, 1, 0.0)?;
+                if divisor == 0.0 {
+                    return Err(CellError::Div0);
+                }
+                // The result takes the sign of the divisor, as in Excel.
+                Value::Number(number - divisor * (number / divisor).floor())
+            }
+            "SIGN" => {
+                let number = to_number(one(args)?)?;
+                Value::Number(match number {
+                    n if n > 0.0 => 1.0,
+                    n if n < 0.0 => -1.0,
+                    _ => 0.0,
+                })
+            }
+            "POWER" => {
+                let base = to_number(one(args)?)?;
+                let exponent = to_number(args.get(1).ok_or(CellError::Value)?)?;
+                binary(
+                    BinaryOp::Power,
+                    &Value::Number(base),
+                    &Value::Number(exponent),
+                )
+            }
+            "EXP" => finite_number(to_number(one(args)?)?.exp())?,
+            "LN" => {
+                let number = to_number(one(args)?)?;
+                if number <= 0.0 {
+                    return Err(CellError::Num);
+                }
+                finite_number(number.ln())?
+            }
+            "LOG10" => {
+                let number = to_number(one(args)?)?;
+                if number <= 0.0 {
+                    return Err(CellError::Num);
+                }
+                finite_number(decimal_snap(number.log10()))?
+            }
+            "LOG" => {
+                let number = to_number(one(args)?)?;
+                let base = number_at(args, 1, 10.0)?;
+                if number <= 0.0 || base <= 0.0 || base == 1.0 {
+                    return Err(CellError::Num);
+                }
+                finite_number(decimal_snap(number.ln() / base.ln()))?
+            }
+            "CEILING" => {
+                let number = to_number(one(args)?)?;
+                let significance = number_at(args, 1, 1.0)?;
+                if significance == 0.0 || number == 0.0 {
+                    return Ok(Value::Number(0.0));
+                }
+                // A positive number cannot be rounded up to a negative multiple.
+                if number > 0.0 && significance < 0.0 {
+                    return Err(CellError::Num);
+                }
+                let step = significance.abs();
+                Value::Number(step * decimal_snap(number / step).ceil())
+            }
+            "FLOOR" => {
+                let number = to_number(one(args)?)?;
+                let significance = number_at(args, 1, 1.0)?;
+                // Unlike CEILING, FLOOR with a zero step is a division by zero.
+                if significance == 0.0 {
+                    return Err(CellError::Div0);
+                }
+                if number == 0.0 {
+                    return Ok(Value::Number(0.0));
+                }
+                if number > 0.0 && significance < 0.0 {
+                    return Err(CellError::Num);
+                }
+                let step = significance.abs();
+                let ratio = decimal_snap(number / step);
+                // Down, which for a negative number with a negative step is
+                // toward zero, as Excel has it.
+                let multiples = match number < 0.0 && significance < 0.0 {
+                    true => ratio.trunc(),
+                    false => ratio.floor(),
+                };
+                Value::Number(step * multiples)
+            }
+            "PI" => Value::Number(std::f64::consts::PI),
+            "MEDIAN" => {
+                let mut values = numeric(args)?;
+                if values.is_empty() {
+                    return Err(CellError::Num);
+                }
+                values.sort_by(f64::total_cmp);
+                let middle = values.len() / 2;
+                Value::Number(match values.len() % 2 {
+                    1 => values[middle],
+                    _ => (values[middle - 1] + values[middle]) / 2.0,
+                })
+            }
+            "MODE" => {
+                // The first value that occurs most often, and only if it occurs
+                // more than once: otherwise there is no mode.
+                let values = numeric(args)?;
+                let mut counts: HashMap<u64, usize> = HashMap::new();
+                for value in &values {
+                    *counts.entry(zero_free_bits(*value)).or_insert(0) += 1;
+                }
+                let best = counts.values().copied().max().unwrap_or(0);
+                match values
+                    .iter()
+                    .find(|value| best > 1 && counts[&zero_free_bits(**value)] == best)
+                {
+                    Some(value) => Value::Number(*value),
+                    None => return Err(CellError::NotAvailable),
+                }
+            }
+            "STDEV" | "VAR" => {
+                // Sample statistics: the divisor is one less than the count.
+                let values = numeric(args)?;
+                if values.len() < 2 {
+                    return Err(CellError::Div0);
+                }
+                let mean = values.iter().sum::<f64>() / values.len() as f64;
+                let squares: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
+                let variance = squares / (values.len() - 1) as f64;
+                Value::Number(match name {
+                    "STDEV" => variance.sqrt(),
+                    _ => variance,
+                })
+            }
+            "XOR" => {
+                let mut ones = 0usize;
+                for value in args.iter().filter(|v| !v.is_empty()) {
+                    if to_bool(value)? {
+                        ones += 1;
+                    }
+                }
+                Value::Bool(ones % 2 == 1)
+            }
+            // The IS functions answer for the value they are given, errors
+            // included, so they read it directly rather than through to_number.
+            "ISBLANK" => Value::Bool(matches!(one(args)?, Value::Empty)),
+            "ISNUMBER" => Value::Bool(matches!(one(args)?, Value::Number(_))),
+            "ISTEXT" => Value::Bool(matches!(one(args)?, Value::Text(_))),
+            "ISLOGICAL" => Value::Bool(matches!(one(args)?, Value::Bool(_))),
+            "ISERROR" => Value::Bool(matches!(one(args)?, Value::Error(_))),
+            "ISNA" => Value::Bool(matches!(one(args)?, Value::Error(CellError::NotAvailable))),
+            "T" => match one(args)? {
+                Value::Text(text) => Value::Text(text.clone()),
+                Value::Error(error) => Value::Error(*error),
+                _ => Value::Text(String::new()),
+            },
+            "EXACT" => Value::Bool(to_text(one(args)?) == text_at(args, 1)),
+            "REPT" => {
+                let text = to_text(one(args)?);
+                let count = to_number(args.get(1).ok_or(CellError::Value)?)?.trunc();
+                // A spreadsheet cell holds at most 32,767 characters.
+                if count < 0.0 || text.chars().count() as f64 * count > 32_767.0 {
+                    return Err(CellError::Value);
+                }
+                Value::Text(text.repeat(count as usize))
+            }
+            "PROPER" => {
+                // The first letter of each word is capitalised; a word starts after
+                // any character that is not a letter.
+                let mut out = String::new();
+                let mut starts_word = true;
+                for c in to_text(one(args)?).chars() {
+                    if c.is_alphabetic() {
+                        if starts_word {
+                            out.extend(c.to_uppercase());
+                        } else {
+                            out.extend(c.to_lowercase());
+                        }
+                        starts_word = false;
+                    } else {
+                        out.push(c);
+                        starts_word = true;
+                    }
+                }
+                Value::Text(out)
+            }
+            "FIND" => return find_position(false, args),
+            "SEARCH" => return find_position(true, args),
+            "SUBSTITUTE" => {
+                let text = to_text(one(args)?);
+                let old = text_at(args, 1);
+                let new = text_at(args, 2);
+                if old.is_empty() {
+                    return Ok(Value::Text(text));
+                }
+                match args.get(3) {
+                    None => Value::Text(text.replace(&old, &new)),
+                    Some(instance) => {
+                        let instance = to_number(instance)?.trunc();
+                        if instance < 1.0 {
+                            return Err(CellError::Value);
+                        }
+                        match text.match_indices(&old).nth(instance as usize - 1) {
+                            Some((at, found)) => Value::Text(format!(
+                                "{}{}{}",
+                                &text[..at],
+                                new,
+                                &text[at + found.len()..]
+                            )),
+                            None => Value::Text(text),
+                        }
+                    }
+                }
+            }
+            "REPLACE" => {
+                let chars: Vec<char> = to_text(one(args)?).chars().collect();
+                let start = to_number(args.get(1).ok_or(CellError::Value)?)?.trunc();
+                let count = to_number(args.get(2).ok_or(CellError::Value)?)?.trunc();
+                if start < 1.0 || count < 0.0 {
+                    return Err(CellError::Value);
+                }
+                let from = (start as usize - 1).min(chars.len());
+                let to = from.saturating_add(count as usize).min(chars.len());
+                let before: String = chars[..from].iter().collect();
+                let after: String = chars[to..].iter().collect();
+                Value::Text(format!("{before}{}{after}", text_at(args, 3)))
+            }
+            "VALUE" => match one(args)? {
+                Value::Number(number) => Value::Number(*number),
+                Value::Empty => Value::Number(0.0),
+                Value::Text(text) => match parse_value_text(text) {
+                    Some(number) => Value::Number(number),
+                    None => return Err(CellError::Value),
+                },
+                Value::Bool(_) => return Err(CellError::Value),
+                Value::Error(error) => return Err(*error),
+            },
+            "TEXT" => Value::Text(format_text(one(args)?, &text_at(args, 1))?),
+            "DATE" => {
+                // The fields are clamped before they are combined, so that no
+                // absurd argument overflows; the range check follows.
+                let field = |at: usize| -> Result<i64, CellError> {
+                    let value = to_number(args.get(at).ok_or(CellError::Value)?)?.trunc();
+                    Ok(value.clamp(-1.0e6, 1.0e6) as i64)
+                };
+                let (year, month, day) = (field(0)?, field(1)?, field(2)?);
+                if !(0..=9999).contains(&year) {
+                    return Err(CellError::Num);
+                }
+                let serial = serial_from_civil(year, month, day).ok_or(CellError::Num)?;
+                Value::Number(serial)
+            }
+            "YEAR" | "MONTH" | "DAY" => {
+                let (year, month, day) = date_parts(to_number(one(args)?)?)?;
+                Value::Number(match name {
+                    "YEAR" => year as f64,
+                    "MONTH" => f64::from(month),
+                    _ => f64::from(day),
+                })
+            }
+            "WEEKDAY" => {
+                let sunday_first = sunday_first(to_number(one(args)?)?)?;
+                let kind = number_at(args, 1, 1.0)?.trunc() as i64;
+                let answer = match kind {
+                    1 => sunday_first,
+                    2 => (sunday_first + 5) % 7 + 1,
+                    3 => (sunday_first + 5) % 7,
+                    _ => return Err(CellError::Num),
+                };
+                Value::Number(answer as f64)
+            }
+            "EDATE" | "EOMONTH" => {
+                let (year, month, day) = date_parts(to_number(one(args)?)?)?;
+                let months = to_number(args.get(1).ok_or(CellError::Value)?)?.trunc();
+                let target = month as i64 + months.clamp(-1.0e6, 1.0e6) as i64;
+                // Day 0 of the month after the target is the target's last day.
+                let last = serial_from_civil(year, target + 1, 0).ok_or(CellError::Num)?;
+                let serial = match name {
+                    "EOMONTH" => last,
+                    _ => {
+                        let (_, _, last_day) = date_parts(last)?;
+                        serial_from_civil(year, target, i64::from(day.min(last_day)))
+                            .ok_or(CellError::Num)?
+                    }
+                };
+                Value::Number(serial)
+            }
+            "DAYS" => {
+                let end = to_number(one(args)?)?.trunc();
+                let start = number_at(args, 1, 0.0)?.trunc();
+                Value::Number(end - start)
             }
             "AND" => {
                 let mut all = true;
@@ -1289,7 +1841,15 @@ fn apply(name: &str, args: &[Value]) -> Value {
             "LEN" => Value::Number(to_text(one(args)?).chars().count() as f64),
             "UPPER" => Value::Text(to_text(one(args)?).to_uppercase()),
             "LOWER" => Value::Text(to_text(one(args)?).to_lowercase()),
-            "TRIM" => Value::Text(to_text(one(args)?).trim().to_string()),
+            // Only the space character is trimmed, and a run of spaces inside the
+            // text becomes one, as Excel has it.
+            "TRIM" => Value::Text(
+                to_text(one(args)?)
+                    .split(' ')
+                    .filter(|word| !word.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
             "CONCAT" | "CONCATENATE" => {
                 Value::Text(args.iter().map(to_text).collect::<Vec<_>>().join(""))
             }
@@ -1326,6 +1886,368 @@ fn apply(name: &str, args: &[Value]) -> Value {
     match result {
         Ok(value) => value,
         Err(error) => Value::Error(error),
+    }
+}
+
+/// The argument at `at` as a number, or `default` when there is none.
+fn number_at(args: &[Value], at: usize, default: f64) -> Result<f64, CellError> {
+    match args.get(at) {
+        Some(value) => to_number(value),
+        None => Ok(default),
+    }
+}
+
+/// The argument at `at` as text, or the empty string when there is none.
+fn text_at(args: &[Value], at: usize) -> String {
+    args.get(at).map(to_text).unwrap_or_default()
+}
+
+/// A finite result, or `#NUM!` for one that overflowed or is not a number.
+fn finite_number(number: f64) -> Result<Value, CellError> {
+    match number.is_finite() {
+        true => Ok(Value::Number(number)),
+        false => Err(CellError::Num),
+    }
+}
+
+/// A number to fifteen significant digits, which is the precision a spreadsheet
+/// works to. Without it `2.675 * 100` is 267.49999999999997 and rounds the wrong
+/// way, where Excel and LibreOffice give 267.5.
+fn decimal_snap(number: f64) -> f64 {
+    if !number.is_finite() || number == 0.0 {
+        return number;
+    }
+    format!("{number:.14e}").parse().unwrap_or(number)
+}
+
+/// The bit pattern of a number, with negative zero made positive so that the two
+/// zeros count as one value.
+fn zero_free_bits(number: f64) -> u64 {
+    match number == 0.0 {
+        true => 0.0f64.to_bits(),
+        false => number.to_bits(),
+    }
+}
+
+/// Which way a rounding function moves a number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rounding {
+    /// To the nearest, halves away from zero: ROUND.
+    Nearest,
+    /// Away from zero: ROUNDUP.
+    Up,
+    /// Toward zero: ROUNDDOWN and TRUNC.
+    Down,
+}
+
+/// A number rounded to `digits` decimal places (negative digits round to tens,
+/// hundreds and so on).
+fn round_digits(number: f64, digits: f64, rounding: Rounding) -> f64 {
+    let digits = digits.trunc().clamp(-400.0, 400.0) as i32;
+    let factor = 10f64.powi(digits.abs());
+    // Scaling is exact for the magnitudes a spreadsheet holds, so the factor is
+    // applied in the direction that keeps it exact.
+    let scaled = match digits >= 0 {
+        true => decimal_snap(number * factor),
+        false => decimal_snap(number / factor),
+    };
+    let rounded = match rounding {
+        Rounding::Nearest => scaled.round(),
+        Rounding::Up => scaled.signum() * scaled.abs().ceil(),
+        Rounding::Down => scaled.trunc(),
+    };
+    let result = match digits >= 0 {
+        true => rounded / factor,
+        false => rounded * factor,
+    };
+    match result.is_finite() {
+        true => result,
+        false => number,
+    }
+}
+
+/// The civil date of a serial, in the 1900 system as Excel has it. Serial 0 is
+/// 1900-01-00, and serial 60 is the day that never happened, 1900-02-29.
+fn date_parts(serial: f64) -> Result<(i64, u32, u32), CellError> {
+    match serial.trunc() {
+        0.0 if serial >= 0.0 => Ok((1900, 1, 0)),
+        60.0 => Ok((1900, 2, 29)),
+        _ => civil_from_serial(serial).ok_or(CellError::Num),
+    }
+}
+
+/// The day of the week of a serial, Sunday as 1, counted as Excel counts it:
+/// serial 1 is a Sunday, so the count runs from the serial alone, which keeps
+/// the day that never happened in its place.
+fn sunday_first(serial: f64) -> Result<i64, CellError> {
+    if !serial.is_finite() || !(0.0..2_958_466.0).contains(&serial) {
+        return Err(CellError::Num);
+    }
+    Ok((serial.trunc() as i64 - 1).rem_euclid(7) + 1)
+}
+
+/// FIND and SEARCH: where one text first occurs in another, counted in characters
+/// from `start`. SEARCH ignores case and reads `*`, `?` and `~` as wildcards, which
+/// is what the criteria functions use; FIND takes every character as itself.
+fn find_position(search: bool, args: &[Value]) -> Result<Value, CellError> {
+    let needle = to_text(args.first().ok_or(CellError::Value)?);
+    let within = to_text(args.get(1).ok_or(CellError::Value)?);
+    let start = number_at(args, 2, 1.0)?.trunc();
+    let haystack: Vec<char> = within.chars().collect();
+    if start < 1.0 || start > haystack.len() as f64 + 1.0 {
+        return Err(CellError::Value);
+    }
+    let from = start as usize - 1;
+    let found = match search {
+        true => {
+            let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
+            let lowered: Vec<char> = haystack.iter().copied().map(fold).collect();
+            let pattern = compile_pattern(&needle.chars().map(fold).collect::<String>());
+            let mut scratch = Vec::new();
+            (from..=lowered.len()).find(|&at| {
+                (at..=lowered.len()).any(|end| {
+                    let piece: String = lowered[at..end].iter().collect();
+                    glob(&pattern, &piece, &mut scratch)
+                })
+            })
+        }
+        false => {
+            let wanted: Vec<char> = needle.chars().collect();
+            (from..)
+                .take_while(|&at| at + wanted.len() <= haystack.len())
+                .find(|&at| haystack[at..at + wanted.len()] == wanted[..])
+        }
+    };
+    found
+        .map(|at| Value::Number(at as f64 + 1.0))
+        .ok_or(CellError::Value)
+}
+
+/// VALUE, and the number a text cell reads as. Plain decimal and exponent forms
+/// are read; a percent sign divides by a hundred; thousands separators are read
+/// only where they group the integer digits in threes. Anything else, including
+/// `inf` and `NaN`, is not a number.
+fn parse_value_text(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let (body, percent) = match trimmed.strip_suffix('%') {
+        Some(rest) => (rest.trim_end(), true),
+        None => (trimmed, false),
+    };
+    let cleaned = match body.contains(',') {
+        true => {
+            let unsigned = body.trim_start_matches(['+', '-']);
+            let integer = unsigned.split('.').next().unwrap_or("");
+            let groups: Vec<&str> = integer.split(',').collect();
+            let grouped = groups.len() > 1
+                && groups.iter().enumerate().all(|(index, group)| {
+                    group.bytes().all(|b| b.is_ascii_digit())
+                        && match index {
+                            0 => (1..=3).contains(&group.len()),
+                            _ => group.len() == 3,
+                        }
+                });
+            if !grouped {
+                return None;
+            }
+            body.replace(',', "")
+        }
+        false => body.to_string(),
+    };
+    if !cleaned
+        .bytes()
+        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
+    {
+        return None;
+    }
+    let value: f64 = cleaned.parse().ok()?;
+    if !value.is_finite() {
+        return None;
+    }
+    Some(match percent {
+        true => value / 100.0,
+        false => value,
+    })
+}
+
+/// TEXT(value, format): the value shown in a number format.
+///
+/// The format is read by [`parse_code`] and so is limited to what that reader
+/// expresses: digit placeholders with `,` grouping and decimals, a percent sign,
+/// literal text, and date and time fields. Sections separated by `;`, conditions
+/// and colours are refused with `#VALUE!`. Text that is not a number comes back
+/// unchanged, as Excel has it.
+fn format_text(value: &Value, format: &str) -> Result<String, CellError> {
+    if format.contains(';') {
+        return Err(CellError::Value);
+    }
+    let pieces = parse_code(format).map_err(|_| CellError::Value)?;
+    let number = match value {
+        Value::Number(number) => *number,
+        Value::Empty => 0.0,
+        Value::Text(text) => match parse_value_text(text) {
+            Some(number) => number,
+            None => return Ok(text.clone()),
+        },
+        Value::Bool(_) => return Ok(value.to_text()),
+        Value::Error(error) => return Err(*error),
+    };
+    match pieces
+        .iter()
+        .any(|piece| matches!(piece, FormatPiece::Field(_)))
+    {
+        true => render_date(&pieces, number),
+        false => Ok(render_number(&pieces, number)),
+    }
+}
+
+/// A number in a format with a digit body. A negative number takes its minus
+/// sign at the front of the whole output, as a single-section format does.
+fn render_number(pieces: &[FormatPiece], number: f64) -> String {
+    let percent = pieces
+        .iter()
+        .any(|piece| matches!(piece, FormatPiece::Percent));
+    let value = match percent {
+        true => number * 100.0,
+        false => number,
+    };
+    let body = pieces.iter().find_map(|piece| match piece {
+        FormatPiece::Number {
+            min_int,
+            grouping,
+            decimals,
+        } => Some((*min_int, *grouping, *decimals)),
+        _ => None,
+    });
+    let mut out = String::new();
+    if value < 0.0 {
+        out.push('-');
+    }
+    for piece in pieces {
+        match piece {
+            FormatPiece::Literal(text) => out.push_str(text),
+            FormatPiece::Percent => out.push('%'),
+            FormatPiece::Number { .. } => {
+                if let Some((min_int, grouping, decimals)) = body {
+                    out.push_str(&digits(value.abs(), min_int, grouping, decimals));
+                }
+            }
+            FormatPiece::Field(_) => {}
+        }
+    }
+    out
+}
+
+/// The digits of a non-negative number at the given precision: at least `min_int`
+/// integer digits, grouped in threes when `grouping`, then exactly `decimals`
+/// places.
+fn digits(number: f64, min_int: u32, grouping: bool, decimals: u32) -> String {
+    let rounded = round_digits(number, f64::from(decimals), Rounding::Nearest);
+    let text = format!("{rounded:.*}", decimals as usize);
+    let (integer, fraction) = match text.split_once('.') {
+        Some((integer, fraction)) => (integer, fraction),
+        None => (text.as_str(), ""),
+    };
+    let integer = integer.trim_start_matches('0');
+    let mut integer = integer.to_string();
+    while (integer.len() as u32) < min_int {
+        integer.insert(0, '0');
+    }
+    if grouping {
+        let mut grouped = String::new();
+        for (index, c) in integer.chars().enumerate() {
+            if index > 0 && (integer.len() - index) % 3 == 0 {
+                grouped.push(',');
+            }
+            grouped.push(c);
+        }
+        integer = grouped;
+    }
+    match decimals {
+        0 => integer,
+        _ => format!("{integer}.{fraction}"),
+    }
+}
+
+/// A date or time in a format with date or time fields. The serial's whole days
+/// give the date and its fraction the time of day. A negative date is `#VALUE!`.
+fn render_date(pieces: &[FormatPiece], serial: f64) -> Result<String, CellError> {
+    if serial < 0.0 {
+        return Err(CellError::Value);
+    }
+    let (year, month, day) = date_parts(serial)?;
+    let weekday = sunday_first(serial)?;
+    let seconds = ((serial - serial.trunc()) * 86_400.0).round() as i64 % 86_400;
+    let (hour, minute, second) = (seconds / 3600, (seconds / 60) % 60, seconds % 60);
+    let twelve_hour = pieces
+        .iter()
+        .any(|piece| matches!(piece, FormatPiece::Field(FormatField::AmPm)));
+    let shown_hour = match (twelve_hour, hour % 12) {
+        (true, 0) => 12,
+        (true, h) => h,
+        (false, _) => hour,
+    };
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const WEEKDAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    let mut out = String::new();
+    for piece in pieces {
+        match piece {
+            FormatPiece::Literal(text) => out.push_str(text),
+            FormatPiece::Percent | FormatPiece::Number { .. } => {}
+            FormatPiece::Field(field) => match *field {
+                FormatField::Day { long } => out.push_str(&pad(day as i64, long)),
+                FormatField::Weekday { long } => {
+                    let name = WEEKDAYS[(weekday - 1) as usize];
+                    out.push_str(if long { name } else { &name[..3] });
+                }
+                FormatField::Month {
+                    long,
+                    textual: false,
+                } => out.push_str(&pad(i64::from(month), long)),
+                FormatField::Month {
+                    long,
+                    textual: true,
+                } => {
+                    let name = MONTHS[(month - 1) as usize];
+                    out.push_str(if long { name } else { &name[..3] });
+                }
+                FormatField::Year { long: true } => out.push_str(&format!("{year:04}")),
+                FormatField::Year { long: false } => out.push_str(&format!("{:02}", year % 100)),
+                FormatField::Hours { long } => out.push_str(&pad(shown_hour, long)),
+                FormatField::Minutes { long } => out.push_str(&pad(minute, long)),
+                FormatField::Seconds { long } => out.push_str(&pad(second, long)),
+                FormatField::AmPm => out.push_str(if hour < 12 { "AM" } else { "PM" }),
+            },
+        }
+    }
+    Ok(out)
+}
+
+/// A date or time field, two digits wide when `long`.
+fn pad(value: i64, long: bool) -> String {
+    match long {
+        true => format!("{value:02}"),
+        false => value.to_string(),
     }
 }
 
@@ -2554,6 +3476,11 @@ impl<'a> Engine<'a> {
         }
         let needle = self.value_arg(&args[0], sheet)?;
         let vector = self.area(&args[1], sheet)?;
+        // An empty result vector is not an omitted one: LibreOffice answers
+        // `#N/A`, and so does this build.
+        if matches!(args.get(2), Some(Expr::Missing)) {
+            return Err(CellError::NotAvailable);
+        }
         let result = match args.get(2) {
             Some(expr) => Some(self.area(expr, sheet)?),
             None => None,
@@ -2638,9 +3565,10 @@ impl<'a> Engine<'a> {
                 let (row, column) = returned.position(index);
                 Ok(self.read(returned, row, column).into_owned())
             }
+            // An empty if_not_found is no answer, the same as an omitted one.
             None => match args.get(3) {
+                Some(Expr::Missing) | None => Err(CellError::NotAvailable),
                 Some(expr) => Ok(self.eval(expr, sheet)),
-                None => Err(CellError::NotAvailable),
             },
         }
     }
@@ -2749,6 +3677,9 @@ impl<'a> Engine<'a> {
 mod tests {
     use super::*;
     use crate::sheet::Cell;
+
+    /// Column Z, where the LibreOffice comparison cases put their formulas.
+    const HARNESS_COLUMN: u32 = 25;
 
     fn sheet_with(cells: &[(u32, u32, Value, Option<&str>)]) -> Workbook {
         let mut sheet = Sheet::new("Sheet1");
@@ -2867,7 +3798,7 @@ mod tests {
     /// Each of these is not implemented here, where LibreOffice computes an
     /// answer. Adding any of them means revisiting the criteria rules (whole
     /// cell, wildcards, case) together with this list.
-    const UNIMPLEMENTED: [&str; 4] = ["SEARCH", "FIND", "OFFSET", "INDIRECT"];
+    const UNIMPLEMENTED: [&str; 2] = ["OFFSET", "INDIRECT"];
 
     #[test]
     fn the_unimplemented_functions_keep_the_stored_result_and_are_reported() {
@@ -3055,7 +3986,7 @@ mod tests {
     fn the_implemented_list_matches_the_function_library() {
         // `apply` answers #NAME? for exactly the names it does not implement,
         // so the list the unsupported check uses must agree with it.
-        let unknown = ["FOO", "NOW", "TODAY", "RAND", "PMT", "ISNUMBER", "IFS"];
+        let unknown = ["FOO", "NOW", "TODAY", "RAND", "PMT", "NPV", "IRR"];
         for name in IMPLEMENTED
             .iter()
             .copied()
@@ -3064,10 +3995,21 @@ mod tests {
         {
             assert_eq!(
                 implements(name),
-                // IF, IFERROR, IFNA, CHOOSE and the range and lookup functions are
-                // evaluated by `call`, not `apply`.
-                matches!(name, "IF" | "IFERROR" | "IFNA" | "CHOOSE")
-                    || RANGE_FUNCTIONS.contains(&name)
+                // IF, IFERROR, IFNA, CHOOSE, IFS, SWITCH, TEXTJOIN, LARGE, SMALL,
+                // RANK and the range and lookup functions are evaluated by `call`,
+                // not `apply`.
+                matches!(
+                    name,
+                    "IF" | "IFERROR"
+                        | "IFNA"
+                        | "CHOOSE"
+                        | "IFS"
+                        | "SWITCH"
+                        | "TEXTJOIN"
+                        | "LARGE"
+                        | "SMALL"
+                        | "RANK"
+                ) || RANGE_FUNCTIONS.contains(&name)
                     || LOOKUP_FUNCTIONS.contains(&name)
                     || apply(name, &[Value::Number(1.0)]) != Value::Error(CellError::Name),
                 "{name}"
@@ -3482,6 +4424,8 @@ mod tests {
     /// `soffice --convert-to csv` of the same table, compared line by line.
     ///
     /// Run with `cargo test --lib criteria_case_file_results -- --ignored`.
+    /// The formulas are placed in column Z (`HARNESS_COLUMN`), out of the way
+    /// of the case's own data, so a case may use any column before it.
     #[test]
     #[ignore = "needs IRON_CRITERIA_CASE and IRON_CRITERIA_OUT; see the comment above"]
     fn criteria_case_file_results() {
@@ -3509,7 +4453,12 @@ mod tests {
             .map(|formula| formula.as_str().unwrap())
             .collect();
         for (index, formula) in formulas.iter().enumerate() {
-            sheet.set(Cell::computed(index as u32, 4, *formula, Value::Empty));
+            sheet.set(Cell::computed(
+                index as u32,
+                HARNESS_COLUMN,
+                *formula,
+                Value::Empty,
+            ));
         }
 
         let mut workbook = Workbook {
@@ -3522,7 +4471,11 @@ mod tests {
         // n = number, t = text, b = boolean, e = error, - = empty.
         let mut out = String::new();
         for index in 0..formulas.len() {
-            let line = match &workbook.sheets[0].cell(index as u32, 4).unwrap().value {
+            let line = match &workbook.sheets[0]
+                .cell(index as u32, HARNESS_COLUMN)
+                .unwrap()
+                .value
+            {
                 Value::Number(number) => format!("n {number}"),
                 Value::Text(text) => format!("t {text}"),
                 Value::Bool(flag) => format!("b {}", if *flag { "TRUE" } else { "FALSE" }),
@@ -3863,6 +4816,403 @@ mod tests {
         assert_eq!(lookup("SUMPRODUCT(B1:B4,C1:C3)"), value_error());
         // Three arrays multiply position by position: 1*10*1 + 3*20*3 + 5*30*5.
         assert_eq!(lookup("SUMPRODUCT(B1:B3,C1:C3,B1:B3)"), num(940.0));
+    }
+
+    #[test]
+    fn an_empty_argument_is_parsed_as_missing_not_as_an_error() {
+        assert_eq!(
+            parse("XLOOKUP(x,a,b,,0)").unwrap(),
+            Expr::Call {
+                name: "XLOOKUP".to_string(),
+                args: vec![
+                    Expr::Name("x".to_string()),
+                    Expr::Name("a".to_string()),
+                    Expr::Name("b".to_string()),
+                    Expr::Missing,
+                    Expr::Number(0.0),
+                ],
+            }
+        );
+        // A trailing comma is one more, missing, argument.
+        assert_eq!(
+            parse("VLOOKUP(x,r,2,)").unwrap(),
+            Expr::Call {
+                name: "VLOOKUP".to_string(),
+                args: vec![
+                    Expr::Name("x".to_string()),
+                    Expr::Name("r".to_string()),
+                    Expr::Number(2.0),
+                    Expr::Missing,
+                ],
+            }
+        );
+        // An empty list has no arguments, but `(,)` has two.
+        assert_eq!(
+            parse("F()").unwrap(),
+            Expr::Call {
+                name: "F".to_string(),
+                args: vec![]
+            }
+        );
+        assert_eq!(
+            parse("F(,)").unwrap(),
+            Expr::Call {
+                name: "F".to_string(),
+                args: vec![Expr::Missing, Expr::Missing],
+            }
+        );
+        // Empty outside an argument list is still a syntax error.
+        assert!(parse("(,)").is_err());
+        assert!(parse(",").is_err());
+    }
+
+    #[test]
+    fn an_empty_argument_is_zero_to_a_number_and_empty_to_text_as_libreoffice_has_it() {
+        // Numeric functions see the empty argument as zero.
+        assert_eq!(eval("SUM(1,,2)"), num(3.0));
+        assert_eq!(eval("SUM(,)"), num(0.0));
+        assert_eq!(eval("AVERAGE(1,,3)"), num(4.0 / 3.0));
+        assert_eq!(eval("AVERAGE(,4)"), num(2.0));
+        assert_eq!(eval("COUNT(1,,2)"), num(3.0));
+        assert_eq!(eval("COUNTA(1,,2)"), num(3.0));
+        assert_eq!(eval("MIN(,2,3)"), num(0.0));
+        assert_eq!(eval("MAX(1,,5)"), num(5.0));
+        assert_eq!(eval("PRODUCT(2,,3)"), num(0.0));
+        assert_eq!(eval("ROUND(2.567,)"), num(3.0));
+        assert_eq!(eval("ROUND(,2)"), num(0.0));
+        assert_eq!(eval("LEFT(\"abc\",)"), txt(""));
+        assert_eq!(eval("RIGHT(\"abc\",)"), txt(""));
+        assert_eq!(eval("MID(\"abc\",2,)"), txt(""));
+        assert_eq!(eval("MID(\"abc\",,2)"), value_error());
+        assert_eq!(eval("AND(TRUE,,FALSE)"), Value::Bool(false));
+        assert_eq!(eval("AND(TRUE,,TRUE)"), Value::Bool(false));
+        assert_eq!(eval("OR(,TRUE)"), Value::Bool(true));
+        assert_eq!(eval("OR(,FALSE)"), Value::Bool(false));
+        // Text joining sees the empty string.
+        assert_eq!(eval("CONCATENATE(\"a\",,\"b\")"), txt("ab"));
+        assert_eq!(eval("CONCAT(\"a\",,\"b\")"), txt("ab"));
+    }
+
+    #[test]
+    fn if_and_choose_take_an_empty_branch_as_blank_which_shows_as_zero() {
+        assert_eq!(eval("IF(TRUE,,2)"), num(0.0));
+        assert_eq!(eval("IF(FALSE,2,)"), num(0.0));
+        assert_eq!(eval("IF(TRUE,,2)+1"), num(1.0));
+        // The empty branch is the number zero, so it joins as "0". LibreOffice
+        // joins it as "", which is a deliberate difference.
+        assert_eq!(eval("\"a\"&IF(TRUE,,2)"), txt("a0"));
+        assert_eq!(eval("COUNT(IF(TRUE,,2),1)"), num(2.0));
+        assert_eq!(eval("IF(,1,2)"), num(2.0));
+        assert_eq!(eval("IF(TRUE,2,)"), num(2.0));
+        // Without an else branch, FALSE is still FALSE, not blank.
+        assert_eq!(eval("IF(FALSE,2)"), Value::Bool(false));
+        assert_eq!(eval("CHOOSE(2,,\"b\")"), txt("b"));
+        assert_eq!(eval("CHOOSE(1,,\"b\")"), num(0.0));
+        assert_eq!(eval("CHOOSE(,\"a\",\"b\")"), value_error());
+        assert_eq!(eval("IFNA(NA(),)"), num(0.0));
+        assert_eq!(eval("IFERROR(1/0,)"), num(0.0));
+    }
+
+    #[test]
+    fn an_empty_lookup_argument_follows_libreoffice() {
+        // An empty if_not_found is no answer, as an omitted one is.
+        assert_eq!(lookup("XLOOKUP(\"zzz\",A1:A4,C1:C4,)"), na());
+        assert_eq!(lookup("XLOOKUP(\"zzz\",A1:A4,C1:C4,,)"), na());
+        assert_eq!(lookup("XLOOKUP(\"zzz\",A1:A4,C1:C4,\"nf\",,1)"), txt("nf"));
+        assert_eq!(lookup("XLOOKUP(\"banana\",A1:A4,C1:C4,,0)"), num(20.0));
+        assert_eq!(lookup("XLOOKUP(\"b*\",A1:A4,C1:C4,,2)"), num(20.0));
+        // An empty search mode is an error, as LibreOffice reports it.
+        assert_eq!(
+            lookup("XLOOKUP(\"banana\",A1:A4,C1:C4,\"nf\",,)"),
+            value_error()
+        );
+        assert_eq!(lookup("XLOOKUP(4,B1:B4,B1:B4,,-1)"), num(3.0));
+        // A trailing empty range_lookup is FALSE, so the match is exact.
+        assert_eq!(lookup("VLOOKUP(\"banana\",A1:B4,2,)"), num(3.0));
+        assert_eq!(lookup("VLOOKUP(4,B1:C4,2,)"), na());
+        assert_eq!(lookup("VLOOKUP(\"banana\",A1:B4,,FALSE)"), value_error());
+        assert_eq!(lookup("VLOOKUP(,A1:B4,2,FALSE)"), na());
+        assert_eq!(lookup("HLOOKUP(\"c\",A12:D13,2,)"), txt("z"));
+        // MATCH with no match type is exact, and an empty value finds nothing.
+        assert_eq!(lookup("MATCH(7,B1:B4,)"), num(4.0));
+        assert_eq!(lookup("MATCH(4,B1:B4,)"), na());
+        assert_eq!(lookup("MATCH(,B1:B4,0)"), na());
+        // INDEX with an empty dimension takes the whole of it, which is an
+        // array, and so #VALUE! unless it is one cell.
+        assert_eq!(lookup("INDEX(B1:B4,2,)"), num(3.0));
+        assert_eq!(lookup("INDEX(A11:D11,,3)"), num(5.0));
+        assert_eq!(lookup("INDEX(B1:B4,,)"), value_error());
+        assert_eq!(lookup("INDEX(A11:D11,3,)"), ref_error());
+        // An empty result vector is no answer.
+        assert_eq!(lookup("LOOKUP(4,B1:B4,)"), na());
+        assert_eq!(lookup("SUMIF(B1:B4,,C1:C4)"), num(0.0));
+        assert_eq!(lookup("SUMIF(B1:B4,\">2\",)"), value_error());
+    }
+
+    #[test]
+    // The values are what LibreOffice printed, which happen to be the constants
+    // (`E`, `PI`, `SQRT_2`); the table is the record, not an opportunity to name them.
+    #[allow(clippy::approx_constant)]
+    fn scalar_functions_agree_with_libreoffice_on_literal_arguments() {
+        // Each row is what LibreOffice Calc computes for the formula, which this
+        // build matches. Formulas that read cells are checked by the batch run
+        // (`criteria_case_file_results`), which has the sheet they need.
+        let cases: Vec<(&str, Value)> = vec![
+            ("PROPER(\"hello wORLD\")", txt("Hello World")),
+            ("PROPER(\"1st place\")", txt("1St Place")),
+            ("PROPER(\"o'neil-smith\")", txt("O'Neil-Smith")),
+            ("PROPER(\"ünïcode test\")", txt("Ünïcode Test")),
+            ("TRIM(\"  a   b  \")", txt("a b")),
+            ("TEXTJOIN(\",\",TRUE,\"a\",\"\",\"b\")", txt("a,b")),
+            ("TEXTJOIN(\",\",FALSE,\"a\",\"\",\"b\")", txt("a,,b")),
+            ("SUBSTITUTE(\"a.b.c\",\".\",\"-\")", txt("a-b-c")),
+            ("SUBSTITUTE(\"aaaa\",\"aa\",\"b\")", txt("bb")),
+            ("REPLACE(\"abc\",5,1,\"X\")", txt("abcX")),
+            ("REPLACE(\"abc\",2,10,\"\")", txt("a")),
+            ("REPLACE(\"abc\",2,1,\"\")", txt("ac")),
+            ("EXACT(\"abc\",\"ABC\")", Value::Bool(false)),
+            ("EXACT(\"abc\",\"abc\")", Value::Bool(true)),
+            ("EXACT(1,\"1\")", Value::Bool(true)),
+            ("EXACT(\"ü\",\"Ü\")", Value::Bool(false)),
+            ("REPT(\"ab\",3)", txt("ababab")),
+            ("REPT(\"x\",0)", txt("")),
+            ("REPT(7,2)", txt("77")),
+            ("VALUE(\"12\")", num(12.0)),
+            ("VALUE(\" 3.5 \")", num(3.5)),
+            ("VALUE(\"1,234\")", num(1234.0)),
+            ("VALUE(\"50%\")", num(0.5)),
+            ("VALUE(\"1e3\")", num(1000.0)),
+            ("VALUE(\"-4.5\")", num(-4.5)),
+            ("VALUE(\"+7\")", num(7.0)),
+            ("T(\"abc\")", txt("abc")),
+            ("T(5)", txt("")),
+            ("T(TRUE)", txt("")),
+            ("TEXT(1234.5678,\"0\")", txt("1235")),
+            ("TEXT(1234.5678,\"0.00\")", txt("1234.57")),
+            ("TEXT(1234.5678,\"#,##0\")", txt("1,235")),
+            ("TEXT(1234.5678,\"#,##0.00\")", txt("1,234.57")),
+            ("TEXT(0.256,\"0%\")", txt("26%")),
+            ("TEXT(0.256,\"0.0%\")", txt("25.6%")),
+            ("TEXT(-5,\"0.00\")", txt("-5.00")),
+            ("TEXT(0,\"0.00\")", txt("0.00")),
+            ("TEXT(2.5,\"0\")", txt("3")),
+            ("TEXT(3.5,\"0\")", txt("4")),
+            ("TEXT(1234567,\"#,##0\")", txt("1,234,567")),
+            ("TEXT(7,\"000\")", txt("007")),
+            ("TEXT(42,\"$#,##0.00\")", txt("$42.00")),
+            ("TEXT(42,\"0 \"\"items\"\"\")", txt("42 items")),
+            ("TEXT(\"abc\",\"0\")", txt("abc")),
+            ("TEXT(\"1234.5\",\"#,##0.0\")", txt("1,234.5")),
+            ("TEXT(45000,\"yyyy-mm-dd\")", txt("2023-03-15")),
+            ("TEXT(45000,\"d/m/yyyy\")", txt("15/3/2023")),
+            ("TEXT(45000.5,\"h:mm\")", txt("12:00")),
+            ("TEXT(45000.75,\"hh:mm:ss\")", txt("18:00:00")),
+            ("TEXT(45000,\"mmm yy\")", txt("Mar 23")),
+            ("TEXT(45000,\"dddd\")", txt("Wednesday")),
+            ("TEXT(45000,\"mmmm d, yyyy\")", txt("March 15, 2023")),
+            ("TEXT(45000,\"ddd\")", txt("Wed")),
+            ("TEXT(0.75,\"h AM/PM\")", txt("6 PM")),
+            ("TEXT(0.25,\"h:mm AM/PM\")", txt("6:00 AM")),
+            ("TEXT(-1.5,\"0.0\")", txt("-1.5")),
+            ("TEXT(12,\"0.0000\")", txt("12.0000")),
+            ("TEXT(1234.5,\"#,##0\")", txt("1,235")),
+            ("TEXT(0.005,\"0.00\")", txt("0.01")),
+            ("TEXT(1.5,\"0.00%\")", txt("150.00%")),
+            ("ROUND(2.675,2)", num(2.68)),
+            ("ROUND(-2.5,0)", num(-3.0)),
+            ("ROUND(2.5,0)", num(3.0)),
+            ("ROUND(1234.567,-2)", num(1200.0)),
+            ("ROUND(1.005,2)", num(1.01)),
+            ("ROUND(2.567,)", num(3.0)),
+            ("ROUNDUP(2.1,0)", num(3.0)),
+            ("ROUNDUP(-2.1,0)", num(-3.0)),
+            ("ROUNDUP(2.111,2)", num(2.12)),
+            ("ROUNDUP(1234,-2)", num(1300.0)),
+            ("ROUNDUP(2.7,1)", num(2.7)),
+            ("ROUNDDOWN(2.9,0)", num(2.0)),
+            ("ROUNDDOWN(-2.9,0)", num(-2.0)),
+            ("ROUNDDOWN(2.999,2)", num(2.99)),
+            ("ROUNDDOWN(1299,-2)", num(1200.0)),
+            ("TRUNC(2.9)", num(2.0)),
+            ("TRUNC(-2.9)", num(-2.0)),
+            ("TRUNC(2.345,2)", num(2.34)),
+            ("TRUNC(-0.5)", num(-0.0)),
+            ("TRUNC(12345,-3)", num(12000.0)),
+            ("INT(-2.5)", num(-3.0)),
+            ("INT(2.5)", num(2.0)),
+            ("MOD(10,3)", num(1.0)),
+            ("MOD(-10,3)", num(2.0)),
+            ("MOD(10,-3)", num(-2.0)),
+            ("MOD(-10,-3)", num(-1.0)),
+            ("MOD(5.5,2)", num(1.5)),
+            ("MOD(5,0)", Value::Error(CellError::Div0)),
+            ("MOD(0,5)", num(0.0)),
+            ("MOD(-7.5,2)", num(0.5)),
+            ("ABS(-3)", num(3.0)),
+            ("SIGN(-2)", num(-1.0)),
+            ("SIGN(0)", num(0.0)),
+            ("SIGN(7.2)", num(1.0)),
+            ("POWER(2,10)", num(1024.0)),
+            ("POWER(2,0.5)", num(1.4142135623730951)),
+            ("POWER(0,0)", num(1.0)),
+            ("POWER(4,-1)", num(0.25)),
+            ("SQRT(16)", num(4.0)),
+            ("EXP(1)", num(2.718281828459045)),
+            ("EXP(0)", num(1.0)),
+            ("LN(1)", num(0.0)),
+            ("LN(10)", num(2.302585092994046)),
+            ("LOG(100)", num(2.0)),
+            ("LOG(8,2)", num(3.0)),
+            ("LOG(1000,10)", num(3.0)),
+            ("LOG10(1000)", num(3.0)),
+            ("LOG10(0.001)", num(-3.0)),
+            ("CEILING(2.5,1)", num(3.0)),
+            ("CEILING(-2.5,2)", num(-2.0)),
+            ("CEILING(0,5)", num(0.0)),
+            ("CEILING(4.1,0.5)", num(4.5)),
+            ("CEILING(2.5,0)", num(0.0)),
+            ("FLOOR(2.5,1)", num(2.0)),
+            ("FLOOR(-2.5,2)", num(-4.0)),
+            ("FLOOR(-2.5,-2)", num(-2.0)),
+            ("FLOOR(0.45,0.1)", num(0.4)),
+            ("FLOOR(6.5,0.25)", num(6.5)),
+            ("PI()", num(3.141592653589793)),
+            ("ROUND(PI(),4)", num(3.1416)),
+            ("PRODUCT(2,3,4)", num(24.0)),
+            ("MEDIAN(1,2,3,4)", num(2.5)),
+            ("MODE(1,2,2,3,3)", num(2.0)),
+            ("MODE(5,5,6,6)", num(5.0)),
+            ("STDEV(1,2,3,4)", num(1.2909944487358056)),
+            ("STDEV(5)", Value::Error(CellError::Div0)),
+            ("VAR(1,2,3,4)", num(1.6666666666666667)),
+            ("VAR(2,4)", num(2.0)),
+            ("XOR(TRUE,FALSE)", Value::Bool(true)),
+            ("XOR(TRUE,TRUE)", Value::Bool(false)),
+            ("XOR(TRUE,TRUE,TRUE)", Value::Bool(true)),
+            ("XOR(0,0)", Value::Bool(false)),
+            ("XOR(1,0,1,1)", Value::Bool(true)),
+            ("AND(TRUE,1)", Value::Bool(true)),
+            ("OR(0,0)", Value::Bool(false)),
+            ("IFS(FALSE,1,TRUE,2)", num(2.0)),
+            (
+                "IFS(FALSE,1,FALSE,2)",
+                Value::Error(CellError::NotAvailable),
+            ),
+            ("IFS(1>2,\"a\",2>1,\"b\",TRUE,\"c\")", txt("b")),
+            ("IFS(TRUE,1/0)", Value::Error(CellError::Div0)),
+            ("IFS(FALSE,1/0,TRUE,\"ok\")", txt("ok")),
+            ("SWITCH(2,1,\"one\",2,\"two\",\"other\")", txt("two")),
+            ("SWITCH(5,1,\"one\",2,\"two\",\"other\")", txt("other")),
+            (
+                "SWITCH(5,1,\"one\",2,\"two\")",
+                Value::Error(CellError::NotAvailable),
+            ),
+            ("SWITCH(\"B\",\"a\",1,\"b\",2)", num(2.0)),
+            ("SWITCH(1,1,\"one\")", txt("one")),
+            ("SWITCH(3,1,\"a\",2,\"b\",3)", num(3.0)),
+            ("ISNUMBER(5)", Value::Bool(true)),
+            ("ISNUMBER(\"5\")", Value::Bool(false)),
+            ("ISTEXT(\"a\")", Value::Bool(true)),
+            ("ISTEXT(5)", Value::Bool(false)),
+            ("ISERROR(1/0)", Value::Bool(true)),
+            ("ISERROR(5)", Value::Bool(false)),
+            ("ISERROR(NA())", Value::Bool(true)),
+            ("ISNA(NA())", Value::Bool(true)),
+            ("ISNA(1/0)", Value::Bool(false)),
+            ("ISLOGICAL(TRUE)", Value::Bool(true)),
+            ("ISLOGICAL(0)", Value::Bool(false)),
+            ("DATE(2024,3,15)", num(45366.0)),
+            ("DATE(1900,3,1)", num(61.0)),
+            ("DATE(2024,14,1)", num(45689.0)),
+            ("DATE(2024,2,0)", num(45322.0)),
+            ("DATE(2024,1,-1)", num(45290.0)),
+            ("DATE(1999,12,31)", num(36525.0)),
+            ("DATE(9999,12,31)", num(2958465.0)),
+            ("YEAR(45000)", num(2023.0)),
+            ("MONTH(45000)", num(3.0)),
+            ("DAY(45000)", num(15.0)),
+            ("YEAR(60)", num(1900.0)),
+            ("MONTH(60)", num(2.0)),
+            ("DAY(61)", num(1.0)),
+            ("WEEKDAY(45000)", num(4.0)),
+            ("WEEKDAY(45000,2)", num(3.0)),
+            ("WEEKDAY(45000,3)", num(2.0)),
+            ("WEEKDAY(1)", num(1.0)),
+            ("WEEKDAY(2)", num(2.0)),
+            ("WEEKDAY(7)", num(7.0)),
+            ("WEEKDAY(60)", num(4.0)),
+            ("WEEKDAY(61)", num(5.0)),
+            ("EDATE(45000,1)", num(45031.0)),
+            ("EDATE(DATE(2024,1,31),1)", num(45351.0)),
+            ("EDATE(DATE(2024,3,31),-1)", num(45351.0)),
+            ("EDATE(45000,-14)", num(44576.0)),
+            ("EDATE(45000,0)", num(45000.0)),
+            ("EDATE(DATE(2023,2,28),12)", num(45350.0)),
+            ("EOMONTH(45000,0)", num(45016.0)),
+            ("EOMONTH(45000,1)", num(45046.0)),
+            ("EOMONTH(DATE(2024,2,10),0)", num(45351.0)),
+            ("EOMONTH(DATE(2023,2,10),0)", num(44985.0)),
+            ("EOMONTH(DATE(2024,12,15),1)", num(45688.0)),
+            ("EOMONTH(45000,-1)", num(44985.0)),
+            ("DAYS(45100,45000)", num(100.0)),
+            ("DAYS(45000,45100)", num(-100.0)),
+            ("DAYS(DATE(2025,1,1),DATE(2024,1,1))", num(366.0)),
+            ("LEN(TEXT(1234.5,\"#,##0.00\"))", num(8.0)),
+            ("TEXT(DATE(2024,3,15),\"yyyy-mm-dd\")", txt("2024-03-15")),
+            ("YEAR(DATE(2024,3,15))+MONTH(DATE(2024,3,15))", num(2027.0)),
+        ];
+        for (formula, expected) in cases {
+            assert_eq!(eval(formula), expected, "{formula}");
+        }
+    }
+
+    #[test]
+    fn where_libreoffice_differs_this_build_follows_excel() {
+        // Each of these is a choice Excel's documentation states, where LibreOffice
+        // answers otherwise. The batch notes in the roadmap list them all.
+        // A blank text is found at the start, as Excel finds it.
+        assert_eq!(eval("FIND(\"\",\"abc\")"), num(1.0));
+        assert_eq!(eval("SEARCH(\"\",\"abc\")"), num(1.0));
+        // VALUE and TEXT of a logical value read it as the word, not a number.
+        assert_eq!(eval("VALUE(TRUE)"), value_error());
+        assert_eq!(eval("TEXT(TRUE,\"0\")"), txt("TRUE"));
+        assert_eq!(eval("CONCAT(\"a\",TRUE)"), txt("aTRUE"));
+        // A negative number shown in a format with no sign section keeps its sign.
+        assert_eq!(eval("TEXT(-0.001,\"0.00\")"), txt("-0.00"));
+        // Domain errors are #NUM!, where LibreOffice says #VALUE!.
+        assert_eq!(eval("SQRT(-1)"), Value::Error(CellError::Num));
+        assert_eq!(eval("LN(0)"), Value::Error(CellError::Num));
+        assert_eq!(eval("LOG(10,1)"), Value::Error(CellError::Num));
+        assert_eq!(eval("POWER(-8,1/3)"), Value::Error(CellError::Num));
+        assert_eq!(eval("CEILING(2.5,-2)"), Value::Error(CellError::Num));
+        // The sign rules of CEILING and FLOOR as Excel documents them.
+        assert_eq!(eval("CEILING(-2.5,-2)"), num(-2.0));
+        assert_eq!(eval("FLOOR(-2.5,-2)"), num(-2.0));
+        assert_eq!(eval("FLOOR(-2.5,2)"), num(-4.0));
+        // FLOOR with a zero step divides by zero; CEILING gives zero.
+        assert_eq!(eval("FLOOR(7,0)"), Value::Error(CellError::Div0));
+        assert_eq!(eval("CEILING(7,0)"), num(0.0));
+        // MODE with no repeated value has no mode.
+        assert_eq!(eval("MODE(1,2,3)"), na());
+        // IFS with an unpaired final argument is refused.
+        assert_eq!(eval("IFS(TRUE,1,FALSE)"), value_error());
+        // Dates follow Excel's 1900 system: serial 1 is 1900-01-01, and years 0 to
+        // 1899 are read as 1900 to 1999.
+        assert_eq!(eval("DATE(1900,1,1)"), num(1.0));
+        assert_eq!(eval("DATE(20,1,1)"), num(7306.0));
+        assert_eq!(eval("DATE(10000,1,1)"), Value::Error(CellError::Num));
+        assert_eq!(eval("DAY(60)"), num(29.0));
+        assert_eq!(eval("DAY(0)"), num(0.0));
+        assert_eq!(eval("WEEKDAY(45000,9)"), Value::Error(CellError::Num));
+    }
+
+    #[test]
+    fn the_text_format_reader_refuses_what_it_cannot_express() {
+        // TEXT takes the subset of number formats the reader expresses. A bare
+        // digit placeholder `#` is not in it, and sections are not either, so the
+        // cell is #VALUE!, not a guess.
+        assert_eq!(eval("TEXT(0.5,\"#\")"), value_error());
+        assert_eq!(eval("TEXT(1,\"0;-0\")"), value_error());
     }
 
     /// The benchmark the lookup functions are held to: a 100,000-row table, with

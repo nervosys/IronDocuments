@@ -809,6 +809,21 @@ mod tests {
         assert_eq!(rewrite("A3", false, "S", Axis::Row, e), "A3");
     }
 
+    #[test]
+    fn empty_arguments_pass_through_the_rewrite_untouched() {
+        // The commas of an empty argument are text to the rewriter, and only
+        // the references around them move.
+        assert_eq!(rw("IF(A3,,A5)", Axis::Row, INS2), "IF(A4,,A6)");
+        assert_eq!(
+            rw("XLOOKUP(A3,B3:B5,C3:C5,,0)", Axis::Row, INS2),
+            "XLOOKUP(A4,B4:B6,C4:C6,,0)"
+        );
+        assert_eq!(rw("VLOOKUP(A3,B3:C5,2,)", Axis::Row, INS2), "VLOOKUP(A4,B4:C6,2,)");
+        assert_eq!(rw("SUM(,A3,)", Axis::Row, INS2), "SUM(,A4,)");
+        assert_eq!(rw("SUM(A3,,A5)", Axis::Row, DEL2), "SUM(#REF!,,A3)");
+        assert_eq!(rw("F(,)", Axis::Row, INS2), "F(,)");
+    }
+
     fn book() -> Workbook {
         let mut s = Sheet::new("S");
         s.set(Cell::new(0, 0, crate::sheet::Value::Number(1.0)));

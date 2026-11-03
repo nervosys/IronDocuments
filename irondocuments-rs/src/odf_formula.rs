@@ -302,6 +302,19 @@ mod tests {
     }
 
     #[test]
+    fn empty_arguments_survive_the_round_trip() {
+        // An empty argument is a `;` with nothing between, which is how
+        // LibreOffice writes it, and it comes back as the same `,`.
+        assert_eq!(to_odf("IF(A1,,2)"), "of:=IF([.A1];;2)");
+        assert_eq!(to_odf("VLOOKUP(A1,B1:C5,2,)"), "of:=VLOOKUP([.A1];[.B1:.C5];2;)");
+        assert_eq!(from_odf("of:=IF([.A1];;2)").unwrap(), "IF(A1,,2)");
+        assert_eq!(from_odf("of:=VLOOKUP([.A1];[.B1:.C5];2;)").unwrap(), "VLOOKUP(A1,B1:C5,2,)");
+        for f in ["IF(A1,,2)", "VLOOKUP(A1,B1:C5,2,)", "SUM(,1,)", "F(,)", "F()"] {
+            assert_eq!(from_odf(&to_odf(f)).unwrap(), f, "{f}");
+        }
+    }
+
+    #[test]
     fn foreign_or_broken_formulas_are_refused() {
         assert!(from_odf("oooc:=1+1").is_none());
         assert!(from_odf("of:=[.A1").is_none());

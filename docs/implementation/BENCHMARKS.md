@@ -19,7 +19,7 @@ Numbers are indicative, not budgets: Stage 1 has not yet set budgets.
 | Cells | Before fixes | After | Save | Reopen + replay |
 |---|---|---|---|---|
 | 10k | 142-196 s | ~2.8 s | 0.15 s | 0.3 s |
-| 100k | >580 s (did not finish) | 5.5 s | 1.0 s | 1.0 s |
+| 100k | >580 s (did not finish) | 3.8 s (5.5 s before the fingerprint fix) | 1.0 s | 1.0 s |
 | 1M | not run | 74 s | 8.3 s | 8.4 s |
 
 Fixes: (1) the executor materialized every block per command, and a workbook's log was seeded with its whole

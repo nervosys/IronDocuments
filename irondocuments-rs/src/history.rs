@@ -218,9 +218,12 @@ pub fn fingerprint(
     operations: &[NodeId],
     reference: &OpLog,
 ) -> [u8; 32] {
+    // A set, not `contains` on a slice: a transaction of N cell edits would
+    // otherwise cost N x log length.
+    let wanted: std::collections::HashSet<NodeId> = operations.iter().copied().collect();
     let keys: std::collections::BTreeSet<Touch> = reference
         .ops()
-        .filter(|op| operations.contains(&op.id))
+        .filter(|op| wanted.contains(&op.id))
         .filter_map(|op| touch(op.id, &op.change))
         .collect();
     let blocks = log.materialize_with_ids(NodeId::ROOT);

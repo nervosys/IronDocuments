@@ -37,11 +37,15 @@ pub enum Command {
     /// Insert or delete rows or columns of a worksheet. Formulas that refer to
     /// the moved cells follow them. `restore` is set afterwards; it exists so
     /// that the undo of a delete can bring back what the delete destroyed.
+    /// `layout` does the same for row heights, column widths and hidden
+    /// flags, and is only accepted on an insert.
     StructuralEdit {
         sheet: u32,
         edit: crate::sheet_edit::Structure,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         restore: Vec<(u32, crate::sheet::Cell)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<crate::sheet_edit::StructureLayout>,
     },
     Undo {
         transaction: NodeId,
@@ -489,17 +493,20 @@ fn stage(
                 sheet,
                 edit,
                 restore,
+                layout,
             } => {
                 let Some(book) = staged_workbook.as_mut() else {
                     return Err(refuse("this document has no typed workbook"));
                 };
                 let restore_cells = crate::sheet::Workbook::inverse_restore(book, sheet as usize, edit);
-                book.apply_structure(sheet as usize, edit, &restore)
+                let restore_layout = crate::sheet::Workbook::inverse_layout(book, sheet as usize, edit);
+                book.apply_structure(sheet as usize, edit, &restore, layout.as_ref())
                     .map_err(|why| Refusal { because: why })?;
                 inverse = Some(Command::StructuralEdit {
                     sheet,
                     edit: edit.inverse(),
                     restore: restore_cells,
+                    layout: restore_layout,
                 });
                 result.warnings.push(format!(
                     "structural edit on sheet {sheet}: cells and references moved; changed cells are not itemized"
@@ -509,6 +516,7 @@ fn stage(
                         sheet,
                         edit,
                         restore,
+                        layout,
                     },
                     None,
                 )

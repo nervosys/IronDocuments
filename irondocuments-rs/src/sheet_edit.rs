@@ -73,6 +73,64 @@ impl Structure {
     }
 }
 
+/// The layout a delete took away from its rows or columns, kept so that the
+/// undo of the delete puts it back exactly.
+///
+/// A delete drops the row heights, column widths and hidden flags of the
+/// indices it removes. An insert cannot recover them: it writes neutral values.
+/// So the undo carries them here. Only an insert may carry a layout; see
+/// [`StructureLayout::validate`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StructureLayout {
+    /// Length of the sized list (row heights or column widths) before the
+    /// delete. Restoring sets the list back to this length, so a delete that
+    /// reached past the end of the list leaves no trace.
+    pub len: u32,
+    /// Sizes of the deleted indices, starting at the edit's first index. `0`
+    /// means no size was stated.
+    pub sizes: Vec<f64>,
+    /// Deleted hidden entries as `(position, index)`, positions ascending.
+    /// Each position is where the entry stood in the hidden list before the
+    /// delete, so the list comes back in the same order.
+    pub hidden: Vec<(u32, u32)>,
+}
+
+impl StructureLayout {
+    /// Check the layout against the edit it belongs to.
+    pub fn validate(&self, s: Structure) -> Result<(), String> {
+        if s.delete {
+            return Err("a layout can only be restored by an insert".into());
+        }
+        if self.len > s.limit() {
+            return Err("the layout is outside supported worksheet bounds".into());
+        }
+        // Sizes cover the deleted indices that the list held, so they sit
+        // inside it. An empty list of sizes says nothing about its position.
+        if self.sizes.len() > s.count as usize
+            || (!self.sizes.is_empty() && s.at as usize + self.sizes.len() > self.len as usize)
+        {
+            return Err("the layout sizes do not fit the edit".into());
+        }
+        if self.sizes.iter().any(|size| !size.is_finite()) {
+            return Err("layout sizes must be finite".into());
+        }
+        if self.hidden.len() > s.count as usize {
+            return Err("the layout hides more entries than the edit holds".into());
+        }
+        let mut last: Option<u32> = None;
+        for &(position, index) in &self.hidden {
+            if index < s.at || index - s.at >= s.count || index >= s.limit() {
+                return Err("a hidden entry in the layout lies outside the edit".into());
+            }
+            if last.is_some_and(|previous| position <= previous) {
+                return Err("hidden entry positions must ascend".into());
+            }
+            last = Some(position);
+        }
+        Ok(())
+    }
+}
+
 /// What a coordinate becomes after the edit; `None` if it was deleted.
 #[derive(Debug, Clone, Copy)]
 enum Edit {
@@ -463,6 +521,39 @@ impl Sheet {
             edit_sheet(self, s.axis, edit);
         }
     }
+
+    /// Put back the layout a delete took away, after the edit itself.
+    ///
+    /// The sized list is restored to its recorded length and the deleted
+    /// indices take their recorded sizes. The hidden entries return to their
+    /// recorded positions, which is what makes the list the same order as
+    /// before. `layout` must already have passed [`StructureLayout::validate`].
+    pub fn apply_layout(&mut self, s: Structure, layout: &StructureLayout) -> Result<(), String> {
+        let at = s.at as usize;
+        let (sizes, hidden) = match s.axis {
+            Axis::Row => (&mut self.row_heights, &mut self.hidden_rows),
+            Axis::Column => (&mut self.column_widths, &mut self.hidden_columns),
+        };
+        let total = hidden.len() + layout.hidden.len();
+        if layout.hidden.iter().any(|&(position, _)| position as usize >= total) {
+            return Err("a hidden entry in the layout names a position past the list".into());
+        }
+        sizes.resize(layout.len as usize, 0.0);
+        for (offset, size) in layout.sizes.iter().enumerate() {
+            if let Some(slot) = sizes.get_mut(at + offset) {
+                *slot = *size;
+            }
+        }
+        if s.axis == Axis::Row {
+            crate::sheet::trim_row_heights(sizes);
+        }
+        // Ascending positions are final positions, so each insert lands where
+        // the entry stood and the entries not yet put back keep their order.
+        for &(position, index) in &layout.hidden {
+            hidden.insert(position as usize, index);
+        }
+        Ok(())
+    }
 }
 
 /// Rewrite a defined name's target for an edit of `target_name`.
@@ -471,12 +562,22 @@ pub fn rewrite_defined_name(refers_to: &str, scoped_to_target: bool, target_name
 }
 
 impl Workbook {
-    /// Apply a recorded structural edit, then set `restore` cells.
+    /// Apply a recorded structural edit, then set `restore` cells and `layout`.
     ///
     /// The restore list is how an undo of a delete brings back the cells and
-    /// formulas the delete destroyed, in one self-contained operation.
-    pub fn apply_structure(&mut self, sheet: usize, s: Structure, restore: &[(u32, Cell)]) -> Result<(), String> {
+    /// formulas the delete destroyed, in one self-contained operation. The
+    /// layout does the same for row heights, column widths and hidden flags.
+    pub fn apply_structure(
+        &mut self,
+        sheet: usize,
+        s: Structure,
+        restore: &[(u32, Cell)],
+        layout: Option<&StructureLayout>,
+    ) -> Result<(), String> {
         s.validate()?;
+        if let Some(layout) = layout {
+            layout.validate(s)?;
+        }
         if sheet >= self.sheets.len() {
             return Err(format!("no sheet at index {sheet}"));
         }
@@ -494,6 +595,9 @@ impl Workbook {
         for dn in &mut self.defined_names {
             dn.refers_to = rewrite_defined_name(&dn.refers_to, dn.sheet == Some(sheet as u32), &name, s);
         }
+        if let Some(layout) = layout {
+            self.sheets[sheet].apply_layout(s, layout)?;
+        }
         for (target, cell) in restore {
             if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
                 return Err("a restored cell is outside worksheet bounds".into());
@@ -506,6 +610,41 @@ impl Workbook {
         Ok(())
     }
 
+    /// The layout that undoing `s` must put back, if `s` is a delete.
+    ///
+    /// Read from `before`, the workbook prior to the edit. The delete itself
+    /// keeps none of it, so this is the only copy. `None` for an insert, and
+    /// for a delete whose layout cannot be carried exactly (a non-finite size).
+    pub fn inverse_layout(before: &Workbook, sheet: usize, s: Structure) -> Option<StructureLayout> {
+        if !s.delete {
+            return None;
+        }
+        let sheet = before.sheets.get(sheet)?;
+        let (sizes, hidden) = match s.axis {
+            Axis::Row => (&sheet.row_heights, &sheet.hidden_rows),
+            Axis::Column => (&sheet.column_widths, &sheet.hidden_columns),
+        };
+        let len = sizes.len();
+        let first = (s.at as usize).min(len);
+        let end = (s.at as usize + s.count as usize).min(len);
+        let deleted_sizes = sizes[first..end].to_vec();
+        if deleted_sizes.iter().any(|size| !size.is_finite()) {
+            return None;
+        }
+        let range = s.at..s.at.saturating_add(s.count);
+        let hidden = hidden
+            .iter()
+            .enumerate()
+            .filter(|(_, index)| range.contains(*index))
+            .map(|(position, index)| (position as u32, *index))
+            .collect();
+        Some(StructureLayout {
+            len: len as u32,
+            sizes: deleted_sizes,
+            hidden,
+        })
+    }
+
     /// The structural edit that undoes `s`, plus the cells it must restore.
     ///
     /// Compares `before` (this workbook prior to the edit) against the state
@@ -515,7 +654,9 @@ impl Workbook {
             return Vec::new();
         }
         let mut after = before.clone();
-        if after.apply_structure(sheet, s, &[]).is_err() || after.apply_structure(sheet, s.inverse(), &[]).is_err() {
+        if after.apply_structure(sheet, s, &[], None).is_err()
+            || after.apply_structure(sheet, s.inverse(), &[], None).is_err()
+        {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -708,6 +849,105 @@ mod tests {
         wb.sheets[0].row_heights = vec![1.0, 0.0, 3.0];
         wb.delete_rows(0, 1, 1).unwrap();
         assert_eq!(wb.sheets[0].row_heights, vec![1.0, 3.0]);
+    }
+
+    fn laid_out() -> Workbook {
+        let mut wb = book();
+        let s = &mut wb.sheets[0];
+        s.row_heights = vec![10.0, 0.0, 30.0, 40.0, 0.0, 60.0];
+        s.hidden_rows = vec![4, 1, 2];
+        s.column_widths = vec![5.0, 0.0, 7.0];
+        s.hidden_columns = vec![2, 0];
+        wb
+    }
+
+    /// Delete, then undo the delete as the executor does: the undo is an
+    /// insert carrying the layout the delete computed from `before`.
+    fn delete_then_undo(before: &Workbook, s: Structure) -> Workbook {
+        let restore = Workbook::inverse_restore(before, 0, s);
+        let layout = Workbook::inverse_layout(before, 0, s);
+        let mut wb = before.clone();
+        wb.apply_structure(0, s, &[], None).unwrap();
+        wb.apply_structure(0, s.inverse(), &restore, layout.as_ref()).unwrap();
+        wb
+    }
+
+    fn assert_same_sheet(after: &Sheet, before: &Sheet) {
+        assert_eq!(after.cells, before.cells, "cells");
+        assert_eq!(after.row_heights, before.row_heights, "row heights");
+        assert_eq!(after.column_widths, before.column_widths, "column widths");
+        assert_eq!(after.hidden_rows, before.hidden_rows, "hidden rows");
+        assert_eq!(after.hidden_columns, before.hidden_columns, "hidden columns");
+    }
+
+    #[test]
+    fn undoing_a_delete_restores_the_layout_exactly() {
+        let before = laid_out();
+        let cases = [
+            Structure { axis: Axis::Row, delete: true, at: 1, count: 2 },
+            Structure { axis: Axis::Row, delete: true, at: 0, count: 6 },
+            Structure { axis: Axis::Row, delete: true, at: 4, count: 5 }, // reaches past the end
+            Structure { axis: Axis::Row, delete: true, at: 9, count: 2 }, // wholly past the end
+            Structure { axis: Axis::Row, delete: true, at: 2, count: 1 },
+            Structure { axis: Axis::Column, delete: true, at: 0, count: 1 },
+            Structure { axis: Axis::Column, delete: true, at: 2, count: 4 }, // reaches past the end
+            Structure { axis: Axis::Column, delete: true, at: 3, count: 1 }, // at the end
+            Structure { axis: Axis::Column, delete: true, at: 9, count: 1 },
+        ];
+        for s in cases {
+            let undone = delete_then_undo(&before, s);
+            assert_same_sheet(&undone.sheets[0], &before.sheets[0]);
+            assert_eq!(undone.sheets[0].cells, before.sheets[0].cells, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn undoing_a_delete_restores_a_sheet_with_no_layout_exactly() {
+        // With no widths stated, an unlayered insert would invent zero widths.
+        let before = book();
+        for at in [0, 1, 3] {
+            let s = Structure { axis: Axis::Column, delete: true, at, count: 2 };
+            assert_same_sheet(&delete_then_undo(&before, s).sheets[0], &before.sheets[0]);
+        }
+    }
+
+    #[test]
+    fn redo_of_the_delete_after_an_undo_matches_the_first_delete() {
+        let before = laid_out();
+        let s = Structure { axis: Axis::Row, delete: true, at: 1, count: 2 };
+        let mut once = before.clone();
+        once.apply_structure(0, s, &[], None).unwrap();
+        let undone = delete_then_undo(&before, s);
+        let mut redone = undone.clone();
+        redone.apply_structure(0, s, &[], None).unwrap();
+        assert_same_sheet(&redone.sheets[0], &once.sheets[0]);
+    }
+
+    #[test]
+    fn an_insert_has_no_layout_to_restore() {
+        let s = Structure { axis: Axis::Row, delete: false, at: 1, count: 2 };
+        assert!(Workbook::inverse_layout(&laid_out(), 0, s).is_none());
+    }
+
+    #[test]
+    fn a_layout_is_refused_on_a_delete_and_when_it_does_not_fit_the_edit() {
+        let before = laid_out();
+        let s = Structure { axis: Axis::Row, delete: true, at: 1, count: 2 };
+        let layout = Workbook::inverse_layout(&before, 0, s).unwrap();
+        let mut wb = before.clone();
+        assert!(wb.apply_structure(0, s, &[], Some(&layout)).is_err(), "only an insert restores");
+
+        let insert = s.inverse();
+        let mut bad = layout.clone();
+        bad.sizes.push(1.0);
+        assert!(wb.clone().apply_structure(0, insert, &[], Some(&bad)).is_err(), "sizes past the edit");
+        let mut bad = layout.clone();
+        bad.hidden = vec![(1, 0)];
+        assert!(wb.clone().apply_structure(0, insert, &[], Some(&bad)).is_err(), "hidden outside the edit");
+        let mut bad = layout.clone();
+        bad.sizes = vec![f64::NAN, 0.0];
+        assert!(wb.clone().apply_structure(0, insert, &[], Some(&bad)).is_err(), "non-finite sizes");
+        assert!(wb.apply_structure(0, insert, &[], Some(&layout)).is_ok());
     }
 
     #[test]

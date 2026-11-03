@@ -182,6 +182,7 @@ impl<'a> AdfDoc<'a> {
                 sheet: target,
                 edit,
                 restore,
+                layout,
             } = &operation.change
             {
                 edit.validate()
@@ -191,9 +192,19 @@ impl<'a> AdfDoc<'a> {
                         "structural operation names a missing worksheet",
                     ));
                 }
+                if let Some(layout) = layout {
+                    layout
+                        .validate(*edit)
+                        .map_err(|_| AdfError::Malformed("structural layout does not fit its edit"))?;
+                }
                 sheet.apply_batch(&mut pending);
                 let target_name = self.sheet_name(*target, &mut names, &sheet.name, index)?;
                 sheet.apply_structure(*target == index, &target_name, *edit);
+                if let (Some(layout), true) = (layout, *target == index) {
+                    sheet
+                        .apply_layout(*edit, layout)
+                        .map_err(|_| AdfError::Malformed("structural layout names a missing hidden position"))?;
+                }
                 for (to, cell) in restore {
                     if cell.row >= 1_048_576 || cell.column >= 16_384 {
                         return Err(AdfError::Malformed(

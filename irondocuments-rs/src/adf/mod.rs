@@ -86,7 +86,10 @@ pub const VERSION_MAJOR: u16 = 1;
 // Minor 4 adds restoration, cell clearing and durable transaction groups.
 // Minor 5 adds structural sheet edits (insert/delete rows and columns); older
 // decoders reject the tag rather than replay a workbook with moved cells.
-pub const VERSION_MINOR: u16 = 5;
+// Minor 6 adds the layout an undo of a delete restores (row heights, column
+// widths, hidden flags) as its own structural tag; 1.5 operations are unchanged.
+// Older decoders reject that tag rather than undo a delete without its layout.
+pub const VERSION_MINOR: u16 = 6;
 
 /// Size of the fixed header, in bytes.
 pub const HEADER_LEN: usize = 64;

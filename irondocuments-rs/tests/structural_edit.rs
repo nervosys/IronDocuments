@@ -2,7 +2,9 @@
 //! Structural sheet edits through the executor: durable, undoable, and still a
 //! workbook that Excel and LibreOffice formats can carry.
 
+use irondocuments::adf::AdfWriter;
 use irondocuments::command::{Command, EditAuthority, Transaction};
+use irondocuments::doc::SemanticDoc;
 use irondocuments::document::Document;
 use irondocuments::editing::{self, Editor};
 use irondocuments::sheet::{Cell, Sheet, Value, Workbook};
@@ -69,6 +71,7 @@ fn insert_row() -> Command {
             count: 1,
         },
         restore: vec![],
+        layout: None,
     }
 }
 
@@ -125,6 +128,7 @@ fn undoing_a_delete_restores_cells_and_the_formulas_it_broke() {
                 count: 2,
             },
             restore: vec![],
+            layout: None,
         }],
     );
     let after = workbook_of(&editor);
@@ -198,6 +202,7 @@ fn out_of_bounds_edits_are_refused() {
                         count,
                     },
                     restore: vec![],
+                    layout: None,
                 }],
             },
         );
@@ -245,4 +250,107 @@ fn defined_names_survive_ods_export() {
     if let Ok(dir) = std::env::var("IRON_LO_OUT") {
         std::fs::write(std::path::Path::new(&dir).join("names.ods"), ods).unwrap();
     }
+}
+
+/// The book with row heights, hidden rows and columns, and column widths, so
+/// that a delete has a layout to destroy.
+fn laid_out_book() -> Workbook {
+    let mut wb = book();
+    wb.sheets[0].row_heights = vec![18.0, 0.0, 30.0, 0.0, 0.0, 12.5];
+    wb.sheets[0].hidden_rows = vec![2, 1];
+    wb.sheets[0].column_widths = vec![9.0, 4.0];
+    wb.sheets[0].hidden_columns = vec![1];
+    wb
+}
+
+/// A workbook as an ADF file, the form an editor opens natively.
+fn adf(workbook: &Workbook) -> Vec<u8> {
+    AdfWriter::new().write_workbook(workbook, &SemanticDoc::default(), "xlsx")
+}
+
+/// Every field a structural edit's layout covers, for one sheet.
+fn assert_same_layout(after: &Sheet, before: &Sheet) {
+    assert_eq!(after.cells, before.cells, "cells");
+    assert_eq!(after.row_heights, before.row_heights, "row heights");
+    assert_eq!(after.column_widths, before.column_widths, "column widths");
+    assert_eq!(after.hidden_rows, before.hidden_rows, "hidden rows");
+    assert_eq!(after.hidden_columns, before.hidden_columns, "hidden columns");
+}
+
+fn delete(axis: Axis, at: u32, count: u32) -> Command {
+    Command::StructuralEdit {
+        sheet: 0,
+        edit: Structure {
+            axis,
+            delete: true,
+            at,
+            count,
+        },
+        restore: vec![],
+        layout: None,
+    }
+}
+
+#[test]
+fn undoing_a_delete_restores_row_and_column_layout_exactly() {
+    for (axis, at, count) in [(Axis::Row, 1, 2), (Axis::Column, 0, 1), (Axis::Column, 1, 3)] {
+        let mut editor = Editor::open(&adf(&laid_out_book()), Some("b.adf")).unwrap();
+        let before = workbook_of(&editor);
+        let receipt = run(&mut editor, vec![delete(axis, at, count)]);
+        run(
+            &mut editor,
+            vec![Command::Undo {
+                transaction: receipt.transaction.unwrap(),
+            }],
+        );
+        assert_same_layout(&workbook_of(&editor).sheets[0], &before.sheets[0]);
+    }
+}
+
+#[test]
+fn an_undone_delete_saves_and_reopens_with_its_layout() {
+    let mut editor = Editor::open(&adf(&laid_out_book()), Some("b.adf")).unwrap();
+    let before = workbook_of(&editor);
+    let receipt = run(&mut editor, vec![delete(Axis::Row, 1, 2), delete(Axis::Column, 0, 1)]);
+    run(
+        &mut editor,
+        vec![Command::Undo {
+            transaction: receipt.transaction.unwrap(),
+        }],
+    );
+    let saved = editor.save("b.adf").unwrap();
+    let reopened = reopen(&saved, "b.adf");
+    assert_same_layout(&reopened.sheets[0], &before.sheets[0]);
+}
+
+#[test]
+fn redo_after_undo_reapplies_the_delete_and_undo_restores_again() {
+    let mut editor = Editor::open(&adf(&laid_out_book()), Some("b.adf")).unwrap();
+    let before = workbook_of(&editor);
+    let receipt = run(&mut editor, vec![delete(Axis::Row, 1, 2)]);
+    let deleted = workbook_of(&editor);
+    let transaction = receipt.transaction.unwrap();
+
+    run(&mut editor, vec![Command::Undo { transaction }]);
+    assert_same_layout(&workbook_of(&editor).sheets[0], &before.sheets[0]);
+
+    run(&mut editor, vec![Command::Redo { transaction }]);
+    assert_same_layout(&workbook_of(&editor).sheets[0], &deleted.sheets[0]);
+
+    run(&mut editor, vec![Command::Undo { transaction }]);
+    let saved = editor.save("b.adf").unwrap();
+    assert_same_layout(&reopen(&saved, "b.adf").sheets[0], &before.sheets[0]);
+}
+
+#[test]
+fn a_file_whose_structural_operations_carry_no_layout_still_opens() {
+    // An insert's undo carries no layout, so an insert-only history is the
+    // operation shape that 1.5 files hold.
+    let mut editor = Editor::open(&adf(&laid_out_book()), Some("b.adf")).unwrap();
+    run(&mut editor, vec![insert_row()]);
+    let live = workbook_of(&editor);
+    let saved = editor.save("b.adf").unwrap();
+    let reopened = reopen(&saved, "b.adf");
+    assert_same_layout(&reopened.sheets[0], &live.sheets[0]);
+    assert_eq!(reopened.sheets[0].row_heights, vec![18.0, 0.0, 0.0, 30.0, 0.0, 0.0, 12.5]);
 }

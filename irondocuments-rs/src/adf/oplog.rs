@@ -99,11 +99,15 @@ pub enum Change {
     },
     /// Insert or delete rows or columns, moving cells and rewriting formulas.
     /// `restore` cells are set afterwards; an undo of a delete carries the
-    /// cells the delete destroyed there. Added in ADF 1.5.
+    /// cells the delete destroyed there. Added in ADF 1.5. `layout` is the row
+    /// heights, column widths and hidden flags the delete destroyed, which the
+    /// undo puts back; added in ADF 1.6 as a separate tag so 1.5 operations
+    /// keep their bytes.
     Structure {
         sheet: u32,
         edit: crate::sheet_edit::Structure,
         restore: Vec<(u32, crate::sheet::Cell)>,
+        layout: Option<crate::sheet_edit::StructureLayout>,
     },
 }
 
@@ -129,6 +133,10 @@ const TAG_RESTORE: u8 = 5;
 const TAG_CLEAR_CELL: u8 = 6;
 const TAG_TRANSACTION: u8 = 7;
 const TAG_STRUCTURE: u8 = 8;
+/// A structural operation that also carries a layout. Its own tag, not a tail
+/// on [`TAG_STRUCTURE`]: an operation has no length framing, so a 1.5 reader
+/// could not tell an optional tail from the next operation.
+const TAG_STRUCTURE_LAYOUT: u8 = 9;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -475,8 +483,17 @@ fn encode_op(out: &mut Writer, op: &Op) {
             out.u32(*row);
             out.u32(*column);
         }
-        Change::Structure { sheet, edit, restore } => {
-            out.u8(TAG_STRUCTURE);
+        Change::Structure {
+            sheet,
+            edit,
+            restore,
+            layout,
+        } => {
+            out.u8(if layout.is_some() {
+                TAG_STRUCTURE_LAYOUT
+            } else {
+                TAG_STRUCTURE
+            });
             out.u32(*sheet);
             out.u8(u8::from(edit.axis == crate::sheet_edit::Axis::Column));
             out.u8(u8::from(edit.delete));
@@ -486,6 +503,18 @@ fn encode_op(out: &mut Writer, op: &Op) {
             for (target, cell) in restore {
                 out.u32(*target);
                 out.bytes_with_len(&codec::encode_cell_standalone(cell));
+            }
+            if let Some(layout) = layout {
+                out.u32(layout.len);
+                out.usize(layout.sizes.len());
+                for size in &layout.sizes {
+                    out.f64(*size);
+                }
+                out.usize(layout.hidden.len());
+                for (position, index) in &layout.hidden {
+                    out.u32(*position);
+                    out.u32(*index);
+                }
             }
         }
         Change::Transaction { entry } => {
@@ -562,7 +591,7 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
             )
             .map_err(|_| AdfError::Malformed("invalid transaction history"))?,
         },
-        TAG_STRUCTURE => {
+        tag @ (TAG_STRUCTURE | TAG_STRUCTURE_LAYOUT) => {
             let sheet = reader.u32()?;
             let axis = match reader.u8()? {
                 0 => crate::sheet_edit::Axis::Row,
@@ -586,7 +615,28 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
                 let target = reader.u32()?;
                 restore.push((target, codec::decode_cell_standalone(reader.bytes_with_len()?)?));
             }
-            Change::Structure { sheet, edit, restore }
+            let layout = if tag == TAG_STRUCTURE_LAYOUT {
+                let len = reader.u32()?;
+                let size_count = reader.count()?;
+                let mut sizes = Vec::with_capacity(size_count.min(4096));
+                for _ in 0..size_count {
+                    sizes.push(reader.f64()?);
+                }
+                let hidden_count = reader.count()?;
+                let mut hidden = Vec::with_capacity(hidden_count.min(4096));
+                for _ in 0..hidden_count {
+                    hidden.push((reader.u32()?, reader.u32()?));
+                }
+                Some(crate::sheet_edit::StructureLayout { len, sizes, hidden })
+            } else {
+                None
+            };
+            Change::Structure {
+                sheet,
+                edit,
+                restore,
+                layout,
+            }
         }
         _ => return Err(AdfError::Malformed("unknown operation tag")),
     };
@@ -625,4 +675,75 @@ pub fn edit_counts(log: &OpLog) -> HashMap<u64, usize> {
         *counts.entry(op.author).or_insert(0) += 1;
     }
     counts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet_edit::{Axis, Structure, StructureLayout};
+
+    fn structural(layout: Option<StructureLayout>) -> Op {
+        Op {
+            id: OpId { counter: 1, actor: 2 },
+            author: 2,
+            timestamp: 3,
+            change: Change::Structure {
+                sheet: 0,
+                edit: Structure {
+                    axis: Axis::Row,
+                    delete: false,
+                    at: 1,
+                    count: 1,
+                },
+                restore: vec![],
+                layout,
+            },
+        }
+    }
+
+    /// An operation exactly as a 1.5 writer laid it out: tag 8, no layout.
+    #[test]
+    fn a_structural_operation_without_a_layout_keeps_the_1_5_bytes() {
+        let mut legacy = Writer::new();
+        legacy.usize(0); // actors
+        legacy.usize(1); // operations
+        legacy.u64(1); // id counter
+        legacy.u64(2); // id actor
+        legacy.u64(2); // author
+        legacy.u64(3); // timestamp
+        legacy.u8(TAG_STRUCTURE);
+        legacy.u32(0); // sheet
+        legacy.u8(0); // row axis
+        legacy.u8(0); // insert
+        legacy.u32(1); // at
+        legacy.u32(1); // count
+        legacy.usize(0); // restore
+
+        let parsed = OpLog::parse(&legacy.bytes).unwrap();
+        let op = parsed.ops().next().unwrap();
+        assert!(matches!(&op.change, Change::Structure { layout: None, .. }));
+
+        let mut log = OpLog::new();
+        log.apply(structural(None));
+        assert_eq!(log.encode(), legacy.bytes, "a current writer emits the 1.5 bytes");
+    }
+
+    #[test]
+    fn a_layout_round_trips_under_its_own_tag() {
+        let layout = StructureLayout {
+            len: 4,
+            sizes: vec![2.5, 0.0],
+            hidden: vec![(0, 1), (3, 2)],
+        };
+        let mut log = OpLog::new();
+        log.apply(structural(Some(layout.clone())));
+        let bytes = log.encode();
+        assert!(bytes.contains(&TAG_STRUCTURE_LAYOUT));
+
+        let parsed = OpLog::parse(&bytes).unwrap();
+        match &parsed.ops().next().unwrap().change {
+            Change::Structure { layout: Some(read), .. } => assert_eq!(*read, layout),
+            other => panic!("layout lost: {other:?}"),
+        }
+    }
 }

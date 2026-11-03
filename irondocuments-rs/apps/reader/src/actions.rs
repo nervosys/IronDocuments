@@ -473,7 +473,7 @@ pub(crate) fn execute_as(
                 return match result {
                     Ok(bytes) => json!({ "format": to, "bytes": bytes,
                         "revision":irondocuments::command::revision(session.log()),
-                        "warnings": if to.eq_ignore_ascii_case("ods") { vec!["ODS exports typed cells, formulas, links, visibility, column widths, row heights, validated merge ranges, frozen panes, fixed-decimal number formats and workbook-scoped names; other number formats, error cells and sheet-scoped names are refused. Supported literal ODS reopens as a typed editable workbook; unsupported features retain document reading only. Native history and unsupported source package objects are not preserved."] } else { vec!["Exports modeled content only; original package parts and unsupported features are not preserved."] } }),
+                        "warnings": if to.eq_ignore_ascii_case("ods") { vec!["ODS exports typed cells, formulas, links, visibility, column widths, row heights, validated merge ranges, frozen panes, workbook-scoped names and number formats built from digit places, grouping, percent signs, literal text, currency symbols and date or time fields; other number formats (conditions, colours, fractions, scientific notation, elapsed time, text formats), built-in xlsx format ids, error cells and sheet-scoped names are refused. Supported literal ODS reopens as a typed editable workbook; unsupported features retain document reading only. Native history and unsupported source package objects are not preserved."] } else { vec!["Exports modeled content only; original package parts and unsupported features are not preserved."] } }),
                     Err(why) => error(&why.to_string()),
                 };
             }

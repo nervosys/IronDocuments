@@ -148,7 +148,7 @@ pub fn capabilities() -> serde_json::Value {
             {
                 "name": "export",
                 "arguments": { "to": "markdown | html | text | csv | xlsx | ods | docx", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
-                "limitations": "ODS writes literal typed cells, links, visibility, validated merge ranges and fixed-decimal number formats (0 through six decimal places); unsupported modeled fields are refused and literal ODS reimport is supported; unsupported features retain document reading only. XLSX writes typed workbook fields only; CSV supports a single visible sheet and uses cached formula results. DOCX supports prose runs, headings, simple lists and tables; unsupported modeled content is refused. Binary exports return bytes with fidelity warnings."
+                "limitations": "ODS writes literal typed cells, links, visibility, validated merge ranges and number formats built from digit places, grouping, percent, literal, currency and date or time codes; unsupported modeled fields are refused and literal ODS reimport is supported; unsupported features retain document reading only. XLSX writes typed workbook fields only; CSV supports a single visible sheet and uses cached formula results. DOCX supports prose runs, headings, simple lists and tables; unsupported modeled content is refused. Binary exports return bytes with fidelity warnings."
             }
         ],
         "concurrency": {

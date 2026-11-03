@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Strict, bounded typed import of literal-cell ODS workbooks.
+use super::numbers::Family;
 use crate::{
     PdfError,
     container::zip::ZipArchive,
@@ -291,10 +292,14 @@ fn default_cell(style: &str, map: &HashMap<String, CellStyle>) -> Result<(), Pdf
             .get(name)
             .ok_or_else(|| refuse("unresolved default cell style"))?;
         if value.data {
-            return Err(refuse("default cell style carries a number format"));
+            return Err(refuse(&format!(
+                "default cell style '{name}' carries a number format"
+            )));
         }
         if value.unsupported {
-            return Err(refuse("default cell style carries unsupported formatting"));
+            return Err(refuse(&format!(
+                "default cell style '{name}' carries formatting the reader does not express (font, colour, fill, border or alignment)"
+            )));
         }
         current = value.parent.as_deref();
     }
@@ -343,6 +348,145 @@ fn allowed(e: &Element, names: &[&str]) -> Result<(), PdfError> {
         Ok(())
     }
 }
+/// The stored number of a `float`, `percentage` or `currency` cell.
+fn number_value(e: &Element) -> Result<f64, PdfError> {
+    e.attr_local("value")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| refuse("invalid numeric value"))
+}
+
+/// A typed cell must carry a format of the kind its value is, or its reading is not
+/// the one the file states.
+fn require_family(
+    family: Option<super::numbers::Family>,
+    kind: &str,
+    allowed: &[super::numbers::Family],
+) -> Result<(), PdfError> {
+    match family {
+        Some(family) if allowed.contains(&family) => Ok(()),
+        _ => Err(refuse(&format!(
+            "{kind} cells need a matching number format"
+        ))),
+    }
+}
+
+/// The serial number Excel and OpenDocument share, counted from 1899-12-30, for an
+/// ISO date with an optional time. Dates before 1900-03-01 are refused: Excel's
+/// serials for them follow its 1900 leap-year error, which this serial does not
+/// reproduce.
+fn date_serial(value: Option<&str>) -> Result<f64, PdfError> {
+    let invalid = || refuse("invalid date value");
+    let value = value.ok_or_else(invalid)?;
+    let (date, time) = match value.split_once('T') {
+        Some((date, time)) => (date, Some(time)),
+        None => (value, None),
+    };
+    let parts: Vec<&str> = date.split('-').collect();
+    let [year, month, day] = parts.as_slice() else {
+        return Err(invalid());
+    };
+    let year: i64 = year.parse().map_err(|_| invalid())?;
+    let month: i64 = month.parse().map_err(|_| invalid())?;
+    let day: i64 = day.parse().map_err(|_| invalid())?;
+    if !(1900..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+    {
+        return Err(invalid());
+    }
+    let days = days_from_civil(year, month, day) - days_from_civil(1899, 12, 30);
+    let fraction = match time {
+        Some(time) => time_of_day(time)?,
+        None => 0.0,
+    };
+    let serial = days as f64 + fraction;
+    if serial < 61.0 {
+        return Err(refuse("dates before 1900-03-01 are not implemented"));
+    }
+    Ok(serial)
+}
+
+/// The fraction of a day for `HH:MM` or `HH:MM:SS(.fraction)`.
+fn time_of_day(time: &str) -> Result<f64, PdfError> {
+    let invalid = || refuse("invalid time of day");
+    let parts: Vec<&str> = time.split(':').collect();
+    let [hours, minutes, seconds] = match parts.as_slice() {
+        [hours, minutes] => [*hours, *minutes, "0"],
+        [hours, minutes, seconds] => [*hours, *minutes, *seconds],
+        _ => return Err(invalid()),
+    };
+    let hours: u32 = hours.parse().map_err(|_| invalid())?;
+    let minutes: u32 = minutes.parse().map_err(|_| invalid())?;
+    let seconds: f64 = seconds.parse().map_err(|_| invalid())?;
+    if hours > 23 || minutes > 59 || !(0.0..60.0).contains(&seconds) {
+        return Err(invalid());
+    }
+    Ok((f64::from(hours) * 3600.0 + f64::from(minutes) * 60.0 + seconds) / 86400.0)
+}
+
+/// The fraction of a day for an ISO 8601 duration `PT..H..M..S`, which is how a
+/// `time` cell states its value.
+fn time_fraction(value: Option<&str>) -> Result<f64, PdfError> {
+    let invalid = || refuse("invalid time value");
+    let rest = value
+        .and_then(|v| v.strip_prefix("PT"))
+        .ok_or_else(invalid)?;
+    let mut seconds = 0.0;
+    let mut number = String::new();
+    // Units must appear once each and in order: hours, minutes, seconds.
+    let mut last = 0u8;
+    for c in rest.chars() {
+        match c {
+            '0'..='9' | '.' => number.push(c),
+            'H' | 'M' | 'S' => {
+                let rank = match c {
+                    'H' => 1,
+                    'M' => 2,
+                    _ => 3,
+                };
+                if rank <= last || number.is_empty() {
+                    return Err(invalid());
+                }
+                let amount: f64 = number.parse().map_err(|_| invalid())?;
+                seconds += amount
+                    * match c {
+                        'H' => 3600.0,
+                        'M' => 60.0,
+                        _ => 1.0,
+                    };
+                number.clear();
+                last = rank;
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if !number.is_empty() || last == 0 {
+        return Err(invalid());
+    }
+    Ok(seconds / 86400.0)
+}
+
+/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let year_of_era = y - era * 400;
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 fn cell(
     reader: &mut Reader<'_>,
     e: &Element,
@@ -387,15 +531,19 @@ fn cell(
             "number-columns-spanned",
             "number-rows-spanned",
             "style-name",
+            "date-value",
+            "time-value",
+            "currency",
         ],
     )?;
-    // A style with no number format reads as the cell's literal value does.
-    let number_format = match e.attr_local("style-name") {
-        Some(name) => formats
-            .resolve(name)
-            .ok_or_else(|| refuse("unsupported cell number style"))?,
+    // A style with no number format reads as the cell's literal value does. A style
+    // that cannot be expressed is refused here, with the reason the catalog recorded.
+    let format = match e.attr_local("style-name") {
+        Some(name) => formats.resolve(name).map_err(|why| refuse(&why))?,
         None => None,
     };
+    let family = format.as_ref().map(|(_, family)| *family);
+    let number_format = format.map(|(code, _)| code);
     let mut text = String::new();
     let mut href = None;
     let mut paragraphs = 0;
@@ -477,13 +625,25 @@ fn cell(
         return Err(refuse("partially linked cell content is not implemented"));
     }
     let value = match e.attr_local("value-type") {
-        Some("float") => {
-            let value = e
-                .attr_local("value")
-                .and_then(|v| v.parse::<f64>().ok())
-                .filter(|n| n.is_finite())
-                .ok_or_else(|| refuse("invalid numeric value"))?;
-            Value::Number(value)
+        Some("float") => Value::Number(number_value(e)?),
+        // A percentage stores its fraction, a currency its amount, and a date or time
+        // its serial number. The format says how each reads, so it must be the kind
+        // the value is: a percentage that shows as a date would be a different reading.
+        Some("percentage") => {
+            require_family(family, "percentage", &[Family::Percent])?;
+            Value::Number(number_value(e)?)
+        }
+        Some("currency") => {
+            require_family(family, "currency", &[Family::Number])?;
+            Value::Number(number_value(e)?)
+        }
+        Some("date") => {
+            require_family(family, "date", &[Family::Date, Family::Time])?;
+            Value::Number(date_serial(e.attr_local("date-value"))?)
+        }
+        Some("time") => {
+            require_family(family, "time", &[Family::Time, Family::Date])?;
+            Value::Number(time_fraction(e.attr_local("time-value"))?)
         }
         Some("boolean") => Value::Bool(match e.attr_local("boolean-value") {
             Some("true" | "1") => true,
@@ -494,9 +654,7 @@ fn cell(
         None if !text.is_empty() => Value::Text(text),
         None => Value::Empty,
         _ => {
-            return Err(refuse(
-                "date, time, currency, percentage and error types are not implemented",
-            ));
+            return Err(refuse("unsupported cell value type"));
         }
     };
     if matches!(value, Value::Empty)

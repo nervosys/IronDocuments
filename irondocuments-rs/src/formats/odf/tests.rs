@@ -20,6 +20,7 @@ const NS: &str = concat!(
     r#" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0""#,
     r#" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0""#,
     r#" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0""#,
+    r#" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0""#,
     r#" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0""#,
     r#" xmlns:xlink="http://www.w3.org/1999/xlink""#,
 );
@@ -1089,5 +1090,104 @@ fn ods_reports_a_date_without_the_midnight_it_stores() {
     assert!(
         markdown.contains("2026-03-14 09:30:00"),
         "a real time is kept: {markdown}"
+    );
+}
+
+// ============================================================================
+// Typed number formats
+// ============================================================================
+
+/// Data styles and cell styles as LibreOffice and this writer state them.
+const TYPED_STYLES: &str = concat!(
+    r#"<number:percentage-style style:name="N1"><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1"/><number:text>%</number:text></number:percentage-style>"#,
+    r#"<style:style style:name="C1" style:family="table-cell" style:data-style-name="N1"/>"#,
+    r#"<number:currency-style style:name="N2"><number:currency-symbol number:language="en" number:country="US">$</number:currency-symbol><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1" number:grouping="true"/></number:currency-style>"#,
+    r#"<style:style style:name="C2" style:family="table-cell" style:data-style-name="N2"/>"#,
+    r#"<number:date-style style:name="N3"><number:year number:style="long"/><number:text>-</number:text><number:month number:style="long"/><number:text>-</number:text><number:day number:style="long"/></number:date-style>"#,
+    r#"<style:style style:name="C3" style:family="table-cell" style:data-style-name="N3"/>"#,
+    r#"<number:time-style style:name="N4"><number:hours number:style="long"/><number:text>:</number:text><number:minutes number:style="long"/><number:text>:</number:text><number:seconds number:style="long"/></number:time-style>"#,
+    r#"<style:style style:name="C4" style:family="table-cell" style:data-style-name="N4"/>"#,
+);
+
+const TYPED_BODY: &str = r#"<office:spreadsheet><table:table table:name="Typed"><table:table-row>
+  <table:table-cell table:style-name="C1" office:value-type="percentage" office:value="0.5"><text:p>50.00%</text:p></table:table-cell>
+  <table:table-cell table:style-name="C2" office:value-type="currency" office:currency="USD" office:value="1234.5"><text:p>$1,234.50</text:p></table:table-cell>
+  <table:table-cell table:style-name="C3" office:value-type="date" office:date-value="2026-03-14"><text:p>2026-03-14</text:p></table:table-cell>
+  <table:table-cell table:style-name="C4" office:value-type="time" office:time-value="PT12H30M00S"><text:p>12:30:00</text:p></table:table-cell>
+</table:table-row></table:table></office:spreadsheet>"#;
+
+/// The refusal a typed import gives, which must be a reason and not a silent drop.
+fn typed_refusal(zip: &[u8]) -> String {
+    match super::workbook::parse(zip) {
+        Err(crate::PdfError::Unsupported(message)) => message,
+        Err(other) => panic!("expected a refusal, got {other:?}"),
+        Ok(_) => panic!("expected a refusal"),
+    }
+}
+
+#[test]
+fn typed_ods_reads_percentage_currency_date_and_time_cells_with_their_formats() {
+    let zip = package(MIME_ODS, TYPED_STYLES, TYPED_BODY, &[]);
+    let (workbook, _) = super::workbook::parse(&zip).unwrap();
+    let cells = &workbook.sheets[0].cells;
+    let expected = [
+        (0.5, "0.00%"),
+        (1234.5, "$#,##0.00"),
+        // 2026-03-14 is serial 46095 counted from 1899-12-30.
+        (46095.0, "yyyy-mm-dd"),
+        // 12:30:00 is 45000 seconds, a fraction of 86400.
+        (45000.0 / 86400.0, "hh:mm:ss"),
+    ];
+    assert_eq!(cells.len(), expected.len());
+    for (cell, (value, format)) in cells.iter().zip(expected) {
+        let crate::sheet::Value::Number(number) = cell.value else {
+            panic!("expected a number, got {:?}", cell.value);
+        };
+        assert!((number - value).abs() < 1e-9, "{number} != {value}");
+        assert_eq!(cell.number_format.as_deref(), Some(format));
+    }
+}
+
+#[test]
+fn typed_ods_refuses_a_typed_cell_whose_format_is_not_of_its_kind() {
+    let body = r#"<office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell office:value-type="date" office:date-value="2026-03-14"><text:p>x</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
+    let why = typed_refusal(&package(MIME_ODS, "", body, &[]));
+    assert!(
+        why.contains("date cells need a matching number format"),
+        "{why}"
+    );
+}
+
+#[test]
+fn typed_ods_refuses_a_cell_style_with_font_formatting_and_says_so() {
+    // LibreOffice's own xlsx-to-ODS output gives the default cell style a Calibri font.
+    let styles = r#"<style:style style:name="Default" style:family="table-cell"><style:table-cell-properties style:vertical-align="bottom"/><style:text-properties style:font-name="Calibri" fo:font-size="11pt"/></style:style>"#;
+    let body = r#"<office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell table:style-name="Default" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
+    let why = typed_refusal(&package(MIME_ODS, styles, body, &[]));
+    assert!(
+        why.contains("cell style 'Default' carries formatting the reader does not express"),
+        "{why}"
+    );
+}
+
+#[test]
+fn typed_ods_refuses_an_unexpressible_format_only_where_a_cell_uses_it() {
+    let styles = r#"<number:number-style style:name="N1"><number:scientific-number number:decimal-places="1" number:min-integer-digits="1"/></number:number-style><style:style style:name="C1" style:family="table-cell" style:data-style-name="N1"/>"#;
+    let plain = r#"<office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
+    assert!(super::workbook::parse(&package(MIME_ODS, styles, plain, &[])).is_ok());
+    let used = r#"<office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell table:style-name="C1" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
+    let why = typed_refusal(&package(MIME_ODS, styles, used, &[]));
+    assert!(why.contains("scientific-number"), "{why}");
+}
+
+#[test]
+fn typed_ods_formats_read_from_libreoffice_style_data_write_back_to_the_same_workbook() {
+    let zip = package(MIME_ODS, TYPED_STYLES, TYPED_BODY, &[]);
+    let (workbook, _) = super::workbook::parse(&zip).unwrap();
+    let written = crate::writer_ods::ods(&workbook).unwrap();
+    let (again, _) = super::workbook::parse(&written).unwrap();
+    assert_eq!(
+        serde_json::to_value(&again).unwrap(),
+        serde_json::to_value(&workbook).unwrap()
     );
 }

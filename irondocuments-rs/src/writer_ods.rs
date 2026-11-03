@@ -109,7 +109,9 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     if workbook.sheets.len() > 128 {
         return Err(fail("ODS writer supports at most 128 sheets"));
     }
-    let mut formats = Vec::<String>::new();
+    // Each distinct format code, parsed into the pieces its data style is made of.
+    let mut formats = Vec::<Vec<crate::formats::odf::numbers::Piece>>::new();
+    let mut format_index = std::collections::HashMap::<String, usize>::new();
     let mut column_styles = Vec::<String>::new();
     let mut row_styles = Vec::<String>::new();
     let mut text_bytes = 0usize;
@@ -200,13 +202,19 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             return Err(fail("ODS writer exceeds one million total grid positions"));
         }
         for cell in &sheet.cells {
-            if let Some(format) = &cell.number_format {
-                if crate::formats::odf::numbers::decimals(format).is_none() {
-                    return Err(fail("unsupported ODS number format"));
+            if let Some(format) = &cell.number_format
+                && !format_index.contains_key(format)
+            {
+                if format.starts_with("builtin:") {
+                    return Err(fail(
+                        "ODS number format refused: built-in xlsx format ids are not mapped",
+                    ));
                 }
-                if !formats.contains(format) {
-                    formats.push(format.clone());
-                }
+                let pieces = crate::formats::odf::numbers::parse_code(format).map_err(|why| {
+                    fail(&format!("ODS number format '{format}' is refused: {why}"))
+                })?;
+                format_index.insert(format.clone(), formats.len());
+                formats.push(pieces);
             }
             if matches!(cell.value,Value::Number(n) if !n.is_finite())
                 || matches!(cell.value, Value::Error(_))
@@ -240,9 +248,11 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet>",
     );
     let mut number_styles = String::new();
-    for (index, format) in formats.iter().enumerate() {
-        let d = crate::formats::odf::numbers::decimals(format).unwrap();
-        number_styles.push_str(&format!("<number:number-style style:name=\"N{index}\"><number:number number:decimal-places=\"{d}\" number:min-integer-digits=\"1\" number:grouping=\"false\"/></number:number-style><style:style style:name=\"C{index}\" style:family=\"table-cell\" style:data-style-name=\"N{index}\"/>"));
+    for (index, pieces) in formats.iter().enumerate() {
+        let data_style = crate::formats::odf::numbers::ods_style_xml(&format!("N{index}"), pieces)
+            .map_err(|why| fail(&why))?;
+        number_styles.push_str(&data_style);
+        number_styles.push_str(&format!("<style:style style:name=\"C{index}\" style:family=\"table-cell\" style:data-style-name=\"N{index}\"/>"));
     }
     for (index, length) in column_styles.iter().enumerate() {
         number_styles.push_str(&format!("<style:style style:name=\"co{index}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{length}\"/></style:style>"));
@@ -374,7 +384,7 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                 let style = cell
                     .number_format
                     .as_ref()
-                    .and_then(|f| formats.iter().position(|v| v == f))
+                    .and_then(|f| format_index.get(f))
                     .map(|i| format!(" table:style-name=\"C{i}\""))
                     .unwrap_or_default();
                 body.push_str(&format!("<table:table-cell{attrs}{style}{span}><text:p>"));
@@ -635,9 +645,51 @@ mod tests {
                 serde_json::to_value(&book).unwrap()
             );
         }
-        for format in ["#,##0.00", "0%", "yyyy-mm-dd", "0.0000000", "General"] {
-            assert!(crate::formats::odf::numbers::decimals(format).is_none());
+        for format in ["0.0000000", "General", "0.0E+00", "[Red]0.00", "@"] {
+            assert!(crate::formats::odf::numbers::parse_code(format).is_err());
         }
+    }
+
+    #[test]
+    fn number_formats_round_trip_through_ods() {
+        let formats = [
+            "0",
+            "0.00",
+            "0.000000",
+            "00",
+            "#,##0",
+            "#,##0.00",
+            "0%",
+            "0.00%",
+            "#,##0%",
+            "\"€\"#,##0.00",
+            "#,##0.00\" kg\"",
+            "yyyy-mm-dd",
+            "dd/mm/yyyy",
+            "d mmm yyyy",
+            "dddd\", \"mmmm d\", \"yyyy",
+            "hh:mm:ss",
+            "h:mm AM/PM",
+            "mm:ss",
+            "yyyy-mm-dd hh:mm",
+        ];
+        let mut sheet = Sheet::new("Formats");
+        for (row, format) in formats.iter().enumerate() {
+            let mut cell = Cell::new(row as u32, 0, Value::Number(46095.5 + row as f64));
+            cell.number_format = Some((*format).into());
+            sheet.set(cell);
+        }
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        let doc = crate::document::Document::open(&bytes).unwrap();
+        let restored = crate::agent_ops::workbook_of(&bytes, &doc).unwrap();
+        assert_eq!(
+            serde_json::to_value(&restored).unwrap(),
+            serde_json::to_value(&book).unwrap()
+        );
     }
 
     #[test]
@@ -696,7 +748,7 @@ mod tests {
         assert!(ods(&book).is_err());
         let mut book = base();
         let mut cell = Cell::new(0, 0, Value::Number(1.0));
-        cell.number_format = Some("#,##0.00".into());
+        cell.number_format = Some("[Red]#,##0.00".into());
         book.sheets[0].set(cell);
         assert!(ods(&book).is_err());
         let mut book = base();

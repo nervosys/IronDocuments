@@ -339,6 +339,26 @@ fn shift_list(list: &mut Vec<u32>, edit: Edit) {
     *list = list.iter().filter_map(|&v| edit.point(v)).collect();
 }
 
+/// Moves row heights with their rows. An inserted row states no height, so it
+/// takes 0 rather than a neighbour's, and a deleted row takes its height with it.
+fn shift_heights(heights: &mut Vec<f64>, edit: Edit) {
+    match edit {
+        Edit::Insert { at, count } => {
+            let at = at as usize;
+            if at < heights.len() {
+                heights.splice(at..at, std::iter::repeat_n(0.0, count as usize));
+            }
+        }
+        Edit::Delete { at, count } => {
+            let (at, end) = (at as usize, at as usize + count as usize);
+            if at < heights.len() {
+                heights.drain(at..end.min(heights.len()));
+            }
+        }
+    }
+    crate::sheet::trim_row_heights(heights);
+}
+
 fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
     let mut kept = Vec::with_capacity(sheet.cells.len());
     for mut cell in std::mem::take(&mut sheet.cells) {
@@ -379,6 +399,7 @@ fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
 
     if axis == Axis::Row {
         shift_list(&mut sheet.hidden_rows, edit);
+        shift_heights(&mut sheet.row_heights, edit);
     } else {
         shift_list(&mut sheet.hidden_columns, edit);
         match edit {
@@ -659,6 +680,34 @@ mod tests {
         let s = &wb.sheets[0];
         assert_eq!(s.cell(2, 0).unwrap().formula.as_deref(), Some("SUM(A1:A2)"));
         assert_eq!(s.hidden_rows, vec![1]);
+    }
+
+    #[test]
+    fn row_heights_move_with_their_rows() {
+        let mut wb = book();
+        wb.sheets[0].row_heights = vec![10.0, 20.0, 30.0];
+        // Inserting before row 1 leaves the new row unstated and moves the rest down.
+        wb.insert_rows(0, 1, 2).unwrap();
+        assert_eq!(wb.sheets[0].row_heights, vec![10.0, 0.0, 0.0, 20.0, 30.0]);
+        // Deleting rows 0 to 3 takes their heights with them. The stated height of
+        // old row 4 moves up to row 0.
+        wb.delete_rows(0, 0, 4).unwrap();
+        assert_eq!(wb.sheets[0].row_heights, vec![30.0]);
+        // Deleting the only stated row leaves nothing stated, so nothing is stored.
+        wb.delete_rows(0, 0, 1).unwrap();
+        assert_eq!(wb.sheets[0].row_heights, Vec::<f64>::new());
+        // Trailing unstated rows are not kept either.
+        wb.sheets[0].row_heights = vec![0.0, 0.0, 5.0];
+        wb.delete_rows(0, 2, 1).unwrap();
+        assert_eq!(wb.sheets[0].row_heights, Vec::<f64>::new());
+        // An insert past the last stated row needs no storage at all.
+        wb.sheets[0].row_heights = vec![7.0];
+        wb.insert_rows(0, 5, 3).unwrap();
+        assert_eq!(wb.sheets[0].row_heights, vec![7.0]);
+        // Deleting a range that holds an unstated row keeps the rest in step.
+        wb.sheets[0].row_heights = vec![1.0, 0.0, 3.0];
+        wb.delete_rows(0, 1, 1).unwrap();
+        assert_eq!(wb.sheets[0].row_heights, vec![1.0, 3.0]);
     }
 
     #[test]

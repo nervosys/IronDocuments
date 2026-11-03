@@ -130,7 +130,7 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       declare `xmlns:of` or LibreOffice reports Err:510). Validated against real
       LibreOffice: `IRON_LO_OUT=<dir> cargo test --test structural_edit -- --ignored`,
       then `soffice --headless --convert-to csv`. Workbook-scoped defined names now round-trip (opens clean in LibreOffice).
-      Column widths now round-trip on ODS (fixed 0.1905 cm per char unit; unstated width reads back as 0). Still refused: LibreOffice-written `table:default-cell-style-name` on columns (so many real LO files do not import yet), frozen
+      Column widths now round-trip on ODS (fixed 0.1905 cm per char unit; unstated width reads back as 0). Row heights round-trip too (`Sheet::row_heights`, points; ODS stores only heights other than LibreOffice's 0.178 in default; xlsx `ht`), and LibreOffice's plain row, column and cell styles, boolean styles and inherited number formats are read. Still refused: cell styles with other formatting, error cells (LibreOffice `Err:510`), frozen
       panes (settings.xml), sheet-scoped names.
 - [ ] Typed XLS import (ODS and XLSX already typed); remove the "sheet refuses" paths.
 - [ ] Structural edits: insert/delete rows and columns (engine API done in

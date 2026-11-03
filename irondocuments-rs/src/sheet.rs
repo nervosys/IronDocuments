@@ -59,6 +59,36 @@ impl Workbook {
 /// three-decimal `cm` value round-trips to within 0.003 character.
 pub const CM_PER_CHAR_UNIT: f64 = 0.1905;
 
+/// Points in one inch. Row heights are stated in points, as XLSX states them.
+pub const POINTS_PER_INCH: f64 = 72.0;
+
+/// Centimetres in one inch.
+pub const CM_PER_INCH: f64 = 2.54;
+
+/// Centimetres occupied by one point of [`Sheet::row_heights`].
+pub const CM_PER_POINT: f64 = CM_PER_INCH / POINTS_PER_INCH;
+
+/// The height of a row that states none in LibreOffice: 0.178 in.
+///
+/// LibreOffice writes this height on nearly every row, so the ODS reader does
+/// not store it. A row at this height and a row with no stated height display
+/// the same, and storing it would cost one entry per row of a 1M-row sheet.
+pub const DEFAULT_ROW_HEIGHT_POINTS: f64 = 0.178 * POINTS_PER_INCH;
+
+/// How far a stated height may sit from [`DEFAULT_ROW_HEIGHT_POINTS`] and still
+/// count as the default. LibreOffice's own rounding of 0.178 in is far inside this.
+pub const DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS: f64 = 0.05;
+
+/// Drops trailing unstated rows, so a height vector never ends in a zero.
+///
+/// An empty vector therefore means no row states a height, and the vector
+/// reaches only as far as the last row that does.
+pub fn trim_row_heights(heights: &mut Vec<f64>) {
+    while heights.last().is_some_and(|height| *height <= 0.0) {
+        heights.pop();
+    }
+}
+
 /// One worksheet.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Sheet {
@@ -74,6 +104,13 @@ pub struct Sheet {
     /// Column widths in characters, where the source states them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub column_widths: Vec<f64>,
+    /// Row heights in points, by row index, where the source states them.
+    ///
+    /// `0` means no height is stated. The vector is empty when no row states
+    /// one, and otherwise ends at the last row that does (see
+    /// [`trim_row_heights`]), so a sheet with no heights costs nothing here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_heights: Vec<f64>,
     /// Rows and columns frozen at the top-left, as `(rows, columns)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<(u32, u32)>,

@@ -151,6 +151,11 @@ pub fn from_odf(formula: &str) -> Option<String> {
     let body = formula
         .strip_prefix("of:=")
         .or_else(|| formula.strip_prefix('='))?;
+    // A doubled prefix is what LibreOffice writes for a formula it could not read.
+    // It is not a formula, and passing it on would store text the engine rejects.
+    if body.starts_with("of:=") || body.starts_with('=') {
+        return None;
+    }
     let chars: Vec<char> = body.chars().collect();
     let mut out = String::new();
     let mut i = 0;

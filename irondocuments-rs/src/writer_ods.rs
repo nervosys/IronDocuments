@@ -2,7 +2,7 @@
 //! Conservative literal-cell OpenDocument spreadsheet output.
 use crate::{
     PdfError,
-    sheet::{CM_PER_CHAR_UNIT, Value, Workbook},
+    sheet::{CM_PER_CHAR_UNIT, CM_PER_POINT, Value, Workbook},
 };
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
 fn escaped(text: &str) -> Result<String, PdfError> {
@@ -42,7 +42,13 @@ fn paragraph(text: &str) -> Result<String, PdfError> {
 fn column_length(width: f64) -> String {
     format!("{:.3}cm", width * CM_PER_CHAR_UNIT)
 }
-/// Writes literals, visibility and column widths only. Unsupported fields are refused before packaging.
+/// The OpenDocument length for a row height in points, as centimetres. Written in
+/// full precision, so that the height reads back as the same number.
+fn row_length(height: f64) -> String {
+    format!("{}cm", height * CM_PER_POINT)
+}
+
+/// Writes literals, visibility, column widths and row heights only. Unsupported fields are refused before packaging.
 pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     let fail = |why: &str| PdfError::ExportError(why.into());
     if workbook.sheets.is_empty() || workbook.sheets.iter().all(|s| s.hidden) {
@@ -59,6 +65,7 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     }
     let mut formats = Vec::<String>::new();
     let mut column_styles = Vec::<String>::new();
+    let mut row_styles = Vec::<String>::new();
     let mut text_bytes = 0usize;
     let mut positions = 0u64;
     let mut names = std::collections::HashSet::new();
@@ -117,12 +124,27 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             columns = columns.max(column.saturating_add(1));
         }
         columns = columns.max(u32::try_from(sheet.column_widths.len()).unwrap_or(u32::MAX));
+        if sheet.row_heights.iter().any(|h| !h.is_finite() || *h < 0.0) {
+            return Err(fail("invalid ODS row height"));
+        }
+        // A stated height keeps its row in the grid even when the row holds no cell.
+        if let Some(last) = sheet.row_heights.iter().rposition(|h| *h > 0.0) {
+            rows = rows.max(u32::try_from(last + 1).unwrap_or(u32::MAX));
+        }
         rows = rows.max(1);
         columns = columns.max(1);
         if rows > 4096 || columns > 1024 || u64::from(rows) * u64::from(columns) > 250_000 {
             return Err(fail(
                 "ODS literal writer is limited to 4096 rows, 1024 columns and 250000 grid positions per sheet",
             ));
+        }
+        // Bounded by the grid check above, so the styles collected here are few.
+        // A height of zero is no height, and gets no style.
+        for height in sheet.row_heights.iter().copied().filter(|h| *h > 0.0) {
+            let length = row_length(height);
+            if !row_styles.contains(&length) {
+                row_styles.push(length);
+            }
         }
         positions = positions.saturating_add(u64::from(rows) * u64::from(columns));
         if positions > 1_000_000 {
@@ -176,6 +198,10 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     for (index, length) in column_styles.iter().enumerate() {
         number_styles.push_str(&format!("<style:style style:name=\"co{index}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{length}\"/></style:style>"));
     }
+    // Not optimal: a stated height is kept, rather than recomputed from the content.
+    for (index, length) in row_styles.iter().enumerate() {
+        number_styles.push_str(&format!("<style:style style:name=\"ro{index}\" style:family=\"table-row\"><style:table-row-properties style:row-height=\"{length}\" style:use-optimal-row-height=\"false\"/></style:style>"));
+    }
     body = body.replace(
         "</office:automatic-styles>",
         &format!("{number_styles}</office:automatic-styles>"),
@@ -228,11 +254,21 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             column = end;
         }
         for row in 0..rows {
-            body.push_str(if sheet.hidden_rows.contains(&row) {
-                "<table:table-row table:visibility=\"collapse\">"
-            } else {
-                "<table:table-row>"
-            });
+            let mut attributes = String::new();
+            let height = sheet
+                .row_heights
+                .get(row as usize)
+                .copied()
+                .filter(|h| *h > 0.0);
+            if let Some(index) =
+                height.and_then(|h| row_styles.iter().position(|s| *s == row_length(h)))
+            {
+                attributes.push_str(&format!(" table:style-name=\"ro{index}\""));
+            }
+            if sheet.hidden_rows.contains(&row) {
+                attributes.push_str(" table:visibility=\"collapse\"");
+            }
+            body.push_str(&format!("<table:table-row{attributes}>"));
             let mut column = 0;
             while column < columns {
                 let merge = merge_map.get(&(row, column)).map(|i| &sheet.merges[*i]);
@@ -412,6 +448,34 @@ mod tests {
         }
     }
     #[test]
+    fn row_heights_round_trip_through_ods() {
+        let mut sheet = Sheet::new("Heights");
+        sheet.set(Cell::new(0, 0, Value::Number(1.0)));
+        sheet.set(Cell::new(3, 0, Value::Number(2.0)));
+        // Row 1 states no height. Row 5 has a height and no cell, so it must still be written.
+        sheet.row_heights = vec![18.0, 0.0, 9.5, 0.0, 0.0, 30.0];
+        sheet.hidden_rows = vec![2];
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        let (read, _) = crate::formats::odf::workbook::parse(&bytes).unwrap();
+        let sheet = &read.sheets[0];
+        assert_eq!(sheet.row_heights.len(), 6);
+        for (got, want) in sheet.row_heights.iter().zip(&book.sheets[0].row_heights) {
+            assert!((got - want).abs() < 1e-9, "{got} != {want}");
+        }
+        assert_eq!(sheet.hidden_rows, vec![2]);
+        assert_eq!(sheet.cell(3, 0).unwrap().value, Value::Number(2.0));
+        // Writing what was read gives the same heights again.
+        let (reread, _) = crate::formats::odf::workbook::parse(&ods(&read).unwrap()).unwrap();
+        for (a, b) in reread.sheets[0].row_heights.iter().zip(&sheet.row_heights) {
+            assert!((a - b).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn shared_conversion_uses_the_writer_and_preserves_typed_reimport() {
         let mut sheet = Sheet::new("Literal");
         sheet.set(Cell::new(0, 0, Value::Number(3.0)));
@@ -536,6 +600,18 @@ mod tests {
         assert!(ods(&book).is_err());
         let mut book = base();
         book.sheets[0].column_widths = vec![1.0; 1025];
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].row_heights = vec![f64::NAN];
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].row_heights = vec![-2.0];
+        assert!(ods(&book).is_err());
+        // A height on row 4097 would need a grid past the writer's row bound.
+        let mut book = base();
+        let mut heights = vec![0.0; 4096];
+        heights.push(5.0);
+        book.sheets[0].row_heights = heights;
         assert!(ods(&book).is_err());
         let mut book = base();
         book.sheets[0].frozen = Some((1, 1));

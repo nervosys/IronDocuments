@@ -4,10 +4,18 @@ use crate::{
     PdfError,
     container::zip::ZipArchive,
     doc::SemanticDoc,
-    sheet::{CM_PER_CHAR_UNIT, Cell, Sheet, Value, Workbook},
+    sheet::{
+        CM_PER_CHAR_UNIT, CM_PER_INCH, CM_PER_POINT, Cell, DEFAULT_ROW_HEIGHT_POINTS,
+        DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS, Sheet, Value, Workbook,
+    },
     xml::{Element, Event, Reader, ns},
 };
 use std::collections::{HashMap, HashSet};
+/// Entries across the whole workbook in which row heights may be stored: one
+/// sheet's worth of rows. A height on the last row of every sheet would otherwise
+/// cost 8 MiB a sheet.
+const MAX_ROW_HEIGHT_SLOTS: usize = 1_048_576;
+
 fn refuse(why: &str) -> PdfError {
     PdfError::Unsupported(format!("typed ODS import: {why}"))
 }
@@ -43,30 +51,68 @@ struct CellStyle {
     /// Carries formatting the reader does not express.
     unsupported: bool,
 }
-/// Converts an ODF length such as `2.258cm` into character units.
-fn length_in_chars(value: &str) -> Result<f64, PdfError> {
+/// Converts an ODF length such as `2.258cm`, `0.178in` or `12pt` into centimetres.
+fn length_in_cm(value: &str) -> Result<f64, PdfError> {
     let split = value
         .find(|c: char| c.is_ascii_alphabetic())
         .unwrap_or(value.len());
     let (number, unit) = value.split_at(split);
-    let number: f64 = number.parse().map_err(|_| refuse("invalid column width"))?;
+    let number: f64 = number.parse().map_err(|_| refuse("invalid length"))?;
     let cm = match unit {
         "cm" => number,
         "mm" => number / 10.0,
-        "in" => number * 2.54,
-        "pt" => number * 2.54 / 72.0,
-        _ => return Err(refuse("unsupported column width unit")),
+        "in" => number * CM_PER_INCH,
+        "pt" => number * CM_PER_POINT,
+        _ => return Err(refuse("unsupported length unit")),
     };
     if !cm.is_finite() || cm < 0.0 {
-        return Err(refuse("invalid column width"));
+        return Err(refuse("invalid length"));
     }
-    Ok(cm / CM_PER_CHAR_UNIT)
+    Ok(cm)
+}
+
+/// Converts an ODF length into character units, the unit of column widths.
+fn length_in_chars(value: &str) -> Result<f64, PdfError> {
+    Ok(length_in_cm(value)? / CM_PER_CHAR_UNIT)
+}
+
+/// Converts an ODF length into points, the unit of row heights.
+fn length_in_points(value: &str) -> Result<f64, PdfError> {
+    Ok(length_in_cm(value)? / CM_PER_POINT)
+}
+
+/// The height of a `table-row` style: `None` when it states no height. Only the
+/// height, LibreOffice's optimal-height flag and `break-before="auto"` are
+/// understood; any other property is refused.
+fn row_height(e: &Element) -> Result<Option<f64>, PdfError> {
+    let mut height = None;
+    for (key, value) in &e.attrs {
+        if key.starts_with("xmlns") {
+            continue;
+        }
+        match key.rsplit(':').next() {
+            Some("row-height") => {
+                let points = length_in_points(value)?;
+                // A zero height would hide the row, which this model cannot express.
+                if points <= 0.0 {
+                    return Err(refuse("zero row height is not implemented"));
+                }
+                height = Some(points);
+            }
+            Some("use-optimal-row-height") if matches!(value.as_str(), "true" | "false") => {}
+            Some("break-before") if value == "auto" => {}
+            _ => return Err(refuse("unsupported row styling")),
+        }
+    }
+    Ok(height)
 }
 /// The named styles one workbook's worksheets resolve against.
 #[derive(Default)]
 struct Styles {
     tables: HashMap<String, TableStyle>,
     columns: HashMap<String, f64>,
+    /// Row styles by name, each giving the row's stated height in points, if any.
+    rows: HashMap<String, Option<f64>>,
     cells: HashMap<String, CellStyle>,
 }
 
@@ -92,6 +138,7 @@ fn styles(
     bytes: &[u8],
     map: &mut HashMap<String, TableStyle>,
     columns: &mut HashMap<String, f64>,
+    rows: &mut HashMap<String, Option<f64>>,
     cells: &mut HashMap<String, CellStyle>,
 ) -> Result<(), PdfError> {
     if bytes.len() > 64 * 1024 * 1024 {
@@ -101,12 +148,14 @@ fn styles(
     let mut current = None;
     let mut current_column: Option<String> = None;
     let mut current_cell: Option<String> = None;
+    let mut current_row: Option<String> = None;
     while let Some(event) = reader.read_event() {
         match event {
             Event::Start(e) if e.is(ns::ODF_STYLE, "style") => {
                 current = None;
                 current_column = None;
                 current_cell = None;
+                current_row = None;
                 if e.attr_local("family") == Some("table-cell") {
                     let name = e
                         .attr_local("name")
@@ -138,6 +187,20 @@ fn styles(
                             .ok_or_else(|| refuse("column style has no name"))?
                             .to_string(),
                     );
+                } else if e.attr_local("family") == Some("table-row") {
+                    let name = e
+                        .attr_local("name")
+                        .ok_or_else(|| refuse("row style has no name"))?
+                        .to_string();
+                    // A row style with a parent or any other attribute would
+                    // inherit or change something this reader does not follow.
+                    if e.attrs.iter().any(|(k, _)| {
+                        !k.starts_with("xmlns")
+                            && !matches!(k.rsplit(':').next(), Some("name" | "family"))
+                    }) {
+                        return Err(refuse("unsupported row style"));
+                    }
+                    current_row = Some(name);
                 } else if e.attr_local("family") == Some("table") {
                     let name = e
                         .attr_local("name")
@@ -184,6 +247,14 @@ fn styles(
                     }
                 }
             }
+            Event::Start(e) if e.is(ns::ODF_STYLE, "table-row-properties") => {
+                if let Some(name) = &current_row {
+                    rows.insert(name.clone(), row_height(&e)?);
+                    if rows.len() > 4096 {
+                        return Err(refuse("row style count exceeds 4096"));
+                    }
+                }
+            }
             // Any property inside a cell style counts as formatting, since the reader
             // does not express cell formatting.
             Event::Start(e)
@@ -198,6 +269,7 @@ fn styles(
                 current = None;
                 current_column = None;
                 current_cell = None;
+                current_row = None;
             }
             _ => {}
         }
@@ -278,6 +350,15 @@ fn cell(
     if e.attr_local("content-validation-name").is_some() {
         return Err(refuse("validation is not implemented"));
     }
+    // LibreOffice states a cell's type twice: once for the document, and once in
+    // calcext, where a cell showing an error such as Err:510 is "error". Its stored
+    // text is then not a value, and the reader has no error to give it instead.
+    if e.attrs
+        .iter()
+        .any(|(k, v)| k.rsplit(':').next() == Some("value-type") && v == "error")
+    {
+        return Err(refuse("error cells are not implemented"));
+    }
     let formula = match e.attr_local("formula") {
         Some(f) => Some(
             crate::odf_formula::from_odf(f)
@@ -307,12 +388,11 @@ fn cell(
             "style-name",
         ],
     )?;
+    // A style with no number format reads as the cell's literal value does.
     let number_format = match e.attr_local("style-name") {
-        Some(name) => Some(
-            formats
-                .resolve(name)
-                .ok_or_else(|| refuse("unsupported cell number style"))?,
-        ),
+        Some(name) => formats
+            .resolve(name)
+            .ok_or_else(|| refuse("unsupported cell number style"))?,
         None => None,
     };
     let mut text = String::new();
@@ -440,6 +520,7 @@ fn worksheet(
     styles: &Styles,
     stored: &mut usize,
     text_budget: &mut usize,
+    height_slots: &mut usize,
     formats: &super::numbers::Catalog,
 ) -> Result<Sheet, PdfError> {
     allowed(e, &["name", "style-name"])?;
@@ -493,17 +574,22 @@ fn worksheet(
                 column_definition = end;
             }
             Event::Start(start) if start.is(ns::ODF_TABLE, "table-row") => {
-                if start.attr_local("style-name").is_some() {
-                    return Err(refuse("row styles are not implemented"));
-                }
                 allowed(
                     &start,
                     &[
                         "number-rows-repeated",
                         "visibility",
+                        "style-name",
                         "default-cell-style-name",
                     ],
                 )?;
+                let height = match start.attr_local("style-name") {
+                    Some(style) => *styles
+                        .rows
+                        .get(style)
+                        .ok_or_else(|| refuse("unresolved row style"))?,
+                    None => None,
+                };
                 if let Some(style) = start.attr_local("default-cell-style-name") {
                     default_cell(style, &styles.cells)?;
                 }
@@ -600,6 +686,22 @@ fn worksheet(
                     }
                     sheet.hidden_rows.extend(row..end);
                 }
+                // A row at the default height displays the same as a row that states
+                // none, so only other heights are stored. That keeps a sheet where
+                // every row carries LibreOffice's default from costing an entry per row.
+                if let Some(height) = height.filter(|h| {
+                    (h - DEFAULT_ROW_HEIGHT_POINTS).abs() > DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS
+                }) {
+                    let grown = (end as usize).saturating_sub(sheet.row_heights.len());
+                    *height_slots = height_slots.saturating_add(grown);
+                    if *height_slots > MAX_ROW_HEIGHT_SLOTS {
+                        return Err(refuse("row height metadata exceeds limit"));
+                    }
+                    if sheet.row_heights.len() < end as usize {
+                        sheet.row_heights.resize(end as usize, 0.0);
+                    }
+                    sheet.row_heights[row as usize..end as usize].fill(height);
+                }
                 let added = cells
                     .len()
                     .checked_mul(rows as usize)
@@ -659,12 +761,14 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
     formats.read(&content);
     let mut table_styles = HashMap::new();
     let mut column_styles = HashMap::new();
+    let mut row_styles = HashMap::new();
     let mut cell_styles = HashMap::new();
     if let Some(bytes) = archive.read_optional("styles.xml") {
         styles(
             &bytes,
             &mut table_styles,
             &mut column_styles,
+            &mut row_styles,
             &mut cell_styles,
         )?;
     }
@@ -672,17 +776,20 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
         &content,
         &mut table_styles,
         &mut column_styles,
+        &mut row_styles,
         &mut cell_styles,
     )?;
     let resolved = Styles {
         tables: table_styles,
         columns: column_styles,
+        rows: row_styles,
         cells: cell_styles,
     };
     let mut reader = Reader::new(&content);
     let mut book = Workbook::default();
     let mut stored = 0;
     let mut text_budget = 0;
+    let mut height_slots = 0;
     let mut root_closed = false;
     let mut names = HashSet::new();
     let mut spreadsheet = false;
@@ -744,6 +851,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                     &resolved,
                     &mut stored,
                     &mut text_budget,
+                    &mut height_slots,
                     &formats,
                 )?;
                 if !names.insert(sheet.name.to_lowercase()) {
@@ -912,6 +1020,105 @@ mod tests {
             r#"<table:table table:name="U"><table:table-row table:default-cell-style-name="missing"/></table:table>"#,
         );
         assert!(parse(&unresolved).is_err());
+    }
+
+    #[test]
+    fn row_styles_read_as_heights_and_the_default_height_is_not_stored() {
+        const FO: &str = "xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\"";
+        // LibreOffice's row style, on every row of a sheet: the default height, so nothing is stored.
+        let libreoffice = package(
+            &format!(
+                r#"<style:style style:name="ro1" style:family="table-row"><style:table-row-properties {FO} style:row-height="0.178in" fo:break-before="auto" style:use-optimal-row-height="true"/></style:style>"#
+            ),
+            r#"<table:table table:name="Sales"><table:table-row table:style-name="ro1" table:number-rows-repeated="1048576"/></table:table>"#,
+        );
+        let (book, _) = parse(&libreoffice).unwrap();
+        assert!(book.sheets[0].row_heights.is_empty());
+        // Other heights are stored by row, repeats included. A row with no style has none.
+        let data = package(
+            &format!(
+                r#"<style:style style:name="ro1" style:family="table-row"><style:table-row-properties {FO} style:row-height="0.178in" fo:break-before="auto" style:use-optimal-row-height="true"/></style:style><style:style style:name="ro2" style:family="table-row"><style:table-row-properties {FO} style:row-height="1cm" style:use-optimal-row-height="false"/></style:style><style:style style:name="ro3" style:family="table-row"><style:table-row-properties style:row-height="0.5in"/></style:style>"#
+            ),
+            r#"<table:table table:name="Heights"><table:table-row table:style-name="ro2" table:number-rows-repeated="2"/><table:table-row/><table:table-row table:style-name="ro1"/><table:table-row table:style-name="ro3"><table:table-cell office:value-type="float" office:value="4"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        // Rows 0 and 1 are 1 cm, row 2 has no style, row 3 is the default height,
+        // and row 4 is 0.5 in and holds a cell.
+        let heights = &book.sheets[0].row_heights;
+        assert_eq!(heights.len(), 5);
+        assert!((heights[0] - 1.0 / CM_PER_POINT).abs() < 1e-9);
+        assert!((heights[1] - 1.0 / CM_PER_POINT).abs() < 1e-9);
+        assert_eq!(heights[2], 0.0);
+        assert_eq!(heights[3], 0.0);
+        assert!((heights[4] - 36.0).abs() < 1e-9);
+        assert_eq!(book.sheets[0].cell(4, 0).unwrap().value, Value::Number(4.0));
+        // Heights across the whole workbook are bounded, so a height on every
+        // sheet's last row cannot cost memory without limit.
+        let style = format!(
+            r#"<style:style style:name="ro2" style:family="table-row"><style:table-row-properties {FO} style:row-height="1cm"/></style:style>"#
+        );
+        let sheet = |name: &str| {
+            format!(
+                r#"<table:table table:name="{name}"><table:table-row table:style-name="ro2" table:number-rows-repeated="1048576"/></table:table>"#
+            )
+        };
+        let two = package(&style, &format!("{}{}", sheet("A"), sheet("B")));
+        assert!(parse(&two).is_err());
+    }
+
+    #[test]
+    fn row_styles_the_reader_cannot_express_are_refused() {
+        const FO: &str = "xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\"";
+        let row = |props: &str| {
+            package(
+                &format!(
+                    r#"<style:style style:name="bad" style:family="table-row">{props}</style:style>"#
+                ),
+                r#"<table:table table:name="U"><table:table-row table:style-name="bad"/></table:table>"#,
+            )
+        };
+        for props in [
+            // Background colour, a zero height, a height in pixels, and a bad flag.
+            format!(r##"<style:table-row-properties {FO} style:row-height="1cm" fo:background-color="#ff0000"/>"##),
+            r#"<style:table-row-properties style:row-height="0cm"/>"#.to_string(),
+            r#"<style:table-row-properties style:row-height="10px"/>"#.to_string(),
+            r#"<style:table-row-properties style:row-height="1cm" style:use-optimal-row-height="maybe"/>"#.to_string(),
+        ] {
+            assert!(parse(&row(&props)).is_err(), "{props}");
+        }
+        let parented = package(
+            r#"<style:style style:name="bad" style:family="table-row" style:parent-style-name="ro1"><style:table-row-properties style:row-height="1cm"/></style:style>"#,
+            r#"<table:table table:name="U"><table:table-row table:style-name="bad"/></table:table>"#,
+        );
+        assert!(parse(&parented).is_err());
+        let unresolved = package(
+            "",
+            r#"<table:table table:name="U"><table:table-row table:style-name="missing"/></table:table>"#,
+        );
+        assert!(parse(&unresolved).is_err());
+    }
+
+    #[test]
+    fn boolean_and_inherited_cell_styles_are_read_and_other_formatting_is_refused() {
+        const DATA: &str = "xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\"";
+        // A boolean style and a plain child of a plain parent change nothing about the value.
+        let data = package(
+            &format!(
+                r#"<number:boolean-style {DATA} style:name="N99"><number:boolean/></number:boolean-style><style:style style:name="Default" style:family="table-cell"/><style:style style:name="ce1" style:family="table-cell" style:parent-style-name="Default" style:data-style-name="N99"/><style:style style:name="ce2" style:family="table-cell" style:parent-style-name="Default"/>"#
+            ),
+            r#"<table:table table:name="B"><table:table-row><table:table-cell table:style-name="ce1" office:value-type="boolean" office:boolean-value="true"/><table:table-cell table:style-name="ce2" office:value-type="float" office:value="2"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let sheet = &book.sheets[0];
+        assert_eq!(sheet.cell(0, 0).unwrap().value, Value::Bool(true));
+        assert_eq!(sheet.cell(0, 0).unwrap().number_format, None);
+        assert_eq!(sheet.cell(0, 1).unwrap().value, Value::Number(2.0));
+        // Other cell formatting is refused where it is used, not dropped.
+        let bold = package(
+            r#"<style:style style:name="Bold" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style>"#,
+            r#"<table:table table:name="B"><table:table-row><table:table-cell table:style-name="Bold" office:value-type="float" office:value="2"/></table:table-row></table:table>"#,
+        );
+        assert!(parse(&bold).is_err());
     }
 
     #[test]

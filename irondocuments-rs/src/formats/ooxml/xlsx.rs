@@ -30,6 +30,8 @@ use crate::xml::{Element, Event, Reader};
 const MAX_CELLS_PER_SHEET: usize = 2_000_000;
 /// Cap on columns, so a stray reference like `XFD1` cannot allocate a huge row.
 const MAX_COLUMNS: usize = 16_384;
+/// Cap on rows, the worksheet bound of the format, so a stray `r` cannot size a height list.
+const MAX_ROWS: usize = 1_048_576;
 
 /// Parse a SpreadsheetML package.
 pub fn parse(archive: &ZipArchive, package: &Package) -> Result<SemanticDoc, PdfError> {
@@ -716,6 +718,18 @@ fn read_cells(
                 if matches!(element.attr_local("hidden"), Some("1") | Some("true")) {
                     sheet.hidden_rows.push(row_index as u32);
                 }
+                // `ht` is the height in points. A height that is missing, zero or
+                // not a number is no height at all.
+                let height = element
+                    .attr_local("ht")
+                    .and_then(|h| h.parse::<f64>().ok())
+                    .filter(|h| h.is_finite() && *h > 0.0);
+                if let Some(height) = height.filter(|_| row_index < MAX_ROWS) {
+                    if sheet.row_heights.len() <= row_index {
+                        sheet.row_heights.resize(row_index + 1, 0.0);
+                    }
+                    sheet.row_heights[row_index] = height;
+                }
             }
             "mergeCell" => {
                 if let Some(range) = element.attr_local("ref").and_then(Range::parse) {
@@ -766,6 +780,7 @@ fn read_cells(
     sheet.hidden_rows.dedup();
     sheet.hidden_columns.sort_unstable();
     sheet.hidden_columns.dedup();
+    crate::sheet::trim_row_heights(&mut sheet.row_heights);
     sheet
 }
 

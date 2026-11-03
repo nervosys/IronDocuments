@@ -835,6 +835,8 @@ fn rich_workbook() -> Workbook {
     });
     sheet.merges.push(Range::parse("A1:B1").unwrap());
     sheet.column_widths = vec![18.0, 9.5];
+    // Stated on a row with a cell (row 9) and on one with none (row 0).
+    sheet.row_heights = vec![20.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 12.25];
     sheet.frozen = Some((1, 0));
 
     let mut second = Sheet::new("Rates");
@@ -876,6 +878,7 @@ fn workbook_round_trips_through_the_container() {
     assert_eq!(budget.cells, workbook.sheets[0].cells);
     assert_eq!(budget.merges, workbook.sheets[0].merges);
     assert_eq!(budget.column_widths, workbook.sheets[0].column_widths);
+    assert_eq!(budget.row_heights, workbook.sheets[0].row_heights);
     assert_eq!(budget.frozen, Some((1, 0)));
 
     assert_eq!(read.defined_names.len(), 1);
@@ -1008,6 +1011,29 @@ fn listing_a_workbook_does_not_decode_its_sheets() {
     assert_eq!(names, vec!["Budget".to_string(), "Rates".to_string()]);
     assert_eq!(defined.len(), 1);
     assert_eq!(defined[0].name, "Tax_Rate");
+}
+
+#[test]
+fn a_sheet_chunk_written_before_row_heights_existed_still_decodes() {
+    let mut table = crate::adf::codec::StringTable::new();
+    let mut sheet = Sheet::new("Old");
+    sheet.set(SheetCell::new(0, 0, Value::Number(1.0)));
+    let mut payload = crate::adf::codec::encode_sheet(&sheet, &mut table);
+    // A sheet with no heights ends in one empty height list. Dropping it leaves
+    // the record an older writer produced.
+    assert_eq!(payload.pop(), Some(0));
+    let heap_bytes = table.encode();
+    let heap = crate::adf::codec::StringHeap::parse(&heap_bytes).unwrap();
+    let old = crate::adf::codec::decode_sheet(&payload, &heap).unwrap();
+    assert!(old.row_heights.is_empty());
+    assert_eq!(old.cell(0, 0).unwrap().value, Value::Number(1.0));
+    // A height that is not a length is refused, not kept.
+    sheet.row_heights = vec![f64::NAN];
+    let payload = crate::adf::codec::encode_sheet(&sheet, &mut table);
+    assert!(matches!(
+        crate::adf::codec::decode_sheet(&payload, &heap),
+        Err(AdfError::Malformed(_))
+    ));
 }
 
 #[test]

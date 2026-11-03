@@ -13,7 +13,10 @@ fn reads_libreoffice_written_ods() {
     let document = Document::open_with_hint(&bytes, Some(&path)).unwrap();
     let book: Workbook = irondocuments::agent_ops::workbook_of(document.data(), &document).unwrap();
     for sheet in &book.sheets {
-        println!("sheet {:?} widths {:?}", sheet.name, sheet.column_widths);
+        println!(
+            "sheet {:?} widths {:?} heights {:?}",
+            sheet.name, sheet.column_widths, sheet.row_heights
+        );
         for row in sheet.rows() {
             println!("  {:?}", row);
         }

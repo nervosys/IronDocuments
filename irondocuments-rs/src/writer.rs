@@ -176,21 +176,42 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             body.push_str("</cols>");
         }
         body.push_str("<sheetData>");
+        if sheet.row_heights.iter().any(|h| !h.is_finite() || *h < 0.0) {
+            return Err(fail("invalid row height"));
+        }
         let mut row_ids: std::collections::BTreeSet<u32> =
             sheet.cells.iter().map(|cell| cell.row).collect();
         row_ids.extend(sheet.hidden_rows.iter().copied());
+        row_ids.extend(
+            sheet
+                .row_heights
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| **h > 0.0)
+                .map(|(row, _)| row as u32),
+        );
         for row in row_ids {
             if row >= 1_048_576 {
-                return Err(fail("hidden row exceeds XLSX bounds"));
+                return Err(fail("row metadata exceeds XLSX bounds"));
             }
+            // A stated height is written with customHeight so that readers keep it
+            // rather than recomputing it from the content.
+            let height = sheet
+                .row_heights
+                .get(row as usize)
+                .copied()
+                .filter(|h| *h > 0.0)
+                .map(|h| format!(" ht=\"{h}\" customHeight=\"1\""))
+                .unwrap_or_default();
             body.push_str(&format!(
-                "<row r=\"{}\"{}>",
+                "<row r=\"{}\"{}{}>",
                 row + 1,
                 if sheet.hidden_rows.contains(&row) {
                     " hidden=\"1\""
                 } else {
                     ""
-                }
+                },
+                height
             ));
             let start = sheet.cells.partition_point(|cell| cell.row < row);
             for cell in sheet.cells[start..]
@@ -346,6 +367,8 @@ mod tests {
         sheet.hidden_rows = vec![5];
         sheet.hidden_columns = vec![3];
         sheet.column_widths = vec![12.5, 20.0];
+        // Row 6 holds no cell, so its height must still produce a row element.
+        sheet.row_heights = vec![18.0, 0.0, 0.0, 0.0, 0.0, 30.0, 14.5];
         sheet.frozen = Some((1, 1));
         sheet.merges = vec![Range::parse("A7:B7").unwrap()];
         let mut hidden = Sheet::new("Archive");

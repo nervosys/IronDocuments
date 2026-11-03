@@ -934,6 +934,13 @@ pub fn encode_sheet(sheet: &Sheet, table: &mut StringTable) -> Vec<u8> {
         }
     }
 
+    // Row heights come last, so a sheet written before they existed is a
+    // prefix of this record and decodes with none.
+    out.usize(sheet.row_heights.len());
+    for height in &sheet.row_heights {
+        out.f64(*height);
+    }
+
     out.bytes
 }
 
@@ -1022,11 +1029,27 @@ pub fn decode_sheet(bytes: &[u8], heap: &StringHeap<'_>) -> Result<Sheet, AdfErr
         ));
     }
 
+    // Absent in a sheet written before row heights existed: the record ends at the cells.
+    let mut row_heights = Vec::new();
+    if reader.remaining() > 0 {
+        let height_count = reader.count()?;
+        row_heights.reserve(height_count);
+        for _ in 0..height_count {
+            let height = reader.f64()?;
+            if !height.is_finite() || height < 0.0 {
+                return Err(AdfError::Malformed("row height is not a finite length"));
+            }
+            row_heights.push(height);
+        }
+        crate::sheet::trim_row_heights(&mut row_heights);
+    }
+
     Ok(Sheet {
         name,
         cells,
         merges,
         column_widths,
+        row_heights,
         frozen,
         hidden,
         hidden_rows,

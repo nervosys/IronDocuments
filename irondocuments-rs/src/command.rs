@@ -933,7 +933,7 @@ mod tests {
         sheet.set(Cell::computed(
             0,
             1,
-            "COUNTIF(A1:A3,\"x\")",
+            "XLOOKUP(\"x\",A1:A3)",
             Value::Number(42.0),
         ));
         // A drifted formula the engine can compute: it is recomputed and recorded.
@@ -957,7 +957,7 @@ mod tests {
                 .unwrap();
 
         assert!(receipt.warnings.contains(
-            &"formula Budget!B1 uses unsupported function COUNTIF: cached value preserved"
+            &"formula Budget!B1 uses unsupported function XLOOKUP: cached value preserved"
                 .to_string()
         ));
         assert!(receipt.warnings.contains(

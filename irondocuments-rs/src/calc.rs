@@ -19,7 +19,7 @@
 //!   computed with one this build invented. The cell keeps its cached value and
 //!   the cycle is named in the report.
 //! - **An unsupported function preserves the stored result.** A formula that
-//!   calls a function this build does not implement (`COUNTIF`, `VLOOKUP`, ...)
+//!   calls a function this build does not implement (`MATCH`, `VLOOKUP`, ...)
 //!   cannot be recomputed, so writing `#NAME?` over the value the source cached
 //!   would destroy correct data. The cell keeps its cached value, is not counted
 //!   as a disagreement, and is named in [`RecalcReport::unsupported`]. Its
@@ -37,8 +37,11 @@
 //! number, which is the property that matters when an agent is going to act on
 //! the answer.
 
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use crate::formats::format_number;
 use crate::sheet::{Cell, CellError, Sheet, Value, Workbook, parse_a1};
 
 /// How a formula failed to parse. Distinct from [`CellError`]: this is the
@@ -634,8 +637,8 @@ pub fn recalculate(workbook: &mut Workbook) -> RecalcReport {
 }
 
 /// Whether a function is implemented. Every other name answers `#NAME?` and is
-/// reported as unsupported when a formula calls it. `IF` and `IFERROR` are
-/// evaluated by [`Engine::call`]; the rest by [`apply`].
+/// reported as unsupported when a formula calls it. `IF`, `IFERROR` and the
+/// [`RANGE_FUNCTIONS`] are evaluated by [`Engine::call`]; the rest by [`apply`].
 const IMPLEMENTED: &[&str] = &[
     "IF",
     "IFERROR",
@@ -665,6 +668,15 @@ const IMPLEMENTED: &[&str] = &[
     "LEFT",
     "RIGHT",
     "MID",
+    "COUNTIF",
+    "COUNTIFS",
+    "SUMIF",
+    "SUMIFS",
+    "AVERAGEIF",
+    "AVERAGEIFS",
+    "MAXIFS",
+    "MINIFS",
+    "COUNTBLANK",
 ];
 
 fn implements(name: &str) -> bool {
@@ -971,6 +983,9 @@ impl<'a> Engine<'a> {
                     other => other,
                 };
             }
+            _ if RANGE_FUNCTIONS.contains(&name) => {
+                return self.range_call(name, args, sheet);
+            }
             _ => {}
         }
 
@@ -1260,6 +1275,723 @@ impl Value {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Criteria and range functions
+// ---------------------------------------------------------------------------
+//
+// `COUNTIF`, `SUMIF` and their relatives take ranges, not values, so they are
+// evaluated from their argument expressions and never see the flattened values
+// that `spread` builds. Their rules were checked against LibreOffice Calc on a
+// table of text in several cases, numbers, numbers stored as text, booleans,
+// blanks, an empty string and an error (see `criteria_case_file_results`):
+//
+// - A criterion is compiled once. A string may begin with `=`, `<>`, `<`, `<=`,
+//   `>` or `>=`, and the rest of it is the operand.
+// - Text matches without regard to case, for every letter. In `=` and `<>`, `*`
+//   and `?` are wildcards and `~` escapes them. A number or boolean is matched
+//   by the wildcards against its own text, as LibreOffice matches it.
+// - An operand that reads as a number compares numerically with numbers and
+//   booleans (a boolean is 1 or 0), and as whole text with text cells. An
+//   operand that does not read as a number compares only with text.
+// - A criterion that is a number or boolean value rather than a string matches
+//   numbers and booleans only, so the number 2 does not find the text "2".
+// - `=` alone matches empty cells; `<>` alone matches cells that are not empty;
+//   `""` matches empty cells and empty text. An empty criterion cell is zero.
+// - Errors never match, and an error in a matched cell of a value range is the
+//   result. LibreOffice lets `<>` and wildcards match error cells; this build
+//   does not, which is a deliberate difference.
+// - Aggregates count numbers and booleans (as 1 and 0) and skip text and blanks.
+
+/// Functions evaluated from their argument ranges, in [`Engine::call`]. Each is
+/// also in [`IMPLEMENTED`].
+const RANGE_FUNCTIONS: &[&str] = &[
+    "COUNTIF",
+    "COUNTIFS",
+    "SUMIF",
+    "SUMIFS",
+    "AVERAGEIF",
+    "AVERAGEIFS",
+    "MAXIFS",
+    "MINIFS",
+    "COUNTBLANK",
+];
+
+/// A rectangle of one sheet, inclusive at both corners.
+#[derive(Clone, Copy)]
+struct Area {
+    sheet: usize,
+    first_row: u32,
+    first_column: u32,
+    last_row: u32,
+    last_column: u32,
+}
+
+impl Area {
+    /// The height and width less one, which is what two areas must share to be
+    /// the same shape.
+    fn shape(&self) -> (u32, u32) {
+        (
+            self.last_row - self.first_row,
+            self.last_column - self.first_column,
+        )
+    }
+
+    /// How many cells the area holds, blank or not.
+    fn size(&self) -> u64 {
+        let (rows, columns) = self.shape();
+        (u64::from(rows) + 1) * (u64::from(columns) + 1)
+    }
+}
+
+/// The cells of an area that exist, in row-major order. Nothing is copied: a
+/// stream borrows the sheet's own cells and walks them once.
+struct Stream<'a> {
+    sheet: usize,
+    cells: &'a [Cell],
+    at: usize,
+    area: Area,
+}
+
+impl<'a> Stream<'a> {
+    fn new(sheet: &'a Sheet, index: usize, area: Area) -> Stream<'a> {
+        Stream {
+            sheet: index,
+            cells: &sheet.cells,
+            // Cells are sorted by row, so the first candidate is found by bisection.
+            at: sheet
+                .cells
+                .partition_point(|cell| cell.row < area.first_row),
+            area,
+        }
+    }
+
+    /// The next existing cell inside the area, without taking it.
+    fn peek(&mut self) -> Option<&'a Cell> {
+        let cells = self.cells;
+        while let Some(cell) = cells.get(self.at) {
+            if cell.row > self.area.last_row {
+                self.at = cells.len();
+                return None;
+            }
+            if (self.area.first_column..=self.area.last_column).contains(&cell.column) {
+                return Some(cell);
+            }
+            self.at += 1;
+        }
+        None
+    }
+
+    /// The cell's place in the area, counted from the area's top-left corner.
+    fn offset(&self, cell: &Cell) -> (u32, u32) {
+        (
+            cell.row - self.area.first_row,
+            cell.column - self.area.first_column,
+        )
+    }
+}
+
+/// How a criterion compares.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+impl Relation {
+    fn holds(self, ordering: Ordering) -> bool {
+        match self {
+            Relation::Equal => ordering.is_eq(),
+            Relation::NotEqual => ordering.is_ne(),
+            Relation::Less => ordering.is_lt(),
+            Relation::LessOrEqual => ordering.is_le(),
+            Relation::Greater => ordering.is_gt(),
+            Relation::GreaterOrEqual => ordering.is_ge(),
+        }
+    }
+}
+
+/// One piece of a wildcard pattern. Literal text is lowercased, to match the
+/// lowercased cell text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    Literal(char),
+    /// `?`, one character.
+    AnyOne,
+    /// `*`, any run of characters.
+    AnyRun,
+}
+
+/// What a criterion is compared against.
+enum Target {
+    /// `=` with nothing after it: an empty cell, and nothing else.
+    Blank,
+    /// `<>` with nothing after it: any cell that is not empty.
+    NotBlank,
+    /// An empty string with no operator: an empty cell or an empty text cell.
+    EmptyText,
+    /// A typed number, or a boolean as 1 or 0. Only numbers and booleans match.
+    Number(f64),
+    /// Text. `number` is set when the operand reads as a number, which then
+    /// compares with numbers and booleans, while text cells compare with `lower`.
+    Text {
+        number: Option<f64>,
+        lower: String,
+        pattern: Vec<Piece>,
+        wildcards: bool,
+    },
+}
+
+/// A criterion, compiled once for the ranges it is applied to.
+struct Criterion {
+    relation: Relation,
+    target: Target,
+}
+
+impl Criterion {
+    /// Compile the criterion a function argument supplies.
+    fn compile(value: &Value) -> Result<Criterion, CellError> {
+        Ok(match value {
+            Value::Error(error) => return Err(*error),
+            // A blank criterion cell is zero, as in LibreOffice and Excel.
+            Value::Empty => Criterion::number(0.0),
+            Value::Number(number) => Criterion::number(*number),
+            Value::Bool(flag) => Criterion::number(boolean_number(*flag)),
+            Value::Text(text) => Criterion::from_text(text),
+        })
+    }
+
+    fn number(number: f64) -> Criterion {
+        Criterion {
+            relation: Relation::Equal,
+            target: Target::Number(number),
+        }
+    }
+
+    fn from_text(text: &str) -> Criterion {
+        const OPERATORS: [(&str, Relation); 6] = [
+            ("<>", Relation::NotEqual),
+            ("<=", Relation::LessOrEqual),
+            (">=", Relation::GreaterOrEqual),
+            ("<", Relation::Less),
+            (">", Relation::Greater),
+            ("=", Relation::Equal),
+        ];
+        let (relation, operand, written) =
+            match OPERATORS.iter().find(|(op, _)| text.starts_with(*op)) {
+                Some((op, relation)) => (*relation, &text[op.len()..], true),
+                None => (Relation::Equal, text, false),
+            };
+
+        if operand.is_empty() {
+            if !written {
+                return Criterion {
+                    relation,
+                    target: Target::EmptyText,
+                };
+            }
+            if relation == Relation::Equal {
+                return Criterion {
+                    relation,
+                    target: Target::Blank,
+                };
+            }
+            if relation == Relation::NotEqual {
+                return Criterion {
+                    relation,
+                    target: Target::NotBlank,
+                };
+            }
+        }
+
+        // TRUE and FALSE are booleans, which a comparison reads as 1 and 0.
+        let number = if operand.eq_ignore_ascii_case("true") {
+            Some(1.0)
+        } else if operand.eq_ignore_ascii_case("false") {
+            Some(0.0)
+        } else {
+            numeric_operand(operand)
+        };
+        let pattern = compile_pattern(operand);
+        let wildcards = pattern
+            .iter()
+            .any(|piece| !matches!(piece, Piece::Literal(_)));
+        Criterion {
+            relation,
+            target: Target::Text {
+                number,
+                lower: operand.to_lowercase(),
+                pattern,
+                wildcards,
+            },
+        }
+    }
+
+    /// Whether a cell's value satisfies the criterion. Errors never do.
+    fn matches(&self, value: &Value, scratch: &mut Vec<char>) -> bool {
+        match value {
+            Value::Error(_) => false,
+            Value::Empty => match self.target {
+                Target::Blank | Target::EmptyText => true,
+                Target::NotBlank => false,
+                _ => self.relation == Relation::NotEqual,
+            },
+            Value::Number(number) => self.matches_number(*number, scratch),
+            Value::Bool(flag) => self.matches_number(boolean_number(*flag), scratch),
+            Value::Text(text) => self.matches_text(text, scratch),
+        }
+    }
+
+    fn matches_number(&self, number: f64, scratch: &mut Vec<char>) -> bool {
+        match &self.target {
+            Target::Blank | Target::EmptyText => false,
+            Target::NotBlank => true,
+            Target::Number(target) => number == *target,
+            Target::Text {
+                number: Some(target),
+                ..
+            } => match number.partial_cmp(target) {
+                Some(ordering) => self.relation.holds(ordering),
+                None => false,
+            },
+            Target::Text {
+                number: None,
+                pattern,
+                wildcards,
+                ..
+            } => {
+                // Only a wildcard can find a number, and a pattern that begins
+                // with a letter cannot match a number's text, so the number is
+                // formatted only when it might.
+                let found = *wildcards
+                    && can_begin_number(pattern)
+                    && glob(pattern, &format_number(number), scratch);
+                match self.relation {
+                    Relation::Equal => found,
+                    Relation::NotEqual => !found,
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    fn matches_text(&self, text: &str, scratch: &mut Vec<char>) -> bool {
+        match &self.target {
+            Target::Blank => false,
+            Target::NotBlank => true,
+            Target::EmptyText => text.is_empty(),
+            Target::Number(_) => false,
+            Target::Text {
+                number,
+                lower,
+                pattern,
+                ..
+            } => {
+                let folded = || text.chars().flat_map(char::to_lowercase);
+                match (number, self.relation) {
+                    // A number-like operand is compared with text as whole text.
+                    (Some(_), Relation::Equal) => folded().eq(lower.chars()),
+                    (Some(_), Relation::NotEqual) => !folded().eq(lower.chars()),
+                    (Some(_), _) => false,
+                    (None, Relation::Equal) => glob(pattern, text, scratch),
+                    (None, Relation::NotEqual) => !glob(pattern, text, scratch),
+                    (None, relation) => relation.holds(folded().cmp(lower.chars())),
+                }
+            }
+        }
+    }
+}
+
+fn boolean_number(flag: bool) -> f64 {
+    if flag { 1.0 } else { 0.0 }
+}
+
+/// The operand as a number, when it reads as one. The words `inf` and `nan`,
+/// which `f64::from_str` accepts, do not, and nor does anything with a space.
+fn numeric_operand(operand: &str) -> Option<f64> {
+    let first = operand.bytes().next()?;
+    let starts_as_number = first.is_ascii_digit() || matches!(first, b'+' | b'-' | b'.');
+    let only_number_characters = operand
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.' | b'e' | b'E'));
+    match starts_as_number && only_number_characters {
+        true => operand.parse::<f64>().ok(),
+        false => None,
+    }
+}
+
+/// Compile an operand's wildcards: `*` is any run, `?` is any one character, and
+/// `~` escapes a following `*`, `?` or `~`.
+fn compile_pattern(operand: &str) -> Vec<Piece> {
+    let mut pieces = Vec::with_capacity(operand.len());
+    let mut chars = operand.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' => pieces.push(Piece::AnyRun),
+            '?' => pieces.push(Piece::AnyOne),
+            '~' => match chars.peek() {
+                Some(&escaped @ ('*' | '?' | '~')) => {
+                    chars.next();
+                    pieces.push(Piece::Literal(escaped));
+                }
+                _ => pieces.push(Piece::Literal('~')),
+            },
+            other => pieces.extend(other.to_lowercase().map(Piece::Literal)),
+        }
+    }
+    pieces
+}
+
+/// Whether a number's text could begin with what the pattern begins with. A
+/// number's text is digits, a sign, a point or an exponent.
+fn can_begin_number(pattern: &[Piece]) -> bool {
+    match pattern.first() {
+        Some(Piece::Literal(c)) => c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e'),
+        _ => true,
+    }
+}
+
+/// Whether the pattern matches the whole of `text`, ignoring case. `scratch`
+/// receives the lowercased text, so a range reuses one buffer rather than
+/// allocating for every cell.
+fn glob(pattern: &[Piece], text: &str, scratch: &mut Vec<char>) -> bool {
+    // ASCII text is read in place, which is most text; anything else is lowercased
+    // once into the scratch buffer.
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        glob_units(pattern, bytes.len(), |at| {
+            char::from(bytes[at].to_ascii_lowercase())
+        })
+    } else {
+        scratch.clear();
+        scratch.extend(text.chars().flat_map(char::to_lowercase));
+        let chars = scratch.as_slice();
+        glob_units(pattern, chars.len(), |at| chars[at])
+    }
+}
+
+/// The match itself, over `len` characters that `unit` yields already lowercased.
+fn glob_units(pattern: &[Piece], len: usize, unit: impl Fn(usize) -> char) -> bool {
+    let (mut p, mut c) = (0, 0);
+    // The last `*`, and how many characters it has taken so far.
+    let mut star: Option<(usize, usize)> = None;
+    while c < len {
+        match pattern.get(p) {
+            Some(Piece::AnyRun) => {
+                star = Some((p, c));
+                p += 1;
+                continue;
+            }
+            Some(Piece::AnyOne) => {
+                p += 1;
+                c += 1;
+                continue;
+            }
+            Some(Piece::Literal(expected)) if *expected == unit(c) => {
+                p += 1;
+                c += 1;
+                continue;
+            }
+            _ => {}
+        }
+        // A mismatch: the last `*` takes one more character, and the rest is retried.
+        match star {
+            Some((at, taken)) => {
+                p = at + 1;
+                c = taken + 1;
+                star = Some((at, taken + 1));
+            }
+            None => return false,
+        }
+    }
+    pattern[p..].iter().all(|piece| *piece == Piece::AnyRun)
+}
+
+/// What a value adds to a sum, an average or an extreme: a number, or a boolean
+/// as 1 or 0. Text and blanks add nothing, and an error is the result.
+fn aggregate_number(value: &Value) -> Result<Option<f64>, CellError> {
+    match value {
+        Value::Number(number) => Ok(Some(*number)),
+        Value::Bool(flag) => Ok(Some(boolean_number(*flag))),
+        Value::Error(error) => Err(*error),
+        Value::Empty | Value::Text(_) => Ok(None),
+    }
+}
+
+/// A blank cell for `COUNTBLANK`: empty, or holding an empty string.
+fn is_blank(value: &Value) -> bool {
+    match value {
+        Value::Empty => true,
+        Value::Text(text) => text.is_empty(),
+        _ => false,
+    }
+}
+
+/// What a criteria function does with the cells that match.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    Count,
+    Sum,
+    Average,
+    Max,
+    Min,
+}
+
+impl<'a> Engine<'a> {
+    /// The value of a cell that exists, computing it when it holds a formula. A
+    /// plain value is borrowed rather than copied.
+    fn value_at(&mut self, sheet: usize, cell: &'a Cell) -> Cow<'a, Value> {
+        match cell.formula {
+            Some(_) => Cow::Owned(self.value_of((sheet, cell.row, cell.column))),
+            None => Cow::Borrowed(&cell.value),
+        }
+    }
+
+    /// The area a range argument names. A single cell is a one-cell area, and a
+    /// defined name is looked through once.
+    fn area(&self, expr: &Expr, sheet: usize) -> Result<Area, CellError> {
+        let parsed;
+        let expr = match expr {
+            Expr::Name(name) => {
+                let defined = self
+                    .workbook
+                    .defined_names
+                    .iter()
+                    .find(|defined| defined.name.eq_ignore_ascii_case(name))
+                    .ok_or(CellError::Name)?;
+                parsed = parse(&defined.refers_to).map_err(|_| CellError::Name)?;
+                &parsed
+            }
+            other => other,
+        };
+        let (target, first, last) = match expr {
+            Expr::Range {
+                sheet: target,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+            } => (
+                target,
+                (*first_row, *first_column),
+                (*last_row, *last_column),
+            ),
+            Expr::Ref {
+                sheet: target,
+                row,
+                column,
+            } => (target, (*row, *column), (*row, *column)),
+            _ => return Err(CellError::Value),
+        };
+        let index = self.resolve_sheet(target, sheet).ok_or(CellError::Ref)?;
+        Ok(Area {
+            sheet: index,
+            first_row: first.0,
+            first_column: first.1,
+            last_row: last.0,
+            last_column: last.1,
+        })
+    }
+
+    fn stream(&self, area: Area) -> Result<Stream<'a>, CellError> {
+        let sheet = self.sheet(area.sheet).ok_or(CellError::Ref)?;
+        Ok(Stream::new(sheet, area.sheet, area))
+    }
+
+    /// A range function, reporting a bad argument as its error value.
+    fn range_call(&mut self, name: &str, args: &[Expr], sheet: usize) -> Value {
+        match self.range_result(name, args, sheet) {
+            Ok(value) => value,
+            Err(error) => Value::Error(error),
+        }
+    }
+
+    fn range_result(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        sheet: usize,
+    ) -> Result<Value, CellError> {
+        if name == "COUNTBLANK" {
+            return self.count_blank(args, sheet);
+        }
+
+        let fold = match name {
+            "COUNTIF" | "COUNTIFS" => Fold::Count,
+            "SUMIF" | "SUMIFS" => Fold::Sum,
+            "AVERAGEIF" | "AVERAGEIFS" => Fold::Average,
+            "MAXIFS" => Fold::Max,
+            _ => Fold::Min,
+        };
+        // SUMIF and AVERAGEIF take the value range last, where it may be left
+        // out. The IFS functions take it first.
+        let (value_expr, criteria): (Option<&Expr>, &[Expr]) = match (name, args.len()) {
+            ("COUNTIF", 2) => (None, args),
+            ("COUNTIFS", n) if n >= 2 && n % 2 == 0 => (None, args),
+            ("SUMIF" | "AVERAGEIF", 2) => (None, args),
+            ("SUMIF" | "AVERAGEIF", 3) => (Some(&args[2]), &args[..2]),
+            ("SUMIFS" | "AVERAGEIFS" | "MAXIFS" | "MINIFS", n) if n >= 3 && n % 2 == 1 => {
+                (Some(&args[0]), &args[1..])
+            }
+            _ => return Err(CellError::Value),
+        };
+
+        let mut tests = Vec::with_capacity(criteria.len() / 2);
+        for pair in criteria.chunks(2) {
+            let [range, criterion] = pair else {
+                return Err(CellError::Value);
+            };
+            let area = self.area(range, sheet)?;
+            let value = self.eval(criterion, sheet);
+            tests.push((area, Criterion::compile(&value)?));
+        }
+
+        let shape = tests[0].0.shape();
+        if tests.iter().any(|(area, _)| area.shape() != shape) {
+            return Err(CellError::Value);
+        }
+
+        // The value range. SUMIF and AVERAGEIF take the criteria's shape from its
+        // top-left corner, whatever shape the value range was given; the IFS
+        // functions require the same shape.
+        let value_area = match (value_expr, fold) {
+            (None, Fold::Count) => None,
+            (None, _) => Some(tests[0].0),
+            (Some(expr), _) => {
+                let area = self.area(expr, sheet)?;
+                if matches!(name, "SUMIF" | "AVERAGEIF") {
+                    Some(Area {
+                        last_row: area.first_row.saturating_add(shape.0),
+                        last_column: area.first_column.saturating_add(shape.1),
+                        ..area
+                    })
+                } else if area.shape() != shape {
+                    return Err(CellError::Value);
+                } else {
+                    Some(area)
+                }
+            }
+        };
+
+        let mut streams = Vec::with_capacity(tests.len() + 1);
+        for (area, _) in &tests {
+            streams.push(self.stream(*area)?);
+        }
+        let criterion_count = tests.len();
+        let compiled: Vec<Criterion> = tests.into_iter().map(|(_, criterion)| criterion).collect();
+        if let Some(area) = value_area {
+            streams.push(self.stream(area)?);
+        }
+
+        let blank = Value::Empty;
+        let mut scratch = Vec::new();
+        let mut slots: Vec<Option<&'a Cell>> = vec![None; streams.len()];
+        let (mut matched, mut visited, mut counted) = (0u64, 0u64, 0u64);
+        let (mut total, mut extreme) = (0.0f64, None::<f64>);
+
+        // Walk the positions that hold a cell in any of the areas, in order. The
+        // streams are all the same shape, so a position means the same cell in
+        // each. A position in none of them is blank and is counted by arithmetic
+        // below, so a range of a million empty cells costs nothing.
+        let mut heads: Vec<Option<((u32, u32), &'a Cell)>> = vec![None; streams.len()];
+        loop {
+            let mut next: Option<(u32, u32)> = None;
+            for (head, stream) in heads.iter_mut().zip(streams.iter_mut()) {
+                *head = stream.peek().map(|cell| (stream.offset(cell), cell));
+                if let Some((place, _)) = *head {
+                    next = Some(next.map_or(place, |best| best.min(place)));
+                }
+            }
+            let Some(place) = next else { break };
+            visited += 1;
+
+            for ((slot, head), stream) in slots.iter_mut().zip(&heads).zip(streams.iter_mut()) {
+                *slot = match *head {
+                    Some((at, cell)) if at == place => {
+                        stream.at += 1;
+                        Some(cell)
+                    }
+                    _ => None,
+                };
+            }
+
+            let mut all = true;
+            for (index, criterion) in compiled.iter().enumerate() {
+                let value = match slots[index] {
+                    Some(cell) => self.value_at(streams[index].sheet, cell),
+                    None => Cow::Borrowed(&blank),
+                };
+                if !criterion.matches(&value, &mut scratch) {
+                    all = false;
+                    break;
+                }
+            }
+            if !all {
+                continue;
+            }
+            matched += 1;
+
+            if fold == Fold::Count {
+                continue;
+            }
+            if let Some(Some(cell)) = slots.get(criterion_count).copied() {
+                let value = self.value_at(streams[criterion_count].sheet, cell);
+                if let Some(number) = aggregate_number(&value)? {
+                    total += number;
+                    counted += 1;
+                    extreme = Some(match extreme {
+                        None => number,
+                        Some(so_far) if fold == Fold::Min => so_far.min(number),
+                        Some(so_far) => so_far.max(number),
+                    });
+                }
+            }
+        }
+
+        // The positions no area holds are blank. They are counted only when every
+        // criterion matches a blank cell.
+        let size = (u64::from(shape.0) + 1) * (u64::from(shape.1) + 1);
+        if fold == Fold::Count
+            && compiled
+                .iter()
+                .all(|criterion| criterion.matches(&blank, &mut scratch))
+        {
+            matched += size.saturating_sub(visited);
+        }
+
+        Ok(match fold {
+            Fold::Count => Value::Number(matched as f64),
+            Fold::Sum => Value::Number(total),
+            Fold::Average => match counted {
+                0 => return Err(CellError::Div0),
+                _ => Value::Number(total / counted as f64),
+            },
+            // No number to extend is zero, as Excel and LibreOffice give.
+            Fold::Max | Fold::Min => Value::Number(extreme.unwrap_or(0.0)),
+        })
+    }
+
+    /// `COUNTBLANK`: the blank cells of a range, including those no cell holds.
+    fn count_blank(&mut self, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        let [expr] = args else {
+            return Err(CellError::Value);
+        };
+        let area = self.area(expr, sheet)?;
+        let mut stream = self.stream(area)?;
+        let mut filled: u64 = 0;
+        while let Some(cell) = stream.peek() {
+            stream.at += 1;
+            if !is_blank(&self.value_at(area.sheet, cell)) {
+                filled += 1;
+            }
+        }
+        Ok(Value::Number((area.size() - filled) as f64))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1382,20 +2114,8 @@ mod tests {
     /// Each of these is not implemented here, where LibreOffice computes an
     /// answer. Adding any of them means revisiting the criteria rules (whole
     /// cell, wildcards, case) together with this list.
-    const UNIMPLEMENTED: [&str; 13] = [
-        "COUNTIF",
-        "COUNTIFS",
-        "SUMIF",
-        "SUMIFS",
-        "AVERAGEIF",
-        "AVERAGEIFS",
-        "MATCH",
-        "VLOOKUP",
-        "HLOOKUP",
-        "XLOOKUP",
-        "LOOKUP",
-        "SEARCH",
-        "FIND",
+    const UNIMPLEMENTED: [&str; 7] = [
+        "MATCH", "VLOOKUP", "HLOOKUP", "XLOOKUP", "LOOKUP", "SEARCH", "FIND",
     ];
 
     #[test]
@@ -1459,11 +2179,11 @@ mod tests {
         // IFERROR turns the #NAME? into 0, and IF never evaluates the branch.
         // Neither hides the call, and neither lets it overwrite the stored 42.
         for formula in [
-            "IFERROR(COUNTIF(A1:A3,\"a\"),0)",
-            "IF(FALSE, COUNTIF(A1:A3,\"a\"), 1)",
+            "IFERROR(MATCH(\"a\",A1:A3,0),0)",
+            "IF(FALSE, MATCH(\"a\",A1:A3,0), 1)",
             "IF(TRUE, 1, MATCH(2,A1:A3,0))",
             "1+SUM(A1, VLOOKUP(2,A1:A3,1))",
-            "-(IFERROR(1/0, COUNTIFS(A1:A3,1)))",
+            "-(IFERROR(1/0, XLOOKUP(1,A1:A3)))",
         ] {
             let mut workbook = with_cached_formula(formula, Value::Number(42.0));
             let report = recalculate(&mut workbook);
@@ -1486,7 +2206,7 @@ mod tests {
         sheet.set(Cell::computed(
             0,
             0,
-            "COUNTIF(A3:A4,\"x\")",
+            "XLOOKUP(\"x\",A3:A4)",
             Value::Number(10.0),
         ));
         sheet.set(Cell::computed(0, 1, "A1*2", Value::Number(999.0)));
@@ -1538,7 +2258,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: vec![crate::sheet::DefinedName {
                 name: "Lookup".into(),
-                refers_to: "COUNTIF(Sheet1!A1:A1,2)".into(),
+                refers_to: "XLOOKUP(2,Sheet1!A1:A1)".into(),
                 sheet: None,
             }],
         };
@@ -1560,7 +2280,7 @@ mod tests {
             vec![(
                 "Sheet1".to_string(),
                 "A2".to_string(),
-                "COUNTIF".to_string()
+                "XLOOKUP".to_string()
             )]
         );
     }
@@ -1598,8 +2318,9 @@ mod tests {
         {
             assert_eq!(
                 implements(name),
-                // IF and IFERROR are evaluated by `call`, not `apply`.
+                // IF, IFERROR and the range functions are evaluated by `call`, not `apply`.
                 matches!(name, "IF" | "IFERROR")
+                    || RANGE_FUNCTIONS.contains(&name)
                     || apply(name, &[Value::Number(1.0)]) != Value::Error(CellError::Name),
                 "{name}"
             );
@@ -1802,6 +2523,318 @@ mod tests {
             "IF(",
         ] {
             let _ = parse(source);
+        }
+    }
+
+    fn txt(value: &str) -> Value {
+        Value::Text(value.to_string())
+    }
+
+    fn num(value: f64) -> Value {
+        Value::Number(value)
+    }
+
+    /// The table the criteria tests run on, laid out as the LibreOffice case
+    /// file is: text in A; numbers, a text number, a boolean and an error in B;
+    /// numbers and a text in C. Blank cells are simply absent, and A10 holds the
+    /// formula `""`.
+    fn criteria_table() -> Sheet {
+        let mut sheet = Sheet::new("Sheet1");
+        let mut cells: Vec<(u32, u32, Value)> = vec![
+            (0, 0, txt("apple")),
+            (1, 0, txt("Apple pie")),
+            (2, 0, txt("APPLE")),
+            (3, 0, txt("pineapple")),
+            (4, 0, txt("É")),
+            (5, 0, txt("é")),
+            (7, 0, txt("a.ple")),
+            (8, 0, txt("app*")),
+            (10, 0, Value::Bool(true)),
+            (11, 0, txt("apple ")),
+            (12, 0, txt("TRUE")),
+            (0, 1, num(1.0)),
+            (1, 1, num(2.0)),
+            (2, 1, txt("2")),
+            (3, 1, num(2.5)),
+            (4, 1, num(-3.0)),
+            (5, 1, num(0.0)),
+            (7, 1, num(10.0)),
+            (8, 1, Value::Bool(true)),
+            (9, 1, num(1000.0)),
+            (10, 1, txt("abc")),
+        ];
+        for row in 0..10u32 {
+            cells.push((row, 2, num(f64::from(row + 1) * 100.0)));
+        }
+        cells.push((10, 2, txt("x")));
+        cells.push((11, 2, num(1100.0)));
+        for (row, column, value) in cells {
+            sheet.set(Cell::new(row, column, value));
+        }
+        sheet.set(Cell::computed(9, 0, "\"\"", Value::Empty));
+        sheet.set(Cell::computed(11, 1, "1/0", Value::Empty));
+        sheet
+    }
+
+    /// Evaluate one formula on the criteria table.
+    fn criteria_value(formula: &str) -> Value {
+        let mut sheet = criteria_table();
+        sheet.set(Cell::computed(200, 9, formula, Value::Empty));
+        let mut workbook = Workbook {
+            sheets: vec![sheet],
+            defined_names: Vec::new(),
+        };
+        let report = recalculate(&mut workbook);
+        assert!(report.unsupported.is_empty(), "{formula}");
+        workbook.sheets[0].cell(200, 9).unwrap().value.clone()
+    }
+
+    #[test]
+    fn criteria_functions_agree_with_libreoffice_on_the_criteria_table() {
+        // Each expected value is what LibreOffice Calc computes for the same
+        // formula on the same table. Where this build differs by design, see
+        // `errors_never_match_where_libreoffice_matches_them`.
+        let cases: Vec<(&str, Value)> = vec![
+            ("COUNTIF(A1:A12,\"apple\")", num(2.0)),
+            ("COUNTIF(A1:A12,\"APPLE\")", num(2.0)),
+            ("COUNTIF(A1:A12,\"app*\")", num(5.0)),
+            ("COUNTIF(A1:A12,\"?pple\")", num(2.0)),
+            ("COUNTIF(A1:A12,\"*pie\")", num(1.0)),
+            ("COUNTIF(A1:A12,\"pine\")", num(0.0)),
+            ("COUNTIF(A1:A12,\"app~*\")", num(1.0)),
+            ("COUNTIF(A1:A12,\"a.ple\")", num(1.0)),
+            ("COUNTIF(A1:A12,\"é\")", num(2.0)),
+            ("COUNTIF(A1:A12,\"=\")", num(1.0)),
+            ("COUNTIF(A1:A12,\"\")", num(2.0)),
+            ("COUNTIF(A1:A12,\"<>\")", num(11.0)),
+            ("COUNTIF(A1:A12,\"<>apple\")", num(10.0)),
+            ("COUNTIF(A1:A12,\"<>app*\")", num(7.0)),
+            ("COUNTIF(A1:A12,\"=app*\")", num(5.0)),
+            ("COUNTIF(A1:A12,\"<b\")", num(7.0)),
+            ("COUNTIF(A1:A12,\">=apple\")", num(7.0)),
+            ("COUNTIF(A1:A12,\"<=apple\")", num(5.0)),
+            ("COUNTIF(A1:A12,G1)", num(0.0)),
+            ("COUNTIF(B1:B12,2)", num(1.0)),
+            ("COUNTIF(B1:B12,\"2\")", num(2.0)),
+            ("COUNTIF(B1:B12,\">1\")", num(4.0)),
+            ("COUNTIF(B1:B12,\"<=2\")", num(5.0)),
+            ("COUNTIF(B1:B12,\"=2.0\")", num(1.0)),
+            ("COUNTIF(B1:B12,TRUE)", num(2.0)),
+            ("COUNTIF(B1:B12,\"TRUE\")", num(2.0)),
+            ("COUNTIF(B1:B12,\"=\")", num(1.0)),
+            ("COUNTIF(B1:B12,\"<1e3\")", num(7.0)),
+            ("COUNTIF(B1:B12,\"2.*\")", num(1.0)),
+            ("COUNTIF(B1:B12,\"?\")", num(5.0)),
+            ("COUNTIF(B1:B12,\"<b\")", num(2.0)),
+            ("COUNTIF(B1:B12,\"abc\")", num(1.0)),
+            ("COUNTIF(B1:B12,\">=abc\")", num(1.0)),
+            ("COUNTIF(B1:B12,\"<>*\")", num(1.0)),
+            ("COUNTIF(B1:B12,\"1??\")", num(0.0)),
+            ("COUNTIF(B1:B12,\"10*\")", num(2.0)),
+            ("SUMIF(A1:A12,\"apple\",C1:C12)", num(400.0)),
+            ("SUMIF(A1:A12,\"app*\",C1:C12)", num(2600.0)),
+            ("SUMIF(B1:B12,\">1\",C1:C12)", num(2400.0)),
+            ("SUMIF(B1:B12,\"2\",C1:C12)", num(500.0)),
+            ("SUMIF(B1:B12,2,C1:C12)", num(200.0)),
+            ("SUMIF(A1:A12,\"\",C1:C12)", num(1700.0)),
+            ("SUMIF(A1:A3,\"apple\",C1:C12)", num(400.0)),
+            ("SUMIF(A1:A12,\"x\",C5:C16)", num(0.0)),
+            (
+                "SUMIF(A1:A12,\"<>x\",B1:B12)",
+                Value::Error(CellError::Div0),
+            ),
+            ("SUMIF(B1:B12,\">=0\",B1:B12)", num(1016.5)),
+            ("SUMIF(B1:B12,TRUE,C1:C12)", num(1000.0)),
+            ("COUNTIFS(A1:A12,\"app*\",B1:B12,\">1\")", num(1.0)),
+            ("COUNTIFS(A1:A12,\"<>\",C1:C12,\">=300\")", num(8.0)),
+            (
+                "COUNTIFS(A1:A12,\"apple\",B1:B12,1,C1:C12,\"<200\")",
+                num(1.0),
+            ),
+            (
+                "COUNTIFS(A1:A12,\"app*\",B1:B11)",
+                Value::Error(CellError::Value),
+            ),
+            ("SUMIFS(C1:C12,A1:A12,\"app*\",B1:B12,\">=1\")", num(1200.0)),
+            ("SUMIFS(C1:C12,A1:A12,\"app*\")", num(2600.0)),
+            (
+                "SUMIFS(C1:C12,A1:A11,\"app*\")",
+                Value::Error(CellError::Value),
+            ),
+            ("SUMIFS(B1:B11,C1:C11,\"=900\")", num(1.0)),
+            ("AVERAGEIF(B1:B12,\">0\",C1:C12)", num(3400.0 / 6.0)),
+            (
+                "AVERAGEIF(A1:A12,\"zzz\",C1:C12)",
+                Value::Error(CellError::Div0),
+            ),
+            ("AVERAGEIF(A1:A12,\"apple\",C1:C12)", num(200.0)),
+            (
+                "AVERAGEIF(B1:B12,\"abc\",C1:C12)",
+                Value::Error(CellError::Div0),
+            ),
+            ("AVERAGEIF(B1:B11,\">0\",B1:B11)", num(1016.5 / 6.0)),
+            (
+                "AVERAGEIFS(C1:C12,A1:A12,\"app*\",B1:B12,\">=0\")",
+                num(400.0),
+            ),
+            (
+                "AVERAGEIFS(C1:C12,A1:A12,\"zzz\")",
+                Value::Error(CellError::Div0),
+            ),
+            ("MAXIFS(C1:C12,A1:A12,\"app*\")", num(1100.0)),
+            ("MINIFS(C1:C12,A1:A12,\"app*\")", num(100.0)),
+            ("MAXIFS(C1:C12,A1:A12,\"zzz\")", num(0.0)),
+            ("MAXIFS(B1:B11,C1:C11,\"=900\")", num(1.0)),
+            (
+                "MAXIFS(C1:C12,A1:A11,\"x\")",
+                Value::Error(CellError::Value),
+            ),
+            ("COUNTA(A1:A12)", num(11.0)),
+            ("COUNTBLANK(A1:A12)", num(2.0)),
+            ("COUNTBLANK(B1:B12)", num(1.0)),
+            ("COUNTBLANK(A10:A10)", num(1.0)),
+            ("COUNTBLANK(D1:D5)", num(5.0)),
+            ("COUNTBLANK(5)", Value::Error(CellError::Value)),
+        ];
+        for (formula, expected) in cases {
+            assert_eq!(criteria_value(formula), expected, "{formula}");
+        }
+    }
+
+    #[test]
+    fn errors_never_match_where_libreoffice_matches_them() {
+        // LibreOffice counts the error in B12 for these (10, 11, 11 and 1 by
+        // wildcard, and 1 for the error's own text). Errors never match here.
+        assert_eq!(criteria_value("COUNTIF(B1:B12,\"<>2\")"), num(9.0));
+        assert_eq!(criteria_value("COUNTIF(B1:B12,\"<>\")"), num(10.0));
+        assert_eq!(criteria_value("COUNTIF(B1:B12,\"*\")"), num(10.0));
+        assert_eq!(criteria_value("COUNTIF(B1:B12,\"=#DIV/0!\")"), num(0.0));
+        // And a criterion's error is the result, as it is in both programs.
+        assert_eq!(
+            criteria_value("COUNTIF(B1:B12,1/0)"),
+            Value::Error(CellError::Div0)
+        );
+    }
+
+    #[test]
+    fn a_criteria_range_of_a_different_shape_is_refused_not_guessed() {
+        assert_eq!(
+            criteria_value("COUNTIFS(A1:A12,\"a\",B1:B11,1)"),
+            Value::Error(CellError::Value)
+        );
+        // SUMIF is the exception: its value range takes the criteria's shape.
+        assert_eq!(criteria_value("SUMIF(A1:A2,\"apple\",C1:C2)"), num(100.0));
+    }
+
+    /// Compare with LibreOffice. `IRON_CRITERIA_CASE` names a case file whose
+    /// JSON has `cells`, a list of `[ref, kind, value]` where kind is `t`, `n`,
+    /// `b` or `f`, and `formulas`, a list of formulas. Each formula goes in
+    /// column E, starting at the first row. `IRON_CRITERIA_OUT` names the file
+    /// that receives one line per formula. The LibreOffice side is a
+    /// `soffice --convert-to csv` of the same table, compared line by line.
+    ///
+    /// Run with `cargo test --lib criteria_case_file_results -- --ignored`.
+    #[test]
+    #[ignore = "needs IRON_CRITERIA_CASE and IRON_CRITERIA_OUT; see the comment above"]
+    fn criteria_case_file_results() {
+        let case_path = std::env::var("IRON_CRITERIA_CASE").expect("IRON_CRITERIA_CASE");
+        let out_path = std::env::var("IRON_CRITERIA_OUT").expect("IRON_CRITERIA_OUT");
+        let case: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(case_path).unwrap()).unwrap();
+
+        let mut sheet = Sheet::new("Sheet1");
+        for entry in case["cells"].as_array().unwrap() {
+            let (row, column) = parse_a1(entry[0].as_str().unwrap()).unwrap();
+            let text = entry[2].as_str();
+            let cell = match entry[1].as_str().unwrap() {
+                "t" => Cell::new(row, column, txt(text.unwrap())),
+                "n" => Cell::new(row, column, num(entry[2].as_f64().unwrap())),
+                "b" => Cell::new(row, column, Value::Bool(entry[2].as_bool().unwrap())),
+                _ => Cell::computed(row, column, text.unwrap(), Value::Empty),
+            };
+            sheet.set(cell);
+        }
+        let formulas: Vec<&str> = case["formulas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|formula| formula.as_str().unwrap())
+            .collect();
+        for (index, formula) in formulas.iter().enumerate() {
+            sheet.set(Cell::computed(index as u32, 4, *formula, Value::Empty));
+        }
+
+        let mut workbook = Workbook {
+            sheets: vec![sheet],
+            defined_names: Vec::new(),
+        };
+        let report = recalculate(&mut workbook);
+        assert!(report.unsupported.is_empty() && report.unparsed.is_empty());
+
+        // n = number, t = text, b = boolean, e = error, - = empty.
+        let mut out = String::new();
+        for index in 0..formulas.len() {
+            let line = match &workbook.sheets[0].cell(index as u32, 4).unwrap().value {
+                Value::Number(number) => format!("n {number}"),
+                Value::Text(text) => format!("t {text}"),
+                Value::Bool(flag) => format!("b {}", if *flag { "TRUE" } else { "FALSE" }),
+                Value::Error(error) => format!("e {}", error.code()),
+                Value::Empty => "-".to_string(),
+            };
+            out.push_str(&line);
+            out.push('\n');
+        }
+        std::fs::write(out_path, out).unwrap();
+    }
+
+    /// The benchmark the criteria functions are held to: a 100,000-cell range,
+    /// and 1,000 COUNTIF formulas over it. Run it in release, where the number
+    /// means something:
+    /// `cargo test --release --lib countif_benchmark -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark: run with --release --nocapture"]
+    fn countif_benchmark_over_a_hundred_thousand_cells() {
+        let mut sheet = Sheet::new("Sheet1");
+        for row in 0..100_000u32 {
+            let value = match row % 3 {
+                0 => num(f64::from(row)),
+                _ => txt(&format!("item {}", row % 1000)),
+            };
+            sheet.set(Cell::new(row, 0, value));
+        }
+        for index in 0..1000u32 {
+            sheet.set(Cell::computed(
+                index,
+                2,
+                "COUNTIF(A1:A100000,\"item 7*\")",
+                Value::Empty,
+            ));
+        }
+        let expected = (0..100_000u32)
+            .filter(|row| row % 3 != 0 && format!("item {}", row % 1000).starts_with("item 7"))
+            .count() as f64;
+
+        let mut workbook = Workbook {
+            sheets: vec![sheet],
+            defined_names: Vec::new(),
+        };
+        let started = std::time::Instant::now();
+        let report = recalculate(&mut workbook);
+        let elapsed = started.elapsed();
+
+        assert!(report.unsupported.is_empty());
+        for index in [0u32, 999] {
+            assert_eq!(
+                workbook.sheets[0].cell(index, 2).unwrap().value,
+                num(expected)
+            );
+        }
+        eprintln!(
+            "COUNTIF over 100,000 cells x 1,000 formulas: {:.3} s",
+            elapsed.as_secs_f64()
+        );
+        if !cfg!(debug_assertions) {
+            assert!(elapsed.as_secs_f64() < 5.0, "{elapsed:?}");
         }
     }
 }

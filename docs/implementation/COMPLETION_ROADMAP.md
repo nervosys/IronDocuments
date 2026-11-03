@@ -147,8 +147,13 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       function keeps its cached value (dependents read it), is not counted as a
       disagreement, and is reported (`RecalcReport::unsupported`, a Recalculate
       warning, and the `unsupported` field of `recalc` output). A formula with no
-      cached value shows `#NAME?` and is reported too. Implementing COUNTIF,
-      SUMIF, AVERAGEIF, MATCH, INDEX, VLOOKUP, HLOOKUP and XLOOKUP is still open.
+      cached value shows `#NAME?` and is reported too. Batch 1 is done: COUNTIF,
+      COUNTIFS, SUMIF, SUMIFS, AVERAGEIF, AVERAGEIFS, MAXIFS, MINIFS and COUNTBLANK,
+      with LibreOffice's criteria rules, checked on a 151-formula case (`calc.rs`,
+      `criteria_case_file_results`). 139 agree. The 12 that differ are all the
+      error-cell rule: LibreOffice lets `<>`, wildcards and error text match an
+      error cell, and this build does not, by design. MATCH, INDEX, VLOOKUP,
+      HLOOKUP and XLOOKUP are still open.
 - [ ] Benchmarks at 100k / 1M / 10M populated cells; publish limits.
 - [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
 

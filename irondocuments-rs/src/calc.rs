@@ -930,13 +930,24 @@ fn binary(op: BinaryOp, left: &Value, right: &Value) -> Value {
 }
 
 fn compare(op: BinaryOp, left: &Value, right: &Value) -> Value {
+    // An empty cell beside text is the empty string, so `A1=""` holds for a
+    // blank A1 and `A1<"a"` is true, as in LibreOffice and Excel.
+    let blank = Value::Text(String::new());
+    let (left, right) = match (left, right) {
+        (Value::Empty, Value::Text(_)) => (&blank, right),
+        (Value::Text(_), Value::Empty) => (left, &blank),
+        _ => (left, right),
+    };
+
     // Numbers compare as numbers and text as text; a number and a piece of text
     // are never equal, which is the same rule that keeps `42` and `"42"` apart
-    // in the cell model.
+    // in the cell model. Text compares without regard to case, for every
+    // letter and not only the ASCII ones: `"Ärger"="ärger"` holds, as it does in
+    // LibreOffice with its case-insensitive setting, which is what the reader
+    // accepts. Comparison is whole-string: no wildcards and no regular
+    // expressions apply to `=`, only to the criteria functions.
     let ordering = match (left, right) {
-        (Value::Text(a), Value::Text(b)) => {
-            a.to_ascii_lowercase().partial_cmp(&b.to_ascii_lowercase())
-        }
+        (Value::Text(a), Value::Text(b)) => a.to_lowercase().partial_cmp(&b.to_lowercase()),
         (Value::Text(_), _) | (_, Value::Text(_)) => {
             return match op {
                 BinaryOp::Equal => Value::Bool(false),
@@ -1201,6 +1212,61 @@ mod tests {
         );
         assert_eq!(eval("AND(TRUE, A1=2)"), Value::Bool(true));
         assert_eq!(eval("NOT(TRUE)"), Value::Bool(false));
+    }
+
+    #[test]
+    fn text_comparison_ignores_case_for_every_letter_and_matches_whole_strings() {
+        assert_eq!(eval("\"apple\"=\"APPLE\""), Value::Bool(true));
+        assert_eq!(eval("\"Ärger\"=\"ärger\""), Value::Bool(true));
+        assert_eq!(eval("\"apple\"<>\"APPLE\""), Value::Bool(false));
+        assert_eq!(eval("\"a\"<\"B\""), Value::Bool(true));
+        assert_eq!(eval("\"B\"<\"a\""), Value::Bool(false));
+        // No substring, and no wildcard or regular expression in `=`: those
+        // belong to the criteria functions, which this engine does not have.
+        assert_eq!(eval("\"apple\"=\"pineapple\""), Value::Bool(false));
+        assert_eq!(eval("\"app*\"=\"apple\""), Value::Bool(false));
+        assert_eq!(eval("\"a?ple\"=\"apple\""), Value::Bool(false));
+        assert_eq!(eval("\"a.ple\"=\"apple\""), Value::Bool(false));
+    }
+
+    #[test]
+    fn an_empty_cell_is_the_empty_string_beside_text_and_zero_beside_a_number() {
+        // C1 is never set, so it is empty.
+        assert_eq!(eval("C1=\"\""), Value::Bool(true));
+        assert_eq!(eval("C1<>\"\""), Value::Bool(false));
+        assert_eq!(eval("C1>\"\""), Value::Bool(false));
+        assert_eq!(eval("C1<\"a\""), Value::Bool(true));
+        assert_eq!(eval("C1=\"x\""), Value::Bool(false));
+        assert_eq!(eval("C1=0"), Value::Bool(true));
+    }
+
+    #[test]
+    fn the_search_and_criteria_functions_are_name_errors_not_guesses() {
+        // Each of these is #NAME? here, where LibreOffice computes an answer. The
+        // error is not a wrong answer, but recalculate writes it over a stored
+        // value that was right. Adding any of these means revisiting the
+        // criteria rules (whole cell, wildcards, case) together with this test.
+        for name in [
+            "COUNTIF",
+            "COUNTIFS",
+            "SUMIF",
+            "SUMIFS",
+            "AVERAGEIF",
+            "AVERAGEIFS",
+            "MATCH",
+            "VLOOKUP",
+            "HLOOKUP",
+            "XLOOKUP",
+            "LOOKUP",
+            "SEARCH",
+            "FIND",
+        ] {
+            assert_eq!(
+                eval(&format!("{name}(A1:A3,\"a\")")),
+                Value::Error(CellError::Name),
+                "{name}"
+            );
+        }
     }
 
     #[test]

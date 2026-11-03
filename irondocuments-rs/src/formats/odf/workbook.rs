@@ -1671,6 +1671,32 @@ mod tests {
     }
 
     #[test]
+    fn each_search_and_case_setting_is_accepted_only_at_the_value_the_engine_computes_with() {
+        // The engine matches text whole-cell, ignoring case, with wildcards and no
+        // regular expressions. Each of these flips one of those, so each would
+        // make a formula evaluate differently from its stored result. They are
+        // refused, not dropped.
+        let sheet = r#"<table:table table:name="Data"><office:forms/><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#;
+        for changed in [
+            r#"table:case-sensitive="true""#,
+            r#"table:use-wildcards="false""#,
+            r#"table:use-regular-expressions="true""#,
+            r#"table:search-criteria-must-apply-to-whole-cell="false""#,
+            r#"table:automatic-find-labels="true""#,
+            r#"table:null-year="1900""#,
+        ] {
+            let calc = format!("<table:calculation-settings {changed}/>");
+            assert!(
+                parse(&package("", &format!("{calc}{sheet}"))).is_err(),
+                "{changed} must be refused"
+            );
+        }
+        // The values the engine computes with are accepted, together.
+        let accepted = r#"<table:calculation-settings table:case-sensitive="false" table:automatic-find-labels="false" table:use-regular-expressions="false" table:use-wildcards="true" table:search-criteria-must-apply-to-whole-cell="true" table:null-year="1950"/>"#;
+        assert!(parse(&package("", &format!("{accepted}{sheet}"))).is_ok());
+    }
+
+    #[test]
     fn settings_with_agreeing_views_are_read_and_disagreeing_ones_are_refused() {
         let frozen = |settings: String| frozen_panes(settings.as_bytes(), &["Data"]);
         let fixed = table("Data", "2", "1", "2", "2");

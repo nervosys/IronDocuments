@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Strict, bounded typed import of literal-cell ODS workbooks.
-use super::numbers::Family;
+use super::numbers::{Family, cell_style_child_reason, cell_style_reason};
 use crate::{
     PdfError,
     container::zip::ZipArchive,
@@ -50,8 +50,9 @@ struct CellStyle {
     parent: Option<String>,
     /// Carries a number, date or other data style, which would change how values read.
     data: bool,
-    /// Carries formatting the reader does not express.
-    unsupported: bool,
+    /// Why the style cannot be ignored: formatting that changes data, or a property the
+    /// reader does not list. Presentation formatting is ignored and is not a reason.
+    unsupported: Option<String>,
 }
 /// Converts an ODF length such as `2.258cm`, `0.178in` or `12pt` into centimetres.
 fn length_in_cm(value: &str) -> Result<f64, PdfError> {
@@ -118,7 +119,8 @@ struct Styles {
     cells: HashMap<String, CellStyle>,
 }
 
-/// The width of a `table-column` style. Only the width and LibreOffice's default
+/// The width of a `table-column` style. Only the width, LibreOffice's optimal-width
+/// flag (which sets how the width was chosen, not its value) and its default
 /// `break-before="auto"` are understood; any other property is refused.
 fn column_width(e: &Element) -> Result<f64, PdfError> {
     let mut width = None;
@@ -128,6 +130,7 @@ fn column_width(e: &Element) -> Result<f64, PdfError> {
         }
         match key.rsplit(':').next() {
             Some("column-width") => width = Some(length_in_chars(value)?),
+            Some("use-optimal-column-width") if matches!(value.as_str(), "true" | "false") => {}
             Some("break-before") if value == "auto" => {}
             _ => return Err(refuse("unsupported column styling")),
         }
@@ -164,19 +167,12 @@ fn styles(
                         .ok_or_else(|| refuse("cell style has no name"))?
                         .to_string();
                     let data = e.attr_local("data-style-name").is_some();
-                    let unsupported = e.attrs.iter().any(|(k, _)| {
-                        !k.starts_with("xmlns")
-                            && !matches!(
-                                k.rsplit(':').next(),
-                                Some("name" | "family" | "parent-style-name" | "data-style-name")
-                            )
-                    });
                     cells.insert(
                         name.clone(),
                         CellStyle {
                             parent: e.attr_local("parent-style-name").map(str::to_string),
                             data,
-                            unsupported,
+                            unsupported: cell_style_reason(&e),
                         },
                     );
                     if cells.len() > 4096 {
@@ -257,14 +253,14 @@ fn styles(
                     }
                 }
             }
-            // Any property inside a cell style counts as formatting, since the reader
-            // does not express cell formatting.
-            Event::Start(e)
-                if current_cell.is_some()
-                    && e.attrs.iter().any(|(k, _)| !k.starts_with("xmlns")) =>
-            {
-                if let Some(style) = current_cell.as_ref().and_then(|name| cells.get_mut(name)) {
-                    style.unsupported = true;
+            // Presentation formatting in a cell style is ignored, as the xlsx reader
+            // ignores fonts and fills. Anything else inside a cell style is a reason to
+            // refuse the style where it is used.
+            Event::Start(e) if current_cell.is_some() => {
+                if let Some(why) = cell_style_child_reason(&e)
+                    && let Some(style) = current_cell.as_ref().and_then(|name| cells.get_mut(name))
+                {
+                    style.unsupported.get_or_insert(why);
                 }
             }
             Event::End(name) if name.rsplit(':').next() == Some("style") => {
@@ -280,7 +276,7 @@ fn styles(
 }
 
 /// Accepts a column or row default cell style only when it and its parents carry
-/// no number format and no formatting: then it cannot change how a value reads.
+/// no number format and nothing it cannot ignore: then it cannot change how a value reads.
 fn default_cell(style: &str, map: &HashMap<String, CellStyle>) -> Result<(), PdfError> {
     let mut current = Some(style);
     let mut seen = HashSet::new();
@@ -296,10 +292,8 @@ fn default_cell(style: &str, map: &HashMap<String, CellStyle>) -> Result<(), Pdf
                 "default cell style '{name}' carries a number format"
             )));
         }
-        if value.unsupported {
-            return Err(refuse(&format!(
-                "default cell style '{name}' carries formatting the reader does not express (font, colour, fill, border or alignment)"
-            )));
+        if let Some(why) = &value.unsupported {
+            return Err(refuse(&format!("default cell style '{name}' {why}")));
         }
         current = value.parent.as_deref();
     }
@@ -916,11 +910,12 @@ fn worksheet(
 /// Another value changes how formulas evaluate, which the model does not carry,
 /// so it is refused rather than dropped.
 fn calculation_settings(e: &Element) -> Result<(), PdfError> {
-    const DEFAULTS: [(&str, &str); 5] = [
+    const DEFAULTS: [(&str, &str); 6] = [
         ("case-sensitive", "false"),
         ("automatic-find-labels", "false"),
         ("use-regular-expressions", "false"),
         ("use-wildcards", "true"),
+        ("search-criteria-must-apply-to-whole-cell", "true"),
         ("null-year", "1950"),
     ];
     for (key, value) in &e.attrs {
@@ -1313,10 +1308,18 @@ mod tests {
             r#"<table:table table:name="U"><table:table-column table:style-name="missing"/></table:table>"#,
         );
         assert!(parse(&unresolved).is_err());
+        // LibreOffice's optimal-width flag says how the width was chosen, so it is read.
+        let optimal = package(
+            r#"<style:style style:name="opt" style:family="table-column"><style:table-column-properties style:column-width="1cm" style:use-optimal-column-width="true"/></style:style>"#,
+            r#"<table:table table:name="O"><table:table-column table:style-name="opt"/></table:table>"#,
+        );
+        let (book, _) = parse(&optimal).unwrap();
+        assert!((book.sheets[0].column_widths[0] - 1.0 / CM_PER_CHAR_UNIT).abs() < 1e-9);
         for style in [
             r#"<style:table-column-properties style:column-width="10px"/>"#,
             r#"<style:table-column-properties style:column-width="1cm" style:rel-column-width="1*"/>"#,
             r#"<style:table-column-properties style:column-width="-1cm"/>"#,
+            r#"<style:table-column-properties style:column-width="1cm" style:use-optimal-column-width="maybe"/>"#,
         ] {
             let data = package(
                 &format!(
@@ -1356,9 +1359,9 @@ mod tests {
             r#"<style:style style:name="N" style:family="table-cell" style:data-style-name="N1"/>"#;
         // A parent's number format is inherited, so the child is refused too.
         let inherited = r#"<style:style style:name="Parent" style:family="table-cell" style:data-style-name="N1"/><style:style style:name="Child" style:family="table-cell" style:parent-style-name="Parent"/>"#;
-        // Cell formatting the reader does not express.
-        let background = r##"<style:style style:name="Bg" style:family="table-cell"><style:table-cell-properties xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" fo:background-color="#ff0000"/></style:style>"##;
-        for (styles, default) in [(number, "N"), (inherited, "Child"), (background, "Bg")] {
+        // A property the reader does not list is refused, not dropped.
+        let unlisted = r#"<style:style style:name="Bg" style:family="table-cell"><style:table-cell-properties style:writing-mode="tb-rl"/></style:style>"#;
+        for (styles, default) in [(number, "N"), (inherited, "Child"), (unlisted, "Bg")] {
             let data = package(
                 styles,
                 &format!(
@@ -1465,12 +1468,92 @@ mod tests {
         assert_eq!(sheet.cell(0, 0).unwrap().value, Value::Bool(true));
         assert_eq!(sheet.cell(0, 0).unwrap().number_format, None);
         assert_eq!(sheet.cell(0, 1).unwrap().value, Value::Number(2.0));
-        // Other cell formatting is refused where it is used, not dropped.
+        // Bold is presentation formatting: it is ignored, as the xlsx reader ignores fonts.
         let bold = package(
             r#"<style:style style:name="Bold" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style>"#,
             r#"<table:table table:name="B"><table:table-row><table:table-cell table:style-name="Bold" office:value-type="float" office:value="2"/></table:table-row></table:table>"#,
         );
-        assert!(parse(&bold).is_err());
+        let (book, _) = parse(&bold).unwrap();
+        assert_eq!(book.sheets[0].cell(0, 0).unwrap().value, Value::Number(2.0));
+    }
+
+    #[test]
+    fn presentation_formatting_in_cell_styles_is_ignored() {
+        // Each group of presentation properties, on a cell style, and on a column's
+        // default cell style. None changes the value, so each reads as the number 1.
+        let groups = [
+            r##"<style:text-properties style:font-name="Calibri" fo:font-size="11pt" fo:font-weight="bold" fo:font-style="italic" style:font-name-asian="Yu Gothic" style:font-name-complex="Arial" fo:color="#ff0000" style:text-underline-style="solid"/>"##,
+            r##"<style:table-cell-properties fo:background-color="#ffffcc"/>"##,
+            r##"<style:table-cell-properties fo:border="0.74pt solid #808080" fo:border-top="none" style:diagonal-bl-tr="none"/>"##,
+            r##"<style:table-cell-properties style:vertical-align="middle" fo:wrap-option="wrap" style:shrink-to-fit="false" fo:padding="0.1cm" fo:padding-left="0.2cm" style:rotation-angle="90" style:rotation-align="none" style:direction="ltr"/>"##,
+            r##"<style:paragraph-properties fo:text-align="center" fo:margin-left="0.1in" style:justify-single-word="false"/>"##,
+            r##"<style:table-cell-properties style:cell-protect="formula-hidden" style:print-content="true"/>"##,
+            r##"<style:text-properties fo:language="en" fo:country="US" style:language-asian="zh" style:country-asian="CN"/>"##,
+            // LibreOffice's theme colour for complex-script text, as its default styles write it.
+            r##"<style:text-properties fo:font-weight="bold" style:text-outline="false"><loext:char-complex-color xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" loext:theme-type="dark1" loext:color-type="theme"/></style:text-properties>"##,
+        ];
+        for group in groups {
+            let styles = format!(
+                r##"<style:style style:name="P" style:family="table-cell">{group}</style:style>"##
+            );
+            let cell = package(
+                &styles,
+                r#"<table:table table:name="P"><table:table-column table:default-cell-style-name="P"/><table:table-row><table:table-cell table:style-name="P" office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
+            );
+            let (book, _) = parse(&cell).unwrap_or_else(|e| panic!("{group}: {e:?}"));
+            assert_eq!(
+                book.sheets[0].cell(0, 0).unwrap().value,
+                Value::Number(1.0),
+                "{group}"
+            );
+        }
+        // The same formatting inherited through a parent is ignored too.
+        let inherited = package(
+            r##"<style:style style:name="Head" style:family="table-cell"><style:table-cell-properties fo:background-color="#cccccc" style:vertical-align="bottom"/><style:text-properties fo:font-weight="bold"/></style:style><style:style style:name="Child" style:family="table-cell" style:parent-style-name="Head"/>"##,
+            r#"<table:table table:name="I"><table:table-row><table:table-cell table:style-name="Child" office:value-type="float" office:value="3"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&inherited).unwrap();
+        assert_eq!(book.sheets[0].cell(0, 0).unwrap().value, Value::Number(3.0));
+    }
+
+    #[test]
+    fn cell_style_properties_the_reader_does_not_list_are_refused_with_their_name() {
+        // Conditional formatting changes values by condition, so it is refused.
+        let conditional = r#"<style:style style:name="C" style:family="table-cell"><style:map style:condition="value()&gt;0" style:apply-style-name="P1"/></style:style>"#;
+        // A property that is not listed is refused: the reader cannot know it is harmless.
+        let unlisted = r#"<style:style style:name="U" style:family="table-cell"><style:table-cell-properties style:writing-mode="tb-rl"/></style:style>"#;
+        let unlisted_text = r#"<style:style style:name="T" style:family="table-cell"><style:text-properties style:text-blink="true"/></style:style>"#;
+        let unknown_child = r#"<style:style style:name="K" style:family="table-cell"><loext:something xmlns:loext="urn:example" a="1"/></style:style>"#;
+        let cases = [
+            (conditional, "C", "conditional formatting"),
+            (unlisted, "U", "'style:writing-mode'"),
+            (unlisted_text, "T", "'style:text-blink'"),
+            (unknown_child, "K", "<loext:something>"),
+        ];
+        for (styles, name, reason) in cases {
+            let data = package(
+                styles,
+                &format!(
+                    r#"<table:table table:name="R"><table:table-row><table:table-cell table:style-name="{name}" office:value-type="float" office:value="1"/></table:table-row></table:table>"#
+                ),
+            );
+            let why = match parse(&data) {
+                Err(crate::PdfError::Unsupported(message)) => message,
+                other => panic!("{name}: expected a refusal, got {:?}", other.map(|_| ())),
+            };
+            assert!(why.contains(reason), "{name}: {why}");
+            assert!(why.contains(&format!("cell style '{name}'")), "{why}");
+        }
+        // Where a column uses such a style as its default, the refusal names it too.
+        let column = package(
+            unlisted,
+            r#"<table:table table:name="R"><table:table-column table:default-cell-style-name="U"/></table:table>"#,
+        );
+        let why = match parse(&column) {
+            Err(crate::PdfError::Unsupported(message)) => message,
+            other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+        };
+        assert!(why.contains("default cell style 'U'"), "{why}");
     }
 
     #[test]
@@ -1573,6 +1656,15 @@ mod tests {
         assert!(
             parse(&package("", &format!("{changed}{sheet}"))).is_err(),
             "changed calculation"
+        );
+        // Whole-cell matching is LibreOffice's default; iteration changes the results of
+        // circular formulas, so it is refused.
+        let whole_cell = r#"<table:calculation-settings table:search-criteria-must-apply-to-whole-cell="true"/>"#;
+        assert!(parse(&package("", &format!("{whole_cell}{sheet}"))).is_ok());
+        let iterate = r#"<table:calculation-settings><table:iteration table:maximum-difference="0.0001"/></table:calculation-settings>"#;
+        assert!(
+            parse(&package("", &format!("{iterate}{sheet}"))).is_err(),
+            "iteration"
         );
         let controls = r#"<table:table table:name="Data"><office:forms><form:form/></office:forms></table:table>"#;
         assert!(parse(&package("", controls)).is_err(), "form controls");

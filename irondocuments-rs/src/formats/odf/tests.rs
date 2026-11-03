@@ -1159,13 +1159,14 @@ fn typed_ods_refuses_a_typed_cell_whose_format_is_not_of_its_kind() {
 }
 
 #[test]
-fn typed_ods_refuses_a_cell_style_with_font_formatting_and_says_so() {
-    // LibreOffice's own xlsx-to-ODS output gives the default cell style a Calibri font.
-    let styles = r#"<style:style style:name="Default" style:family="table-cell"><style:table-cell-properties style:vertical-align="bottom"/><style:text-properties style:font-name="Calibri" fo:font-size="11pt"/></style:style>"#;
+fn typed_ods_refuses_a_cell_style_with_an_unlisted_property_and_says_so() {
+    // A font is presentation and is ignored, but a property the reader does not list is
+    // refused by name, even when it sits beside presentation formatting.
+    let styles = r#"<style:style style:name="Default" style:family="table-cell"><style:table-cell-properties style:vertical-align="bottom"/><style:text-properties style:font-name="Calibri" fo:font-size="11pt" style:text-blink="true"/></style:style>"#;
     let body = r#"<office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell table:style-name="Default" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
     let why = typed_refusal(&package(MIME_ODS, styles, body, &[]));
     assert!(
-        why.contains("cell style 'Default' carries formatting the reader does not express"),
+        why.contains("cell style 'Default' carries 'style:text-blink'"),
         "{why}"
     );
 }

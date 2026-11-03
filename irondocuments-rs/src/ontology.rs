@@ -470,10 +470,10 @@ fn unmapped() -> Vec<Unmapped> {
                   not implemented.",
         },
         Unmapped {
-            area: "ods and xls cell model",
-            why: "OpenDocument and legacy Excel spreadsheets read as text, not as typed cells. \
-                  `sheet` refuses them rather than returning a grid of strings that would look \
-                  like the real thing.",
+            area: "xls cell model",
+            why: "legacy Excel spreadsheets read as text, not as typed cells. `sheet` refuses \
+                  them rather than returning a grid of strings that would look like the real \
+                  thing. ODS and XLSX are typed; ODS presentation formatting is ignored on import.",
         },
         Unmapped {
             area: "formula function library",

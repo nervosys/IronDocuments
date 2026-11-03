@@ -796,10 +796,140 @@ fn is_style_close(local: &str) -> bool {
 struct CellStyle {
     parent: Option<String>,
     data: Option<String>,
-    /// Carries nothing but name, family, parent and data style. Any other formatting
-    /// would change how a value reads or looks, so such a style is refused where it is
-    /// used.
-    supported: bool,
+    /// Why the style cannot be ignored, or `None` when it carries only a name, family,
+    /// parent, data style and presentation formatting. A style that cannot be ignored
+    /// is refused where it is used.
+    unsupported: Option<String>,
+}
+
+/// Why a table-cell style cannot be ignored, from the style's own element. `None` for
+/// the attributes a cell style may carry: its name, family, parent, data style and
+/// display name.
+pub(super) fn cell_style_reason(e: &Element) -> Option<String> {
+    e.attrs
+        .iter()
+        .find(|(k, _)| {
+            !k.starts_with("xmlns")
+                && !matches!(
+                    k.rsplit(':').next(),
+                    Some(
+                        "name"
+                            | "family"
+                            | "parent-style-name"
+                            | "data-style-name"
+                            | "display-name"
+                    )
+                )
+        })
+        .map(|(k, _)| format!("carries '{k}' on the style, which the reader does not express"))
+}
+
+/// LibreOffice's extension namespace, for the elements it writes beside the standard ones.
+const LIBREOFFICE_EXTENSION: &str =
+    "urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0";
+
+/// Why a child of a table-cell style cannot be ignored. Presentation formatting is
+/// ignored, as the xlsx reader ignores fonts, fills and borders: the cell properties,
+/// text properties and paragraph properties in [`presentation`]. Conditional formatting
+/// (`style:map`) changes values by condition, and anything else is not listed, so
+/// both are refused.
+pub(super) fn cell_style_child_reason(e: &Element) -> Option<String> {
+    let allowed: fn(&str) -> bool = match (e.ns.as_str(), e.local.as_str()) {
+        (ns::ODF_STYLE, "table-cell-properties") => presentation::cell,
+        (ns::ODF_STYLE, "text-properties") => presentation::text,
+        (ns::ODF_STYLE, "paragraph-properties") => presentation::paragraph,
+        // LibreOffice writes the theme colour of complex-script text as this element.
+        (LIBREOFFICE_EXTENSION, "char-complex-color") => presentation::theme_colour,
+        (ns::ODF_STYLE, "map") => {
+            return Some(
+                "carries conditional formatting (style:map), which changes values by condition"
+                    .into(),
+            );
+        }
+        _ => {
+            return Some(format!(
+                "carries <{}>, which the reader does not express",
+                e.qname
+            ));
+        }
+    };
+    e.attrs
+        .iter()
+        .find(|(k, _)| !k.starts_with("xmlns") && !allowed(k))
+        .map(|(k, _)| {
+            format!(
+                "carries '{k}' on <{}>, which the reader does not express",
+                e.qname
+            )
+        })
+}
+
+/// The presentation properties the reader ignores, by qualified name. Each one sets
+/// how a cell looks, never what it holds: the font, colour, fill, borders, alignment,
+/// padding, wrapping, protection and shrink-to-fit. A property not listed here is not
+/// ignored, so a surprise is refused rather than dropped.
+mod presentation {
+    pub(super) fn cell(name: &str) -> bool {
+        matches!(
+            name,
+            "fo:background-color"
+                | "fo:border"
+                | "fo:border-top"
+                | "fo:border-bottom"
+                | "fo:border-left"
+                | "fo:border-right"
+                | "fo:wrap-option"
+                | "style:shrink-to-fit"
+                | "style:vertical-align"
+                | "style:rotation-angle"
+                | "style:rotation-align"
+                | "style:direction"
+                | "style:text-align-source"
+                | "style:cell-protect"
+                | "style:print-content"
+                | "style:shadow"
+        ) || name.starts_with("fo:padding")
+            || name.starts_with("style:diagonal-")
+            || name.starts_with("style:border-line-width")
+    }
+
+    pub(super) fn text(name: &str) -> bool {
+        matches!(
+            name,
+            "fo:color"
+                | "fo:background-color"
+                | "fo:language"
+                | "fo:country"
+                | "style:language-asian"
+                | "style:country-asian"
+                | "style:language-complex"
+                | "style:country-complex"
+                | "style:use-window-font-color"
+                | "style:letter-kerning"
+                | "style:text-position"
+                | "style:text-outline"
+                | "fo:text-shadow"
+        ) || name.starts_with("fo:font-")
+            || name.starts_with("style:font-")
+            || name.starts_with("style:text-underline-")
+            || name.starts_with("style:text-line-through-")
+    }
+
+    /// The theme colour of a run, which names a colour and sets no value.
+    pub(super) fn theme_colour(name: &str) -> bool {
+        matches!(name, "loext:theme-type" | "loext:color-type")
+    }
+
+    pub(super) fn paragraph(name: &str) -> bool {
+        matches!(
+            name,
+            "fo:text-align"
+                | "fo:text-align-last"
+                | "fo:text-indent"
+                | "style:justify-single-word"
+                | "style:text-align-source"
+        ) || name.starts_with("fo:margin")
+    }
 }
 
 /// The number formats of one workbook.
@@ -818,6 +948,8 @@ impl Catalog {
     pub fn read(&mut self, bytes: &[u8]) {
         let mut reader = Reader::new(bytes);
         let mut open: Option<Open> = None;
+        // The cell style whose children are being read, until its end tag.
+        let mut open_cell: Option<String> = None;
         while let Some(event) = reader.read_event() {
             if self.formats.len() > 4096 || self.styles.len() > 4096 {
                 self.overflow = true;
@@ -839,27 +971,22 @@ impl Catalog {
                         && e.attr_local("family") == Some("table-cell")
                         && let Some(name) = e.attr_local("name")
                     {
-                        let supported = e.self_closing
-                            && e.attrs.iter().all(|(k, _)| {
-                                k.starts_with("xmlns")
-                                    || matches!(
-                                        k.rsplit(':').next(),
-                                        Some(
-                                            "name"
-                                                | "family"
-                                                | "parent-style-name"
-                                                | "data-style-name"
-                                        )
-                                    )
-                            });
                         self.styles.insert(
                             name.into(),
                             CellStyle {
                                 parent: e.attr_local("parent-style-name").map(str::to_string),
                                 data: e.attr_local("data-style-name").map(str::to_string),
-                                supported,
+                                unsupported: cell_style_reason(&e),
                             },
                         );
+                        if !e.self_closing {
+                            open_cell = Some(name.to_string());
+                        }
+                    } else if let Some(name) = open_cell.as_ref()
+                        && let Some(why) = cell_style_child_reason(&e)
+                        && let Some(style) = self.styles.get_mut(name)
+                    {
+                        style.unsupported.get_or_insert(why);
                     }
                 }
                 Event::Text(text) => {
@@ -869,6 +996,9 @@ impl Catalog {
                 }
                 Event::End(name) => {
                     let local = name.rsplit(':').next().unwrap_or_default();
+                    if local == "style" {
+                        open_cell = None;
+                    }
                     let Some(style) = open.as_mut() else {
                         continue;
                     };
@@ -889,8 +1019,9 @@ impl Catalog {
     /// The number format of a cell style, following its parents.
     ///
     /// `Ok(None)` is a style with no number format, `Ok(Some((code, family)))` one that
-    /// has one, and `Err(reason)` a style that is unknown, carries formatting this
-    /// reader does not express, or has a format it refuses.
+    /// has one, and `Err(reason)` a style that is unknown, carries a property this
+    /// reader neither ignores nor expresses (such as conditional formatting), or has a
+    /// format it refuses. Presentation formatting does not count as either.
     pub fn resolve(&self, name: &str) -> Result<Option<(String, Family)>, String> {
         if self.overflow {
             return Err("the workbook has more than 4096 number or cell styles".into());
@@ -907,10 +1038,8 @@ impl Catalog {
             let Some(style) = self.styles.get(style_name) else {
                 return Err(format!("cell style '{style_name}' is not defined"));
             };
-            if !style.supported {
-                return Err(format!(
-                    "cell style '{style_name}' carries formatting the reader does not express (font, colour, fill, border or alignment)"
-                ));
+            if let Some(why) = &style.unsupported {
+                return Err(format!("cell style '{style_name}' {why}"));
             }
             // The nearest data style wins, as it does for inherited formatting.
             if data.is_none() {

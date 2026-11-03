@@ -279,12 +279,17 @@ fn ods_data_styles_that_cannot_be_expressed_are_refused_with_a_reason() {
 
 #[test]
 fn cell_styles_with_formatting_or_missing_styles_are_refused_where_used() {
-    // A cell style with children is formatting the reader does not express.
-    let formatted = format!(
+    // A cell style with a property the reader does not list cannot be ignored, and
+    // presentation formatting beside it is no reason to refuse on its own.
+    let unlisted = format!(
+        "<number:number-style style:name=\"N\">{TWO_DECIMALS}/></number:number-style><style:style style:name=\"C\" style:family=\"table-cell\" style:data-style-name=\"N\"><style:table-cell-properties style:vertical-align=\"bottom\" style:writing-mode=\"tb-rl\"/></style:style>"
+    );
+    let why = catalog(&unlisted).resolve("C").unwrap_err();
+    assert!(why.contains("carries 'style:writing-mode'"), "{why}");
+    let presentation = format!(
         "<number:number-style style:name=\"N\">{TWO_DECIMALS}/></number:number-style><style:style style:name=\"C\" style:family=\"table-cell\" style:data-style-name=\"N\"><style:table-cell-properties style:vertical-align=\"bottom\"/></style:style>"
     );
-    let why = catalog(&formatted).resolve("C").unwrap_err();
-    assert!(why.contains("carries formatting"), "{why}");
+    assert!(catalog(&presentation).resolve("C").is_ok());
     let missing = catalog(
         "<style:style style:name=\"C\" style:family=\"table-cell\" style:data-style-name=\"GONE\"/>",
     );

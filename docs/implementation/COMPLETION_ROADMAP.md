@@ -143,6 +143,12 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
 - [ ] Persistent dependency graph and incremental recalculation.
 - [ ] Define and test cross-sheet refs, cycles, error values, date system,
       unsupported functions (`#NAME?`, sheet still computes).
+      Note: preserve-on-unsupported is done. A formula that calls an unimplemented
+      function keeps its cached value (dependents read it), is not counted as a
+      disagreement, and is reported (`RecalcReport::unsupported`, a Recalculate
+      warning, and the `unsupported` field of `recalc` output). A formula with no
+      cached value shows `#NAME?` and is reported too. Implementing COUNTIF,
+      SUMIF, AVERAGEIF, MATCH, INDEX, VLOOKUP, HLOOKUP and XLOOKUP is still open.
 - [ ] Benchmarks at 100k / 1M / 10M populated cells; publish limits.
 - [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
 

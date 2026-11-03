@@ -385,6 +385,11 @@ pub fn recalc(data: &[u8], document: &Document) -> Result<Value, PdfError> {
             "cell": cell,
             "reason": why.to_string(),
         })).collect::<Vec<_>>(),
+        "unsupported": report.unsupported.iter().map(|(sheet, cell, function)| json!({
+            "sheet": sheet,
+            "cell": cell,
+            "function": function,
+        })).collect::<Vec<_>>(),
     }))
 }
 

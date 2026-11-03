@@ -18,9 +18,20 @@
 //!   with a warning and a zero; guessing here would replace a value the source
 //!   computed with one this build invented. The cell keeps its cached value and
 //!   the cycle is named in the report.
-//! - **An unknown function is `#NAME?`**, which is exactly what a spreadsheet
-//!   says when it meets one, rather than an error that stops the recalculation.
-//!   The rest of the sheet still computes.
+//! - **An unsupported function preserves the stored result.** A formula that
+//!   calls a function this build does not implement (`COUNTIF`, `VLOOKUP`, ...)
+//!   cannot be recomputed, so writing `#NAME?` over the value the source cached
+//!   would destroy correct data. The cell keeps its cached value, is not counted
+//!   as a disagreement, and is named in [`RecalcReport::unsupported`]. Its
+//!   dependents read that cached value as they would any other. A formula with
+//!   no cached value has nothing to keep, so it shows `#NAME?`, and is reported
+//!   the same way. The test is static: a call anywhere in the formula counts,
+//!   including one that `IF` or `IFERROR` would never evaluate, so a wrapper
+//!   cannot hide it.
+//! - **A name that does not exist is `#NAME?`**, which is what a spreadsheet
+//!   says of an undefined name. Unlike an unsupported function, it is a fact
+//!   about the workbook, so the cell is recomputed and the rest of the sheet
+//!   still computes.
 //!
 //! Everything it cannot do is a *reported* result rather than a silent wrong
 //! number, which is the property that matters when an agent is going to act on
@@ -520,6 +531,11 @@ pub struct RecalcReport {
     /// Cells that refer to themselves, directly or through others. Their cached
     /// values are left alone.
     pub cycles: Vec<(String, String)>,
+    /// Formulas that call a function this build does not implement, as
+    /// `(sheet name, reference, function name)`. Their cached values are left
+    /// alone, and they are not counted as disagreements. A formula with no
+    /// cached value shows `#NAME?` and is listed here as well.
+    pub unsupported: Vec<(String, String, String)>,
 }
 
 /// One cell where the stored result and the recomputed one disagree.
@@ -537,8 +553,18 @@ pub struct Disagreement {
 /// values a source cached would destroy the evidence needed to notice that they
 /// had drifted, which is the main thing anyone would run this for.
 pub fn check(workbook: &Workbook) -> RecalcReport {
+    survey(workbook).0
+}
+
+/// A computed value to write into a cell, by sheet index and address.
+type Write = (usize, u32, u32, Value);
+
+/// Recompute every formula, reporting what it found and returning the values
+/// that a recalculation should write. [`check`] keeps only the report.
+fn survey(workbook: &Workbook) -> (RecalcReport, Vec<Write>) {
     let mut engine = Engine::new(workbook);
     let mut report = RecalcReport::default();
+    let mut writes = Vec::new();
 
     for (index, sheet) in workbook.sheets.iter().enumerate() {
         for cell in sheet.formulas() {
@@ -553,46 +579,96 @@ pub fn check(workbook: &Workbook) -> RecalcReport {
                         .unparsed
                         .push((sheet.name.clone(), cell.reference(), why))
                 }
+                Outcome::Unsupported(function) => {
+                    report
+                        .unsupported
+                        .push((sheet.name.clone(), cell.reference(), function));
+                    // The stored result stands. Only a cell with nothing stored
+                    // takes what the engine computed, which is #NAME?.
+                    if matches!(cell.value, Value::Empty) {
+                        writes.push((index, cell.row, cell.column, computed));
+                    }
+                }
                 Outcome::Value => {
                     if !same_value(&computed, &cell.value) {
                         report.disagreements.push(Disagreement {
                             sheet: sheet.name.clone(),
                             reference: cell.reference(),
                             cached: cell.value.clone(),
-                            computed,
+                            computed: computed.clone(),
                         });
+                        writes.push((index, cell.row, cell.column, computed));
                     }
                 }
             }
         }
     }
 
-    report
+    (report, writes)
 }
 
 /// Recompute every formula and write the results into the workbook.
 ///
-/// Cells in a cycle and formulas that will not parse keep the value they had:
-/// there is no answer to write, and a zero would be an invention.
+/// Cells in a cycle, formulas that will not parse, and cells that call an
+/// unsupported function keep the value they had: there is no answer to write,
+/// and a zero or an error would be an invention. The exception is an
+/// unsupported cell with nothing stored, which takes `#NAME?`.
 pub fn recalculate(workbook: &mut Workbook) -> RecalcReport {
-    let report = check(workbook);
-    let updates: HashMap<(String, String), Value> = report
-        .disagreements
-        .iter()
-        .map(|d| ((d.sheet.clone(), d.reference.clone()), d.computed.clone()))
+    let (report, writes) = survey(workbook);
+    let updates: HashMap<Address, Value> = writes
+        .into_iter()
+        .map(|(index, row, column, value)| ((index, row, column), value))
         .collect();
 
-    for sheet in &mut workbook.sheets {
+    for (index, sheet) in workbook.sheets.iter_mut().enumerate() {
         for cell in &mut sheet.cells {
             if cell.formula.is_none() {
                 continue;
             }
-            if let Some(value) = updates.get(&(sheet.name.clone(), cell.reference())) {
+            if let Some(value) = updates.get(&(index, cell.row, cell.column)) {
                 cell.value = value.clone();
             }
         }
     }
     report
+}
+
+/// Whether a function is implemented. Every other name answers `#NAME?` and is
+/// reported as unsupported when a formula calls it. `IF` and `IFERROR` are
+/// evaluated by [`Engine::call`]; the rest by [`apply`].
+const IMPLEMENTED: &[&str] = &[
+    "IF",
+    "IFERROR",
+    "SUM",
+    "PRODUCT",
+    "AVERAGE",
+    "MIN",
+    "MAX",
+    "COUNT",
+    "COUNTA",
+    "ABS",
+    "SQRT",
+    "INT",
+    "ROUND",
+    "AND",
+    "OR",
+    "NOT",
+    "TRUE",
+    "FALSE",
+    "NA",
+    "LEN",
+    "UPPER",
+    "LOWER",
+    "TRIM",
+    "CONCAT",
+    "CONCATENATE",
+    "LEFT",
+    "RIGHT",
+    "MID",
+];
+
+fn implements(name: &str) -> bool {
+    IMPLEMENTED.contains(&name)
 }
 
 /// Two values are the same when they are the same kind and the same content.
@@ -614,6 +690,8 @@ enum Outcome {
     Value,
     Cycle,
     Unparsed(CalcError),
+    /// The name of the first unsupported function the formula calls.
+    Unsupported(String),
 }
 
 enum State {
@@ -628,6 +706,8 @@ struct Engine<'a> {
     /// Sheet name to index, for resolving qualified references.
     by_name: HashMap<String, usize>,
     state: HashMap<Address, State>,
+    /// Formulas that call an unimplemented function, with that function's name.
+    unsupported: HashMap<Address, String>,
 }
 
 impl<'a> Engine<'a> {
@@ -641,6 +721,7 @@ impl<'a> Engine<'a> {
                 .map(|(index, sheet)| (sheet.name.to_ascii_lowercase(), index))
                 .collect(),
             state: HashMap::new(),
+            unsupported: HashMap::new(),
         }
     }
 
@@ -656,7 +737,52 @@ impl<'a> Engine<'a> {
         match self.state.get(&address) {
             Some(State::Cycle) => Outcome::Cycle,
             Some(State::Unparsed(why)) => Outcome::Unparsed(why.clone()),
-            _ => Outcome::Value,
+            _ => match self.unsupported.get(&address) {
+                Some(function) => Outcome::Unsupported(function.clone()),
+                None => Outcome::Value,
+            },
+        }
+    }
+
+    /// The first call in an expression to a function this build does not
+    /// implement, looking through defined names. Every branch is inspected,
+    /// including those `IF` or `IFERROR` would not evaluate: the question is
+    /// whether the formula uses the function, not whether this evaluation
+    /// reached it. Cell references are not followed, because a referenced cell
+    /// answers for itself.
+    fn unsupported_call(&self, expr: &Expr, looked_up: &mut Vec<String>) -> Option<String> {
+        match expr {
+            Expr::Call { name, args } => {
+                if !implements(name) {
+                    return Some(name.clone());
+                }
+                args.iter()
+                    .find_map(|arg| self.unsupported_call(arg, looked_up))
+            }
+            Expr::Name(name) => {
+                let key = name.to_ascii_lowercase();
+                if looked_up.contains(&key) {
+                    return None;
+                }
+                let defined = self
+                    .workbook
+                    .defined_names
+                    .iter()
+                    .find(|defined| defined.name.eq_ignore_ascii_case(name))?;
+                looked_up.push(key);
+                let expr = parse(&defined.refers_to).ok()?;
+                self.unsupported_call(&expr, looked_up)
+            }
+            Expr::Unary { operand, .. } => self.unsupported_call(operand, looked_up),
+            Expr::Binary { left, right, .. } => self
+                .unsupported_call(left, looked_up)
+                .or_else(|| self.unsupported_call(right, looked_up)),
+            Expr::Number(_)
+            | Expr::Text(_)
+            | Expr::Bool(_)
+            | Expr::Error(_)
+            | Expr::Ref { .. }
+            | Expr::Range { .. } => None,
         }
     }
 
@@ -686,7 +812,19 @@ impl<'a> Engine<'a> {
 
         self.state.insert(address, State::InProgress);
         let value = match parse(&formula) {
-            Ok(expr) => self.eval(&expr, address.0),
+            Ok(expr) => match self.unsupported_call(&expr, &mut Vec::new()) {
+                // Nothing can be computed, so nothing is written over the stored
+                // result. Dependents read that result, as they would any other.
+                // With no stored result there is nothing to keep: #NAME?.
+                Some(function) => {
+                    self.unsupported.insert(address, function);
+                    match cell.value {
+                        Value::Empty => Value::Error(CellError::Name),
+                        _ => cell.value.clone(),
+                    }
+                }
+                None => self.eval(&expr, address.0),
+            },
             Err(why) => {
                 self.state.insert(address, State::Unparsed(why));
                 return self.cached(address);
@@ -978,9 +1116,10 @@ fn compare(op: BinaryOp, left: &Value, right: &Value) -> Value {
 /// The function library.
 ///
 /// Small on purpose. These are the functions that appear in the spreadsheets a
-/// document pipeline actually meets; anything else answers `#NAME?`, which is
-/// what a spreadsheet says when it meets a function it does not have, and lets
-/// the rest of the sheet compute regardless.
+/// document pipeline actually meets. Anything else answers `#NAME?` here, but
+/// a formula that calls it is never recomputed: its stored result is kept and
+/// it is reported as unsupported (see [`IMPLEMENTED`]). The list there must
+/// match the arms below; a test holds them together.
 fn apply(name: &str, args: &[Value]) -> Value {
     /// Every argument as a number, propagating the first error.
     fn numbers(args: &[Value]) -> Result<Vec<f64>, CellError> {
@@ -1240,30 +1379,228 @@ mod tests {
         assert_eq!(eval("C1=0"), Value::Bool(true));
     }
 
+    /// Each of these is not implemented here, where LibreOffice computes an
+    /// answer. Adding any of them means revisiting the criteria rules (whole
+    /// cell, wildcards, case) together with this list.
+    const UNIMPLEMENTED: [&str; 13] = [
+        "COUNTIF",
+        "COUNTIFS",
+        "SUMIF",
+        "SUMIFS",
+        "AVERAGEIF",
+        "AVERAGEIFS",
+        "MATCH",
+        "VLOOKUP",
+        "HLOOKUP",
+        "XLOOKUP",
+        "LOOKUP",
+        "SEARCH",
+        "FIND",
+    ];
+
     #[test]
-    fn the_search_and_criteria_functions_are_name_errors_not_guesses() {
-        // Each of these is #NAME? here, where LibreOffice computes an answer. The
-        // error is not a wrong answer, but recalculate writes it over a stored
-        // value that was right. Adding any of these means revisiting the
-        // criteria rules (whole cell, wildcards, case) together with this test.
-        for name in [
-            "COUNTIF",
-            "COUNTIFS",
-            "SUMIF",
-            "SUMIFS",
-            "AVERAGEIF",
-            "AVERAGEIFS",
-            "MATCH",
-            "VLOOKUP",
-            "HLOOKUP",
-            "XLOOKUP",
-            "LOOKUP",
-            "SEARCH",
-            "FIND",
-        ] {
+    fn the_unimplemented_functions_keep_the_stored_result_and_are_reported() {
+        // Each of these answers #NAME? if computed, which would overwrite a
+        // stored result that LibreOffice got right. The stored result stands.
+        for name in UNIMPLEMENTED {
+            let mut workbook =
+                with_cached_formula(&format!("{name}(A1:A3,\"a\")"), Value::Number(42.0));
+            let report = recalculate(&mut workbook);
+
             assert_eq!(
-                eval(&format!("{name}(A1:A3,\"a\")")),
-                Value::Error(CellError::Name),
+                workbook.sheets[0].cell(9, 9).unwrap().value,
+                Value::Number(42.0),
+                "{name}"
+            );
+            assert_eq!(
+                report.unsupported,
+                vec![("Sheet1".to_string(), "J10".to_string(), name.to_string())]
+            );
+            assert!(
+                report.disagreements.is_empty(),
+                "{name} is not a disagreement"
+            );
+            assert!(report.cycles.is_empty() && report.unparsed.is_empty());
+        }
+    }
+
+    /// A sheet holding A1=2, A2=3, A3=5, with the formula at J10 and a stored
+    /// result, the arrangement a file from Excel or LibreOffice gives.
+    fn with_cached_formula(formula: &str, cached: Value) -> Workbook {
+        sheet_with(&[
+            (0, 0, Value::Number(2.0), None),
+            (1, 0, Value::Number(3.0), None),
+            (2, 0, Value::Number(5.0), None),
+            (9, 9, cached, Some(formula)),
+        ])
+    }
+
+    #[test]
+    fn an_unsupported_function_keeps_the_cached_value_and_is_not_a_disagreement() {
+        // The file says 42 and the formula cannot be computed: 42 stays, and
+        // check says so rather than reporting a drift.
+        let workbook = with_cached_formula("VLOOKUP(2,A1:A3,1)", Value::Number(42.0));
+        let report = check(&workbook);
+
+        assert_eq!(report.evaluated, 1);
+        assert!(report.disagreements.is_empty());
+        assert_eq!(
+            report.unsupported,
+            vec![(
+                "Sheet1".to_string(),
+                "J10".to_string(),
+                "VLOOKUP".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_wrapper_does_not_mask_an_unsupported_function() {
+        // IFERROR turns the #NAME? into 0, and IF never evaluates the branch.
+        // Neither hides the call, and neither lets it overwrite the stored 42.
+        for formula in [
+            "IFERROR(COUNTIF(A1:A3,\"a\"),0)",
+            "IF(FALSE, COUNTIF(A1:A3,\"a\"), 1)",
+            "IF(TRUE, 1, MATCH(2,A1:A3,0))",
+            "1+SUM(A1, VLOOKUP(2,A1:A3,1))",
+            "-(IFERROR(1/0, COUNTIFS(A1:A3,1)))",
+        ] {
+            let mut workbook = with_cached_formula(formula, Value::Number(42.0));
+            let report = recalculate(&mut workbook);
+
+            assert_eq!(
+                workbook.sheets[0].cell(9, 9).unwrap().value,
+                Value::Number(42.0),
+                "{formula}"
+            );
+            assert_eq!(report.unsupported.len(), 1, "{formula}");
+            assert!(report.disagreements.is_empty(), "{formula}");
+        }
+    }
+
+    #[test]
+    fn a_dependent_of_a_preserved_cell_reads_its_cached_value() {
+        // A1 is preserved at 10. B1 doubles it: it is recomputed from 10, not
+        // from anything the unsupported function would have produced.
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set(Cell::computed(
+            0,
+            0,
+            "COUNTIF(A3:A4,\"x\")",
+            Value::Number(10.0),
+        ));
+        sheet.set(Cell::computed(0, 1, "A1*2", Value::Number(999.0)));
+        let mut workbook = Workbook {
+            sheets: vec![sheet],
+            defined_names: Vec::new(),
+        };
+        let report = recalculate(&mut workbook);
+
+        assert_eq!(
+            workbook.sheets[0].cell(0, 0).unwrap().value,
+            Value::Number(10.0)
+        );
+        assert_eq!(
+            workbook.sheets[0].cell(0, 1).unwrap().value,
+            Value::Number(20.0)
+        );
+        // B1 is an ordinary drifted cell, and only that one is a disagreement.
+        assert_eq!(report.disagreements.len(), 1);
+        assert_eq!(report.disagreements[0].reference, "B1");
+        assert_eq!(report.unsupported.len(), 1);
+    }
+
+    #[test]
+    fn a_new_formula_with_no_cached_value_is_name_and_is_reported() {
+        // Nothing was stored, so nothing is kept: the cell shows #NAME? and the
+        // report says why it is not a computed answer.
+        let mut workbook = with_cached_formula("MATCH(2,A1:A3,0)", Value::Empty);
+        let report = recalculate(&mut workbook);
+
+        assert_eq!(
+            workbook.sheets[0].cell(9, 9).unwrap().value,
+            Value::Error(CellError::Name)
+        );
+        assert_eq!(
+            report.unsupported,
+            vec![("Sheet1".to_string(), "J10".to_string(), "MATCH".to_string())]
+        );
+        assert!(report.disagreements.is_empty());
+    }
+
+    #[test]
+    fn an_unsupported_function_inside_a_defined_name_is_found() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set(Cell::new(0, 0, Value::Number(2.0)));
+        sheet.set(Cell::computed(1, 0, "Lookup+1", Value::Number(5.0)));
+        sheet.set(Cell::computed(2, 0, "Nowhere+1", Value::Empty));
+        let mut workbook = Workbook {
+            sheets: vec![sheet],
+            defined_names: vec![crate::sheet::DefinedName {
+                name: "Lookup".into(),
+                refers_to: "COUNTIF(Sheet1!A1:A1,2)".into(),
+                sheet: None,
+            }],
+        };
+        let report = recalculate(&mut workbook);
+
+        // The name hides a function the engine lacks: the stored 5 stands.
+        assert_eq!(
+            workbook.sheets[0].cell(1, 0).unwrap().value,
+            Value::Number(5.0)
+        );
+        // A name that is simply not defined is #NAME? as before, and is not
+        // a missing function.
+        assert_eq!(
+            workbook.sheets[0].cell(2, 0).unwrap().value,
+            Value::Error(CellError::Name)
+        );
+        assert_eq!(
+            report.unsupported,
+            vec![(
+                "Sheet1".to_string(),
+                "A2".to_string(),
+                "COUNTIF".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_stored_name_error_is_a_value_not_an_unsupported_function() {
+        // A1 holds #NAME? as a plain stored value, which says nothing about
+        // which function produced it. Only the formula's own calls count.
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.set(Cell::new(0, 0, Value::Error(CellError::Name)));
+        sheet.set(Cell::computed(1, 0, "A1+1", Value::Empty));
+        let mut workbook = Workbook {
+            sheets: vec![sheet],
+            defined_names: Vec::new(),
+        };
+        let report = recalculate(&mut workbook);
+
+        assert_eq!(
+            workbook.sheets[0].cell(1, 0).unwrap().value,
+            Value::Error(CellError::Name)
+        );
+        assert!(report.unsupported.is_empty());
+    }
+
+    #[test]
+    fn the_implemented_list_matches_the_function_library() {
+        // `apply` answers #NAME? for exactly the names it does not implement,
+        // so the list the unsupported check uses must agree with it.
+        let unknown = ["FOO", "NOW", "TODAY", "RAND", "PMT", "ISNUMBER", "IFS"];
+        for name in IMPLEMENTED
+            .iter()
+            .copied()
+            .chain(UNIMPLEMENTED)
+            .chain(unknown)
+        {
+            assert_eq!(
+                implements(name),
+                // IF and IFERROR are evaluated by `call`, not `apply`.
+                matches!(name, "IF" | "IFERROR")
+                    || apply(name, &[Value::Number(1.0)]) != Value::Error(CellError::Name),
                 "{name}"
             );
         }

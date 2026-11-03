@@ -61,8 +61,8 @@ pub fn manifest() -> Manifest {
             "Hidden content is kept and not surfaced. What an author concealed stays in the file \
              and out of every text view.",
             "Formats are adapters. Nothing this engine reads becomes its internal model.",
-            "What it cannot do is reported, not approximated. An unknown spreadsheet function is \
-             #NAME? and the sheet still computes.",
+            "What it cannot do is reported, not approximated. A spreadsheet function this build \
+             lacks keeps the stored result, is reported, and the sheet still computes.",
         ],
         capabilities: capabilities(),
         concepts: concepts(),
@@ -396,6 +396,11 @@ fn concepts() -> Vec<Concept> {
                 field(
                     "cycles",
                     "Cells that refer to themselves. Reported, not resolved.",
+                ),
+                field(
+                    "unsupported",
+                    "Formulas that call a function this build does not implement. Their stored \
+                     result is kept, not recomputed, and they are not disagreements.",
                 ),
             ],
         },

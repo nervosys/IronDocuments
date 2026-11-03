@@ -1493,6 +1493,9 @@ fn cmd_recalc(file: &str, format: &str) -> Result<(), PdfError> {
                 "unparsed": report.unparsed.iter().map(|(sheet, cell, why)| serde_json::json!({
                     "sheet": sheet, "cell": cell, "reason": why.to_string(),
                 })).collect::<Vec<_>>(),
+                "unsupported": report.unsupported.iter().map(|(sheet, cell, function)| serde_json::json!({
+                    "sheet": sheet, "cell": cell, "function": function,
+                })).collect::<Vec<_>>(),
             });
             println!(
                 "{}",
@@ -1517,9 +1520,13 @@ fn cmd_recalc(file: &str, format: &str) -> Result<(), PdfError> {
             for (sheet, cell, why) in &report.unparsed {
                 println!("  {sheet}!{cell}: {why}");
             }
+            for (sheet, cell, function) in &report.unsupported {
+                println!("  {sheet}!{cell}: uses unsupported function {function}; not recomputed");
+            }
             if report.disagreements.is_empty()
                 && report.cycles.is_empty()
                 && report.unparsed.is_empty()
+                && report.unsupported.is_empty()
             {
                 println!("Every stored result follows from its formula.");
             }

@@ -422,6 +422,27 @@ fn stage(
                 .extend(report.unparsed.iter().map(|(sheet, cell, why)| {
                     format!("formula {sheet}!{cell} could not be parsed: {why}")
                 }));
+            // Only a formula with nothing stored takes #NAME?; the others keep
+            // what they had, and the warning says which case applied.
+            let unstored: std::collections::HashSet<(String, String)> = previous
+                .sheets
+                .iter()
+                .flat_map(|sheet| {
+                    sheet
+                        .formulas()
+                        .filter(|cell| matches!(cell.value, crate::sheet::Value::Empty))
+                        .map(|cell| (sheet.name.clone(), cell.reference()))
+                })
+                .collect();
+            result
+                .warnings
+                .extend(report.unsupported.iter().map(|(sheet, cell, function)| {
+                    let stored = match unstored.contains(&(sheet.clone(), cell.clone())) {
+                        true => "no cached value, so it shows #NAME?",
+                        false => "cached value preserved",
+                    };
+                    format!("formula {sheet}!{cell} uses unsupported function {function}: {stored}")
+                }));
             for (sheet, (before, after)) in previous.sheets.iter().zip(&book.sheets).enumerate() {
                 for (old, updated) in before.cells.iter().zip(&after.cells) {
                     if old != updated {
@@ -901,6 +922,57 @@ mod tests {
             serde_json::to_value(&book).unwrap(),
             serde_json::to_value(proposed.workbook.unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn recalculation_warns_about_unsupported_functions_and_records_no_change_for_them() {
+        use crate::sheet::{Cell, Sheet, Value, Workbook};
+        let mut sheet = Sheet::new("Budget");
+        sheet.set(Cell::new(0, 0, Value::Number(2.0)));
+        // A stored result from the source: it must survive.
+        sheet.set(Cell::computed(
+            0,
+            1,
+            "COUNTIF(A1:A3,\"x\")",
+            Value::Number(42.0),
+        ));
+        // A drifted formula the engine can compute: it is recomputed and recorded.
+        sheet.set(Cell::computed(0, 2, "A1*3", Value::Number(0.0)));
+        // Nothing stored: it shows #NAME?, and that is recorded.
+        sheet.set(Cell::computed(0, 3, "VLOOKUP(2,A1:A3,1)", Value::Empty));
+        let mut book = Workbook {
+            sheets: vec![sheet],
+            defined_names: vec![],
+        };
+        let mut log = OpLog::new();
+        let request = Transaction {
+            idempotency_key: None,
+            actor: 2,
+            base_revision: None,
+            timestamp: 9,
+            commands: vec![Command::Recalculate],
+        };
+        let receipt =
+            execute_with_workbook(&mut log, Some(&mut book), agent(), authority(), request)
+                .unwrap();
+
+        assert!(receipt.warnings.contains(
+            &"formula Budget!B1 uses unsupported function COUNTIF: cached value preserved"
+                .to_string()
+        ));
+        assert!(receipt.warnings.contains(
+            &"formula Budget!D1 uses unsupported function VLOOKUP: no cached value, so it shows #NAME?"
+                .to_string()
+        ));
+        assert_eq!(
+            book.sheets[0].cell(0, 1).unwrap().value,
+            Value::Number(42.0)
+        );
+        assert_eq!(book.sheets[0].cell(0, 2).unwrap().value, Value::Number(6.0));
+        // Only the drifted cell and the new #NAME? are changes. The preserved
+        // cell has no operation and so no undo entry.
+        assert_eq!(receipt.changed_cells, vec![(0, 0, 2), (0, 0, 3)]);
+        assert_eq!(receipt.operations.len(), 2);
     }
 
     #[test]

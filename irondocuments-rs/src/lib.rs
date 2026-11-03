@@ -1199,7 +1199,8 @@ fn build_ontology_inner() -> serde_json::Value {
                                 }
                             },
                             "cycles": { "type": "array", "description": "Cells that refer to themselves; left as stored" },
-                            "unparsed": { "type": "array", "description": "Formulas this build could not parse" }
+                            "unparsed": { "type": "array", "description": "Formulas this build could not parse" },
+                            "unsupported": { "type": "array", "description": "Formulas that call a function this build does not implement; the stored result is kept" }
                         }
                     }
                 },

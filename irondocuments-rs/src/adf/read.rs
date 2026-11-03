@@ -203,7 +203,7 @@ impl<'a> AdfDoc<'a> {
                 if let (Some(layout), true) = (layout, *target == index) {
                     sheet
                         .apply_layout(*edit, layout)
-                        .map_err(|_| AdfError::Malformed("structural layout names a missing hidden position"))?;
+                        .map_err(|_| AdfError::Malformed("structural layout does not apply to its sheet"))?;
                 }
                 for (to, cell) in restore {
                     if cell.row >= 1_048_576 || cell.column >= 16_384 {

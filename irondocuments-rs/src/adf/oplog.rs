@@ -102,7 +102,8 @@ pub enum Change {
     /// cells the delete destroyed there. Added in ADF 1.5. `layout` is the row
     /// heights, column widths and hidden flags the delete destroyed, which the
     /// undo puts back; added in ADF 1.6 as a separate tag so 1.5 operations
-    /// keep their bytes.
+    /// keep their bytes. From ADF 1.7 the layout can also carry the frozen
+    /// count the undo restores, under its own tag.
     Structure {
         sheet: u32,
         edit: crate::sheet_edit::Structure,
@@ -137,6 +138,11 @@ const TAG_STRUCTURE: u8 = 8;
 /// on [`TAG_STRUCTURE`]: an operation has no length framing, so a 1.5 reader
 /// could not tell an optional tail from the next operation.
 const TAG_STRUCTURE_LAYOUT: u8 = 9;
+/// A structural layout that also carries the frozen count the undo restores,
+/// as a trailing `u32` after the tag-9 layout bytes. Its own tag rather than a
+/// new field on tag 9, so tag 9 keeps its bytes for every layout without a
+/// frozen pane. Added in ADF 1.7.
+const TAG_STRUCTURE_LAYOUT_FROZEN: u8 = 10;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -489,10 +495,10 @@ fn encode_op(out: &mut Writer, op: &Op) {
             restore,
             layout,
         } => {
-            out.u8(if layout.is_some() {
-                TAG_STRUCTURE_LAYOUT
-            } else {
-                TAG_STRUCTURE
+            out.u8(match layout {
+                Some(layout) if layout.frozen.is_some() => TAG_STRUCTURE_LAYOUT_FROZEN,
+                Some(_) => TAG_STRUCTURE_LAYOUT,
+                None => TAG_STRUCTURE,
             });
             out.u32(*sheet);
             out.u8(u8::from(edit.axis == crate::sheet_edit::Axis::Column));
@@ -514,6 +520,9 @@ fn encode_op(out: &mut Writer, op: &Op) {
                 for (position, index) in &layout.hidden {
                     out.u32(*position);
                     out.u32(*index);
+                }
+                if let Some(frozen) = layout.frozen {
+                    out.u32(frozen);
                 }
             }
         }
@@ -591,7 +600,7 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
             )
             .map_err(|_| AdfError::Malformed("invalid transaction history"))?,
         },
-        tag @ (TAG_STRUCTURE | TAG_STRUCTURE_LAYOUT) => {
+        tag @ (TAG_STRUCTURE | TAG_STRUCTURE_LAYOUT | TAG_STRUCTURE_LAYOUT_FROZEN) => {
             let sheet = reader.u32()?;
             let axis = match reader.u8()? {
                 0 => crate::sheet_edit::Axis::Row,
@@ -615,7 +624,9 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
                 let target = reader.u32()?;
                 restore.push((target, codec::decode_cell_standalone(reader.bytes_with_len()?)?));
             }
-            let layout = if tag == TAG_STRUCTURE_LAYOUT {
+            let layout = if tag == TAG_STRUCTURE {
+                None
+            } else {
                 let len = reader.u32()?;
                 let size_count = reader.count()?;
                 let mut sizes = Vec::with_capacity(size_count.min(4096));
@@ -627,9 +638,17 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
                 for _ in 0..hidden_count {
                     hidden.push((reader.u32()?, reader.u32()?));
                 }
-                Some(crate::sheet_edit::StructureLayout { len, sizes, hidden })
-            } else {
-                None
+                let frozen = if tag == TAG_STRUCTURE_LAYOUT_FROZEN {
+                    Some(reader.u32()?)
+                } else {
+                    None
+                };
+                Some(crate::sheet_edit::StructureLayout {
+                    len,
+                    sizes,
+                    hidden,
+                    frozen,
+                })
             };
             Change::Structure {
                 sheet,
@@ -734,6 +753,7 @@ mod tests {
             len: 4,
             sizes: vec![2.5, 0.0],
             hidden: vec![(0, 1), (3, 2)],
+            frozen: None,
         };
         let mut log = OpLog::new();
         log.apply(structural(Some(layout.clone())));
@@ -744,6 +764,76 @@ mod tests {
         match &parsed.ops().next().unwrap().change {
             Change::Structure { layout: Some(read), .. } => assert_eq!(*read, layout),
             other => panic!("layout lost: {other:?}"),
+        }
+    }
+
+    /// A tag-9 operation exactly as a 1.6 writer laid it out: no frozen count.
+    #[test]
+    fn a_layout_without_a_frozen_pane_keeps_the_1_6_bytes() {
+        let mut legacy = Writer::new();
+        legacy.usize(0); // actors
+        legacy.usize(1); // operations
+        legacy.u64(1); // id counter
+        legacy.u64(2); // id actor
+        legacy.u64(2); // author
+        legacy.u64(3); // timestamp
+        legacy.u8(TAG_STRUCTURE_LAYOUT);
+        legacy.u32(0); // sheet
+        legacy.u8(0); // row axis
+        legacy.u8(0); // insert
+        legacy.u32(1); // at
+        legacy.u32(1); // count
+        legacy.usize(0); // restore
+        legacy.u32(4); // layout len
+        legacy.usize(1); // sizes
+        legacy.f64(2.5);
+        legacy.usize(1); // hidden
+        legacy.u32(0);
+        legacy.u32(1);
+
+        let layout = StructureLayout {
+            len: 4,
+            sizes: vec![2.5],
+            hidden: vec![(0, 1)],
+            frozen: None,
+        };
+        let mut log = OpLog::new();
+        log.apply(structural(Some(layout.clone())));
+        assert_eq!(
+            log.encode(),
+            legacy.bytes,
+            "a layout without a frozen pane stays tag 9"
+        );
+
+        let parsed = OpLog::parse(&legacy.bytes).unwrap();
+        match &parsed.ops().next().unwrap().change {
+            Change::Structure {
+                layout: Some(read), ..
+            } => assert_eq!(*read, layout),
+            other => panic!("layout lost: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_frozen_count_round_trips_under_its_own_tag() {
+        let layout = StructureLayout {
+            len: 4,
+            sizes: vec![2.5],
+            hidden: vec![(0, 1)],
+            frozen: Some(3),
+        };
+        let mut log = OpLog::new();
+        log.apply(structural(Some(layout.clone())));
+        let bytes = log.encode();
+        // The frozen count follows the tag-9 bytes and is the last four bytes.
+        assert_eq!(&bytes[bytes.len() - 4..], &3u32.to_le_bytes());
+
+        let parsed = OpLog::parse(&bytes).unwrap();
+        match &parsed.ops().next().unwrap().change {
+            Change::Structure {
+                layout: Some(read), ..
+            } => assert_eq!(*read, layout),
+            other => panic!("frozen count lost: {other:?}"),
         }
     }
 }

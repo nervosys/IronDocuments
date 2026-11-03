@@ -2,7 +2,8 @@
 //! Conservative literal-cell OpenDocument spreadsheet output.
 use crate::{
     PdfError,
-    sheet::{CM_PER_CHAR_UNIT, CM_PER_POINT, Value, Workbook},
+    sheet::{CM_PER_CHAR_UNIT, CM_PER_POINT, Sheet, Value, Workbook},
+    sheet_edit::{MAX_COLUMNS, MAX_ROWS},
 };
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
 fn escaped(text: &str) -> Result<String, PdfError> {
@@ -48,7 +49,52 @@ fn row_length(height: f64) -> String {
     format!("{}cm", height * CM_PER_POINT)
 }
 
-/// Writes literals, visibility, column widths and row heights only. Unsupported fields are refused before packaging.
+/// The frozen pane of a worksheet as `(rows, columns)`, when it freezes anything.
+fn pane(sheet: &Sheet) -> Option<(u32, u32)> {
+    sheet
+        .frozen
+        .filter(|(rows, columns)| *rows > 0 || *columns > 0)
+}
+
+/// The `settings.xml` that carries frozen panes, as LibreOffice writes them: one
+/// view, whose tables give each worksheet's fixed splits. A fixed split is mode 2,
+/// with the frozen counts as its positions, and the unfrozen position the same
+/// (the panes are not scrolled). `None` when no worksheet has a frozen pane.
+fn view_settings(workbook: &Workbook) -> Result<Option<String>, PdfError> {
+    if workbook.sheets.iter().all(|sheet| pane(sheet).is_none()) {
+        return Ok(None);
+    }
+    let mut tables = String::new();
+    for sheet in &workbook.sheets {
+        let (rows, columns) = pane(sheet).unwrap_or((0, 0));
+        let mode = |frozen: u32| if frozen > 0 { 2 } else { 0 };
+        // The pane the cursor is in: bottom-right when both are frozen, as LibreOffice does.
+        let active = match (columns > 0, rows > 0) {
+            (true, true) => 3,
+            (false, true) => 2,
+            (true, false) => 1,
+            (false, false) => 2,
+        };
+        tables.push_str(&format!(
+            "<config:config-item-map-entry config:name=\"{name}\"><config:config-item config:name=\"HorizontalSplitMode\" config:type=\"short\">{hm}</config:config-item><config:config-item config:name=\"VerticalSplitMode\" config:type=\"short\">{vm}</config:config-item><config:config-item config:name=\"HorizontalSplitPosition\" config:type=\"int\">{columns}</config:config-item><config:config-item config:name=\"VerticalSplitPosition\" config:type=\"int\">{rows}</config:config-item><config:config-item config:name=\"ActiveSplitRange\" config:type=\"short\">{active}</config:config-item><config:config-item config:name=\"PositionLeft\" config:type=\"int\">0</config:config-item><config:config-item config:name=\"PositionRight\" config:type=\"int\">{columns}</config:config-item><config:config-item config:name=\"PositionTop\" config:type=\"int\">0</config:config-item><config:config-item config:name=\"PositionBottom\" config:type=\"int\">{rows}</config:config-item></config:config-item-map-entry>",
+            name = escaped(&sheet.name)?,
+            hm = mode(columns),
+            vm = mode(rows),
+        ));
+    }
+    // The first visible worksheet is the one the view opens on; the workbook has one.
+    let active = workbook
+        .sheets
+        .iter()
+        .find(|sheet| !sheet.hidden)
+        .map_or("", |sheet| sheet.name.as_str());
+    Ok(Some(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-settings xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:ooo=\"http://openoffice.org/2004/office\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:config=\"urn:oasis:names:tc:opendocument:xmlns:config:1.0\" office:version=\"1.3\"><office:settings><config:config-item-set config:name=\"ooo:view-settings\"><config:config-item-map-indexed config:name=\"Views\"><config:config-item-map-entry><config:config-item config:name=\"ViewId\" config:type=\"string\">view1</config:config-item><config:config-item-map-named config:name=\"Tables\">{tables}</config:config-item-map-named><config:config-item config:name=\"ActiveTable\" config:type=\"string\">{active}</config:config-item></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>",
+        active = escaped(active)?,
+    )))
+}
+
+/// Writes literals, visibility, column widths, row heights and frozen panes. Unsupported fields are refused before packaging.
 pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     let fail = |why: &str| PdfError::ExportError(why.into());
     if workbook.sheets.is_empty() || workbook.sheets.iter().all(|s| s.hidden) {
@@ -80,8 +126,11 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             return Err(fail("ODS text budget exceeds 4 MiB"));
         }
         escaped(&sheet.name)?;
-        if sheet.frozen.is_some() {
-            return Err(fail("ODS frozen panes are not implemented"));
+        if sheet
+            .frozen
+            .is_some_and(|(rows, columns)| rows > MAX_ROWS || columns > MAX_COLUMNS)
+        {
+            return Err(fail("ODS frozen pane is outside worksheet bounds"));
         }
         if sheet
             .column_widths
@@ -370,14 +419,24 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         body.push_str("</table:named-expressions>");
     }
     body.push_str("</office:spreadsheet></office:body></office:document-content>");
+    let settings = view_settings(workbook)?;
+    let settings_entry = if settings.is_some() {
+        "<manifest:file-entry manifest:full-path=\"settings.xml\" manifest:media-type=\"text/xml\"/>"
+    } else {
+        ""
+    };
     let manifest = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"{MIME}\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\"><manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"{MIME}\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>{settings_entry}</manifest:manifest>"
     );
-    crate::container::zip_write::write(&[
+    let mut parts: Vec<(String, Vec<u8>)> = vec![
         ("mimetype".into(), MIME.as_bytes().to_vec()),
         ("content.xml".into(), body.into_bytes()),
-        ("META-INF/manifest.xml".into(), manifest.into_bytes()),
-    ])
+    ];
+    if let Some(settings) = settings {
+        parts.push(("settings.xml".into(), settings.into_bytes()));
+    }
+    parts.push(("META-INF/manifest.xml".into(), manifest.into_bytes()));
+    crate::container::zip_write::write(&parts)
 }
 #[cfg(test)]
 mod tests {
@@ -447,6 +506,60 @@ mod tests {
             assert!((a - b).abs() < 1e-9);
         }
     }
+    #[test]
+    fn frozen_panes_round_trip_through_ods() {
+        let mut both = Sheet::new("Both");
+        both.set(Cell::new(0, 0, Value::Number(1.0)));
+        both.frozen = Some((2, 1));
+        let mut rows = Sheet::new("Rows");
+        rows.set(Cell::new(0, 0, Value::Number(2.0)));
+        rows.frozen = Some((1, 0));
+        // The name carries an ampersand, which the settings must escape and read back.
+        let mut columns = Sheet::new("Columns & more");
+        columns.set(Cell::new(0, 0, Value::Number(3.0)));
+        columns.frozen = Some((0, 3));
+        let mut plain = Sheet::new("Plain");
+        plain.set(Cell::new(0, 0, Value::Number(4.0)));
+        let book = Workbook {
+            sheets: vec![both, rows, columns, plain],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        let (read, _) = crate::formats::odf::workbook::parse(&bytes).unwrap();
+        let panes: Vec<_> = read.sheets.iter().map(|s| s.frozen).collect();
+        assert_eq!(panes, vec![Some((2, 1)), Some((1, 0)), Some((0, 3)), None]);
+        // Writing what was read gives the same panes again.
+        let again = ods(&read).unwrap();
+        let (reread, _) = crate::formats::odf::workbook::parse(&again).unwrap();
+        assert_eq!(
+            reread.sheets.iter().map(|s| s.frozen).collect::<Vec<_>>(),
+            panes
+        );
+    }
+
+    #[test]
+    fn a_workbook_without_frozen_panes_has_no_settings_part() {
+        let mut sheet = Sheet::new("Plain");
+        sheet.set(Cell::new(0, 0, Value::Number(1.0)));
+        let mut book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        let archive = crate::container::zip::ZipArchive::open(&bytes).unwrap();
+        assert!(archive.read_optional("settings.xml").is_none());
+
+        book.sheets[0].frozen = Some((1, 0));
+        let bytes = ods(&book).unwrap();
+        let archive = crate::container::zip::ZipArchive::open(&bytes).unwrap();
+        let settings = String::from_utf8(archive.read_optional("settings.xml").unwrap()).unwrap();
+        assert!(settings.contains(
+            "<config:config-item config:name=\"VerticalSplitPosition\" config:type=\"int\">1</config:config-item>"
+        ));
+        let manifest = String::from_utf8(archive.read("META-INF/manifest.xml").unwrap()).unwrap();
+        assert!(manifest.contains("manifest:full-path=\"settings.xml\""));
+    }
+
     #[test]
     fn row_heights_round_trip_through_ods() {
         let mut sheet = Sheet::new("Heights");
@@ -614,7 +727,10 @@ mod tests {
         book.sheets[0].row_heights = heights;
         assert!(ods(&book).is_err());
         let mut book = base();
-        book.sheets[0].frozen = Some((1, 1));
+        book.sheets[0].frozen = Some((MAX_ROWS + 1, 1));
+        assert!(ods(&book).is_err());
+        let mut book = base();
+        book.sheets[0].frozen = Some((1, MAX_COLUMNS + 1));
         assert!(ods(&book).is_err());
         let mut book = base();
         book.sheets[0].name = "\u{0}".into();

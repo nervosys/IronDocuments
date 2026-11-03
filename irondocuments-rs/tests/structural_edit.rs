@@ -275,6 +275,7 @@ fn assert_same_layout(after: &Sheet, before: &Sheet) {
     assert_eq!(after.column_widths, before.column_widths, "column widths");
     assert_eq!(after.hidden_rows, before.hidden_rows, "hidden rows");
     assert_eq!(after.hidden_columns, before.hidden_columns, "hidden columns");
+    assert_eq!(after.frozen, before.frozen, "frozen pane");
 }
 
 fn delete(axis: Axis, at: u32, count: u32) -> Command {
@@ -305,6 +306,29 @@ fn undoing_a_delete_restores_row_and_column_layout_exactly() {
         );
         assert_same_layout(&workbook_of(&editor).sheets[0], &before.sheets[0]);
     }
+}
+
+#[test]
+fn undoing_a_delete_that_shrank_a_frozen_pane_restores_it_through_save() {
+    let mut wb = laid_out_book();
+    wb.sheets[0].frozen = Some((3, 1));
+    let mut editor = Editor::open(&adf(&wb), Some("f.adf")).unwrap();
+    let before = workbook_of(&editor);
+    // Deleting rows 2 and 3 takes the frozen rows from three to one.
+    let receipt = run(&mut editor, vec![delete(Axis::Row, 1, 2)]);
+    assert_eq!(workbook_of(&editor).sheets[0].frozen, Some((1, 1)));
+    run(
+        &mut editor,
+        vec![Command::Undo {
+            transaction: receipt.transaction.unwrap(),
+        }],
+    );
+    assert_same_layout(&workbook_of(&editor).sheets[0], &before.sheets[0]);
+
+    let saved = editor.save("f.adf").unwrap();
+    let reopened = reopen(&saved, "f.adf");
+    assert_same_layout(&reopened.sheets[0], &before.sheets[0]);
+    assert_eq!(reopened.sheets[0].frozen, Some((3, 1)));
 }
 
 #[test]

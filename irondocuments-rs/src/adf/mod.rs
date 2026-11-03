@@ -89,7 +89,9 @@ pub const VERSION_MAJOR: u16 = 1;
 // Minor 6 adds the layout an undo of a delete restores (row heights, column
 // widths, hidden flags) as its own structural tag; 1.5 operations are unchanged.
 // Older decoders reject that tag rather than undo a delete without its layout.
-pub const VERSION_MINOR: u16 = 6;
+// Minor 7 adds the frozen count an undo of a delete restores, as tag 10; layouts
+// without a frozen pane keep tag 9. Minor 6 decoders reject tag 10.
+pub const VERSION_MINOR: u16 = 7;
 
 /// Size of the fixed header, in bytes.
 pub const HEADER_LEN: usize = 64;

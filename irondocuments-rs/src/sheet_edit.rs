@@ -93,6 +93,13 @@ pub struct StructureLayout {
     /// Each position is where the entry stood in the hidden list before the
     /// delete, so the list comes back in the same order.
     pub hidden: Vec<(u32, u32)>,
+    /// The frozen count on the edit's axis (rows for a row edit, columns for a
+    /// column edit) before the delete, when the sheet had a frozen pane. A
+    /// delete that overlaps the pane shrinks it, and the shrunken count does not
+    /// say what it was, so the undo restores this one. `None` when there was no
+    /// frozen pane, and the pane is left as the edit leaves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<u32>,
 }
 
 impl StructureLayout {
@@ -116,6 +123,11 @@ impl StructureLayout {
         }
         if self.hidden.len() > s.count as usize {
             return Err("the layout hides more entries than the edit holds".into());
+        }
+        if self.frozen.is_some_and(|count| count > s.limit()) {
+            return Err(
+                "the frozen pane in the layout is outside supported worksheet bounds".into(),
+            );
         }
         let mut last: Option<u32> = None;
         for &(position, index) in &self.hidden {
@@ -530,6 +542,18 @@ impl Sheet {
     /// before. `layout` must already have passed [`StructureLayout::validate`].
     pub fn apply_layout(&mut self, s: Structure, layout: &StructureLayout) -> Result<(), String> {
         let at = s.at as usize;
+        // The frozen pane is worked out first and set only once every check has
+        // passed, so a refused layout leaves the sheet as it was.
+        let frozen = match (layout.frozen, self.frozen) {
+            (None, _) => None,
+            (Some(count), Some((rows, columns))) => Some(match s.axis {
+                Axis::Row => (count, columns),
+                Axis::Column => (rows, count),
+            }),
+            (Some(_), None) => {
+                return Err("the layout restores a frozen pane the edit removed".into());
+            }
+        };
         let (sizes, hidden) = match s.axis {
             Axis::Row => (&mut self.row_heights, &mut self.hidden_rows),
             Axis::Column => (&mut self.column_widths, &mut self.hidden_columns),
@@ -537,6 +561,9 @@ impl Sheet {
         let total = hidden.len() + layout.hidden.len();
         if layout.hidden.iter().any(|&(position, _)| position as usize >= total) {
             return Err("a hidden entry in the layout names a position past the list".into());
+        }
+        if let Some(pane) = frozen {
+            self.frozen = Some(pane);
         }
         sizes.resize(layout.len as usize, 0.0);
         for (offset, size) in layout.sizes.iter().enumerate() {
@@ -638,10 +665,15 @@ impl Workbook {
             .filter(|(_, index)| range.contains(*index))
             .map(|(position, index)| (position as u32, *index))
             .collect();
+        let frozen = sheet.frozen.map(|(rows, columns)| match s.axis {
+            Axis::Row => rows,
+            Axis::Column => columns,
+        });
         Some(StructureLayout {
             len: len as u32,
             sizes: deleted_sizes,
             hidden,
+            frozen,
         })
     }
 
@@ -878,6 +910,77 @@ mod tests {
         assert_eq!(after.column_widths, before.column_widths, "column widths");
         assert_eq!(after.hidden_rows, before.hidden_rows, "hidden rows");
         assert_eq!(after.hidden_columns, before.hidden_columns, "hidden columns");
+        assert_eq!(after.frozen, before.frozen, "frozen pane");
+    }
+
+    /// A row or column delete, short enough to list several at once.
+    fn delete_at(axis: Axis, at: u32, count: u32) -> Structure {
+        Structure {
+            axis,
+            delete: true,
+            at,
+            count,
+        }
+    }
+
+    #[test]
+    fn undoing_a_delete_restores_the_frozen_pane_it_shrank() {
+        // A delete that overlaps the freeze shrinks it, and the shrunken count
+        // does not say what it was, so the undo must bring back the recorded one.
+        let mut before = laid_out();
+        before.sheets[0].frozen = Some((3, 1));
+        let cases = [
+            delete_at(Axis::Row, 1, 2),    // 3 -> 1
+            delete_at(Axis::Row, 0, 9),    // 3 -> 0
+            delete_at(Axis::Row, 2, 5),    // 3 -> 2
+            delete_at(Axis::Row, 5, 1),    // below the freeze
+            delete_at(Axis::Column, 0, 1), // 1 -> 0
+            delete_at(Axis::Column, 1, 3), // past the freeze
+        ];
+        for s in cases {
+            let undone = delete_then_undo(&before, s);
+            assert_same_sheet(&undone.sheets[0], &before.sheets[0]);
+            assert_eq!(undone.sheets[0].frozen, Some((3, 1)), "{s:?}");
+        }
+
+        // Without a frozen pane, a delete creates none and the undo creates none.
+        let mut none = laid_out();
+        none.sheets[0].frozen = None;
+        let s = delete_at(Axis::Row, 1, 2);
+        assert_eq!(delete_then_undo(&none, s).sheets[0].frozen, None);
+    }
+
+    #[test]
+    fn a_layout_written_before_the_frozen_count_still_deserializes() {
+        let old = r#"{"len":4,"sizes":[2.5],"hidden":[[0,1]]}"#;
+        let layout: StructureLayout = serde_json::from_str(old).unwrap();
+        assert_eq!(layout.frozen, None);
+        assert_eq!(layout.hidden, vec![(0, 1)]);
+    }
+
+    #[test]
+    fn a_frozen_count_is_refused_when_the_pane_is_gone_or_out_of_bounds() {
+        let before = laid_out();
+        let s = delete_at(Axis::Row, 1, 2);
+        let insert = s.inverse();
+        let mut layout = Workbook::inverse_layout(&before, 0, s).unwrap();
+        layout.frozen = Some(2);
+        let mut wb = before.clone();
+        wb.sheets[0].frozen = None;
+        assert!(
+            wb.apply_structure(0, insert, &[], Some(&layout)).is_err(),
+            "no pane to restore"
+        );
+        assert_eq!(wb.sheets[0].frozen, None);
+
+        let mut wb = before.clone();
+        wb.sheets[0].frozen = Some((1, 0));
+        layout.frozen = Some(MAX_ROWS + 1);
+        assert!(
+            wb.apply_structure(0, insert, &[], Some(&layout)).is_err(),
+            "past the row bound"
+        );
+        assert_eq!(wb.sheets[0].frozen, Some((1, 0)));
     }
 
     #[test]

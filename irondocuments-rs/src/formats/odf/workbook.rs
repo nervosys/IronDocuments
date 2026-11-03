@@ -8,7 +8,8 @@ use crate::{
         CM_PER_CHAR_UNIT, CM_PER_INCH, CM_PER_POINT, Cell, DEFAULT_ROW_HEIGHT_POINTS,
         DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS, Sheet, Value, Workbook,
     },
-    xml::{Element, Event, Reader, ns},
+    sheet_edit::{MAX_COLUMNS, MAX_ROWS},
+    xml::{Element, Event, Reader, local_name, ns},
 };
 use std::collections::{HashMap, HashSet};
 /// Entries across the whole workbook in which row heights may be stored: one
@@ -727,6 +728,12 @@ fn worksheet(
                 }
                 row = end;
             }
+            // An empty forms container is what LibreOffice writes for a sheet with no controls.
+            Event::Start(forms) if forms.is(ns::ODF_OFFICE, "forms") => {
+                if !forms.self_closing {
+                    return Err(refuse("form controls are not implemented"));
+                }
+            }
             Event::Start(_) => return Err(refuse("unsupported worksheet structure")),
             _ => {}
         }
@@ -747,6 +754,173 @@ fn worksheet(
     }
     Ok(sheet)
 }
+/// LibreOffice's default calculation settings, which it writes for every workbook.
+/// Another value changes how formulas evaluate, which the model does not carry,
+/// so it is refused rather than dropped.
+fn calculation_settings(e: &Element) -> Result<(), PdfError> {
+    const DEFAULTS: [(&str, &str); 5] = [
+        ("case-sensitive", "false"),
+        ("automatic-find-labels", "false"),
+        ("use-regular-expressions", "false"),
+        ("use-wildcards", "true"),
+        ("null-year", "1950"),
+    ];
+    for (key, value) in &e.attrs {
+        if key.starts_with("xmlns") {
+            continue;
+        }
+        let local = key.rsplit(':').next().unwrap_or(key);
+        if !DEFAULTS
+            .iter()
+            .any(|(name, default)| *name == local && *default == value)
+        {
+            return Err(refuse(
+                "calculation settings other than LibreOffice's defaults are not implemented",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The OpenDocument config namespace, in which `settings.xml` is written.
+const ODF_CONFIG: &str = "urn:oasis:names:tc:opendocument:xmlns:config:1.0";
+
+/// The config items of a worksheet's view settings that a frozen pane is read from.
+const PANE_ITEMS: [&str; 4] = [
+    "HorizontalSplitMode",
+    "VerticalSplitMode",
+    "HorizontalSplitPosition",
+    "VerticalSplitPosition",
+];
+
+/// The split mode of a fixed split, which is what a frozen pane is. Mode 1 is a
+/// movable split: a window division, which the model does not express.
+const FIXED_SPLIT: &str = "2";
+
+/// The frozen pane of one worksheet, from one view's items, as `(rows, columns)`.
+///
+/// An axis contributes only when its split is fixed. LibreOffice leaves a stale
+/// position behind a split that is off, so that position is ignored.
+fn pane(items: &HashMap<&'static str, String>) -> Result<Option<(u32, u32)>, PdfError> {
+    let axis = |mode: &str, position: &str, limit: u32| -> Result<u32, PdfError> {
+        if items.get(mode).map(|m| m.trim()) != Some(FIXED_SPLIT) {
+            return Ok(0);
+        }
+        items
+            .get(position)
+            .and_then(|p| p.trim().parse::<u32>().ok())
+            .filter(|n| *n <= limit)
+            .ok_or_else(|| refuse("invalid frozen pane position"))
+    };
+    let columns = axis(
+        "HorizontalSplitMode",
+        "HorizontalSplitPosition",
+        MAX_COLUMNS,
+    )?;
+    let rows = axis("VerticalSplitMode", "VerticalSplitPosition", MAX_ROWS)?;
+    Ok((rows > 0 || columns > 0).then_some((rows, columns)))
+}
+
+/// The frozen pane of each named worksheet, read from a `settings.xml`.
+///
+/// Only the fixed splits of the view settings are read; every other config item
+/// is tolerated and ignored, since it is view state. Views that disagree about a
+/// worksheet's pane are refused, because the workbook cannot say which it has.
+fn frozen_panes(bytes: &[u8], sheets: &[&str]) -> Result<HashMap<String, (u32, u32)>, PdfError> {
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err(refuse("settings XML exceeds 64 MiB"));
+    }
+    // One entry per view: worksheet name to the pane items it states.
+    let mut views: Vec<HashMap<String, HashMap<&'static str, String>>> = Vec::new();
+    let mut reader = Reader::new(bytes);
+    let mut in_view_settings = false;
+    let mut in_views = false;
+    let mut in_tables = false;
+    let mut table: Option<(String, HashMap<&'static str, String>)> = None;
+    let mut item: Option<(&'static str, String)> = None;
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::Start(e) if e.is(ODF_CONFIG, "config-item-set") => {
+                in_view_settings = e.attr_local("name") == Some("ooo:view-settings");
+            }
+            Event::Start(e) if in_view_settings && e.is(ODF_CONFIG, "config-item-map-indexed") => {
+                in_views = e.attr_local("name") == Some("Views");
+            }
+            Event::Start(e) if in_views && e.is(ODF_CONFIG, "config-item-map-named") => {
+                in_tables = e.attr_local("name") == Some("Tables");
+            }
+            Event::Start(e) if in_tables && e.is(ODF_CONFIG, "config-item-map-entry") => {
+                let name = e
+                    .attr_local("name")
+                    .ok_or_else(|| refuse("view settings entry has no name"))?;
+                table = Some((name.to_string(), HashMap::new()));
+            }
+            Event::Start(e) if in_views && e.is(ODF_CONFIG, "config-item-map-entry") => {
+                views.push(HashMap::new());
+            }
+            Event::Start(e) if in_tables && table.is_some() && e.is(ODF_CONFIG, "config-item") => {
+                item = e
+                    .attr_local("name")
+                    .and_then(|name| PANE_ITEMS.iter().find(|key| **key == name))
+                    .map(|key| (*key, String::new()));
+            }
+            Event::Text(text) => {
+                if let Some((_, value)) = item.as_mut() {
+                    value.push_str(&text);
+                }
+            }
+            Event::End(name) => match local_name(&name) {
+                "config-item" => {
+                    if let (Some((key, value)), Some((_, items))) = (item.take(), table.as_mut()) {
+                        items.insert(key, value);
+                    }
+                }
+                "config-item-map-entry" => {
+                    if let Some((name, items)) = table.take() {
+                        let view = views
+                            .last_mut()
+                            .ok_or_else(|| refuse("view settings table outside a view"))?;
+                        view.insert(name, items);
+                    }
+                }
+                "config-item-map-named" => in_tables = false,
+                "config-item-map-indexed" => in_views = false,
+                "config-item-set" => {
+                    in_view_settings = false;
+                    in_views = false;
+                    in_tables = false;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    xml_ok(&reader)?;
+
+    let mut first: Option<Vec<Option<(u32, u32)>>> = None;
+    for view in &views {
+        let mut current = Vec::with_capacity(sheets.len());
+        for name in sheets {
+            current.push(match view.get(*name) {
+                Some(items) => pane(items)?,
+                None => None,
+            });
+        }
+        match &first {
+            None => first = Some(current),
+            Some(earlier) if *earlier != current => {
+                return Err(refuse("views disagree about a frozen pane"));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(sheets
+        .iter()
+        .zip(first.unwrap_or_default())
+        .filter_map(|(name, pane)| pane.map(|pane| (name.to_string(), pane)))
+        .collect())
+}
+
 pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
     let archive = ZipArchive::open(data)?;
     let content = archive.read("content.xml")?;
@@ -811,6 +985,10 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
             if in_spreadsheet && e.is(ns::ODF_TABLE, "named-expressions") {
                 continue;
             }
+            if in_spreadsheet && e.is(ns::ODF_TABLE, "calculation-settings") {
+                calculation_settings(&e)?;
+                continue;
+            }
             if in_spreadsheet
                 && (e.is(ns::ODF_TABLE, "named-expression") || e.is(ns::ODF_TABLE, "named-range"))
             {
@@ -867,6 +1045,15 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
     if !root_closed || !spreadsheet || book.sheets.is_empty() {
         return Err(refuse("no worksheets found"));
     }
+    if let Some(bytes) = archive.read_optional("settings.xml") {
+        let names: Vec<&str> = book.sheets.iter().map(|s| s.name.as_str()).collect();
+        let panes = frozen_panes(&bytes, &names)?;
+        for sheet in &mut book.sheets {
+            if let Some(pane) = panes.get(&sheet.name) {
+                sheet.frozen = Some(*pane);
+            }
+        }
+    }
     let mut view_positions = 0usize;
     for sheet in &book.sheets {
         let used_rows = sheet.rows().count();
@@ -892,6 +1079,10 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
 mod tests {
     use super::*;
     fn package(styles: &str, table: &str) -> Vec<u8> {
+        package_with_settings(styles, table, None)
+    }
+
+    fn package_with_settings(styles: &str, table: &str, settings: Option<&str>) -> Vec<u8> {
         let content = format!(
             "<office:document-content xmlns:office=\"{office}\" xmlns:table=\"{table_ns}\" xmlns:text=\"{text}\" xmlns:style=\"{style}\" xmlns:xlink=\"{link}\"><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:spreadsheet>{table}</office:spreadsheet></office:body></office:document-content>",
             office = ns::ODF_OFFICE,
@@ -900,14 +1091,17 @@ mod tests {
             style = ns::ODF_STYLE,
             link = ns::XLINK
         );
-        crate::container::zip_write::write(&[
+        let mut parts: Vec<(String, Vec<u8>)> = vec![
             (
                 "mimetype".into(),
                 b"application/vnd.oasis.opendocument.spreadsheet".to_vec(),
             ),
             ("content.xml".into(), content.into_bytes()),
-        ])
-        .unwrap()
+        ];
+        if let Some(settings) = settings {
+            parts.push(("settings.xml".into(), settings.as_bytes().to_vec()));
+        }
+        crate::container::zip_write::write(&parts).unwrap()
     }
     #[test]
     fn repeats_preserve_sparse_addresses_types_and_hidden_metadata() {
@@ -1145,6 +1339,126 @@ mod tests {
         let cell = book.sheets[0].cell(0, 1).unwrap();
         assert_eq!(cell.formula.as_deref(), Some("SUM(A1:A1,Other!B2)"));
         assert_eq!(cell.value, Value::Number(3.0));
+    }
+
+    /// The view settings LibreOffice wrote for `Data` with one frozen column and
+    /// two frozen rows, and `Rows Only` with one frozen row. Trimmed to the items
+    /// the reader acts on. `Stale` has a position under a split that is off, and
+    /// `Movable` a movable column split beside a fixed row split.
+    const LIBREOFFICE_VIEW: &str = r#"<?xml version="1.0" encoding="UTF-8"?><office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:ooo="http://openoffice.org/2004/office" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0" office:version="1.4"><office:settings><config:config-item-set config:name="ooo:view-settings"><config:config-item config:name="VisibleAreaTop" config:type="int">0</config:config-item><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry><config:config-item config:name="ViewId" config:type="string">view1</config:config-item><config:config-item-map-named config:name="Tables"><config:config-item-map-entry config:name="Data"><config:config-item config:name="CursorPositionX" config:type="int">0</config:config-item><config:config-item config:name="HorizontalSplitMode" config:type="short">2</config:config-item><config:config-item config:name="VerticalSplitMode" config:type="short">2</config:config-item><config:config-item config:name="HorizontalSplitPosition" config:type="int">1</config:config-item><config:config-item config:name="VerticalSplitPosition" config:type="int">2</config:config-item><config:config-item config:name="ActiveSplitRange" config:type="short">3</config:config-item><config:config-item config:name="PositionRight" config:type="int">1</config:config-item><config:config-item config:name="PositionBottom" config:type="int">2</config:config-item></config:config-item-map-entry><config:config-item-map-entry config:name="Plain"><config:config-item config:name="ActiveSplitRange" config:type="short">2</config:config-item><config:config-item config:name="PositionRight" config:type="int">0</config:config-item></config:config-item-map-entry><config:config-item-map-entry config:name="Rows Only"><config:config-item config:name="HorizontalSplitMode" config:type="short">0</config:config-item><config:config-item config:name="VerticalSplitMode" config:type="short">2</config:config-item><config:config-item config:name="HorizontalSplitPosition" config:type="int">0</config:config-item><config:config-item config:name="VerticalSplitPosition" config:type="int">1</config:config-item></config:config-item-map-entry><config:config-item-map-entry config:name="Stale"><config:config-item config:name="HorizontalSplitMode" config:type="short">0</config:config-item><config:config-item config:name="HorizontalSplitPosition" config:type="int">36</config:config-item><config:config-item config:name="VerticalSplitMode" config:type="short">0</config:config-item><config:config-item config:name="VerticalSplitPosition" config:type="int">5</config:config-item></config:config-item-map-entry><config:config-item-map-entry config:name="Movable"><config:config-item config:name="HorizontalSplitMode" config:type="short">1</config:config-item><config:config-item config:name="HorizontalSplitPosition" config:type="int">30</config:config-item><config:config-item config:name="VerticalSplitMode" config:type="short">2</config:config-item><config:config-item config:name="VerticalSplitPosition" config:type="int">4</config:config-item></config:config-item-map-entry></config:config-item-map-named><config:config-item config:name="ActiveTable" config:type="string">Rows Only</config:config-item></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>"#;
+
+    /// One worksheet's entry in a view, with its fixed-split items as given.
+    fn table(name: &str, h_mode: &str, h_pos: &str, v_mode: &str, v_pos: &str) -> String {
+        format!(
+            r#"<config:config-item-map-entry config:name="{name}"><config:config-item config:name="HorizontalSplitMode" config:type="short">{h_mode}</config:config-item><config:config-item config:name="HorizontalSplitPosition" config:type="int">{h_pos}</config:config-item><config:config-item config:name="VerticalSplitMode" config:type="short">{v_mode}</config:config-item><config:config-item config:name="VerticalSplitPosition" config:type="int">{v_pos}</config:config-item></config:config-item-map-entry>"#
+        )
+    }
+
+    /// A `settings.xml` with one view per list of worksheet entries.
+    fn views(views: &[Vec<String>]) -> String {
+        let entries: String = views
+            .iter()
+            .map(|tables| {
+                format!(
+                    r#"<config:config-item-map-entry><config:config-item-map-named config:name="Tables">{}</config:config-item-map-named></config:config-item-map-entry>"#,
+                    tables.concat()
+                )
+            })
+            .collect();
+        format!(
+            r#"<office:document-settings xmlns:office="{office}" xmlns:config="{config}" office:version="1.3"><office:settings><config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views">{entries}</config:config-item-map-indexed></config:config-item-set></office:settings></office:document-settings>"#,
+            office = ns::ODF_OFFICE,
+            config = ODF_CONFIG,
+        )
+    }
+
+    #[test]
+    fn frozen_panes_are_read_from_libreoffice_settings() {
+        let names = ["Data", "Plain", "Rows Only", "Stale", "Movable", "Absent"];
+        let panes = frozen_panes(LIBREOFFICE_VIEW.as_bytes(), &names).unwrap();
+        assert_eq!(panes.get("Data"), Some(&(2, 1)), "one column and two rows");
+        assert_eq!(panes.get("Rows Only"), Some(&(1, 0)), "rows only");
+        assert!(!panes.contains_key("Plain"), "no split is no pane");
+        assert!(
+            !panes.contains_key("Stale"),
+            "a stale position under a split that is off"
+        );
+        assert_eq!(
+            panes.get("Movable"),
+            Some(&(4, 0)),
+            "the movable column split is ignored, the fixed row split is not"
+        );
+        assert!(!panes.contains_key("Absent"), "a worksheet with no entry");
+        assert_eq!(panes.len(), 3);
+    }
+
+    #[test]
+    fn a_frozen_pane_in_settings_is_applied_to_its_worksheet() {
+        let data = package_with_settings(
+            "",
+            r#"<table:table table:name="Data"><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table><table:table table:name="Rows Only"/><table:table table:name="Plain"/>"#,
+            Some(LIBREOFFICE_VIEW),
+        );
+        let (book, _) = parse(&data).unwrap();
+        let frozen: Vec<_> = book.sheets.iter().map(|s| s.frozen).collect();
+        assert_eq!(frozen, vec![Some((2, 1)), Some((1, 0)), None]);
+    }
+
+    #[test]
+    fn libreoffice_defaults_and_empty_forms_are_accepted_and_the_rest_refused() {
+        let sheet = r#"<table:table table:name="Data"><office:forms/><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#;
+        let calc = r#"<table:calculation-settings table:case-sensitive="false" table:automatic-find-labels="false" table:use-regular-expressions="false" table:use-wildcards="true" table:null-year="1950"/>"#;
+        let (book, _) = parse(&package("", &format!("{calc}{sheet}"))).unwrap();
+        assert_eq!(book.sheets[0].cell(0, 0).unwrap().value, Value::Number(1.0));
+
+        let changed = r#"<table:calculation-settings table:use-wildcards="false"/>"#;
+        assert!(
+            parse(&package("", &format!("{changed}{sheet}"))).is_err(),
+            "changed calculation"
+        );
+        let controls = r#"<table:table table:name="Data"><office:forms><form:form/></office:forms></table:table>"#;
+        assert!(parse(&package("", controls)).is_err(), "form controls");
+    }
+
+    #[test]
+    fn settings_with_agreeing_views_are_read_and_disagreeing_ones_are_refused() {
+        let frozen = |settings: String| frozen_panes(settings.as_bytes(), &["Data"]);
+        let fixed = table("Data", "2", "1", "2", "2");
+        let unfrozen = table("Data", "0", "0", "0", "0");
+        let agree = views(&[vec![fixed.clone()], vec![fixed.clone()]]);
+        assert_eq!(frozen(agree).unwrap().get("Data"), Some(&(2, 1)));
+        assert!(frozen(views(&[vec![fixed.clone()], vec![unfrozen.clone()]])).is_err());
+        assert!(
+            frozen(views(&[vec![fixed], vec![]])).is_err(),
+            "a view with no entry"
+        );
+    }
+
+    #[test]
+    fn a_fixed_split_with_a_bad_position_is_refused() {
+        let frozen = |settings: String| frozen_panes(settings.as_bytes(), &["Data"]);
+        assert!(
+            frozen(views(&[vec![table("Data", "2", "", "0", "0")]])).is_err(),
+            "no column position"
+        );
+        assert!(
+            frozen(views(&[vec![table("Data", "2", "x", "0", "0")]])).is_err(),
+            "not a number"
+        );
+        assert!(
+            frozen(views(&[vec![table("Data", "2", "16385", "0", "0")]])).is_err(),
+            "past the column bound"
+        );
+        assert!(
+            frozen(views(&[vec![table("Data", "0", "", "2", "1048577")]])).is_err(),
+            "past the row bound"
+        );
+        // The same bad position under a split that is off is ignored.
+        assert!(
+            frozen(views(&[vec![table("Data", "0", "x", "0", "")]]))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

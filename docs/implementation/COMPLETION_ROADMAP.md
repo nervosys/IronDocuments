@@ -209,9 +209,22 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       behaviour, not a run.
 - [ ] Benchmarks at 100k / 1M / 10M populated cells; publish limits.
 - [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
+- [x] Real-workbook fidelity gate: `tests/real_workbooks.rs` (ignored; set `IRON_REAL_DIR`)
+      runs import, recalculation against the producer's cached values, xlsx and ods
+      export with a cell-by-cell comparison, and a structural edit saved and reloaded,
+      and prints one row per file. 22 workbooks from LibreOffice, Excel and other
+      producers: 14 import, 0 recalculation disagreements, 0 round-trip differences
+      where the export succeeds. Triage, fixes and open items are in
+      `docs/implementation/REAL_WORKBOOKS.md`.
+- [ ] Real-workbook gaps: BIFF `.xls` import; text (`@`) and scientific number formats
+      on import and ODS export; array formulas; pivot tables; the trigonometric and
+      complex-number functions and FORMULA; a loss-report channel for presentation
+      formatting dropped on ODS import.
 
 **Exit gate:** benchmark table meets Stage 1 budgets; a real Excel/LibreOffice
-workbook round-trips with fidelity losses reported.
+workbook round-trips with fidelity losses reported. Not met yet: the fidelity
+check now runs on real files (above), but 8 of 22 are refused and the benchmark
+bullet is open.
 
 ---
 

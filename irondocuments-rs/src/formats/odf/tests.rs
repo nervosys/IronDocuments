@@ -1192,3 +1192,30 @@ fn typed_ods_formats_read_from_libreoffice_style_data_write_back_to_the_same_wor
         serde_json::to_value(&workbook).unwrap()
     );
 }
+
+#[test]
+fn error_cells_write_to_ods_and_read_back_as_their_excel_names() {
+    use crate::sheet::{Cell, CellError, Sheet, Value, Workbook};
+    let mut sheet = Sheet::new("E");
+    sheet.set(Cell::computed(0, 0, "1/0", Value::Error(CellError::Div0)));
+    sheet.set(Cell::new(1, 0, Value::Error(CellError::NotAvailable)));
+    let workbook = Workbook {
+        sheets: vec![sheet],
+        defined_names: vec![],
+    };
+    let written = crate::writer_ods::ods(&workbook).unwrap();
+    let (again, _) = super::workbook::parse(&written).unwrap();
+    assert_eq!(
+        serde_json::to_value(&again).unwrap(),
+        serde_json::to_value(&workbook).unwrap()
+    );
+}
+
+#[test]
+fn libreoffice_error_codes_without_an_excel_name_are_refused() {
+    // LibreOffice's own Err:510 has no Excel equivalent, so it is refused, not guessed.
+    let body = r#"<office:spreadsheet><table:table table:name="E"><table:table-row><table:table-cell xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" office:value-type="string" office:string-value="" calcext:value-type="error"><text:p>Err:510</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
+    let zip = package(MIME_ODS, "", body, &[]);
+    let error = super::workbook::parse(&zip).unwrap_err().to_string();
+    assert!(error.contains("Err:510"), "{error}");
+}

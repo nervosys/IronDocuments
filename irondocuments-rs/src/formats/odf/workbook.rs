@@ -6,7 +6,7 @@ use crate::{
     container::zip::ZipArchive,
     doc::SemanticDoc,
     sheet::{
-        CM_PER_CHAR_UNIT, CM_PER_INCH, CM_PER_POINT, Cell, DEFAULT_ROW_HEIGHT_POINTS,
+        CM_PER_CHAR_UNIT, CM_PER_INCH, CM_PER_POINT, Cell, CellError, DEFAULT_ROW_HEIGHT_POINTS,
         DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS, Sheet, Value, Workbook,
     },
     sheet_edit::{MAX_COLUMNS, MAX_ROWS},
@@ -48,8 +48,6 @@ struct TableStyle {
 #[derive(Default)]
 struct CellStyle {
     parent: Option<String>,
-    /// Carries a number, date or other data style, which would change how values read.
-    data: bool,
     /// Why the style cannot be ignored: formatting that changes data, or a property the
     /// reader does not list. Presentation formatting is ignored and is not a reason.
     unsupported: Option<String>,
@@ -166,12 +164,10 @@ fn styles(
                         .attr_local("name")
                         .ok_or_else(|| refuse("cell style has no name"))?
                         .to_string();
-                    let data = e.attr_local("data-style-name").is_some();
                     cells.insert(
                         name.clone(),
                         CellStyle {
                             parent: e.attr_local("parent-style-name").map(str::to_string),
-                            data,
                             unsupported: cell_style_reason(&e),
                         },
                     );
@@ -276,7 +272,8 @@ fn styles(
 }
 
 /// Accepts a column or row default cell style only when it and its parents carry
-/// no number format and nothing it cannot ignore: then it cannot change how a value reads.
+/// nothing it cannot ignore. A number format is accepted: the cells that take the
+/// default take it too, through [`cell`].
 fn default_cell(style: &str, map: &HashMap<String, CellStyle>) -> Result<(), PdfError> {
     let mut current = Some(style);
     let mut seen = HashSet::new();
@@ -287,11 +284,6 @@ fn default_cell(style: &str, map: &HashMap<String, CellStyle>) -> Result<(), Pdf
         let value = map
             .get(name)
             .ok_or_else(|| refuse("unresolved default cell style"))?;
-        if value.data {
-            return Err(refuse(&format!(
-                "default cell style '{name}' carries a number format"
-            )));
-        }
         if let Some(why) = &value.unsupported {
             return Err(refuse(&format!("default cell style '{name}' {why}")));
         }
@@ -334,12 +326,14 @@ fn bytes(cell: &Cell) -> usize {
     }) + cell.href.as_ref().map_or(0, String::len)
 }
 fn allowed(e: &Element, names: &[&str]) -> Result<(), PdfError> {
-    if e.attrs.iter().any(|(name, _)| {
+    match e.attrs.iter().find(|(name, _)| {
         !name.starts_with("xmlns") && !names.contains(&name.rsplit(':').next().unwrap_or(name))
     }) {
-        Err(refuse("unsupported authored attributes"))
-    } else {
-        Ok(())
+        Some((name, _)) => Err(refuse(&format!(
+            "unsupported authored attribute '{name}' on <{}>",
+            e.qname
+        ))),
+        None => Ok(()),
     }
 }
 /// The stored number of a `float`, `percentage` or `currency` cell.
@@ -481,23 +475,25 @@ fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
+/// `fallback` is the default cell style of the row or column the cell sits in. A
+/// cell with no style of its own takes its number format from it, as it does in
+/// the spreadsheet that wrote the file.
 fn cell(
     reader: &mut Reader<'_>,
     e: &Element,
     formats: &super::numbers::Catalog,
+    fallback: Option<&str>,
 ) -> Result<Option<Cell>, PdfError> {
     if e.attr_local("content-validation-name").is_some() {
         return Err(refuse("validation is not implemented"));
     }
     // LibreOffice states a cell's type twice: once for the document, and once in
-    // calcext, where a cell showing an error such as Err:510 is "error". Its stored
-    // text is then not a value, and the reader has no error to give it instead.
-    if e.attrs
+    // calcext, where a cell showing an error is "error". Its stored text is then the
+    // error's name, which is read when it is one this workbook model has.
+    let is_error = e
+        .attrs
         .iter()
-        .any(|(k, v)| k.rsplit(':').next() == Some("value-type") && v == "error")
-    {
-        return Err(refuse("error cells are not implemented"));
-    }
+        .any(|(k, v)| k.rsplit(':').next() == Some("value-type") && v == "error");
     let formula = match e.attr_local("formula") {
         Some(f) => Some(
             crate::odf_formula::from_odf(f)
@@ -532,10 +528,13 @@ fn cell(
     )?;
     // A style with no number format reads as the cell's literal value does. A style
     // that cannot be expressed is refused here, with the reason the catalog recorded.
-    let format = match e.attr_local("style-name") {
-        Some(name) => formats.resolve(name).map_err(|why| refuse(&why))?,
-        None => None,
+    let own_style = e.attr_local("style-name");
+    let format = match (own_style, fallback) {
+        (Some(name), _) => formats.resolve(name).map_err(|why| refuse(&why))?,
+        (None, Some(name)) => formats.resolve(name).map_err(|why| refuse(&why))?,
+        (None, None) => None,
     };
+    let inherited = own_style.is_none();
     let family = format.as_ref().map(|(_, family)| *family);
     let number_format = format.map(|(code, _)| code);
     let mut text = String::new();
@@ -618,44 +617,58 @@ fn cell(
     if href.is_some() && outside {
         return Err(refuse("partially linked cell content is not implemented"));
     }
-    let value = match e.attr_local("value-type") {
-        Some("float") => Value::Number(number_value(e)?),
-        // A percentage stores its fraction, a currency its amount, and a date or time
-        // its serial number. The format says how each reads, so it must be the kind
-        // the value is: a percentage that shows as a date would be a different reading.
-        Some("percentage") => {
-            require_family(family, "percentage", &[Family::Percent])?;
-            Value::Number(number_value(e)?)
+    let value = if is_error {
+        match CellError::from_code(&text) {
+            Some(code) => Value::Error(code),
+            None => {
+                return Err(refuse(&format!(
+                    "error cell '{}' has no Excel equivalent",
+                    text.trim()
+                )));
+            }
         }
-        Some("currency") => {
-            require_family(family, "currency", &[Family::Number])?;
-            Value::Number(number_value(e)?)
-        }
-        Some("date") => {
-            require_family(family, "date", &[Family::Date, Family::Time])?;
-            Value::Number(date_serial(e.attr_local("date-value"))?)
-        }
-        Some("time") => {
-            require_family(family, "time", &[Family::Time, Family::Date])?;
-            Value::Number(time_fraction(e.attr_local("time-value"))?)
-        }
-        Some("boolean") => Value::Bool(match e.attr_local("boolean-value") {
-            Some("true" | "1") => true,
-            Some("false" | "0") => false,
-            _ => return Err(refuse("invalid boolean value")),
-        }),
-        Some("string") => Value::Text(e.attr_local("string-value").unwrap_or(&text).to_string()),
-        None if !text.is_empty() => Value::Text(text),
-        None => Value::Empty,
-        _ => {
-            return Err(refuse("unsupported cell value type"));
+    } else {
+        match e.attr_local("value-type") {
+            Some("float") => Value::Number(number_value(e)?),
+            // A percentage stores its fraction, a currency its amount, and a date or time
+            // its serial number. The format says how each reads, so it must be the kind
+            // the value is: a percentage that shows as a date would be a different reading.
+            Some("percentage") => {
+                require_family(family, "percentage", &[Family::Percent])?;
+                Value::Number(number_value(e)?)
+            }
+            Some("currency") => {
+                require_family(family, "currency", &[Family::Number])?;
+                Value::Number(number_value(e)?)
+            }
+            Some("date") => {
+                require_family(family, "date", &[Family::Date, Family::Time])?;
+                Value::Number(date_serial(e.attr_local("date-value"))?)
+            }
+            Some("time") => {
+                require_family(family, "time", &[Family::Time, Family::Date])?;
+                Value::Number(time_fraction(e.attr_local("time-value"))?)
+            }
+            Some("boolean") => Value::Bool(match e.attr_local("boolean-value") {
+                Some("true" | "1") => true,
+                Some("false" | "0") => false,
+                _ => return Err(refuse("invalid boolean value")),
+            }),
+            Some("string") => Value::Text(e.attr_local("string-value").unwrap_or(&text).to_string()),
+            None if !text.is_empty() => Value::Text(text),
+            None => Value::Empty,
+            _ => {
+                return Err(refuse("unsupported cell value type"));
+            }
         }
     };
+    // A blank cell that only inherits a format from its row or column is not a cell:
+    // the column's format does not make every position in it exist.
     if matches!(value, Value::Empty)
         && !explicit
         && href.is_none()
-        && number_format.is_none()
         && formula.is_none()
+        && (number_format.is_none() || inherited)
     {
         return Ok(None);
     }
@@ -686,6 +699,8 @@ fn worksheet(
     let mut covered = HashSet::new();
     let mut row = 0u32;
     let mut column_definition = 0u32;
+    // The default cell style of each column, by column index, where one is set.
+    let mut column_defaults: Vec<Option<String>> = Vec::new();
     let mut closed = false;
     while let Some(event) = reader.read_event() {
         match event {
@@ -703,14 +718,20 @@ fn worksheet(
                         "default-cell-style-name",
                     ],
                 )?;
-                if let Some(style) = column.attr_local("default-cell-style-name") {
-                    default_cell(style, &styles.cells)?;
-                }
                 let count = repeat(&column, "number-columns-repeated")?;
                 let end = column_definition
                     .checked_add(count)
                     .filter(|n| *n <= 16384)
                     .ok_or_else(|| refuse("column declarations exceed worksheet bounds"))?;
+                if let Some(style) = column.attr_local("default-cell-style-name") {
+                    default_cell(style, &styles.cells)?;
+                    formats.resolve(style).map_err(|why| refuse(&why))?;
+                    if column_defaults.len() < end as usize {
+                        column_defaults.resize(end as usize, None);
+                    }
+                    column_defaults[column_definition as usize..end as usize]
+                        .fill(Some(style.to_string()));
+                }
                 if hidden(&column)? {
                     sheet.hidden_columns.extend(column_definition..end);
                 }
@@ -743,8 +764,12 @@ fn worksheet(
                         .ok_or_else(|| refuse("unresolved row style"))?,
                     None => None,
                 };
-                if let Some(style) = start.attr_local("default-cell-style-name") {
+                let row_default = start
+                    .attr_local("default-cell-style-name")
+                    .map(str::to_string);
+                if let Some(style) = &row_default {
                     default_cell(style, &styles.cells)?;
+                    formats.resolve(style).map_err(|why| refuse(&why))?;
                 }
                 let rows = repeat(&start, "number-rows-repeated")?;
                 let end = row
@@ -762,7 +787,9 @@ fn worksheet(
                             break;
                         }
                         Event::Start(e) if e.is(ns::ODF_TABLE, "covered-table-cell") => {
-                            allowed(&e, &["number-columns-repeated"])?;
+                            // A covered cell holds nothing and shows nothing: its style, which
+                            // LibreOffice writes for borders and fills, has no value to change.
+                            allowed(&e, &["number-columns-repeated", "style-name"])?;
                             if !e.self_closing || rows != 1 {
                                 return Err(refuse(
                                     "nonempty or repeated covered cells are not implemented",
@@ -807,8 +834,32 @@ fn worksheet(
                                         .ok_or_else(|| refuse("merge column overflow"))?,
                                 });
                             }
-                            let value = cell(reader, &start_cell, formats)?
+                            let fallback = match &row_default {
+                                Some(style) => Some(style.as_str()),
+                                None => column_defaults
+                                    .get(column as usize)
+                                    .and_then(|s| s.as_deref()),
+                            };
+                            let value = cell(reader, &start_cell, formats, fallback)?
                                 .or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
+                            // A repeated cell with content takes the default of its first column,
+                            // so refuse it where its other columns would read it differently.
+                            let content = value
+                                .as_ref()
+                                .is_some_and(|c| c.formula.is_some() || !c.value.is_empty());
+                            if count > 1
+                                && content
+                                && row_default.is_none()
+                                && start_cell.attr_local("style-name").is_none()
+                                && (column + 1..next).any(|c| {
+                                    column_defaults.get(c as usize).and_then(|s| s.as_deref())
+                                        != fallback
+                                })
+                            {
+                                return Err(refuse(
+                                    "a repeated cell with content across columns of different default cell styles is not implemented",
+                                ));
+                            }
                             if let Some(value) = value {
                                 row_bytes = row_bytes
                                     .saturating_add(bytes(&value).saturating_mul(count as usize));
@@ -1354,22 +1405,40 @@ mod tests {
         );
         let (book, _) = parse(&plain).unwrap();
         assert_eq!(book.sheets[0].cell(0, 0).unwrap().value, Value::Number(1.0));
-        // A number format would change how the column's values read.
-        let number =
-            r#"<style:style style:name="N" style:family="table-cell" style:data-style-name="N1"/>"#;
-        // A parent's number format is inherited, so the child is refused too.
-        let inherited = r#"<style:style style:name="Parent" style:family="table-cell" style:data-style-name="N1"/><style:style style:name="Child" style:family="table-cell" style:parent-style-name="Parent"/>"#;
+        // A number format is taken by the cells that have no style of their own, and a
+        // parent's format is inherited by its child: a percentage column reads as one.
+        let percent = r#"<number:percentage-style style:name="N1" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"><number:number number:decimal-places="0" number:min-integer-digits="1"/><number:text>%</number:text></number:percentage-style><style:style style:name="N" style:family="table-cell" style:data-style-name="N1"/><style:style style:name="Parent" style:family="table-cell" style:data-style-name="N1"/><style:style style:name="Child" style:family="table-cell" style:parent-style-name="Parent"/>"#;
+        let formatted = package(
+            percent,
+            r#"<table:table table:name="F"><table:table-column table:default-cell-style-name="N"/><table:table-column table:default-cell-style-name="Child"/><table:table-column/><table:table-row><table:table-cell office:value-type="float" office:value="0.5"/><table:table-cell office:value-type="float" office:value="0.25"/><table:table-cell office:value-type="float" office:value="0.75"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&formatted).unwrap();
+        let sheet = &book.sheets[0];
+        assert!(sheet.cell(0, 0).unwrap().number_format.is_some());
+        assert_eq!(
+            sheet.cell(0, 1).unwrap().number_format,
+            sheet.cell(0, 0).unwrap().number_format
+        );
+        assert_eq!(sheet.cell(0, 2).unwrap().number_format, None);
+        // LibreOffice writes repeat-content="false" on its cell styles, which is the default
+        // and changes nothing; "true" is not a value the reader can express.
+        let repeat = |value: &str| {
+            package(
+                &format!(
+                    r#"<style:style style:name="Rc" style:family="table-cell"><style:table-cell-properties style:repeat-content="{value}"/></style:style>"#
+                ),
+                r#"<table:table table:name="RC"><table:table-column table:default-cell-style-name="Rc"/></table:table>"#,
+            )
+        };
+        assert!(parse(&repeat("false")).is_ok());
+        assert!(parse(&repeat("true")).is_err());
         // A property the reader does not list is refused, not dropped.
         let unlisted = r#"<style:style style:name="Bg" style:family="table-cell"><style:table-cell-properties style:writing-mode="tb-rl"/></style:style>"#;
-        for (styles, default) in [(number, "N"), (inherited, "Child"), (unlisted, "Bg")] {
-            let data = package(
-                styles,
-                &format!(
-                    r#"<table:table table:name="R"><table:table-column table:default-cell-style-name="{default}"/></table:table>"#
-                ),
-            );
-            assert!(parse(&data).is_err(), "{default}");
-        }
+        let data = package(
+            unlisted,
+            r#"<table:table table:name="R"><table:table-column table:default-cell-style-name="Bg"/></table:table>"#,
+        );
+        assert!(parse(&data).is_err());
         let unresolved = package(
             "",
             r#"<table:table table:name="U"><table:table-row table:default-cell-style-name="missing"/></table:table>"#,

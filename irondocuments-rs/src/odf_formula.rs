@@ -193,6 +193,11 @@ pub fn from_odf(formula: &str) -> Option<String> {
                 out.push_str(&reference(&inner)?);
                 i = j + 1;
             }
+            _ if is_excel_namespace(&chars, i) => {
+                // LibreOffice writes the functions Excel added after 2007 in this
+                // namespace. The name after it is the function, as in the engine.
+                i += EXCEL_NAMESPACE.chars().count();
+            }
             _ => {
                 out.push(c);
                 i += 1;
@@ -202,6 +207,23 @@ pub fn from_odf(formula: &str) -> Option<String> {
     Some(out)
 }
 
+/// The namespace LibreOffice writes beside Excel 2010 and later functions, such as
+/// `COM.MICROSOFT.MAXIFS`.
+const EXCEL_NAMESPACE: &str = "COM.MICROSOFT.";
+
+/// Whether the namespace starts at `i`, on a name boundary.
+fn is_excel_namespace(chars: &[char], i: usize) -> bool {
+    let n = EXCEL_NAMESPACE.chars().count();
+    let at_boundary =
+        i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || matches!(chars[i - 1], '.' | '_'));
+    at_boundary
+        && i + n <= chars.len()
+        && chars[i..i + n]
+            .iter()
+            .zip(EXCEL_NAMESPACE.chars())
+            .all(|(a, b)| a.eq_ignore_ascii_case(&b))
+}
+
 /// Convert the inside of `[...]`: `.A1`, `$Sheet.A1:.B2`, `$'My Sheet'.A1`.
 fn reference(inner: &str) -> Option<String> {
     let chars: Vec<char> = inner.chars().collect();
@@ -209,9 +231,15 @@ fn reference(inner: &str) -> Option<String> {
     let mut i = 0;
     while i < chars.len() {
         let mut sheet = None;
-        if chars[i] == '$' && chars.get(i + 1).is_some_and(|c| *c != '.') {
+        // A sheet name is written `$Sheet.` by this engine's own export, and as `Sheet.`
+        // by LibreOffice, which leaves off the `$` on a range's first part.
+        let named = chars[i] == '$' && chars.get(i + 1).is_some_and(|c| *c != '.');
+        let bare = chars[i] != '$' && chars[i] != '.';
+        if named || bare {
             // A sheet name, possibly quoted, ending at the next '.'.
-            i += 1;
+            if named {
+                i += 1;
+            }
             let mut name = String::new();
             if chars.get(i) == Some(&'\'') {
                 i += 1;
@@ -286,6 +314,13 @@ mod tests {
         assert_eq!(from_odf("of:=[$'My Sheet'.$A$1]").unwrap(), "'My Sheet'!$A$1");
         assert_eq!(from_odf("of:=IF([.A1]>0;\"a;b\";1)").unwrap(), "IF(A1>0,\"a;b\",1)");
         assert_eq!(from_odf("of:=[$Sheet2.A1:.B2]").unwrap(), "Sheet2!A1:B2");
+        // LibreOffice's form, with no `$` on the sheet name of a range.
+        assert_eq!(from_odf("of:=SUM([Sales.$G$3:.$G$14])").unwrap(), "SUM(Sales!$G$3:$G$14)");
+        // An Excel 2010 function written in LibreOffice's namespace is the function itself.
+        assert_eq!(
+            from_odf("of:=COM.MICROSOFT.MAXIFS([.A1:.A3];[.B1:.B3];\">1\")").unwrap(),
+            "MAXIFS(A1:A3,B1:B3,\">1\")"
+        );
     }
 
     #[test]

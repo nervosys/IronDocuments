@@ -853,9 +853,14 @@ pub(super) fn cell_style_child_reason(e: &Element) -> Option<String> {
             ));
         }
     };
+    // `style:repeat-content="false"` is the value LibreOffice writes on every cell
+    // style. It is the default, so it changes nothing and is not an authored change.
+    let default_value = |k: &str, v: &str| {
+        e.local == "table-cell-properties" && k == "style:repeat-content" && v == "false"
+    };
     e.attrs
         .iter()
-        .find(|(k, _)| !k.starts_with("xmlns") && !allowed(k))
+        .find(|(k, v)| !k.starts_with("xmlns") && !allowed(k) && !default_value(k, v))
         .map(|(k, _)| {
             format!(
                 "carries '{k}' on <{}>, which the reader does not express",
@@ -912,6 +917,7 @@ mod presentation {
         ) || name.starts_with("fo:font-")
             || name.starts_with("style:font-")
             || name.starts_with("style:text-underline-")
+            || name.starts_with("style:text-overline-")
             || name.starts_with("style:text-line-through-")
     }
 

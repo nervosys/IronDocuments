@@ -132,6 +132,12 @@ pub fn capabilities() -> serde_json::Value {
                 "arguments":{"schema":"1","bytes":"native ADF byte array, at most 64 MiB","sha256":"32-byte checksum","revision":"complete revision token or null"}
             },
             {
+                "name":"recover_file",
+                "summary":"Salvage a damaged native ADF file that failed to open. Keeps the snapshot and every operation that decodes whole, and reports what was kept and what was lost (outcome, exact, operation and byte counts). Browser hosts pass bytes and receive the recovered bytes; native hosts pass a path and receive <stem>.recovered.adf beside it, written create-only. Needs no open document and never changes the input.",
+                "arguments":{"bytes":"damaged ADF byte array (browser hosts)","path":"damaged ADF path (native hosts)","output":"optional new native path; must not already exist"},
+                "limitations":"A file cut inside its chunk table, a chunk that fails its hash, and a complete file whose parts disagree are refused rather than guessed. A truncated log's operation counts are lower bounds unless exact is true."
+            },
+            {
                 "name":"prepare_save",
                 "summary":"Prepare validated frozen ADF bytes with a token, revision and SHA-256 checksum without changing the saved baseline or dirty state. Replaces any earlier pending delivery."
             },

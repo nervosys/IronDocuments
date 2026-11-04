@@ -145,11 +145,24 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       Gaps: unix parent-directory fsync only (Windows rename durability rests on the journal);
       power loss, the browser File System Access path, and the iOS `.atomic` write are not
       fault-injected from Rust.
-- [ ] Autosave. The engine's answer is decided (`TRANSACTION_PROTOCOL.md`, "Autosave"): an
-      atomic, verified full rewrite. Incremental append is not offered, because appending in
-      place cannot be made crash-safe without per-segment checksums (a format change). No shell
-      runs an autosave timer yet; desktop checkpoints to the recovery store are the only
-      background persistence. Costs are measured in `BENCHMARKS.md`.
+- [x] Autosave, browser and desktop. The engine's answer is decided (`TRANSACTION_PROTOCOL.md`,
+      "Autosave"): an atomic, verified full rewrite. Incremental append is not offered, because
+      appending in place cannot be made crash-safe without per-segment checksums (a format
+      change). Done: browser (`apps/reader/web/autosave.js`, wired in `web/index.html`) and
+      desktop (`apps/reader/src/autosave.rs`, driven from `main.rs` on Dewey ticks). Both use a
+      2 s idle / 30 s cap debounce, at most one save in flight, and 5/15/60 s backoff after a
+      failed save. Browser autosave pauses on lost write permission until the user restores it.
+      Autosave never runs over an open draft, and writes only to an ADF target the user chose;
+      an import's first save is an explicit Save As. Tested by `web/test-autosave-unit.mjs`
+      (fake clock), `web/test-autosave.mjs` (mocked handle with injected failures), and the
+      reader's Rust unit tests. Costs are measured in `BENCHMARKS.md`.
+      Not done: the mobile shells (Android, iOS) have no autosave timer and no persistent
+      target. The desktop shell has no on/off setting yet, so it autosaves whenever its target
+      is ready. Browser write verification is by the stream's close, not a read-back.
+- [x] Damaged-file recovery in the reader. An ADF that fails to open shows the reason and
+      offers **Recover…** (browser) or `r` (desktop), through the `recover_file` action. The
+      recovered file is written beside the damaged one, create-only, or downloaded in the
+      browser. Tested by the reader unit tests and `web/test-autosave.mjs`.
 - [ ] Rebuild or incrementally patch retrieval index, provenance, cached geometry after edits.
 - [ ] Original-import evidence kept; edited nodes keep identity but are distinguishable.
 - [ ] Undo coalescing (typing units), selective rollback with conflict detection.

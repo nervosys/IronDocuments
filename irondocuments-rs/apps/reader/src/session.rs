@@ -96,6 +96,10 @@ pub struct Session {
     /// Scale applied when rendering pages, as a multiple of natural size.
     zoom: f32,
     dirty: bool,
+    /// True once the user has chosen this native ADF file as the save target:
+    /// an ADF file opened from a path, or a successful save. Autosave writes
+    /// only then, so the first write to an import is always an explicit save.
+    autosave_target: bool,
     /// Decoded page images, by page.
     ///
     /// A photograph costs milliseconds to decode and a page is redrawn on
@@ -190,6 +194,7 @@ impl Session {
             page: 1,
             zoom: 1.0,
             dirty: false,
+            autosave_target: false,
             textures: Mutex::new(HashMap::new()),
         })
     }
@@ -216,6 +221,15 @@ impl Session {
 
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Whether a shell may autosave this session without asking first.
+    ///
+    /// True only for a native ADF file the user opened from a path, or after
+    /// a successful save. An import's save target is a sibling `.adf` that
+    /// does not exist yet, so its first write must be an explicit save.
+    pub fn autosave_target_ready(&self) -> bool {
+        self.autosave_target
     }
 
     /// Hosts call this when delivery of serialized bytes fails.
@@ -818,7 +832,8 @@ impl Session {
         let bytes = std::fs::read(&path)?;
         let baseline = irondocuments::file_io::FileVersion::from_bytes(&bytes);
         let hint = path.file_name().and_then(|name| name.to_str());
-        let mut session = Self::open_with_hint(bytes, hint)?;
+        let mut session = Session::open_with_hint(bytes, hint)?;
+        session.autosave_target = session.format() == Format::Adf;
         session.save_target = Some(if session.format() == Format::Adf {
             (path, baseline)
         } else {
@@ -865,6 +880,7 @@ impl Session {
         guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
         self.accept_save(bytes, reopened);
         self.save_target = Some((path.clone(), baseline));
+        self.autosave_target = true;
         Ok((path, length))
     }
 
@@ -1254,6 +1270,40 @@ mod tests {
         assert_eq!(saved, output.canonicalize().unwrap());
         assert_eq!(opened.format(), Format::Adf);
         assert_eq!(std::fs::read(&path).unwrap(), MARKDOWN.as_bytes());
+        cleanup_native(&directory);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn autosave_needs_an_adf_target_the_user_chose_so_imports_are_never_written_unasked() {
+        let directory = native_directory();
+        let path = directory.join("report.md");
+        std::fs::write(&path, MARKDOWN).unwrap();
+        let mut imported = Session::open_file(&path).unwrap();
+        imported
+            .insert_block(ACTOR_USER, None, Block::paragraph("Added."))
+            .unwrap();
+        // The import's target is a sibling that does not exist: not a target
+        // autosave may create on its own.
+        assert!(!imported.autosave_target_ready());
+        assert!(!directory.join("report.adf").exists());
+        imported.save_file(None).unwrap();
+        // An explicit save makes the sibling the user's target.
+        assert!(imported.autosave_target_ready());
+        cleanup_native(&directory);
+
+        let directory = native_directory();
+        let adf = directory.join("note.adf");
+        let mut seeded = Session::create("document").unwrap();
+        seeded.save_file(Some(&adf)).unwrap();
+        let mut reopened = Session::open_file(&adf).unwrap();
+        assert!(reopened.autosave_target_ready());
+        reopened
+            .insert_block(ACTOR_USER, None, Block::paragraph("Autosaved."))
+            .unwrap();
+        reopened.save_file(None).unwrap();
+        let reread = Session::open(std::fs::read(&adf).unwrap()).unwrap();
+        assert_eq!(reread.search("Autosaved").len(), 1);
         cleanup_native(&directory);
     }
 

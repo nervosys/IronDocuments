@@ -92,6 +92,9 @@
     <select id="recoveryEntries" aria-label="Unsaved recovery snapshots" hidden></select>
     <button id="restoreRecovery" hidden>Restore recovery</button>
     <button id="discardRecovery" hidden>Discard recovery</button>
+    <label class="autosave"><input type="checkbox" id="autosaveToggle" disabled /> Autosave</label>
+    <button id="autosaveRetry" hidden>Retry save</button>
+    <button id="autosaveRestore" hidden>Restore file access</button>
   </div>
   <div id="stage">
     <canvas id="page"></canvas>
@@ -126,6 +129,12 @@
   </div>
   <div id="status" role="status" aria-live="polite">Loading…</div>
   <div id="recoveryStatus" role="status" aria-live="polite"></div>
+  <div id="autosaveStatus" role="status" aria-live="polite">Autosave is off.</div>
+  <section id="recoverPanel" aria-label="Recover a damaged document" hidden>
+    <p id="recoverError"></p>
+    <div class="editActions"><button id="recoverOpen">Recover…</button><button id="recoverDownload" hidden>Download recovered file</button></div>
+    <pre id="recoverReport" role="status" aria-live="polite"></pre>
+  </section>
 </div>
 
 <script type="module">
@@ -134,6 +143,7 @@ import { RecoveryStore } from "./recovery.js";
 import { ExportPanel } from "./export.js";
 import { WorkbookEditor } from "./workbook-editor.js";
 import { BlockEditor } from "./editor.js";
+import { Autosave } from "./autosave.js";
 
 const canvas   = document.getElementById("page");
 const ctx      = canvas.getContext("2d");
@@ -381,15 +391,116 @@ function retireRecovery() {
     await refreshRecovery();
   });
 }
+// --- autosave ----------------------------------------------------------------
+
+// Autosave writes only to a file the user chose: an ADF file opened through the
+// File System Access picker with write access, or one saved with Save. Any
+// other document has no target, so its first save is always an explicit Save
+// As to an .adf name. The timing policy is in autosave.js.
+const autosaveStatus = document.getElementById("autosaveStatus");
+const autosaveToggle = document.getElementById("autosaveToggle");
+const autosaveRetry = document.getElementById("autosaveRetry");
+const autosaveRestore = document.getElementById("autosaveRestore");
+const AUTOSAVE_SETTING = "irondocuments.autosave";
+const ADF_TYPES = [{ description: "IronDocuments ADF", accept: { "application/vnd.nervosys.adf": [".adf"] } }];
+const isAdfName = (name) => /\.adf$/i.test(name || "");
+let target = null; // { handle, name }: the one file autosave may write
+const clockTime = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function renderAutosave(status) {
+  const time = status.savedAt ? clockTime(status.savedAt) : null;
+  const text = {
+    off: target ? "Autosave is off." : "Autosave needs a file: choose one with Save.",
+    idle: time ? `Saved at ${time}.` : "Nothing to save yet.",
+    pending: "Unsaved changes; autosave will save shortly.",
+    waiting: "Autosave waits until the open draft is applied or discarded.",
+    saving: "Saving…",
+    saved: status.pending ? `Saved at ${time}; newer edits are waiting to be saved.` : `Saved at ${time}.`,
+    failed: `Autosave failed: ${status.reason}. Retrying in ${Math.round(status.retryInMs / 1000)} s.`,
+    paused: `Autosave paused: write access to ${target?.name ?? "the file"} was removed. Restore access to continue.`,
+  }[status.state];
+  autosaveStatus.textContent = text ?? "";
+  autosaveRetry.hidden = status.state !== "failed";
+  autosaveRestore.hidden = status.state !== "paused";
+}
+// A write closes only after all bytes are staged, so a failure aborts the
+// stream and leaves the previous file in place.
+async function writeTarget(handle, bytes) {
+  const writable = await handle.createWritable();
+  try {
+    await writable.write(bytes);
+    await writable.close();
+  } catch (error) {
+    await writable.abort?.().catch(() => {});
+    throw error;
+  }
+}
+const autosave = new Autosave({
+  prepare: () => {
+    const delivery = act("prepare_save");
+    if (delivery.error) throw new Error(delivery.error);
+    return { token: delivery.token, bytes: new Uint8Array(delivery.bytes) };
+  },
+  write: (bytes) => writeTarget(target.handle, bytes),
+  acknowledge: (token) => {
+    const result = act("acknowledge_save", { token });
+    if (result.error) throw new Error(result.error);
+  },
+  cancelDelivery: (token) => act("cancel_save", { token }),
+  isDirty: () => reader.is_dirty(),
+  canSave: () => target !== null && !hasDrafts(),
+  onStatus: renderAutosave,
+});
+// The setting is persisted per browser. Without a stored choice, autosave is on
+// exactly when a target exists.
+function storedAutosaveSetting() {
+  try { return localStorage.getItem(AUTOSAVE_SETTING); } catch { return null; }
+}
+function autosaveWanted() {
+  const stored = storedAutosaveSetting();
+  return stored === null ? target !== null : stored === "on";
+}
+function syncAutosave() {
+  autosaveToggle.disabled = target === null;
+  autosaveToggle.checked = autosaveWanted();
+  autosave.setEnabled(autosaveWanted() && target !== null);
+}
+function setTarget(next) {
+  target = next;
+  syncAutosave();
+}
+function detachTarget() {
+  autosave.cancel();
+  target = null;
+  syncAutosave();
+}
+autosaveToggle.onchange = () => {
+  try { localStorage.setItem(AUTOSAVE_SETTING, autosaveToggle.checked ? "on" : "off"); } catch { /* this page keeps the choice */ }
+  syncAutosave();
+};
+autosaveRetry.onclick = () => autosave.retryNow();
+autosaveRestore.onclick = async () => {
+  if (!target) return;
+  try {
+    // One request per click: the browser shows its prompt, and nothing retries
+    // on its own while access stays removed.
+    const permission = target.handle.requestPermission ? await target.handle.requestPermission({ mode: "readwrite" }) : "granted";
+    if (permission === "granted") autosave.resume();
+    else autosaveStatus.textContent = "Access was not granted, so autosave stays paused. Use Save to choose a file.";
+  } catch (error) {
+    autosaveStatus.textContent = `Could not restore access: ${error.message}`;
+  }
+};
+syncAutosave();
+
 const dispatch = (action, params = {}, user = false) => {
   if (["create", "open", "open_bytes", "restore_recovery"].includes(action) && hasDrafts()) {
     return { error: "Apply or discard the current block draft before replacing the document." };
   }
   const result = JSON.parse(user ? reader.execute_user(action, JSON.stringify(params)) : reader.execute(action, JSON.stringify(params)));
   if (!result.error) {
-    if (["create", "open", "open_bytes", "restore_recovery"].includes(action)) { blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); }
+    if (["create", "open", "open_bytes", "restore_recovery"].includes(action)) { blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); detachTarget(); }
     if (action === "acknowledge_save" && result.acknowledged && !result.dirty) retireRecovery();
-    else if (reader.is_dirty() && !["recovery_snapshot", "prepare_save", "cancel_save"].includes(action)) scheduleRecovery();
+    else if (reader.is_dirty() && !["recovery_snapshot", "prepare_save", "cancel_save"].includes(action)) { scheduleRecovery(); autosave.notifyEdit(); }
   }
   return result;
 };
@@ -433,19 +544,106 @@ queueRecovery(async () => {
   recoveryStatus.textContent = entries.length ? "Unsaved recovery available. Select one to restore or discard." : "Browser recovery ready.";
 });
 
-document.getElementById("file").addEventListener("change", async (event) => {
-  const file = event.target.files[0];
-  if (!file) return;
+// A damaged ADF file is offered for recovery, with the reason it did not open.
+// Only ADF: other formats have nothing to salvage.
+const recoverPanel = document.getElementById("recoverPanel");
+const recoverError = document.getElementById("recoverError");
+const recoverOpen = document.getElementById("recoverOpen");
+const recoverDownload = document.getElementById("recoverDownload");
+const recoverReport = document.getElementById("recoverReport");
+let refusedFile = null; // { name, bytes } that failed to open as ADF
+let recoveredFile = null; // { name, bytes } from the last recovery
+function clearRecovery() {
+  refusedFile = recoveredFile = null;
+  recoverPanel.hidden = true;
+  recoverError.textContent = recoverReport.textContent = "";
+  recoverDownload.hidden = true;
+}
+function offerRecovery(name, bytes, error) {
+  refusedFile = { name, bytes };
+  recoveredFile = null;
+  recoverError.textContent = `Could not open ${name}: ${error}`;
+  recoverReport.textContent = "";
+  recoverOpen.hidden = false;
+  recoverDownload.hidden = true;
+  recoverPanel.hidden = false;
+}
+recoverOpen.onclick = () => {
+  if (!refusedFile) return;
+  const result = act("recover_file", { bytes: Array.from(refusedFile.bytes) });
+  if (result.error) {
+    recoveredFile = null;
+    recoverDownload.hidden = true;
+    recoverReport.textContent = `Recovery refused: ${result.error}`;
+    return;
+  }
+  const { report } = result;
+  recoveredFile = { name: `${refusedFile.name.replace(/\.adf$/i, "")}.recovered.adf`, bytes: new Uint8Array(result.bytes) };
+  const kept = report.operations.recovered;
+  const lost = report.operations.lost_at_least;
+  recoverReport.textContent = [
+    `Kept ${kept} operation(s). Lost ${report.exact ? "" : "at least "}${lost}.`,
+    `Discarded ${report.bytes.discarded} byte(s); missing ${report.bytes.missing} byte(s).`,
+    report.footer_restored ? "The footer was regenerated." : "",
+    report.outcome === "intact" ? "Nothing was lost." : "",
+  ].filter(Boolean).join(" ");
+  recoverDownload.hidden = false;
+};
+recoverDownload.onclick = () => {
+  if (!recoveredFile) return;
+  const url = URL.createObjectURL(new Blob([recoveredFile.bytes], { type: "application/vnd.nervosys.adf" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: recoveredFile.name });
+  try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+};
+
+async function openFile(file, handle = null) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (hasDrafts()) { status.textContent = "Apply or discard the current block draft before opening another document."; return; }
+  const refusedWhileDirty = reader.is_dirty();
   const info = JSON.parse(reader.open(bytes));
-  if (info.ok) { blockEditor.reset(); workbookEditor.reset(); exportPanel.reset(); }
-  if (info.ok) clearDelivery();
+  if (info.ok) {
+    blockEditor.reset(); workbookEditor.reset(); exportPanel.reset();
+    clearDelivery();
+    clearRecovery();
+    autosave.cancel();
+    // Only native ADF content is a target: a PDF or DOCX that merely carries
+    // an .adf name is an import, and its first save must be a Save As.
+    target = handle && info.format === "adf" && isAdfName(file.name) ? { handle, name: file.name } : null;
+    syncAutosave();
+  } else if (!refusedWhileDirty && (isAdfName(file.name) || (bytes[0] === 0x89 && bytes[1] === 0x41 && bytes[2] === 0x44 && bytes[3] === 0x46))) {
+    offerRecovery(file.name, bytes, info.error);
+  }
   status.textContent = info.ok
     ? `${info.title} — ${info.format}, ${info.pages} page(s)`
     : `Could not open: ${info.error}`;
   results.classList.remove("visible");
   render();
+}
+document.getElementById("file").addEventListener("change", (event) => {
+  const file = event.target.files[0];
+  if (file) openFile(file);
+});
+// Where the File System Access picker exists, Open uses it so an ADF file keeps
+// a handle autosave can write. Asking for write access right after the user
+// picks the file lets the browser prompt once; if it is refused the file opens
+// read-only, with no autosave, and Save As is still available.
+async function openWithPicker() {
+  const [handle] = await window.showOpenFilePicker({ multiple: false });
+  const file = await handle.getFile();
+  let writable = false;
+  if (isAdfName(file.name)) {
+    try {
+      writable = (handle.requestPermission ? await handle.requestPermission({ mode: "readwrite" }) : "granted") === "granted";
+    } catch { writable = false; }
+  }
+  await openFile(file, writable ? handle : null);
+}
+document.querySelector("label.file").addEventListener("click", (event) => {
+  if (typeof window.showOpenFilePicker !== "function") return;
+  event.preventDefault();
+  openWithPicker().catch((error) => {
+    if (error.name !== "AbortError") status.textContent = `Could not open: ${error.message}`;
+  });
 });
 
 const go = (delta) => { act("goto_page", { page: reader.page() + delta }); render(); };
@@ -495,31 +693,35 @@ saveButton.onclick = async () => {
   if (pendingDelivery) act("cancel_save", { token: pendingDelivery });
   clearDelivery();
   let token = null;
-  let written = false;
   try {
+    // Save As: the chosen .adf file becomes the autosave target, and the save
+    // goes through the same controller, so it is never concurrent with one.
     const handle = typeof window.showSaveFilePicker === "function"
-      ? await window.showSaveFilePicker({ suggestedName: "document.adf" }) : null;
+      ? await window.showSaveFilePicker({ suggestedName: "document.adf", types: ADF_TYPES }) : null;
+    if (handle) {
+      if (typeof handle.name === "string" && !isAdfName(handle.name)) {
+        throw new Error("choose a name ending in .adf; only native ADF is written to a file");
+      }
+      setTarget({ handle, name: handle.name ?? "document.adf" });
+      const result = await autosave.saveNow();
+      status.textContent = result.state === "failed" ? `Could not save: ${result.reason}`
+        : result.pending ? `File written; ${result.note}`
+        : `Saved to ${target?.name ?? "the file"}.`;
+      return;
+    }
     const delivery = act("prepare_save");
     if (delivery.error) throw new Error(delivery.error);
     token = delivery.token;
     const bytes = new Uint8Array(delivery.bytes);
-    if (handle) {
-      const writable = await handle.createWritable();
-      try { await writable.write(bytes); await writable.close(); written = true; }
-      catch (error) { if (typeof writable.abort === "function") await writable.abort().catch(() => {}); throw error; }
-      acknowledgeDelivery(token);
-    } else {
-      const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.nervosys.adf" }));
-      const link = Object.assign(document.createElement("a"), { href: url, download: "document.adf" });
-      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-      pendingDelivery = token;
-      confirmSave.hidden = cancelSave.hidden = false;
-      status.textContent = `Download started (${bytes.length} bytes). Confirm after it is saved.`;
-    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.nervosys.adf" }));
+    const link = Object.assign(document.createElement("a"), { href: url, download: "document.adf" });
+    try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    pendingDelivery = token;
+    confirmSave.hidden = cancelSave.hidden = false;
+    status.textContent = `Download started (${bytes.length} bytes). Confirm after it is saved.`;
   } catch (error) {
     if (token) act("cancel_save", { token });
-    status.textContent = written ? `File written; ${error.message}`
-      : error.name === "AbortError" ? "Save cancelled; pending edits are retained." : `Could not save: ${error.message}`;
+    status.textContent = error.name === "AbortError" ? "Save cancelled; pending edits are retained." : `Could not save: ${error.message}`;
   } finally { saveButton.disabled = false; }
 };
 
@@ -548,7 +750,7 @@ function escapeHtml(text) {
 
 // Expose the action surface so an agent driving the page has the same
 // vocabulary as one driving the desktop app.
-window.apdf = { act, render, flushRecovery, refreshRecovery, isDirty: () => reader.is_dirty(), capabilities: () => JSON.parse(reader.capabilities()) };
+window.apdf = { act, render, flushRecovery, refreshRecovery, isDirty: () => reader.is_dirty(), capabilities: () => JSON.parse(reader.capabilities()), autosave: () => autosave.status };
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushRecovery(); });
 </script>
 </body>

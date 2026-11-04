@@ -23,6 +23,7 @@
 //!   time.
 
 pub mod actions;
+pub mod autosave;
 pub mod canvas;
 pub mod glyphs;
 pub mod mobile;

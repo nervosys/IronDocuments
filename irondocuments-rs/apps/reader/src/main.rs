@@ -17,6 +17,7 @@ use dewey::prelude::*;
 use dewey::widget::input::TextInputState;
 use dewey::widget::list::ListState;
 
+use irondoc_reader::autosave::Autosave;
 use session::{ACTOR_USER, Hit, Session};
 
 /// Height of one outline row, matching what the list widget draws.
@@ -38,6 +39,11 @@ struct App {
     recovery: Option<irondoc_reader::recovery::RecoveryStore>,
     recovery_id: String,
     checkpoint_revision: Option<serde_json::Value>,
+    /// Autosave timing. Keyed by the log's head operation, which changes with
+    /// every edit and costs nothing to read, unlike hashing the whole log.
+    autosave: Autosave<Option<irondocuments::adf::oplog::OpId>>,
+    /// A native ADF file that failed to open, offered to recovery with `r`.
+    refused_open: Option<String>,
     status: String,
     pane: Pane,
     query: String,
@@ -78,6 +84,10 @@ enum Msg {
     Redo,
     Export(String),
     Recover,
+    /// Periodic tick from the shell: checks whether an autosave is due.
+    AutosaveTick,
+    /// Recover the damaged ADF file that last failed to open.
+    RecoverFile,
 }
 
 impl App {
@@ -87,6 +97,8 @@ impl App {
             recovery: None,
             recovery_id: irondoc_reader::recovery::RecoveryStore::new_id(),
             checkpoint_revision: None,
+            autosave: Autosave::default(),
+            refused_open: None,
             status: "No document open. Pass a path on the command line.".into(),
             pane: Pane::Page,
             query: String::new(),
@@ -197,11 +209,82 @@ impl App {
                 );
                 self.session = Some(session);
                 self.selected = None;
+                self.autosave.reset();
+                self.refused_open = None;
             }
             // A failure to open is shown, never swallowed: the user picked this
-            // file and is owed the reason it did not load.
-            Err(why) => self.status = format!("Could not open {path}: {why}"),
+            // file and is owed the reason it did not load. A damaged ADF file
+            // can be salvaged, so say how.
+            Err(why) => {
+                let adf = path.to_ascii_lowercase().ends_with(".adf");
+                self.refused_open = adf.then(|| path.to_string());
+                self.status = if adf {
+                    format!("Could not open {path}: {why}. Press R to recover it.")
+                } else {
+                    format!("Could not open {path}: {why}")
+                };
+            }
         }
+    }
+
+    /// Save an edited ADF file that the user opened or saved, once it has been
+    /// idle, using the same guarded write as Save. Imports are never autosaved:
+    /// their first write is an explicit Save.
+    fn autosave_tick(&mut self, now: std::time::Instant) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if !session.autosave_target_ready() {
+            self.autosave.reset();
+            return;
+        }
+        let head = session.log().ops().next_back().map(|op| op.id);
+        self.autosave.observe(now, session.is_dirty(), head);
+        if !self.autosave.is_due(now) {
+            return;
+        }
+        match session.save_file(None) {
+            Ok((path, _)) => {
+                self.autosave.saved();
+                self.status = format!("Autosaved to {}", path.display());
+                self.checkpoint_current();
+            }
+            // The document stays unsaved and the failure is shown; the next
+            // attempt waits, and lengthens with each consecutive failure.
+            Err(why) => {
+                let wait = self.autosave.failed(now);
+                self.status = format!("Autosave failed: {why}. Retrying in {} s.", wait.as_secs());
+            }
+        }
+    }
+
+    /// Salvage the damaged ADF file that last failed to open. Writes a new
+    /// `<stem>.recovered.adf` beside it and reports what was kept and lost.
+    fn recover_refused(&mut self) {
+        let Some(path) = self.refused_open.clone() else {
+            self.status = "No damaged file to recover. Open an .adf file that fails first.".into();
+            return;
+        };
+        let mut none = None;
+        let result = actions::execute(
+            &mut none,
+            "recover_file",
+            &serde_json::json!({"path": path}),
+        );
+        self.status = match result.get("error").and_then(serde_json::Value::as_str) {
+            Some(why) => format!("Recovery refused: {why}"),
+            None => {
+                let report = &result["report"];
+                let kept = report["operations"]["recovered"].as_u64().unwrap_or(0);
+                let lost = report["operations"]["lost_at_least"].as_u64().unwrap_or(0);
+                let exact = report["exact"].as_bool().unwrap_or(false);
+                format!(
+                    "Recovered to {}: {kept} operation(s) kept, {}{lost} lost.",
+                    result["path"].as_str().unwrap_or("a new file"),
+                    if exact { "" } else { "at least " },
+                )
+            }
+        };
     }
 }
 
@@ -209,7 +292,16 @@ impl Model for App {
     type Msg = Msg;
 
     fn update(&mut self, msg: Msg) -> Command<Msg> {
+        // A tick arrives many times a second and must stay cheap: it does not
+        // checkpoint, since nothing it does changes what a checkpoint holds.
+        if msg == Msg::AutosaveTick {
+            self.autosave_tick(std::time::Instant::now());
+            return Command::None;
+        }
         match msg {
+            // Handled above, before any checkpoint.
+            Msg::AutosaveTick => {}
+            Msg::RecoverFile => self.recover_refused(),
             Msg::New(kind) => {
                 if self.session.as_ref().is_some_and(Session::is_dirty) {
                     self.status =
@@ -218,6 +310,8 @@ impl Model for App {
                     match Session::create(kind) {
                         Ok(session) => {
                             self.session = Some(session);
+                            self.autosave.reset();
+                            self.refused_open = None;
                             self.selected = None;
                             self.hits.clear();
                             self.pane = Pane::Page;
@@ -296,7 +390,10 @@ impl Model for App {
             Msg::Save => {
                 if let Some(session) = &mut self.session {
                     self.status = match session.save_file(None) {
-                        Ok((path, length)) => format!("Saved {length} bytes to {}", path.display()),
+                        Ok((path, length)) => {
+                            self.autosave.saved();
+                            format!("Saved {length} bytes to {}", path.display())
+                        }
                         Err(why) => format!("Could not save: {why}"),
                     };
                 }
@@ -373,8 +470,11 @@ impl Model for App {
                 KeyCode::Char('o') => Some(Msg::ShowPane(Pane::Outline)),
                 KeyCode::Char('p') => Some(Msg::ShowPane(Pane::Page)),
                 KeyCode::Char('s') => Some(Msg::Save),
+                KeyCode::Char('r') => Some(Msg::RecoverFile),
                 _ => None,
             },
+            // Dewey delivers a tick at about 60 Hz; autosave checks on each.
+            Event::Tick => Some(Msg::AutosaveTick),
             Event::Mouse(ref mouse) if mouse.is_click() => {
                 let hit = self
                     .buttons
@@ -828,6 +928,93 @@ mod tests {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_autosaves_an_opened_adf_after_idle_but_never_an_import() {
+        use std::time::{Duration, Instant};
+        let directory =
+            std::env::temp_dir().join(format!("irondoc-desktop-autosave-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let adf = directory.join("note.adf");
+        let markdown = directory.join("report.md");
+        let mut seed = Session::open(b"# Report\n\nOriginal.\n".to_vec()).unwrap();
+        std::fs::write(&adf, seed.save().unwrap()).unwrap();
+        std::fs::write(&markdown, b"# Report\n\nOriginal.\n").unwrap();
+
+        let start = Instant::now();
+        let mut app = App::new();
+        app.open_path(adf.to_str().unwrap());
+        let session = app.session.as_mut().unwrap();
+        session
+            .insert_block(
+                ACTOR_USER,
+                None,
+                irondocuments::doc::Block::paragraph("Autosaved."),
+            )
+            .unwrap();
+        // Dirty, but not yet idle for the debounce: nothing is written.
+        app.autosave_tick(start);
+        assert!(app.session.as_ref().unwrap().is_dirty());
+        app.autosave_tick(start + Duration::from_secs(3));
+        assert!(!app.session.as_ref().unwrap().is_dirty());
+        assert!(app.status.starts_with("Autosaved to"), "{}", app.status);
+        let reopened = Session::open_file(&adf).unwrap();
+        assert!(reopened.export("text").unwrap().contains("Autosaved."));
+
+        // An import has no target the user chose: edits stay in memory.
+        app.open_path(markdown.to_str().unwrap());
+        app.session
+            .as_mut()
+            .unwrap()
+            .insert_block(
+                ACTOR_USER,
+                None,
+                irondocuments::doc::Block::paragraph("Local."),
+            )
+            .unwrap();
+        let later = Instant::now() + Duration::from_secs(120);
+        app.autosave_tick(later);
+        app.autosave_tick(later + Duration::from_secs(120));
+        assert!(app.session.as_ref().unwrap().is_dirty());
+        assert!(!directory.join("report.adf").exists());
+        assert_eq!(
+            std::fs::read(&markdown).unwrap(),
+            b"# Report\n\nOriginal.\n"
+        );
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn desktop_offers_recovery_for_a_damaged_adf_and_writes_a_sibling() {
+        let directory =
+            std::env::temp_dir().join(format!("irondoc-desktop-recover-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let damaged = directory.join("damaged.adf");
+        let mut seed = Session::create("document").unwrap();
+        seed.insert_block(
+            ACTOR_USER,
+            None,
+            irondocuments::doc::Block::paragraph("Kept."),
+        )
+        .unwrap();
+        let whole = seed.prepare_save().unwrap().bytes;
+        std::fs::write(&damaged, &whole[..whole.len() - 9]).unwrap();
+
+        let mut app = App::new();
+        app.open_path(damaged.to_str().unwrap());
+        assert!(app.session.is_none());
+        assert!(app.status.contains("Press R to recover"), "{}", app.status);
+        let _ = app.update(Msg::RecoverFile);
+        assert!(app.status.starts_with("Recovered to"), "{}", app.status);
+        assert!(directory.join("damaged.recovered.adf").exists());
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]

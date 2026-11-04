@@ -49,6 +49,7 @@ pub const ACTIONS: &[&str] = &[
     "cancel_save",
     "recovery_snapshot",
     "restore_recovery",
+    "recover_file",
     "export",
     "capabilities",
 ];
@@ -74,6 +75,11 @@ pub(crate) fn execute_as(
     ) && session.as_ref().is_some_and(Session::is_dirty)
     {
         return error("save the current changes before opening or creating another document");
+    }
+    // Recovery salvages a file that did not open, so it needs no session and
+    // leaves the open one exactly as it is.
+    if action == "recover_file" {
+        return recover_file(params);
     }
     if action == "create" {
         let Some(kind) = params.get("kind").and_then(Value::as_str) else {
@@ -497,6 +503,43 @@ pub(crate) fn execute_as(
     }
 }
 
+/// Salvage a damaged ADF file. Takes `bytes` (any platform: returns the
+/// recovered bytes for the host to store) or, on native platforms, `path`
+/// (writes `<stem>.recovered.adf` beside it, or the explicit `output`, which
+/// must not already exist). Either way the report says what was kept and what
+/// was lost. The input is only read.
+fn recover_file(params: &Value) -> Value {
+    let (source, origin) = if let Some(value) = params.get("bytes") {
+        let Some(values) = value.as_array() else {
+            return error("recover_file 'bytes' must be an array of integers");
+        };
+        let bytes: Vec<u8> = values
+            .iter()
+            .filter_map(|value| value.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+            .collect();
+        if bytes.len() != values.len() {
+            return error("'bytes' must contain only integers in 0..=255");
+        }
+        (bytes, None)
+    } else {
+        match native_recovery_source(params) {
+            Ok(found) => found,
+            Err(why) => return error(&why),
+        }
+    };
+    let (recovered, report) = match irondocuments::agent_ops::recover(&source) {
+        Ok(done) => done,
+        Err(why) => return error(&format!("could not recover: {why}")),
+    };
+    match origin {
+        None => json!({"report":report,"bytes":recovered,"byte_count":recovered.len()}),
+        Some(output) => match write_recovered(&output, &recovered) {
+            Ok(()) => json!({"report":report,"path":output,"byte_count":recovered.len()}),
+            Err(why) => error(&why),
+        },
+    }
+}
+
 // Path-based I/O is the only part of this module that is not portable, so it is
 // isolated to these two functions rather than spread through the dispatcher. A
 // browser has no paths and Android hands back content URIs, so on those
@@ -511,6 +554,50 @@ fn open_document(path: &str) -> Result<Session, String> {
 #[cfg(target_arch = "wasm32")]
 fn open_document(_path: &str) -> Result<Session, String> {
     Err("this platform has no filesystem; use 'open_bytes' instead".to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_recovery_source(params: &Value) -> Result<(Vec<u8>, Option<std::path::PathBuf>), String> {
+    let Some(path) = params.get("path").and_then(Value::as_str) else {
+        return Err("recover_file requires 'bytes' or a 'path'".into());
+    };
+    let input = std::path::Path::new(path);
+    let bytes = std::fs::read(input).map_err(|why| format!("could not read {path}: {why}"))?;
+    let output = match params.get("output").and_then(Value::as_str) {
+        Some(output) => std::path::PathBuf::from(output),
+        None => {
+            let stem = input
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .ok_or("recover_file path has no file name")?;
+            input.with_file_name(format!("{stem}.recovered.adf"))
+        }
+    };
+    Ok((bytes, Some(output)))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn native_recovery_source(
+    _params: &Value,
+) -> Result<(Vec<u8>, Option<std::path::PathBuf>), String> {
+    Err("this platform has no filesystem; send 'bytes' instead of 'path'".into())
+}
+
+/// Create-only and verified: the output must not exist, and it is read back
+/// and checked as ADF before it is accepted.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_recovered(output: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    irondocuments::file_io::create_atomic_checked(
+        output,
+        bytes,
+        &irondocuments::file_io::verify_adf,
+    )
+    .map_err(|why| format!("could not write {}: {why}", output.display()))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn write_recovered(_output: &std::path::Path, _bytes: &[u8]) -> Result<(), String> {
+    Err("this platform has no filesystem; recovered bytes are returned instead".into())
 }
 
 fn block_edit_request(params: &Value, actor: u64) -> Result<Value, String> {
@@ -1398,6 +1485,79 @@ Body text.
         // Markdown carries no embeddings; the answer must say so rather than
         // implying the document was searched and found wanting.
         assert!(result["note"].as_str().unwrap().contains("no embeddings"));
+    }
+
+    #[test]
+    fn recover_file_salvages_a_truncated_adf_and_reports_the_loss() {
+        let mut none: Option<Session> = None;
+        let mut session = Session::create("document").unwrap();
+        session
+            .insert_block(
+                crate::session::ACTOR_USER,
+                None,
+                irondocuments::doc::Block::paragraph("Kept."),
+            )
+            .unwrap();
+        let whole = session.prepare_save().unwrap().bytes;
+
+        let intact = execute(&mut none, "recover_file", &json!({"bytes": whole}));
+        assert_eq!(intact["report"]["outcome"], "intact", "{intact}");
+        assert_eq!(intact["byte_count"], whole.len());
+
+        // Eight bytes are the footer; one more cuts into the operation log.
+        let cut = &whole[..whole.len() - 9];
+        let damaged = execute(&mut none, "recover_file", &json!({"bytes": cut}));
+        assert_eq!(damaged["report"]["outcome"], "log_truncated", "{damaged}");
+        assert_eq!(damaged["report"]["exact"], false);
+        let recovered: Vec<u8> = serde_json::from_value(damaged["bytes"].clone()).unwrap();
+        assert!(Session::open(recovered).is_ok());
+
+        // Nothing to recover from, and a non-ADF input is refused with the reason.
+        let missing = execute(&mut none, "recover_file", &json!({}));
+        assert!(missing.get("error").is_some());
+        let refused = execute(&mut none, "recover_file", &json!({"bytes": b"not adf"}));
+        assert!(refused["error"].as_str().unwrap().contains("ADF"), "{refused}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn recover_file_writes_a_new_sibling_and_never_overwrites() {
+        let mut none: Option<Session> = None;
+        let directory =
+            std::env::temp_dir().join(format!("irondoc-recover-action-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let input = directory.join("damaged.adf");
+        let mut session = Session::create("document").unwrap();
+        session
+            .insert_block(
+                crate::session::ACTOR_USER,
+                None,
+                irondocuments::doc::Block::paragraph("Kept."),
+            )
+            .unwrap();
+        let whole = session.prepare_save().unwrap().bytes;
+        std::fs::write(&input, &whole[..whole.len() - 9]).unwrap();
+
+        let written = execute(
+            &mut none,
+            "recover_file",
+            &json!({"path": input.to_str().unwrap()}),
+        );
+        assert_eq!(written["report"]["outcome"], "log_truncated", "{written}");
+        let output = directory.join("damaged.recovered.adf");
+        assert!(output.exists());
+        assert_eq!(std::fs::read(&input).unwrap(), whole[..whole.len() - 9]);
+
+        let again = execute(
+            &mut none,
+            "recover_file",
+            &json!({"path": input.to_str().unwrap()}),
+        );
+        assert!(
+            again.get("error").is_some(),
+            "second recovery must not overwrite"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use irondocuments::adf::oplog::{Actor, Change, OpId, OpLog};
+use irondocuments::adf::oplog::{Actor, OpId, OpLog};
 use irondocuments::adf::{AdfDoc, AdfWriter};
 use irondocuments::command::{Command, Refusal};
 use irondocuments::detect::Format;
@@ -531,29 +531,44 @@ impl Session {
 
     /// Merge edits made elsewhere — another window, another device, an agent
     /// working on a copy. Convergence is the log's property, not this method's.
-    pub fn merge(&mut self, other: &OpLog) {
-        self.log.merge(other);
-        if let Some(workbook) = self.workbook.as_mut() {
-            // Replay the complete sorted log so conflicting cells converge
-            // regardless of which branch was merged first.
-            // KNOWN LIMIT: this replays cell operations onto the current workbook,
-            // so a merged log carrying structural edits or merges is not replayed here;
-            // reopen the saved file for the exact result (roadmap Stage 2/3).
-            for op in self.log.ops() {
-                if let Change::ClearCell { sheet, row, column } = &op.change
-                    && let Some(target) = workbook.sheets.get_mut(*sheet as usize)
-                {
-                    target.clear(*row, *column);
+    ///
+    /// A workbook is rebuilt from the file's base and the merged log by the same
+    /// replay that opening the saved file performs, so the merged workbook is
+    /// the one a reopen gives. Where two edits conflict, the log's id order
+    /// decides; `replay_sheet` in the `irondocuments` crate documents the rules.
+    ///
+    /// Refused, with nothing changed, when the merged log cannot be replayed:
+    /// the other log is malformed, which no replica produces.
+    pub fn merge(&mut self, other: &OpLog) -> Result<(), Refusal> {
+        let mut log = self.log.clone();
+        log.merge(other);
+        if self.workbook.is_some() {
+            let base = self.base_workbook().map_err(|error| Refusal {
+                because: format!("the workbook cannot be rebuilt for merging: {error}"),
+            })?;
+            let workbook = irondocuments::adf::read::replay_workbook(base, &log).map_err(|error| {
+                Refusal {
+                    because: format!("the merged history cannot be replayed: {error}"),
                 }
-                if let Change::SetCell { sheet, cell } = &op.change
-                    && let Some(target) = workbook.sheets.get_mut(*sheet as usize)
-                {
-                    target.set(cell.clone());
-                }
-            }
+            })?;
+            self.workbook = Some(workbook);
         }
+        self.log = log;
         self.dirty = true;
         self.refresh_content();
+        Ok(())
+    }
+
+    /// The workbook as the source bytes hold it, before any logged edit.
+    ///
+    /// Opening replays the log onto this, and so does a merge, so both start
+    /// from the same place. It is read from the source rather than kept beside
+    /// the live workbook, so an open workbook does not hold its cells twice.
+    fn base_workbook(&self) -> Result<irondocuments::sheet::Workbook, PdfError> {
+        if AdfDoc::sniff(&self.source) {
+            return Ok(AdfDoc::open(&self.source)?.base_workbook()?);
+        }
+        irondocuments::agent_ops::workbook_of(&self.source, &self.document)
     }
 
     fn refresh_content(&mut self) {
@@ -630,26 +645,30 @@ impl Session {
     /// An ADF document that only gained edits is **appended to**; anything else
     /// is written fresh, because it is being converted rather than updated.
     pub fn save(&mut self) -> Result<Vec<u8>, PdfError> {
-        let bytes = self.save_bytes();
+        let bytes = self.save_bytes()?;
         let reopened = Document::open(&bytes)?;
         self.accept_save(bytes.clone(), reopened);
         Ok(bytes)
     }
 
-    fn save_bytes(&self) -> Vec<u8> {
+    fn save_bytes(&self) -> Result<Vec<u8>, PdfError> {
         if self.document.format() == Format::Adf {
             let mut file = self.source.clone();
             irondocuments::adf::write::append_ops(&mut file, &self.log, self.saved_mark);
-            file
-        } else if let Some(workbook) = &self.workbook {
-            AdfWriter::new()
+            Ok(file)
+        } else if self.workbook.is_some() {
+            // The base, not the live workbook: the log is written after it and
+            // replayed on reopen, so starting from the live cells would apply
+            // every structural edit twice.
+            let base = self.base_workbook()?;
+            Ok(AdfWriter::new()
                 .with_oplog(self.log.clone())
-                .write_workbook(workbook, &self.materialized(), self.document.format().id())
+                .write_workbook(&base, &self.materialized(), self.document.format().id()))
         } else {
             let semantic = self.materialized();
-            AdfWriter::new()
+            Ok(AdfWriter::new()
                 .with_oplog(self.log.clone())
-                .write(&semantic, self.document.format().id())
+                .write(&semantic, self.document.format().id()))
         }
     }
 
@@ -666,7 +685,7 @@ impl Session {
 
     pub fn prepare_save(&mut self) -> Result<SaveDelivery, PdfError> {
         use std::sync::atomic::Ordering;
-        let bytes = self.save_bytes();
+        let bytes = self.save_bytes()?;
         Document::open(&bytes)?;
         let nonce = NEXT_DELIVERY
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
@@ -691,7 +710,7 @@ impl Session {
 
     /// Checkpoint durable history without preparing or acknowledging a save.
     pub fn recovery_snapshot(&self) -> Result<RecoverySnapshot, PdfError> {
-        let bytes = self.save_bytes();
+        let bytes = self.save_bytes()?;
         if bytes.len() > MAX_RECOVERY_BYTES {
             return Err(PdfError::Unsupported(
                 "recovery snapshot exceeds the 64 MiB limit".into(),
@@ -830,7 +849,7 @@ impl Session {
             .map(|(_, version)| version.clone())
             .unwrap_or_else(FileVersion::absent);
         let guard = WriteGuard::acquire(&path)?.expect(&expected)?;
-        let bytes = self.save_bytes();
+        let bytes = self.save_bytes()?;
         let reopened = Document::open(&bytes)?;
         let baseline = FileVersion::from_bytes(&bytes);
         let length = bytes.len();
@@ -1220,8 +1239,8 @@ mod tests {
             )
             .unwrap();
         let left_log = left.log().clone();
-        left.merge(right.log());
-        right.merge(&left_log);
+        left.merge(right.log()).unwrap();
+        right.merge(&left_log).unwrap();
         assert_eq!(
             left.workbook().unwrap().sheets[0].cell(0, 0),
             right.workbook().unwrap().sheets[0].cell(0, 0)
@@ -1231,6 +1250,237 @@ mod tests {
             left.workbook().unwrap().sheets[0].cell(0, 0),
             reopened.workbook().unwrap().sheets[0].cell(0, 0)
         );
+    }
+
+    #[test]
+    fn a_structural_edit_to_an_imported_workbook_survives_its_first_save() {
+        use irondocuments::sheet::{Cell, Sheet, Value, Workbook};
+        use irondocuments::sheet_edit::{Axis, Structure};
+        let mut sheet = Sheet::new("Budget");
+        sheet.set(Cell::new(0, 0, Value::Text("first".into())));
+        sheet.set(Cell::new(1, 0, Value::Text("second".into())));
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let mut opened = Session::open(irondocuments::writer::xlsx(&book).unwrap()).unwrap();
+        opened
+            .apply_commands(
+                ACTOR_USER,
+                vec![Command::StructuralEdit {
+                    sheet: 0,
+                    edit: Structure {
+                        axis: Axis::Row,
+                        delete: false,
+                        at: 0,
+                        count: 1,
+                    },
+                    restore: Vec::new(),
+                    layout: None,
+                }],
+            )
+            .unwrap();
+        let live = serde_json::to_value(opened.workbook().unwrap()).unwrap();
+        let reopened = Session::open(opened.save().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(reopened.workbook().unwrap()).unwrap(),
+            live
+        );
+    }
+
+    /// ADF bytes for a one-sheet workbook whose column A holds `a` to `d` in
+    /// rows 1 to 4. Column B is empty, so a merge can cover blank cells.
+    fn shared_workbook() -> Vec<u8> {
+        use irondocuments::sheet::{Cell, Sheet, Value, Workbook};
+        let mut sheet = Sheet::new("Budget");
+        for (row, label) in ["a", "b", "c", "d"].into_iter().enumerate() {
+            sheet.set(Cell::new(row as u32, 0, Value::Text(label.into())));
+        }
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        AdfWriter::new().write_workbook(&book, &SemanticDoc::default(), "adf")
+    }
+
+    /// `Workbook` has no `PartialEq`, so workbooks are compared as JSON.
+    fn workbook_json(session: &Session) -> serde_json::Value {
+        serde_json::to_value(session.workbook().unwrap()).unwrap()
+    }
+
+    fn text_at(session: &Session, row: u32, column: u32) -> Option<String> {
+        match &session.workbook().unwrap().sheets[0].cell(row, column)?.value {
+            irondocuments::sheet::Value::Text(text) => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    fn insert_row(at: u32) -> Command {
+        use irondocuments::sheet_edit::{Axis, Structure};
+        Command::StructuralEdit {
+            sheet: 0,
+            edit: Structure {
+                axis: Axis::Row,
+                delete: false,
+                at,
+                count: 1,
+            },
+            restore: Vec::new(),
+            layout: None,
+        }
+    }
+
+    fn delete_row(at: u32) -> Command {
+        use irondocuments::sheet_edit::{Axis, Structure};
+        Command::StructuralEdit {
+            sheet: 0,
+            edit: Structure {
+                axis: Axis::Row,
+                delete: true,
+                at,
+                count: 1,
+            },
+            restore: Vec::new(),
+            layout: None,
+        }
+    }
+
+    fn set_text(row: u32, column: u32, text: &str) -> Command {
+        use irondocuments::sheet::{Cell, Value};
+        Command::SetCell {
+            sheet: 0,
+            cell: Cell::new(row, column, Value::Text(text.into())),
+        }
+    }
+
+    fn merge_range(range: irondocuments::sheet::Range) -> Command {
+        Command::MergeCells {
+            sheet: 0,
+            range,
+            discard: true,
+        }
+    }
+
+    /// Two replicas open the same file and each applies its own edits. Then
+    /// they merge, and a third replica merges the same two logs in the other
+    /// order. The three must agree, and so must a reopen of the merged file.
+    /// Returns the left replica, merged.
+    fn merged_replicas(left_edit: Vec<Command>, right_edit: Vec<Command>) -> Session {
+        let bytes = shared_workbook();
+        let mut left = Session::open(bytes.clone()).unwrap();
+        let mut right = Session::open(bytes.clone()).unwrap();
+        left.apply_commands(ACTOR_USER, left_edit).unwrap();
+        right.apply_commands(ACTOR_AGENT, right_edit).unwrap();
+        let left_log = left.log().clone();
+        let right_log = right.log().clone();
+
+        left.merge(&right_log).unwrap();
+        right.merge(&left_log).unwrap();
+        let mut third = Session::open(bytes).unwrap();
+        third.merge(&right_log).unwrap();
+        third.merge(&left_log).unwrap();
+
+        let merged = workbook_json(&left);
+        assert_eq!(workbook_json(&right), merged, "the replicas disagree");
+        assert_eq!(
+            workbook_json(&third),
+            merged,
+            "the order of merges changed the workbook"
+        );
+        let reopened = Session::open(left.save().unwrap()).unwrap();
+        assert_eq!(
+            workbook_json(&reopened),
+            merged,
+            "merging and reopening the merged file disagree"
+        );
+        left
+    }
+
+    #[test]
+    fn insert_row_on_one_replica_and_set_cell_on_the_other_converge() {
+        let merged = merged_replicas(vec![insert_row(1)], vec![set_text(2, 0, "X")]);
+        // The insert is first in id order. The cell edit names row 2, which the
+        // insert has just moved "b" into, so "b" is overwritten. Edits are
+        // applied where they were authored; nothing is transformed.
+        assert_eq!(text_at(&merged, 0, 0).as_deref(), Some("a"));
+        assert_eq!(text_at(&merged, 1, 0), None);
+        assert_eq!(text_at(&merged, 2, 0).as_deref(), Some("X"));
+        assert_eq!(text_at(&merged, 3, 0).as_deref(), Some("c"));
+        assert_eq!(text_at(&merged, 4, 0).as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn delete_row_on_one_replica_and_merge_on_the_other_converge() {
+        use irondocuments::sheet::Range;
+        let range = Range {
+            first_row: 2,
+            first_column: 0,
+            last_row: 3,
+            last_column: 1,
+        };
+        let merged = merged_replicas(vec![delete_row(1)], vec![merge_range(range)]);
+        // The delete is first, so the merge's rows 2 to 3 are read after it:
+        // "c" has moved up to row 1, and the merge takes "d" as its anchor.
+        assert_eq!(text_at(&merged, 1, 0).as_deref(), Some("c"));
+        assert_eq!(text_at(&merged, 2, 0).as_deref(), Some("d"));
+        assert_eq!(text_at(&merged, 3, 0), None);
+        assert_eq!(merged.workbook().unwrap().sheets[0].merges, vec![range]);
+    }
+
+    #[test]
+    fn inserts_at_the_same_row_on_both_replicas_converge() {
+        let merged = merged_replicas(vec![insert_row(1)], vec![insert_row(1)]);
+        // Both inserts happen, one after the other, so two blank rows open.
+        assert_eq!(text_at(&merged, 0, 0).as_deref(), Some("a"));
+        assert_eq!(text_at(&merged, 1, 0), None);
+        assert_eq!(text_at(&merged, 2, 0), None);
+        assert_eq!(text_at(&merged, 3, 0).as_deref(), Some("b"));
+        assert_eq!(text_at(&merged, 4, 0).as_deref(), Some("c"));
+        assert_eq!(text_at(&merged, 5, 0).as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn overlapping_merges_on_two_replicas_keep_the_first_in_id_order() {
+        use irondocuments::sheet::Range;
+        let first = Range {
+            first_row: 0,
+            first_column: 0,
+            last_row: 1,
+            last_column: 1,
+        };
+        let second = Range {
+            first_row: 1,
+            first_column: 0,
+            last_row: 2,
+            last_column: 1,
+        };
+        let merged = merged_replicas(vec![merge_range(first)], vec![merge_range(second)]);
+        // Both merges were valid where they were made. Replayed together, the
+        // second overlaps the first, so it is skipped on every replica.
+        assert_eq!(merged.workbook().unwrap().sheets[0].merges, vec![first]);
+        assert_eq!(text_at(&merged, 2, 0).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn a_malformed_peer_log_is_refused_and_changes_nothing() {
+        use irondocuments::adf::oplog::{Change, OpLog};
+        use irondocuments::sheet::{Cell, Value};
+        let mut session = Session::open(shared_workbook()).unwrap();
+        let workbook_before = workbook_json(&session);
+        let log_before = session.log().encode();
+        let mut peer = OpLog::new();
+        peer.push(
+            ACTOR_AGENT,
+            0,
+            Change::SetCell {
+                sheet: 0,
+                cell: Cell::new(1_048_576, 0, Value::Text("beyond the sheet".into())),
+            },
+        );
+        assert!(session.merge(&peer).is_err());
+        assert_eq!(workbook_json(&session), workbook_before);
+        assert_eq!(session.log().encode(), log_before);
+        assert!(!session.is_dirty());
     }
 
     #[test]
@@ -1556,7 +1806,7 @@ mod tests {
                 .unwrap();
         }
         session.save().unwrap();
-        session.merge(&remote);
+        session.merge(&remote).unwrap();
         let reopened = Session::open(session.save().unwrap()).unwrap();
         assert!(
             reopened
@@ -1649,7 +1899,7 @@ mod tests {
             .insert_block(ACTOR_AGENT, None, Block::paragraph("from the agent"))
             .unwrap();
 
-        left.merge(right.log());
+        left.merge(right.log()).unwrap();
         let markdown = left.export("markdown").unwrap();
         assert!(markdown.contains("from the user"));
         assert!(markdown.contains("from the agent"));

@@ -117,6 +117,21 @@ Conflict checks compare the complete modeled state of touched blocks/cells to th
 
 ADF 1.4 adds restoration, cell-clearing, and compressed transaction-history records. New readers open older ADF files, but older readers cannot replay these new operation tags. History metadata is DEFLATE-compressed with a 64 MiB decoded-record limit. Only edits committed through this executor have inverse groups; legacy ungrouped/import operations cannot be automatically undone. Groups survive native save/reopen. Coalescing typing, history compaction, cross-process conflict coordination, nested-object undo, and large-history performance acceptance remain outstanding.
 
+## Workbook merge replay
+
+A typed workbook is rebuilt from the file's base sheets and its operation log by `replay_workbook` in `irondocuments::adf::read`. Opening a saved file, `AdfDoc::workbook`, and merging another replica's log into an open reader session all call that one function. A merged workbook is therefore the workbook a reopen of the merged file gives, and this is tested in both directions and from a third replica that merges the same logs in the opposite order.
+
+Replay visits operations in id order (Lamport counter, then actor id), so the result is a function of the set of operations, not of the order a replica received them in. No operational transform is applied. Position-addressed edits take effect where they were authored, in that order:
+
+- A cell edit is not moved by a structural edit that sorts before it. An insert at row 1 followed by a cell edit authored at row 2 writes row 2, over the content the insert moved there.
+- A merge that overlaps a merge already present, and an unmerge of a merge no longer present, are skipped on every replica. Both depend only on the target sheet, which every replica computes identically.
+- A layout (row heights, column widths, hidden rows and columns, frozen pane) that no longer fits its sheet is skipped. The structural edit itself is still applied, including its formula rewrites.
+- Cells that an insert pushes past the worksheet limit are dropped.
+
+A conflict is never a refusal. A merged log that cannot be replayed at all is refused whole and the session is left unchanged. Such a log is malformed (out of bounds, a structural edit that fails validation, or a sheet that does not exist), because no replica produces one.
+
+Saving an imported workbook writes its base sheets and then the log. The base is the workbook as the source holds it, so the first save and every later save replay to the same workbook.
+
 ## CLI and MCP file workflows
 
 The headless `editing::Editor` uses the same import history initialization, request decoder, and command executor as the reader. Original import snapshots and provenance are kept; changes are appended to native ADF history. A changed source quotation therefore reports drift after save/reopen instead of being silently recorded as original evidence.

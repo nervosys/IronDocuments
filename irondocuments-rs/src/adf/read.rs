@@ -7,14 +7,15 @@
 //! document that is a few kilobytes regardless of its size — and every accessor
 //! decodes only the chunk it was asked for.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::doc::{Asset, Footnote, Section, SemanticDoc};
 use crate::sheet::{DefinedName, Sheet, Workbook};
+use crate::sheet_edit::{MAX_COLUMNS, MAX_ROWS};
 
 use super::codec::{self, Meta, StringHeap};
 use super::index::{Embeddings, RetrievalChunk, TermIndex};
-use super::oplog::OpLog;
+use super::oplog::{Change, OpLog};
 use super::provenance::ProvenanceTable;
 use super::wire::Reader;
 use super::{AdfError, ChunkEntry, ChunkKind, ENTRY_LEN, Header, Profile};
@@ -166,132 +167,29 @@ impl<'a> AdfDoc<'a> {
         codec::decode_workbook(bytes, &self.strings()?)
     }
 
-    /// Decode one worksheet. The spreadsheet counterpart of [`Self::section`],
-    /// and cheap for the same reason: header, table, heap, one chunk.
+    /// One worksheet with the log replayed onto it. The spreadsheet counterpart
+    /// of [`Self::section`], and cheap for the same reason: header, table, heap,
+    /// the sheet's own chunk and the log.
     pub fn sheet(&self, index: u32) -> Result<Sheet, AdfError> {
         let heap = self.strings()?;
+        let base = self.base_sheet(index, &heap)?;
+        let log = self.oplog()?;
+        let mut names: Option<Vec<String>> = None;
+        replay_sheet(
+            base,
+            index,
+            self.sheet_count(),
+            &mut |target| self.sheet_name(target, &mut names, &heap),
+            &log,
+        )
+    }
+
+    /// One worksheet as its own chunk stores it, before any logged edit.
+    fn base_sheet(&self, index: u32, heap: &StringHeap<'_>) -> Result<Sheet, AdfError> {
         let bytes = self
             .chunk(ChunkKind::Sheet, index)
             .ok_or(AdfError::MissingChunk(ChunkKind::Sheet))?;
-        let mut sheet = codec::decode_sheet(bytes, &heap)?;
-        let mut names: Option<Vec<String>> = None;
-        // Cell edits are gathered and merged in one pass; see Sheet::apply_batch.
-        let mut pending = std::collections::BTreeMap::new();
-        for operation in self.oplog()?.ops() {
-            if let super::oplog::Change::Structure {
-                sheet: target,
-                edit,
-                restore,
-                layout,
-            } = &operation.change
-            {
-                edit.validate()
-                    .map_err(|_| AdfError::Malformed("structural operation exceeds bounds"))?;
-                if *target as usize >= self.sheet_count() {
-                    return Err(AdfError::Malformed(
-                        "structural operation names a missing worksheet",
-                    ));
-                }
-                if let Some(layout) = layout {
-                    layout
-                        .validate(*edit)
-                        .map_err(|_| AdfError::Malformed("structural layout does not fit its edit"))?;
-                }
-                sheet.apply_batch(&mut pending);
-                let target_name = self.sheet_name(*target, &mut names, &sheet.name, index)?;
-                sheet.apply_structure(*target == index, &target_name, *edit);
-                if let (Some(layout), true) = (layout, *target == index) {
-                    sheet
-                        .apply_layout(*edit, layout)
-                        .map_err(|_| AdfError::Malformed("structural layout does not apply to its sheet"))?;
-                }
-                for (to, cell) in restore {
-                    if cell.row >= 1_048_576 || cell.column >= 16_384 {
-                        return Err(AdfError::Malformed(
-                            "restored cell exceeds worksheet bounds",
-                        ));
-                    }
-                    if *to == index {
-                        pending.insert((cell.row, cell.column), Some(cell.clone()));
-                    }
-                }
-            }
-            if let super::oplog::Change::MergeCells {
-                sheet: target,
-                range,
-                merge,
-                restore,
-            } = &operation.change
-            {
-                if range.last_row >= 1_048_576
-                    || range.last_column >= 16_384
-                    || *target as usize >= self.sheet_count()
-                {
-                    return Err(AdfError::Malformed(
-                        "merge operation exceeds workbook bounds",
-                    ));
-                }
-                if *target == index {
-                    // Covered cells are removed by the merge itself, so the
-                    // pending edits must land first.
-                    sheet.apply_batch(&mut pending);
-                    match merge {
-                        true => {
-                            crate::sheet_edit::check_new_merge(&sheet, *range)
-                                .map_err(|_| AdfError::Malformed("merge operation does not apply to its sheet"))?;
-                            sheet.add_merge(*range);
-                        }
-                        false => {
-                            sheet
-                                .remove_merge(*range)
-                                .map_err(|_| AdfError::Malformed("unmerge operation does not apply to its sheet"))?;
-                            for (to, cell) in restore {
-                                if *to == index {
-                                    pending.insert((cell.row, cell.column), Some(cell.clone()));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if let super::oplog::Change::ClearCell {
-                sheet: target,
-                row,
-                column,
-            } = &operation.change
-            {
-                if *row >= 1_048_576 || *column >= 16_384 || *target as usize >= self.sheet_count()
-                {
-                    return Err(AdfError::Malformed(
-                        "clear-cell operation exceeds workbook bounds",
-                    ));
-                }
-                if *target == index {
-                    pending.insert((*row, *column), None);
-                }
-            }
-            if let super::oplog::Change::SetCell {
-                sheet: target,
-                cell,
-            } = &operation.change
-            {
-                if cell.row >= 1_048_576 || cell.column >= 16_384 {
-                    return Err(AdfError::Malformed(
-                        "cell operation exceeds worksheet bounds",
-                    ));
-                }
-                if *target as usize >= self.sheet_count() {
-                    return Err(AdfError::Malformed(
-                        "cell operation names a missing worksheet",
-                    ));
-                }
-                if *target == index {
-                    pending.insert((cell.row, cell.column), Some(cell.clone()));
-                }
-            }
-        }
-        sheet.apply_batch(&mut pending);
-        Ok(sheet)
+        codec::decode_sheet(bytes, heap)
     }
 
     /// The name of sheet `target`, for qualifying references during replay.
@@ -299,12 +197,8 @@ impl<'a> AdfDoc<'a> {
         &self,
         target: u32,
         cache: &mut Option<Vec<String>>,
-        own_name: &str,
-        own_index: u32,
+        heap: &StringHeap<'_>,
     ) -> Result<String, AdfError> {
-        if target == own_index {
-            return Ok(own_name.to_string());
-        }
         if cache.is_none() {
             *cache = Some(self.workbook_directory()?.0);
         }
@@ -312,37 +206,30 @@ impl<'a> AdfDoc<'a> {
             return Ok(name.clone());
         }
         // No directory chunk: read the name from the sheet's own chunk.
-        let heap = self.strings()?;
-        let bytes = self
-            .chunk(ChunkKind::Sheet, target)
-            .ok_or(AdfError::MissingChunk(ChunkKind::Sheet))?;
-        Ok(codec::decode_sheet(bytes, &heap)?.name)
+        Ok(self.base_sheet(target, heap)?.name)
     }
 
-    /// The whole workbook, every sheet decoded.
-    pub fn workbook(&self) -> Result<Workbook, AdfError> {
-        let (names, mut defined_names) = self.workbook_directory()?;
-        for operation in self.oplog()?.ops() {
-            if let super::oplog::Change::Structure { sheet, edit, .. } = &operation.change {
-                let name = names.get(*sheet as usize).cloned().unwrap_or_default();
-                for dn in &mut defined_names {
-                    dn.refers_to = crate::sheet_edit::rewrite_defined_name(
-                        &dn.refers_to,
-                        dn.sheet == Some(*sheet),
-                        &name,
-                        *edit,
-                    );
-                }
-            }
-        }
+    /// The workbook as the file's chunks hold it, before the log is replayed.
+    ///
+    /// Opening replays the log onto this with [`replay_workbook`]. A caller that
+    /// merges another log into an open workbook starts from the same place, so
+    /// the two cannot disagree about the base.
+    pub fn base_workbook(&self) -> Result<Workbook, AdfError> {
+        let (_, defined_names) = self.workbook_directory()?;
+        let heap = self.strings()?;
         let mut sheets = Vec::with_capacity(self.sheet_count());
         for index in 0..self.sheet_count() as u32 {
-            sheets.push(self.sheet(index)?);
+            sheets.push(self.base_sheet(index, &heap)?);
         }
         Ok(Workbook {
             sheets,
             defined_names,
         })
+    }
+
+    /// The whole workbook, every sheet decoded and the log replayed.
+    pub fn workbook(&self) -> Result<Workbook, AdfError> {
+        replay_workbook(self.base_workbook()?, &self.oplog()?)
     }
 
     /// The string heap.
@@ -608,4 +495,209 @@ impl<'a> AdfDoc<'a> {
 
         Ok(document)
     }
+}
+
+/// Replay `log` onto a base workbook, the way opening an ADF file does.
+///
+/// This is the one replay. [`AdfDoc::workbook`] and the reader's merge both call
+/// it, so a merged workbook is what reopening the merged file gives. The result
+/// is a function of `base` and of the set of operations in `log`, which is
+/// applied in id order; the order a replica received them in does not matter.
+///
+/// An error means the log is malformed: out of bounds, or naming a missing
+/// sheet. Two edits that conflicted are not an error; see [`replay_sheet`].
+pub fn replay_workbook(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
+    let names: Vec<String> = base.sheets.iter().map(|sheet| sheet.name.clone()).collect();
+    let Workbook {
+        sheets: bases,
+        mut defined_names,
+    } = base;
+    for operation in log.ops() {
+        if let Change::Structure { sheet, edit, .. } = &operation.change {
+            let name = names.get(*sheet as usize).cloned().unwrap_or_default();
+            for defined in &mut defined_names {
+                defined.refers_to = crate::sheet_edit::rewrite_defined_name(
+                    &defined.refers_to,
+                    defined.sheet == Some(*sheet),
+                    &name,
+                    *edit,
+                );
+            }
+        }
+    }
+    let count = bases.len();
+    let mut sheets = Vec::with_capacity(count);
+    for (index, base) in bases.into_iter().enumerate() {
+        sheets.push(replay_sheet(
+            base,
+            index as u32,
+            count,
+            &mut |target| {
+                names
+                    .get(target as usize)
+                    .cloned()
+                    .ok_or(AdfError::Malformed("structural operation names a missing worksheet"))
+            },
+            log,
+        )?);
+    }
+    Ok(Workbook {
+        sheets,
+        defined_names,
+    })
+}
+
+/// Replay `log` onto worksheet `index`, whose base is `sheet`.
+///
+/// `names` resolves the name of another sheet. A structural edit on another
+/// sheet still rewrites this sheet's formulas, so the name is needed even when
+/// no cell here moves. Only operations addressed to this sheet change its cells,
+/// merges and layout.
+///
+/// # Conflicts
+///
+/// Replay is the log in id order, so two edits made concurrently on different
+/// replicas meet here in that order, and each is applied as it was authored, at
+/// the coordinates it names. There is no operational transform:
+///
+/// * A cell edit is not moved by a structural edit that sorts before it. After
+///   an insert at row 1, a `SetCell` authored at row 2 lands at row 2, on top of
+///   whatever the insert moved there.
+/// * A merge that overlaps a merge already in place is not applied, and neither
+///   is an unmerge of a merge that is no longer there. Both are preconditions of
+///   this sheet alone, which every replica computes identically, so every
+///   replica skips the same operation.
+/// * A layout (row heights, column widths, hidden rows or columns, frozen pane)
+///   that no longer fits the sheet is not applied. The structural edit itself is.
+/// * Cells that an insert pushes past the worksheet limit are dropped.
+///
+/// Malformed operations (out of bounds, failing validation, naming a missing
+/// sheet) are still errors, because no replica can produce them.
+pub(crate) fn replay_sheet(
+    mut sheet: Sheet,
+    index: u32,
+    sheet_count: usize,
+    names: &mut dyn FnMut(u32) -> Result<String, AdfError>,
+    log: &OpLog,
+) -> Result<Sheet, AdfError> {
+    // Cell edits are gathered and merged in one pass; see Sheet::apply_batch.
+    // A structural edit or merge must see the cells before it, so pending edits
+    // are flushed before each one.
+    let mut pending = BTreeMap::new();
+    for operation in log.ops() {
+        match &operation.change {
+            Change::Structure {
+                sheet: target,
+                edit,
+                restore,
+                layout,
+            } => {
+                edit.validate()
+                    .map_err(|_| AdfError::Malformed("structural operation exceeds bounds"))?;
+                if *target as usize >= sheet_count {
+                    return Err(AdfError::Malformed(
+                        "structural operation names a missing worksheet",
+                    ));
+                }
+                if let Some(layout) = layout {
+                    layout
+                        .validate(*edit)
+                        .map_err(|_| AdfError::Malformed("structural layout does not fit its edit"))?;
+                }
+                sheet.apply_batch(&mut pending);
+                let target_name = if *target == index {
+                    sheet.name.clone()
+                } else {
+                    names(*target)?
+                };
+                sheet.apply_structure(*target == index, &target_name, *edit);
+                if *target == index {
+                    sheet
+                        .cells
+                        .retain(|cell| cell.row < MAX_ROWS && cell.column < MAX_COLUMNS);
+                    if let Some(layout) = layout {
+                        // Refused only when a concurrent edit changed what the
+                        // layout expects; the refusal is the same on every replica.
+                        let _ = sheet.apply_layout(*edit, layout);
+                    }
+                }
+                for (to, cell) in restore {
+                    if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
+                        return Err(AdfError::Malformed(
+                            "restored cell exceeds worksheet bounds",
+                        ));
+                    }
+                    if *to == index {
+                        pending.insert((cell.row, cell.column), Some(cell.clone()));
+                    }
+                }
+            }
+            Change::MergeCells {
+                sheet: target,
+                range,
+                merge,
+                restore,
+            } => {
+                if range.last_row >= MAX_ROWS
+                    || range.last_column >= MAX_COLUMNS
+                    || *target as usize >= sheet_count
+                {
+                    return Err(AdfError::Malformed(
+                        "merge operation exceeds workbook bounds",
+                    ));
+                }
+                if *target == index {
+                    // Covered cells are removed by the merge itself, so the
+                    // pending edits must land first.
+                    sheet.apply_batch(&mut pending);
+                    if *merge {
+                        if crate::sheet_edit::check_new_merge(&sheet, *range).is_ok() {
+                            sheet.add_merge(*range);
+                        }
+                    } else if sheet.remove_merge(*range).is_ok() {
+                        for (to, cell) in restore {
+                            if *to == index {
+                                pending.insert((cell.row, cell.column), Some(cell.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            Change::ClearCell {
+                sheet: target,
+                row,
+                column,
+            } => {
+                if *row >= MAX_ROWS || *column >= MAX_COLUMNS || *target as usize >= sheet_count {
+                    return Err(AdfError::Malformed(
+                        "clear-cell operation exceeds workbook bounds",
+                    ));
+                }
+                if *target == index {
+                    pending.insert((*row, *column), None);
+                }
+            }
+            Change::SetCell {
+                sheet: target,
+                cell,
+            } => {
+                if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
+                    return Err(AdfError::Malformed(
+                        "cell operation exceeds worksheet bounds",
+                    ));
+                }
+                if *target as usize >= sheet_count {
+                    return Err(AdfError::Malformed(
+                        "cell operation names a missing worksheet",
+                    ));
+                }
+                if *target == index {
+                    pending.insert((cell.row, cell.column), Some(cell.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    sheet.apply_batch(&mut pending);
+    Ok(sheet)
 }

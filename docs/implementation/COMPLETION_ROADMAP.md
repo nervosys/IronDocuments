@@ -198,9 +198,9 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       serials below 61 match Excel and not LibreOffice; DATE(20,1,1) is 1920 and
       DATE(10000,1,1) is `#NUM!`; DAY(60) is 29 and DAY(0) is 0. Limits: TEXT reads
       only the format subset of `formats::odf::numbers` (digit placeholders, `#,##0`,
-      decimals written as zeros, `%`, literal text, date and time fields; a bare `#`
-      and `;` sections are `#VALUE!`), so `TEXT(0.5,"#")` is `#VALUE!` where Excel and
-      LibreOffice give 1; text dates are not read by the date functions; argument
+      decimals written as zeros, a bare `#`, `%`, scientific notation, the `@` text
+      placeholder, literal text, date and time fields; `;` sections are `#VALUE!`);
+      text dates are not read by the date functions; argument
       counts are not checked, so ABS(-3,) is evaluated where LibreOffice refuses it;
       an empty IF branch joins as 0 (Excel's documented value for an omitted
       value_if_true), where LibreOffice joins it as empty; SEARCH is quadratic in the
@@ -209,21 +209,34 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       behaviour, not a run.
 - [ ] Benchmarks at 100k / 1M / 10M populated cells; publish limits.
 - [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
+- [x] Number formats `@` (text) and scientific (`0.00E+00`, `0.0E+0`, `##0.0E+0`) on
+      ODS import, ODS export and `TEXT`, with a bare `#` (`TEXT(0.5,"#")` is "1"). Checked
+      against LibreOffice on 51 number-format cases: 48 agree, and the 3 that differ follow Excel
+      (`TEXT(TRUE,"@")` is "TRUE", not 1; `TEXT("3.0","@")` keeps the text "3.0"; the
+      `Err:502` of an invalid format is `#VALUE!`).
+- [x] Trigonometric and hyperbolic functions (SIN to CSCH, ATAN2, ACOT, ACOTH, DEGREES,
+      RADIANS), the complex-number family (COMPLEX, IM* including IMSQRT and IMPOWER), and
+      FORMULA, with Excel's domain errors. Checked against LibreOffice on 125 cases: 102
+      agree. The 23 that differ are Excel's choices where LibreOffice differs: `#DIV/0!`
+      for COT(0), CSC(0), COTH(0), CSCH(0), ATAN2(0,0) and IMARGUMENT(0); `#NUM!`, not
+      LibreOffice's `Err:502`, for the inverse functions out of domain and for complex text
+      that does not parse; IMPOWER(1+i,2) is exactly 2i, where LibreOffice's polar form
+      gives 1.2E-16+2i; IMREAL(TRUE) is `#VALUE!`; a blank complex argument is `#NUM!`.
 - [x] Real-workbook fidelity gate: `tests/real_workbooks.rs` (ignored; set `IRON_REAL_DIR`)
       runs import, recalculation against the producer's cached values, xlsx and ods
       export with a cell-by-cell comparison, and a structural edit saved and reloaded,
       and prints one row per file. 22 workbooks from LibreOffice, Excel and other
-      producers: 14 import, 0 recalculation disagreements, 0 round-trip differences
+      producers: 15 import, 5 recalculation disagreements (all in one LibreOffice
+      development build, which reports `1/0` as `#NUM!`), 0 round-trip differences
       where the export succeeds. Triage, fixes and open items are in
       `docs/implementation/REAL_WORKBOOKS.md`.
-- [ ] Real-workbook gaps: BIFF `.xls` import; text (`@`) and scientific number formats
-      on import and ODS export; array formulas; pivot tables; the trigonometric and
-      complex-number functions and FORMULA; a loss-report channel for presentation
-      formatting dropped on ODS import.
+- [ ] Real-workbook gaps: BIFF `.xls` import; array formulas; pivot tables; conditional
+      formats and drawing frames inside cells; ERROR.TYPE and LEGACY.NORMSDIST; a
+      loss-report channel for presentation formatting dropped on ODS import.
 
 **Exit gate:** benchmark table meets Stage 1 budgets; a real Excel/LibreOffice
 workbook round-trips with fidelity losses reported. Not met yet: the fidelity
-check now runs on real files (above), but 8 of 22 are refused and the benchmark
+check now runs on real files (above), but 7 of 22 are refused and the benchmark
 bullet is open.
 
 ---

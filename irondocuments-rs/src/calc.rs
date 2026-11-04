@@ -758,6 +758,54 @@ const IMPLEMENTED: &[&str] = &[
     "EDATE",
     "EOMONTH",
     "DAYS",
+    "SIN",
+    "COS",
+    "TAN",
+    "ASIN",
+    "ACOS",
+    "ATAN",
+    "ATAN2",
+    "SINH",
+    "COSH",
+    "TANH",
+    "ASINH",
+    "ACOSH",
+    "ATANH",
+    "COT",
+    "COTH",
+    "CSC",
+    "CSCH",
+    "SEC",
+    "SECH",
+    "ACOT",
+    "ACOTH",
+    "DEGREES",
+    "RADIANS",
+    "COMPLEX",
+    "IMREAL",
+    "IMAGINARY",
+    "IMABS",
+    "IMARGUMENT",
+    "IMCONJUGATE",
+    "IMSUM",
+    "IMPRODUCT",
+    "IMSUB",
+    "IMDIV",
+    "IMPOWER",
+    "IMEXP",
+    "IMLN",
+    "IMSQRT",
+    "IMSIN",
+    "IMCOS",
+    "IMTAN",
+    "IMCOT",
+    "IMSEC",
+    "IMCSC",
+    "IMSINH",
+    "IMCOSH",
+    "IMSECH",
+    "IMCSCH",
+    "FORMULA",
 ];
 
 fn implements(name: &str) -> bool {
@@ -778,7 +826,37 @@ fn same_value(left: &Value, right: &Value) -> bool {
             let scale = a.abs().max(b.abs()).max(1.0);
             (a - b).abs() <= scale * 1e-9
         }
+        (Value::Text(a), Value::Text(b)) => a == b || complex_close(a, b),
         _ => left == right,
+    }
+}
+
+/// Whether two texts are the same complex number, to the tolerance numbers have. A
+/// producer writes a number in its own locale (a decimal comma), and to the last
+/// digit it prints, so both are allowed for. Text is read this way only when it is
+/// complex (with its `i` or `j`) or carries a decimal comma, so that `007` and `7`
+/// remain different texts.
+fn complex_close(a: &str, b: &str) -> bool {
+    let suffixed = |text: &str| matches!(text.chars().last(), Some('i' | 'j' | 'I' | 'J'));
+    let close = |p: f64, q: f64| (p - q).abs() <= p.abs().max(q.abs()).max(1.0) * 1e-9;
+    if suffixed(a) && suffixed(b) {
+        let (Ok(x), Ok(y)) = (
+            parse_complex(&a.replace(',', ".")),
+            parse_complex(&b.replace(',', ".")),
+        ) else {
+            return false;
+        };
+        return close(x.re, y.re) && close(x.im, y.im);
+    }
+    if !a.contains(',') && !b.contains(',') {
+        return false;
+    }
+    match (
+        a.replace(',', ".").parse::<f64>(),
+        b.replace(',', ".").parse::<f64>(),
+    ) {
+        (Ok(x), Ok(y)) => close(x, y),
+        _ => false,
     }
 }
 
@@ -1582,6 +1660,165 @@ fn apply(name: &str, args: &[Value]) -> Value {
                 }
                 finite_number(decimal_snap(number.ln() / base.ln()))?
             }
+            // Angles are in radians. The domain errors are Excel's: an inverse function
+            // outside its domain is #NUM!, and a reciprocal of zero is #DIV/0!. A
+            // hyperbolic function that overflows is #NUM!, as any result that is not
+            // finite is here.
+            "SIN" => Value::Number(to_number(one(args)?)?.sin()),
+            "COS" => Value::Number(to_number(one(args)?)?.cos()),
+            "TAN" => finite_number(to_number(one(args)?)?.tan())?,
+            "ASIN" | "ACOS" => {
+                let number = to_number(one(args)?)?;
+                if !(-1.0..=1.0).contains(&number) {
+                    return Err(CellError::Num);
+                }
+                Value::Number(match name {
+                    "ASIN" => number.asin(),
+                    _ => number.acos(),
+                })
+            }
+            "ATAN" => Value::Number(to_number(one(args)?)?.atan()),
+            "ATAN2" => {
+                // ATAN2(x, y): the angle of the point (x, y) from the positive x axis.
+                let x = to_number(one(args)?)?;
+                let y = to_number(args.get(1).ok_or(CellError::Value)?)?;
+                if x == 0.0 && y == 0.0 {
+                    return Err(CellError::Div0);
+                }
+                Value::Number(y.atan2(x))
+            }
+            "SINH" => finite_number(to_number(one(args)?)?.sinh())?,
+            "COSH" => finite_number(to_number(one(args)?)?.cosh())?,
+            "TANH" => Value::Number(to_number(one(args)?)?.tanh()),
+            "ASINH" => Value::Number(to_number(one(args)?)?.asinh()),
+            "ACOSH" => {
+                let number = to_number(one(args)?)?;
+                if number < 1.0 {
+                    return Err(CellError::Num);
+                }
+                Value::Number(number.acosh())
+            }
+            "ATANH" => {
+                let number = to_number(one(args)?)?;
+                if number <= -1.0 || number >= 1.0 {
+                    return Err(CellError::Num);
+                }
+                Value::Number(number.atanh())
+            }
+            "COT" | "COTH" | "CSC" | "CSCH" | "SEC" | "SECH" => {
+                let number = to_number(one(args)?)?;
+                let (value, zero_is_error) = match name {
+                    "COT" => (number.tan(), true),
+                    "COTH" => (number.tanh(), true),
+                    "CSC" => (number.sin(), true),
+                    "CSCH" => (number.sinh(), true),
+                    "SEC" => (number.cos(), false),
+                    _ => (number.cosh(), false),
+                };
+                if zero_is_error && value == 0.0 {
+                    return Err(CellError::Div0);
+                }
+                let reciprocal = 1.0 / value;
+                match name {
+                    "COT" | "COTH" | "CSC" | "CSCH" => match reciprocal.is_finite() {
+                        true => Value::Number(reciprocal),
+                        false => return Err(CellError::Div0),
+                    },
+                    _ => Value::Number(reciprocal),
+                }
+            }
+            "ACOT" => Value::Number(std::f64::consts::FRAC_PI_2 - to_number(one(args)?)?.atan()),
+            "ACOTH" => {
+                let number = to_number(one(args)?)?;
+                if (-1.0..=1.0).contains(&number) {
+                    return Err(CellError::Num);
+                }
+                Value::Number((1.0 / number).atanh())
+            }
+            "DEGREES" => Value::Number(to_number(one(args)?)?.to_degrees()),
+            "RADIANS" => Value::Number(to_number(one(args)?)?.to_radians()),
+            // The complex-number functions. Each takes complex text (or a number) and
+            // answers complex text in the suffix of its first argument. A domain
+            // error is `#NUM!`, as Excel has it.
+            "COMPLEX" => {
+                let re = to_number(one(args)?)?;
+                let im = to_number(args.get(1).ok_or(CellError::Value)?)?;
+                let suffix = complex_suffix(args.get(2))?;
+                Value::Text(Complex::new(re, im).with_suffix(suffix).text())
+            }
+            "IMREAL" => Value::Number(complex_arg(one(args)?)?.re),
+            "IMAGINARY" => Value::Number(complex_arg(one(args)?)?.im),
+            "IMABS" => {
+                let z = complex_arg(one(args)?)?;
+                Value::Number(z.re.hypot(z.im))
+            }
+            "IMARGUMENT" => {
+                let z = complex_arg(one(args)?)?;
+                if z.is_zero() {
+                    return Err(CellError::Div0);
+                }
+                Value::Number(z.im.atan2(z.re))
+            }
+            "IMCONJUGATE" => {
+                let z = complex_arg(one(args)?)?;
+                Value::Text(Complex::new(z.re, -z.im).with_suffix(z.suffix).text())
+            }
+            // The list may come from a range, where blanks are skipped.
+            "IMSUM" | "IMPRODUCT" => {
+                if args.is_empty() {
+                    return Err(CellError::Value);
+                }
+                let mut numbers = Vec::new();
+                for value in args.iter().filter(|value| !value.is_empty()) {
+                    numbers.push(complex_arg(value)?);
+                }
+                let suffix = numbers.first().map_or('i', |z| z.suffix);
+                let total = match name {
+                    "IMSUM" => numbers
+                        .iter()
+                        .fold(Complex::new(0.0, 0.0), |sum, z| sum.add(*z)),
+                    _ => numbers
+                        .iter()
+                        .fold(Complex::new(1.0, 0.0), |product, z| product.mul(*z)),
+                };
+                Value::Text(total.with_suffix(suffix).text())
+            }
+            "IMSUB" => {
+                let a = complex_arg(one(args)?)?;
+                let b = complex_arg(args.get(1).ok_or(CellError::Value)?)?;
+                Value::Text(a.sub(b).with_suffix(a.suffix).text())
+            }
+            "IMDIV" => {
+                let a = complex_arg(one(args)?)?;
+                let b = complex_arg(args.get(1).ok_or(CellError::Value)?)?;
+                Value::Text(a.div(b)?.with_suffix(a.suffix).text())
+            }
+            "IMPOWER" => {
+                let z = complex_arg(one(args)?)?;
+                let exponent = to_number(args.get(1).ok_or(CellError::Value)?)?;
+                Value::Text(z.power(exponent)?.with_suffix(z.suffix).text())
+            }
+            "IMEXP" | "IMLN" | "IMSQRT" | "IMSIN" | "IMCOS" | "IMTAN" | "IMCOT" | "IMSEC"
+            | "IMCSC" | "IMSINH" | "IMCOSH" | "IMSECH" | "IMCSCH" => {
+                let z = complex_arg(one(args)?)?;
+                let one_ = Complex::new(1.0, 0.0);
+                let result = match name {
+                    "IMEXP" => z.exp(),
+                    "IMLN" => z.ln()?,
+                    "IMSQRT" => z.sqrt(),
+                    "IMSIN" => z.sin(),
+                    "IMCOS" => z.cos(),
+                    "IMTAN" => z.sin().div(z.cos())?,
+                    "IMCOT" => z.cos().div(z.sin())?,
+                    "IMSEC" => one_.div(z.cos())?,
+                    "IMCSC" => one_.div(z.sin())?,
+                    "IMSINH" => z.sinh(),
+                    "IMCOSH" => z.cosh(),
+                    "IMSECH" => one_.div(z.cosh())?,
+                    _ => one_.div(z.sinh())?,
+                };
+                Value::Text(result.with_suffix(z.suffix).text())
+            }
             "CEILING" => {
                 let number = to_number(one(args)?)?;
                 let significance = number_at(args, 1, 1.0)?;
@@ -1902,6 +2139,269 @@ fn text_at(args: &[Value], at: usize) -> String {
     args.get(at).map(to_text).unwrap_or_default()
 }
 
+/// A complex number as the IM functions read and write it: its two parts, and the
+/// suffix (`i` or `j`) its text is written with. Text such as `3+4i` is the form
+/// Excel and LibreOffice both use; a number is a complex with no imaginary part.
+#[derive(Clone, Copy, Debug)]
+struct Complex {
+    re: f64,
+    im: f64,
+    suffix: char,
+}
+
+impl Complex {
+    /// A complex with the `i` suffix. A negative zero imaginary part is made
+    /// positive, so that `atan2` does not turn a real number's angle into `-pi`.
+    fn new(re: f64, im: f64) -> Complex {
+        Complex {
+            re,
+            im: if im == 0.0 { 0.0 } else { im },
+            suffix: 'i',
+        }
+    }
+
+    fn with_suffix(self, suffix: char) -> Complex {
+        Complex { suffix, ..self }
+    }
+
+    fn is_zero(self) -> bool {
+        self.re == 0.0 && self.im == 0.0
+    }
+
+    fn add(self, other: Complex) -> Complex {
+        Complex::new(self.re + other.re, self.im + other.im)
+    }
+
+    fn sub(self, other: Complex) -> Complex {
+        Complex::new(self.re - other.re, self.im - other.im)
+    }
+
+    fn mul(self, other: Complex) -> Complex {
+        Complex::new(
+            self.re * other.re - self.im * other.im,
+            self.re * other.im + self.im * other.re,
+        )
+    }
+
+    /// Division, `#NUM!` by zero.
+    fn div(self, other: Complex) -> Result<Complex, CellError> {
+        if other.is_zero() {
+            return Err(CellError::Num);
+        }
+        let scale = other.re * other.re + other.im * other.im;
+        Ok(Complex::new(
+            (self.re * other.re + self.im * other.im) / scale,
+            (self.im * other.re - self.re * other.im) / scale,
+        ))
+    }
+
+    fn polar(radius: f64, angle: f64) -> Complex {
+        Complex::new(radius * angle.cos(), radius * angle.sin())
+    }
+
+    fn exp(self) -> Complex {
+        Complex::polar(self.re.exp(), self.im)
+    }
+
+    /// The principal logarithm, `#NUM!` at zero.
+    fn ln(self) -> Result<Complex, CellError> {
+        if self.is_zero() {
+            return Err(CellError::Num);
+        }
+        Ok(Complex::new(
+            self.re.hypot(self.im).ln(),
+            self.im.atan2(self.re),
+        ))
+    }
+
+    /// The principal square root. Taken from the modulus without subtracting the
+    /// real part from itself, so that `-4` gives exactly `2i`.
+    fn sqrt(self) -> Complex {
+        if self.is_zero() {
+            return Complex::new(0.0, 0.0);
+        }
+        let t = ((self.re.abs() + self.re.hypot(self.im)) / 2.0).sqrt();
+        match self.re >= 0.0 {
+            true => Complex::new(t, self.im / (2.0 * t)),
+            false => Complex::new(self.im.abs() / (2.0 * t), t.copysign(self.im)),
+        }
+    }
+
+    /// The power. A whole exponent multiplies exactly, as a spreadsheet does with
+    /// `^`; any other goes through the polar form. Zero to a power that is not
+    /// positive is `#NUM!`, and a result that is not finite is `#NUM!`.
+    fn power(self, exponent: f64) -> Result<Complex, CellError> {
+        if self.is_zero() {
+            return match exponent > 0.0 {
+                true => Ok(Complex::new(0.0, 0.0)),
+                false => Err(CellError::Num),
+            };
+        }
+        let result = if exponent.fract() == 0.0 && exponent.abs() <= 1_048_576.0 {
+            let whole = self.integer_power(exponent.abs() as u32);
+            match exponent < 0.0 {
+                true => Complex::new(1.0, 0.0).div(whole)?,
+                false => whole,
+            }
+        } else {
+            let radius = self.re.hypot(self.im).powf(exponent);
+            Complex::polar(radius, self.im.atan2(self.re) * exponent)
+        };
+        match result.re.is_finite() && result.im.is_finite() {
+            true => Ok(result),
+            false => Err(CellError::Num),
+        }
+    }
+
+    /// The power by repeated squaring, of a non-negative whole exponent.
+    fn integer_power(self, mut exponent: u32) -> Complex {
+        let mut result = Complex::new(1.0, 0.0);
+        let mut base = self;
+        while exponent > 0 {
+            if exponent & 1 == 1 {
+                result = result.mul(base);
+            }
+            base = base.mul(base);
+            exponent >>= 1;
+        }
+        result
+    }
+
+    fn sin(self) -> Complex {
+        Complex::new(
+            self.re.sin() * self.im.cosh(),
+            self.re.cos() * self.im.sinh(),
+        )
+    }
+
+    fn cos(self) -> Complex {
+        Complex::new(
+            self.re.cos() * self.im.cosh(),
+            -(self.re.sin() * self.im.sinh()),
+        )
+    }
+
+    fn sinh(self) -> Complex {
+        Complex::new(
+            self.re.sinh() * self.im.cos(),
+            self.re.cosh() * self.im.sin(),
+        )
+    }
+
+    fn cosh(self) -> Complex {
+        Complex::new(
+            self.re.cosh() * self.im.cos(),
+            self.re.sinh() * self.im.sin(),
+        )
+    }
+
+    /// The text of the number, as Excel writes it: the real part, then the
+    /// imaginary part with its sign and suffix, and the digit 1 left out.
+    fn text(self) -> String {
+        let suffix = self.suffix;
+        if self.im == 0.0 {
+            return real_text(self.re);
+        }
+        if self.re == 0.0 {
+            return match self.im {
+                1.0 => suffix.to_string(),
+                -1.0 => format!("-{suffix}"),
+                im => format!("{}{suffix}", real_text(im)),
+            };
+        }
+        let sign = if self.im < 0.0 { '-' } else { '+' };
+        let magnitude = match self.im.abs() {
+            1.0 => String::new(),
+            other => real_text(other),
+        };
+        format!("{}{sign}{magnitude}{suffix}", real_text(self.re))
+    }
+}
+
+/// A real number as text in General form, to fifteen significant digits. Outside
+/// the range of fixed notation (below 1e-9 or from 1e15) it is written with an
+/// exponent, `1.5E-16`, as a spreadsheet writes it.
+fn real_text(number: f64) -> String {
+    if number == 0.0 {
+        return "0".to_string();
+    }
+    let text = format!("{number:.14e}");
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if (-9..15).contains(&exponent) {
+        return format!("{}", decimal_snap(number));
+    }
+    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+    format!(
+        "{mantissa}E{}{:02}",
+        if exponent < 0 { '-' } else { '+' },
+        exponent.unsigned_abs()
+    )
+}
+
+/// Parses one part of a complex number: a plain decimal, with an exponent if any.
+fn real_part(text: &str) -> Result<f64, CellError> {
+    let plain = !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'));
+    match plain.then(|| text.parse::<f64>().ok()).flatten() {
+        Some(number) if number.is_finite() => Ok(number),
+        _ => Err(CellError::Num),
+    }
+}
+
+/// Parses complex text such as `3+4i`, `-2.5j`, `i` or `4`. Spaces are not
+/// allowed, and anything else is `#NUM!`.
+fn parse_complex(text: &str) -> Result<Complex, CellError> {
+    if text.is_empty() || text.chars().any(char::is_whitespace) {
+        return Err(CellError::Num);
+    }
+    let (body, suffix) = match text.chars().last() {
+        Some(last @ ('i' | 'j' | 'I' | 'J')) => {
+            (&text[..text.len() - 1], last.to_ascii_lowercase())
+        }
+        _ => return Ok(Complex::new(real_part(text)?, 0.0)),
+    };
+    // The split is the last sign that begins the imaginary part: not the first
+    // character, and not the sign of an exponent.
+    let split = body.char_indices().rev().find(|&(at, c)| {
+        at > 0 && matches!(c, '+' | '-') && !matches!(body[..at].chars().last(), Some('e' | 'E'))
+    });
+    let (re, im_text) = match split {
+        Some((at, _)) => (real_part(&body[..at])?, &body[at..]),
+        None => (0.0, body),
+    };
+    let im = match im_text {
+        "" | "+" => 1.0,
+        "-" => -1.0,
+        other => real_part(other)?,
+    };
+    Ok(Complex { re, im, suffix })
+}
+
+/// A complex argument: a number, or text that is complex. A blank is the empty
+/// text, which is not a complex number, so `#NUM!`. A logical value is `#VALUE!`.
+fn complex_arg(value: &Value) -> Result<Complex, CellError> {
+    match value {
+        Value::Number(number) if number.is_finite() => Ok(Complex::new(*number, 0.0)),
+        Value::Number(_) => Err(CellError::Num),
+        Value::Text(text) => parse_complex(text),
+        Value::Empty => Err(CellError::Num),
+        Value::Bool(_) => Err(CellError::Value),
+        Value::Error(error) => Err(*error),
+    }
+}
+
+/// The suffix argument of COMPLEX: `i`, `j`, or absent for `i`.
+fn complex_suffix(value: Option<&Value>) -> Result<char, CellError> {
+    match value.map(to_text).as_deref() {
+        None | Some("i") => Ok('i'),
+        Some("j") => Ok('j'),
+        Some(_) => Err(CellError::Value),
+    }
+}
+
 /// A finite result, or `#NUM!` for one that overflowed or is not a number.
 fn finite_number(number: f64) -> Result<Value, CellError> {
     match number.is_finite() {
@@ -2072,18 +2572,34 @@ fn parse_value_text(text: &str) -> Option<f64> {
 /// TEXT(value, format): the value shown in a number format.
 ///
 /// The format is read by [`parse_code`] and so is limited to what that reader
-/// expresses: digit placeholders with `,` grouping and decimals, a percent sign,
-/// literal text, and date and time fields. Sections separated by `;`, conditions
-/// and colours are refused with `#VALUE!`. Text that is not a number comes back
-/// unchanged, as Excel has it.
+/// expresses: digit placeholders with `,` grouping and decimals, scientific
+/// notation, a percent sign, literal text, the `@` text placeholder, and date and
+/// time fields. Sections separated by `;`, conditions and colours are refused with
+/// `#VALUE!`. Text that is not a number comes back unchanged, as Excel has it,
+/// unless the format has a `@` placeholder, which shows the text in the format.
 fn format_text(value: &Value, format: &str) -> Result<String, CellError> {
     if format.contains(';') {
         return Err(CellError::Value);
     }
     let pieces = parse_code(format).map_err(|_| CellError::Value)?;
+    // A text placeholder shows the cell's text as written. A number in such a
+    // format shows as General, the way a text-formatted cell does.
+    let placeholder = pieces
+        .iter()
+        .any(|piece| matches!(piece, FormatPiece::Text));
+    // The text section of a format does not apply to a number, so its literals are
+    // not shown with one: a blank is zero.
+    if placeholder {
+        match value {
+            Value::Number(number) => return Ok(real_text(*number)),
+            Value::Empty => return Ok(real_text(0.0)),
+            _ => {}
+        }
+    }
     let number = match value {
         Value::Number(number) => *number,
         Value::Empty => 0.0,
+        Value::Text(text) if placeholder => return Ok(render_text(&pieces, text)),
         Value::Text(text) => match parse_value_text(text) {
             Some(number) => number,
             None => return Ok(text.clone()),
@@ -2100,6 +2616,18 @@ fn format_text(value: &Value, format: &str) -> Result<String, CellError> {
     }
 }
 
+/// A text format applied to text: its literal parts around the text.
+fn render_text(pieces: &[FormatPiece], text: &str) -> String {
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            FormatPiece::Literal(literal) => literal.as_str(),
+            FormatPiece::Text => text,
+            _ => "",
+        })
+        .collect()
+}
+
 /// A number in a format with a digit body. A negative number takes its minus
 /// sign at the front of the whole output, as a single-section format does.
 fn render_number(pieces: &[FormatPiece], number: f64) -> String {
@@ -2110,31 +2638,145 @@ fn render_number(pieces: &[FormatPiece], number: f64) -> String {
         true => number * 100.0,
         false => number,
     };
-    let body = pieces.iter().find_map(|piece| match piece {
-        FormatPiece::Number {
-            min_int,
-            grouping,
-            decimals,
-        } => Some((*min_int, *grouping, *decimals)),
-        _ => None,
-    });
+    // A text placeholder takes the number's own General text, sign included.
+    let general = pieces
+        .iter()
+        .any(|piece| matches!(piece, FormatPiece::Text));
     let mut out = String::new();
-    if value < 0.0 {
+    if value < 0.0 && !general {
         out.push('-');
     }
     for piece in pieces {
         match piece {
             FormatPiece::Literal(text) => out.push_str(text),
             FormatPiece::Percent => out.push('%'),
-            FormatPiece::Number { .. } => {
-                if let Some((min_int, grouping, decimals)) = body {
-                    out.push_str(&digits(value.abs(), min_int, grouping, decimals));
-                }
-            }
+            FormatPiece::Number {
+                min_int,
+                grouping,
+                decimals,
+            } => out.push_str(&digits(value.abs(), *min_int, *grouping, *decimals)),
+            FormatPiece::Scientific {
+                decimals,
+                exponent_digits,
+                forced_sign,
+                engineering,
+            } => out.push_str(&scientific(
+                value.abs(),
+                *decimals,
+                *exponent_digits,
+                *forced_sign,
+                *engineering,
+            )),
+            FormatPiece::Text => out.push_str(&real_text(number)),
             FormatPiece::Field(_) => {}
         }
     }
     out
+}
+
+/// A non-negative number in scientific notation, as [`digits`] writes one in
+/// fixed point: rounded half away from zero, to fifteen significant digits first.
+/// The mantissa has `decimals` places. With `engineering` the exponent is a
+/// multiple of three, so the mantissa has one to three digits before the point.
+fn scientific(
+    number: f64,
+    decimals: u32,
+    exponent_digits: u32,
+    forced_sign: bool,
+    engineering: bool,
+) -> String {
+    let (mantissa, exponent) = scientific_parts(number, decimals, if engineering { 3 } else { 1 });
+    let sign = match (exponent < 0, forced_sign) {
+        (true, _) => "-",
+        (false, true) => "+",
+        (false, false) => "",
+    };
+    format!(
+        "{mantissa}E{sign}{:0width$}",
+        exponent.unsigned_abs(),
+        width = exponent_digits as usize
+    )
+}
+
+/// The mantissa text and the exponent of a non-negative number at the given
+/// decimals, for an exponent that is a multiple of `interval`.
+///
+/// The digits of the number are fixed by its fifteen significant digits. The
+/// exponent starts at the number's own, rounded down to the interval. Rounding
+/// to `decimals` places can carry the mantissa past the digits the exponent
+/// allows (`999.96` at `##0.0E+0` is `1000.0`), and then the exponent moves up
+/// one interval and the rounding is done again.
+fn scientific_parts(number: f64, decimals: u32, interval: i32) -> (String, i32) {
+    // `{:.14e}` is a decimal with fifteen significant digits: `d.dddddddddddddde±x`.
+    let text = format!("{number:.14e}");
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text.as_str(), "0"));
+    let digits: Vec<u8> = mantissa
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .map(|b| b - b'0')
+        .collect();
+    let own: i32 = exponent.parse().unwrap_or(0);
+    let mut exponent = own.div_euclid(interval) * interval;
+    let decimals = decimals as i32;
+    loop {
+        // Digits to keep: those from the leading digit down to the last decimal place.
+        // Once the exponent has moved up past the number's own, this can reach zero,
+        // which keeps only a carry into the next place.
+        let keep = own - exponent + decimals + 1;
+        let (kept, carried): (Vec<u8>, bool) = if keep <= 0 {
+            match digits.first() {
+                Some(&lead) if lead >= 5 => (vec![1], true),
+                _ => (vec![0], false),
+            }
+        } else {
+            let keep = keep as usize;
+            let mut kept: Vec<u8> = digits.iter().take(keep).copied().collect();
+            kept.resize(keep, 0);
+            if digits.get(keep).copied().unwrap_or(0) >= 5 {
+                // Round half up: add one to the last kept digit, carrying leftwards.
+                let mut at = keep;
+                loop {
+                    if at == 0 {
+                        kept.insert(0, 1);
+                        break (kept, true);
+                    }
+                    at -= 1;
+                    if kept[at] == 9 {
+                        kept[at] = 0;
+                    } else {
+                        kept[at] += 1;
+                        break (kept, false);
+                    }
+                }
+            } else {
+                (kept, false)
+            }
+        };
+        // The leading digit of the rounded number sits at `own`, or one above it when
+        // the rounding carried. Its integer digits are the places from there down.
+        let leading = match carried {
+            true => own + 1,
+            false => own,
+        };
+        if leading >= exponent + interval {
+            exponent += interval;
+            continue;
+        }
+        let integer = (leading - exponent + 1).max(1) as usize;
+        let text: String = kept
+            .iter()
+            .enumerate()
+            .map(|(at, digit)| {
+                let digit = char::from(b'0' + digit);
+                if at == integer && decimals > 0 {
+                    format!(".{digit}")
+                } else {
+                    digit.to_string()
+                }
+            })
+            .collect();
+        return (text, exponent);
+    }
 }
 
 /// The digits of a non-negative number at the given precision: at least `min_int`
@@ -2213,7 +2855,10 @@ fn render_date(pieces: &[FormatPiece], serial: f64) -> Result<String, CellError>
     for piece in pieces {
         match piece {
             FormatPiece::Literal(text) => out.push_str(text),
-            FormatPiece::Percent | FormatPiece::Number { .. } => {}
+            FormatPiece::Percent
+            | FormatPiece::Number { .. }
+            | FormatPiece::Scientific { .. }
+            | FormatPiece::Text => {}
             FormatPiece::Field(field) => match *field {
                 FormatField::Day { long } => out.push_str(&pad(day as i64, long)),
                 FormatField::Weekday { long } => {
@@ -3019,6 +3664,7 @@ const LOOKUP_FUNCTIONS: &[&str] = &[
     "ROW",
     "COLUMN",
     "SUMPRODUCT",
+    "FORMULA",
 ];
 
 /// What an exact lookup searches for, prepared once per lookup.
@@ -3333,6 +3979,7 @@ impl<'a> Engine<'a> {
             "ROW" => self.position_of(true, args, sheet),
             "COLUMN" => self.position_of(false, args, sheet),
             "SUMPRODUCT" => self.sum_product(args, sheet),
+            "FORMULA" => self.formula_text(args, sheet),
             _ => Err(CellError::Name),
         }
     }
@@ -3613,6 +4260,29 @@ impl<'a> Engine<'a> {
             _ => return Err(CellError::Value),
         };
         Ok(Value::Number(f64::from(number) + 1.0))
+    }
+
+    /// FORMULA(reference): the formula in the cell, as text with its leading `=`. A
+    /// cell with no formula is `#N/A`, as in Excel. The formula is held in the
+    /// workbook's own syntax, which is the one a spreadsheet shows.
+    fn formula_text(&mut self, args: &[Expr], sheet: usize) -> Result<Value, CellError> {
+        let [expr] = args else {
+            return Err(CellError::Value);
+        };
+        let area = self.area(expr, sheet)?;
+        if u64::from(area.rows()) * u64::from(area.columns()) != 1 {
+            return Err(CellError::Value);
+        }
+        let formula = self
+            .workbook
+            .sheets
+            .get(area.sheet)
+            .and_then(|sheet| sheet.cell(area.first_row, area.first_column))
+            .and_then(|cell| cell.formula.as_deref());
+        match formula {
+            Some(formula) => Ok(Value::Text(format!("={formula}"))),
+            None => Err(CellError::NotAvailable),
+        }
     }
 
     /// SUMPRODUCT(array1, [array2], ...): the sum of the products of the cells at
@@ -4406,6 +5076,97 @@ mod tests {
         );
     }
 
+    /// The trigonometric values agree with LibreOffice to the last digit it prints.
+    /// Compared with a tolerance, since these are floats.
+    #[test]
+    fn trigonometric_values_agree_with_libreoffice() {
+        let close = |formula: &str, expected: f64| match eval(formula) {
+            Value::Number(got) => assert!(
+                (got - expected).abs() <= 1e-12 * expected.abs().max(1.0),
+                "{formula}: {got} is not {expected}"
+            ),
+            other => panic!("{formula}: {other:?} is not a number"),
+        };
+        close("SIN(1)", 0.841_470_984_807_897);
+        close("COS(1)", 0.540_302_305_868_14);
+        close("TAN(1)", 1.557_407_724_654_9);
+        close("ASIN(0.5)", std::f64::consts::FRAC_PI_6);
+        close("ACOS(-1)", std::f64::consts::PI);
+        close("ATAN2(-1,-1)", -2.356_194_490_192_35);
+        close("ATAN2(0,-1)", -std::f64::consts::FRAC_PI_2);
+        close("SINH(1)", 1.175_201_193_643_8);
+        close("COSH(1)", 1.543_080_634_815_24);
+        close("TANH(0.5)", 0.462_117_157_260_01);
+        close("ASINH(1)", 0.881_373_587_019_543);
+        close("ATANH(0.5)", 0.549_306_144_334_055);
+        close("COT(1)", 0.642_092_615_934_331);
+        close("COTH(1)", 1.313_035_285_499_33);
+        close("CSC(1)", 1.188_395_105_778_12);
+        close("CSCH(1)", 0.850_918_128_239_322);
+        close("SEC(1)", 1.850_815_717_680_93);
+        close("SECH(1)", 0.648_054_273_663_886);
+        close("ACOT(-1)", 2.356_194_490_192_35);
+        close("ACOTH(2)", 0.549_306_144_334_055);
+        close("DEGREES(PI())", 180.0);
+        close("RADIANS(180)", std::f64::consts::PI);
+        // The complex functions, in their LibreOffice form for the same input.
+        assert_eq!(
+            eval("IMCOS(\"4-3i\")"),
+            txt("-6.58066304055116-7.58155274274654i")
+        );
+        assert_eq!(
+            eval("IMSIN(\"1+i\")"),
+            txt("1.29845758141598+0.634963914784736i")
+        );
+        assert_eq!(
+            eval("IMEXP(\"1+i\")"),
+            txt("1.46869393991589+2.28735528717884i")
+        );
+        assert_eq!(
+            eval("IMLN(\"1+i\")"),
+            txt("0.346573590279973+0.785398163397448i")
+        );
+    }
+
+    #[test]
+    fn complex_text_compares_by_value_and_locale_but_other_text_does_not() {
+        assert!(complex_close(
+            "-7,61923172032141+6,548120040911i",
+            "-7.61923172032141+6.548120040911i"
+        ));
+        assert!(complex_close(
+            "0,00490825806749606-1,00070953606723i",
+            "0.00490825806749599-1.00070953606723i"
+        ));
+        assert!(complex_close("0,909297426825682", "0.909297426825682"));
+        assert!(!complex_close("3+4i", "3+5i"));
+        // Neither a leading zero nor a plain text number is a decimal comma.
+        assert!(!complex_close("007", "7"));
+        assert!(!complex_close("1,5", "1.6"));
+    }
+
+    #[test]
+    fn formula_returns_the_formula_of_a_cell_and_not_available_without_one() {
+        let mut workbook = sheet_with(&[
+            (0, 0, Value::Empty, Some("2*3")),
+            (1, 0, Value::Number(7.0), None),
+            (9, 9, Value::Empty, Some("FORMULA(A1)")),
+            (9, 8, Value::Empty, Some("FORMULA(A2)")),
+            (8, 8, Value::Empty, Some("FORMULA(A1:A2)")),
+        ]);
+        recalculate(&mut workbook);
+        let sheet = &workbook.sheets[0];
+        assert_eq!(sheet.cell(9, 9).unwrap().value, txt("=2*3"));
+        assert_eq!(
+            sheet.cell(9, 8).unwrap().value,
+            Value::Error(CellError::NotAvailable)
+        );
+        assert_eq!(
+            sheet.cell(8, 8).unwrap().value,
+            Value::Error(CellError::Value)
+        );
+    }
+
     #[test]
     fn a_criteria_range_of_a_different_shape_is_refused_not_guessed() {
         assert_eq!(
@@ -5018,6 +5779,76 @@ mod tests {
             ("TEXT(1234.5,\"#,##0\")", txt("1,235")),
             ("TEXT(0.005,\"0.00\")", txt("0.01")),
             ("TEXT(1.5,\"0.00%\")", txt("150.00%")),
+            // Scientific notation, and the optional digit `#`, as LibreOffice shows them.
+            ("TEXT(1234.5678,\"0.00E+00\")", txt("1.23E+03")),
+            ("TEXT(12345,\"0.0E+0\")", txt("1.2E+4")),
+            ("TEXT(12345,\"0.0E-0\")", txt("1.2E4")),
+            ("TEXT(99.996,\"0.00E+00\")", txt("1.00E+02")),
+            ("TEXT(1.125,\"0.00E+00\")", txt("1.13E+00")),
+            ("TEXT(0,\"0.00E+00\")", txt("0.00E+00")),
+            ("TEXT(999.96,\"##0.0E+0\")", txt("1.0E+3")),
+            ("TEXT(0.5,\"##0.0E+0\")", txt("500.0E-3")),
+            ("TEXT(12345,\"##0.0E+0\")", txt("12.3E+3")),
+            ("TEXT(0.5,\"#\")", txt("1")),
+            ("TEXT(2.5,\"#\")", txt("3")),
+            ("TEXT(0.4,\"#\")", txt("")),
+            ("TEXT(0,\"#.00\")", txt(".00")),
+            ("TEXT(0.5,\"#%\")", txt("50%")),
+            // The text placeholder: text as written, and a number as General.
+            ("TEXT(123,\"@\")", txt("123")),
+            ("TEXT(\"abc\",\"@\")", txt("abc")),
+            ("TEXT(\"abc\",\"\"\"Name: \"\"@\")", txt("Name: abc")),
+            ("TEXT(3,\"\"\"Value: \"\"@\")", txt("3")),
+            ("TEXT(0.1,\"@\")", txt("0.1")),
+            ("TEXT(1/3,\"@\")", txt("0.333333333333333")),
+            ("TEXT(-0.5,\"@\")", txt("-0.5")),
+            // Domain errors: the inverse functions are #NUM!, reciprocals of zero #DIV/0!.
+            ("ASIN(1.5)", Value::Error(CellError::Num)),
+            ("ACOS(2)", Value::Error(CellError::Num)),
+            ("ACOSH(0.5)", Value::Error(CellError::Num)),
+            ("ATANH(1)", Value::Error(CellError::Num)),
+            ("ACOTH(1)", Value::Error(CellError::Num)),
+            ("SINH(1000)", Value::Error(CellError::Num)),
+            ("ATAN2(0,0)", Value::Error(CellError::Div0)),
+            ("COT(0)", Value::Error(CellError::Div0)),
+            ("CSC(0)", Value::Error(CellError::Div0)),
+            ("COTH(0)", Value::Error(CellError::Div0)),
+            // Complex numbers as text, in the form Excel writes them.
+            ("COMPLEX(3,4)", txt("3+4i")),
+            ("COMPLEX(3,-4)", txt("3-4i")),
+            ("COMPLEX(0,4)", txt("4i")),
+            ("COMPLEX(0,-1)", txt("-i")),
+            ("COMPLEX(3,1)", txt("3+i")),
+            ("COMPLEX(0,0)", txt("0")),
+            ("COMPLEX(3,4,\"j\")", txt("3+4j")),
+            ("COMPLEX(3,4,\"x\")", Value::Error(CellError::Value)),
+            ("IMREAL(\"3+4i\")", num(3.0)),
+            ("IMAGINARY(\"-3-4i\")", num(-4.0)),
+            ("IMAGINARY(\"i\")", num(1.0)),
+            ("IMREAL(\"4j\")", num(0.0)),
+            ("IMREAL(\"1e+2+3i\")", num(100.0)),
+            ("IMABS(\"3+4j\")", num(5.0)),
+            ("IMARGUMENT(\"0\")", Value::Error(CellError::Div0)),
+            ("IMCONJUGATE(\"3+4j\")", txt("3-4j")),
+            ("IMSUM(\"3+4i\",\"1-2i\")", txt("4+2i")),
+            ("IMSUM(\"3+4i\",2)", txt("5+4i")),
+            ("IMSUB(\"3+4i\",\"3+4i\")", txt("0")),
+            ("IMPRODUCT(\"3+4i\",\"1-2i\")", txt("11-2i")),
+            ("IMDIV(\"3+4i\",\"1-2i\")", txt("-1+2i")),
+            ("IMDIV(\"3+4i\",\"0\")", Value::Error(CellError::Num)),
+            ("IMPOWER(\"1+i\",2)", txt("2i")),
+            ("IMPOWER(\"1+i\",-1)", txt("0.5-0.5i")),
+            ("IMPOWER(\"0\",0)", Value::Error(CellError::Num)),
+            ("IMSQRT(\"-4\")", txt("2i")),
+            ("IMSQRT(\"3+4i\")", txt("2+i")),
+            ("IMEXP(\"0\")", txt("1")),
+            ("IMLN(\"0\")", Value::Error(CellError::Num)),
+            ("IMCOS(\"0\")", txt("1")),
+            ("IMSIN(\"0\")", txt("0")),
+            ("IMCSC(\"0\")", Value::Error(CellError::Num)),
+            ("IMREAL(\"abc\")", Value::Error(CellError::Num)),
+            ("IMREAL(\"3+4\")", Value::Error(CellError::Num)),
+            ("IMREAL(TRUE)", Value::Error(CellError::Value)),
             ("ROUND(2.675,2)", num(2.68)),
             ("ROUND(-2.5,0)", num(-3.0)),
             ("ROUND(2.5,0)", num(3.0)),
@@ -5208,11 +6039,11 @@ mod tests {
 
     #[test]
     fn the_text_format_reader_refuses_what_it_cannot_express() {
-        // TEXT takes the subset of number formats the reader expresses. A bare
-        // digit placeholder `#` is not in it, and sections are not either, so the
-        // cell is #VALUE!, not a guess.
-        assert_eq!(eval("TEXT(0.5,\"#\")"), value_error());
+        // TEXT takes the subset of number formats the reader expresses. Sections
+        // are not in it, so the cell is #VALUE!, not a guess. A bare digit
+        // placeholder is in it, and rounds as the cell would.
         assert_eq!(eval("TEXT(1,\"0;-0\")"), value_error());
+        assert_eq!(eval("TEXT(0.5,\"#\")"), txt("1"));
     }
 
     /// The benchmark the lookup functions are held to: a 100,000-row table, with

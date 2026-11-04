@@ -24,6 +24,8 @@ const NUMBER: &str = "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0";
 const MAX_INTEGER_DIGITS: u32 = 16;
 /// Most decimal places a format may show.
 const MAX_DECIMALS: u32 = 6;
+/// Most exponent digits a scientific format may demand.
+const MAX_EXPONENT_DIGITS: u32 = 3;
 
 /// One part of a format, in display order.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +43,19 @@ pub enum Piece {
     Percent,
     /// A date or time field.
     Field(Field),
+    /// The `@` placeholder of a text format: the text the cell holds, as written.
+    Text,
+    /// Scientific notation: a mantissa with `decimals` places, and an exponent of
+    /// `exponent_digits` digits or more. Without `engineering` the mantissa is one
+    /// digit before the point (`0.00E+00`); with it the exponent is a multiple of
+    /// three and the mantissa has one to three digits (`##0.0E+0`). `forced_sign`
+    /// writes a plus sign on a positive exponent.
+    Scientific {
+        decimals: u32,
+        exponent_digits: u32,
+        forced_sign: bool,
+        engineering: bool,
+    },
 }
 
 /// A date or time field. `long` is the two-digit or full-name form.
@@ -63,6 +78,8 @@ pub enum Family {
     Percent,
     Date,
     Time,
+    /// A text placeholder, which shows the cell's text as written.
+    Text,
 }
 
 /// Characters that may stand unquoted in a canonical code. Digits, letters, `.`,
@@ -152,8 +169,10 @@ fn check_fields(pieces: &[Piece]) -> Result<(), String> {
 fn validate(pieces: &[Piece]) -> Result<Family, String> {
     let mut numbers = 0;
     let mut percents = 0;
+    let mut scientific = false;
     let mut date = false;
     let mut time = false;
+    let mut placeholder = false;
     for piece in pieces {
         match piece {
             Piece::Literal(text) => check_text(text)?,
@@ -163,9 +182,6 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
                 decimals,
             } => {
                 numbers += 1;
-                if *min_int == 0 {
-                    return Err("numbers without an integer digit are not implemented".into());
-                }
                 if *min_int > MAX_INTEGER_DIGITS {
                     return Err("more than 16 integer digits are not implemented".into());
                 }
@@ -178,7 +194,22 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
                     return Err("more than 6 decimal places are not implemented".into());
                 }
             }
+            Piece::Scientific {
+                decimals,
+                exponent_digits,
+                ..
+            } => {
+                numbers += 1;
+                scientific = true;
+                if *decimals > MAX_DECIMALS {
+                    return Err("more than 6 decimal places are not implemented".into());
+                }
+                if *exponent_digits == 0 || *exponent_digits > MAX_EXPONENT_DIGITS {
+                    return Err("scientific notation needs 1 to 3 exponent digits".into());
+                }
+            }
             Piece::Percent => percents += 1,
+            Piece::Text => placeholder = true,
             Piece::Field(
                 Field::Day { .. }
                 | Field::Weekday { .. }
@@ -195,6 +226,12 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
     if percents > 1 {
         return Err("more than one percent sign is not implemented".into());
     }
+    if placeholder {
+        if numbers + percents > 0 || date || time {
+            return Err("a text placeholder cannot also show a number or a date".into());
+        }
+        return Ok(Family::Text);
+    }
     if date || time {
         if numbers + percents > 0 {
             return Err("a date or time cannot also show a number".into());
@@ -202,6 +239,9 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
         return Ok(if date { Family::Date } else { Family::Time });
     }
     match (numbers, percents) {
+        (1, 1) if scientific => {
+            Err("a percent sign with scientific notation is not implemented".into())
+        }
         (1, 1) => Ok(Family::Percent),
         (1, 0) => Ok(Family::Number),
         (0, 1) => Err("a percent sign needs a number to show".into()),
@@ -265,6 +305,9 @@ fn parse_number(token: &str) -> Result<Piece, String> {
         (1, true)
     } else if !int.is_empty() && int.bytes().all(|b| b == b'0') {
         (int.len() as u32, false)
+    } else if !int.is_empty() && int.bytes().all(|b| b == b'#') {
+        // An optional digit: `#` shows nothing for zero, and `#.00` shows `.50` for a half.
+        (0, false)
     } else {
         return Err(format!("the digit pattern '{token}' is not implemented"));
     };
@@ -272,6 +315,42 @@ fn parse_number(token: &str) -> Result<Piece, String> {
         min_int,
         grouping,
         decimals,
+    })
+}
+
+/// Parses the digits and exponent of a scientific format, from the digit token
+/// before `E+` or `E-` and the number of zeros after the sign.
+fn scientific_piece(token: &str, exponent_digits: u32, forced_sign: bool) -> Result<Piece, String> {
+    let (int, frac) = match token.split_once('.') {
+        Some((int, frac)) => (int, Some(frac)),
+        None => (token, None),
+    };
+    let engineering = match int {
+        "0" => false,
+        "##0" => true,
+        _ => {
+            return Err(format!(
+                "the digit pattern '{token}' with scientific notation is not implemented"
+            ));
+        }
+    };
+    let decimals = match frac {
+        None => 0,
+        Some("") => return Err("a decimal point needs digits after it".into()),
+        Some(frac) if frac.bytes().all(|b| b == b'0') => frac.len() as u32,
+        Some(_) => return Err("optional decimal places (#) are not implemented".into()),
+    };
+    if exponent_digits == 0 {
+        return Err("scientific notation needs exponent digits after the sign".into());
+    }
+    if exponent_digits > MAX_EXPONENT_DIGITS {
+        return Err("more than 3 exponent digits are not implemented".into());
+    }
+    Ok(Piece::Scientific {
+        decimals,
+        exponent_digits,
+        forced_sign,
+        engineering,
     })
 }
 
@@ -323,8 +402,26 @@ pub fn parse_code(code: &str) -> Result<Vec<Piece>, String> {
                 .position(|x| !matches!(x, '#' | '0' | ',' | '.'))
                 .map_or(chars.len(), |p| at + p);
             let token: String = chars[at..end].iter().collect();
-            pieces.push(parse_number(&token)?);
-            at = end;
+            if matches!(chars.get(end), Some('E' | 'e'))
+                && matches!(chars.get(end + 1), Some('+' | '-'))
+            {
+                let exponent_end = chars[end + 2..]
+                    .iter()
+                    .position(|&x| x != '0')
+                    .map_or(chars.len(), |p| end + 2 + p);
+                pieces.push(scientific_piece(
+                    &token,
+                    (exponent_end - end - 2) as u32,
+                    chars[end + 1] == '+',
+                )?);
+                at = exponent_end;
+            } else {
+                pieces.push(parse_number(&token)?);
+                at = end;
+            }
+        } else if c == '@' {
+            pieces.push(Piece::Text);
+            at += 1;
         } else if c == '%' {
             pieces.push(Piece::Percent);
             at += 1;
@@ -417,6 +514,8 @@ pub fn render_code(pieces: &[Piece]) -> String {
             } => {
                 if *grouping {
                     out.push_str("#,##0");
+                } else if *min_int == 0 {
+                    out.push('#');
                 } else {
                     out.extend(std::iter::repeat_n('0', *min_int as usize));
                 }
@@ -427,6 +526,22 @@ pub fn render_code(pieces: &[Piece]) -> String {
             }
             Piece::Percent => out.push('%'),
             Piece::Field(field) => out.push_str(field_code(*field)),
+            Piece::Text => out.push('@'),
+            Piece::Scientific {
+                decimals,
+                exponent_digits,
+                forced_sign,
+                engineering,
+            } => {
+                out.push_str(if *engineering { "##0" } else { "0" });
+                if *decimals > 0 {
+                    out.push('.');
+                    out.extend(std::iter::repeat_n('0', *decimals as usize));
+                }
+                out.push('E');
+                out.push(if *forced_sign { '+' } else { '-' });
+                out.extend(std::iter::repeat_n('0', *exponent_digits as usize));
+            }
         }
     }
     out
@@ -440,6 +555,7 @@ pub fn ods_style_xml(name: &str, pieces: &[Piece]) -> Result<String, String> {
         Family::Percent => "number:percentage-style",
         Family::Date => "number:date-style",
         Family::Time => "number:time-style",
+        Family::Text => "number:text-style",
     };
     let mut xml = format!("<{element} style:name=\"{name}\">");
     for piece in pieces {
@@ -459,6 +575,16 @@ pub fn ods_style_xml(name: &str, pieces: &[Piece]) -> Result<String, String> {
             )),
             Piece::Percent => xml.push_str("<number:text>%</number:text>"),
             Piece::Field(field) => xml.push_str(&field_xml(*field)),
+            Piece::Text => xml.push_str("<number:text-content/>"),
+            Piece::Scientific {
+                decimals,
+                exponent_digits,
+                forced_sign,
+                engineering,
+            } => xml.push_str(&format!(
+                "<number:scientific-number number:decimal-places=\"{decimals}\" loext:min-decimal-places=\"{decimals}\" number:min-integer-digits=\"1\" number:min-exponent-digits=\"{exponent_digits}\" loext:exponent-interval=\"{}\" loext:forced-exponent-sign=\"{forced_sign}\"/>",
+                if *engineering { 3 } else { 1 }
+            )),
         }
     }
     xml.push_str(&format!("</{element}>"));
@@ -562,9 +688,6 @@ impl Open {
                 reason.get_or_insert(why);
             }
         }
-        if kind == Kind::Text {
-            reason.get_or_insert("text formats are not implemented".into());
-        }
         Open {
             name: e.attr_local("name").unwrap_or_default().to_string(),
             local: e.local.clone(),
@@ -595,8 +718,25 @@ impl Open {
                 ));
             }
             self.pieces.push(number_element(e)?);
+        } else if e.is(NUMBER, "scientific-number") {
+            if self.kind != Kind::Number {
+                return Err(format!(
+                    "scientific notation in a {} is not implemented",
+                    self.local
+                ));
+            }
+            self.pieces.push(scientific_element(e)?);
+        } else if e.is(NUMBER, "text-content") {
+            if self.kind != Kind::Text {
+                return Err(format!(
+                    "a text placeholder in a {} is not implemented",
+                    self.local
+                ));
+            }
+            reject_attributes(e, "text-content")?;
+            self.pieces.push(Piece::Text);
         } else if e.is(NUMBER, "text") {
-            if matches!(self.kind, Kind::Boolean | Kind::Text) {
+            if self.kind == Kind::Boolean {
                 return Err("boolean formats with text are not implemented".into());
             }
             reject_attributes(e, "text")?;
@@ -681,7 +821,8 @@ impl Open {
             Kind::Number | Kind::Currency => family == Family::Number,
             Kind::Percent => family == Family::Percent,
             Kind::Date | Kind::Time => matches!(family, Family::Date | Family::Time),
-            Kind::Boolean | Kind::Text => false,
+            Kind::Text => family == Family::Text,
+            Kind::Boolean => false,
         };
         if !fits {
             return Err(match self.kind {
@@ -741,6 +882,72 @@ fn number_element(e: &Element) -> Result<Piece, String> {
         min_int,
         grouping,
         decimals,
+    })
+}
+
+/// A `number:scientific-number` element. LibreOffice writes the sign and the
+/// engineering interval as its own attributes, in `loext`; the standard attributes
+/// give the decimal places and the exponent digits. Any other attribute, and an
+/// integer digit count other than one, is refused.
+fn scientific_element(e: &Element) -> Result<Piece, String> {
+    for (key, _) in &e.attrs {
+        if key.starts_with("xmlns") {
+            continue;
+        }
+        if !matches!(
+            key.rsplit(':').next(),
+            Some(
+                "decimal-places"
+                    | "min-decimal-places"
+                    | "min-integer-digits"
+                    | "min-exponent-digits"
+                    | "exponent-interval"
+                    | "forced-exponent-sign"
+            )
+        ) {
+            return Err(format!("scientific attribute '{key}' is not implemented"));
+        }
+    }
+    let number = |name: &str, default: u32| -> Result<u32, String> {
+        match e.attr_local(name) {
+            Some(value) => value
+                .parse::<u32>()
+                .map_err(|_| format!("invalid scientific {name}")),
+            None => Ok(default),
+        }
+    };
+    let decimals = number("decimal-places", 0)?;
+    if let Some(value) = e.attr_local("min-decimal-places")
+        && value.parse::<u32>().ok() != Some(decimals)
+    {
+        return Err(
+            "a minimum decimal count other than the decimal places is not implemented".into(),
+        );
+    }
+    if number("min-integer-digits", 1)? != 1 {
+        return Err(
+            "scientific notation with other than one integer digit is not implemented".into(),
+        );
+    }
+    let engineering = match number("exponent-interval", 1)? {
+        1 => false,
+        3 => true,
+        _ => {
+            return Err(
+                "scientific notation with this exponent interval is not implemented".into(),
+            );
+        }
+    };
+    let forced_sign = match e.attr_local("forced-exponent-sign") {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err("invalid forced exponent sign".into()),
+    };
+    Ok(Piece::Scientific {
+        decimals,
+        exponent_digits: number("min-exponent-digits", 1)?,
+        forced_sign,
+        engineering,
     })
 }
 

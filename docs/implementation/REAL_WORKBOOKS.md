@@ -48,15 +48,16 @@ exist. The fixtures named `secret` were skipped by name. The repository `.ods`
 fixtures carry a generator string that does not fit an Excel-written ODS, so their
 origin is unclear and they were not used.
 
-Twenty-two files were used. Eight are refused on import; the table below records
+Twenty-two files were used. Seven are refused on import; the table below records
 the outcome for each.
 
 ## Results
 
-Run after the fixes listed below. Columns: sheets, cells, formulas, whether the
-file was imported, formulas whose recomputed value differs from the cached value,
-formulas that call an unimplemented function, unparsed formulas, and the number of
-differences after export to xlsx and to ods. `ERR` means the export failed.
+Run 7, after the fixes listed below and the text, scientific-format, trigonometric,
+complex-number and FORMULA work. Columns: sheets, cells, formulas, whether the file
+was imported, formulas whose recomputed value differs from the cached value, formulas
+that call an unimplemented function, unparsed formulas, cyclic formulas, and the
+number of differences after export to xlsx and to ods. `ERR` means the export failed.
 
 ```text
 file                                     producer                   shs  cells forms imported disag unsup  unp cyc   xlsx    ods
@@ -65,14 +66,14 @@ gen-lo-errors.xlsx                       LibreOffice/26.8.1.1$Windo   1     22  
 gen-lo-sales.ods                         LibreOffice/26.8.1.1$Windo   3    200    66 yes          0     0    0   0      0      0
 gen-lo-sales.xlsx                        LibreOffice/26.8.1.1$Windo   3    200    66 yes          0     0    0   0      0      0
 gomod-filetype-sample.xlsx               Microsoft Excel Online       1      2     0 yes          0     0    0   0      0      0
-lohelp-cl-test.ods                       LibreOfficeDev/6.2.0.0.alp   0      0     0 REFUSED      0     0    0   0      -      -
+lohelp-cl-test.ods                       LibreOfficeDev/6.2.0.0.alp   1    141    79 yes          5    10    0   0      0      0
 lohelp-conditionalformatting.ods         LibreOffice/7.4.1.2$Linux_   0      0     0 REFUSED      0     0    0   0      -      -
 lohelp-function_fourier.ods              LibreOfficeDev/6.4.0.0.alp   0      0     0 REFUSED      0     0    0   0      -      -
-lohelp-functions_ifs.ods                 LibreOffice/6.0.5.2$Linux_   1    180    24 yes          0    12    0   0      0      0
-lohelp-imtrigon.ods                      LibreOffice/6.0.3.2$Linux_   1    120    60 yes          0    60    0   0      0      0
+lohelp-functions_ifs.ods                 LibreOffice/6.0.5.2$Linux_   1    180    24 yes          0     0    0   0      0      0
+lohelp-imtrigon.ods                      LibreOffice/6.0.3.2$Linux_   1    120    60 yes          0     0    0   0      0      0
 lohelp-pivot.ods                         LibreOfficeDev/6.1.0.0.alp   0      0     0 REFUSED      0     0    0   0      -      -
 lohelp-statistics_data.ods               LibreOffice/25.2.3.2$Linux   0      0     0 REFUSED      0     0    0   0      -      -
-lohelp-trigon.ods                        LibreOffice/6.0.3.2$Linux_   1     86    21 yes          0    21    0   0      0      0
+lohelp-trigon.ods                        LibreOffice/6.0.3.2$Linux_   1     86    21 yes          0     0    0   0      0      0
 nvidia-CUDA_Occupancy_Calculator.xls     BIFF (binary .xls)           0      0     0 REFUSED      0     0    0   0      -      -
 office-EXCEL12.xlsx                      Microsoft Excel              1      0     0 yes          0     0    0   0      0      0
 office-SOLVSAMP.xls                      BIFF (binary .xls)           0      0     0 REFUSED      0     0    0   0      -      -
@@ -80,52 +81,54 @@ repo-excel-book.xlsx                     Microsoft Excel              2     15  
 repo-excel-cells.xlsx                    Microsoft Excel              1     21     3 yes          0     0    0   0      0      0
 repo-excel-ledger.xlsx                   Microsoft Excel              2     19     3 yes          0     0    0   0      0      0
 repo-lo-book.xlsx                        LibreOffice/26.8.0.3$Windo   2     15     1 yes          0     0    0   0      0      0
-repo-lo-cells.xlsx                       LibreOffice/26.8.0.3$Windo   1     21     3 yes          0     0    0   0      0    ERR
-repo-lo-ledger.xlsx                      LibreOffice/26.8.0.3$Windo   2     19     3 yes          0     0    0   0      0    ERR
+repo-lo-cells.xlsx                       LibreOffice/26.8.0.3$Windo   1     21     3 yes          0     0    0   0      0      0
+repo-lo-ledger.xlsx                      LibreOffice/26.8.0.3$Windo   2     19     3 yes          0     0    0   0      0      0
 ```
 
-Totals: 14 of 22 imported. Of the 14, all formulas agree with the cached values
-(0 disagreements). Two formulas are unparsed, both in `gen-lo-errors.xlsx`, where
-the reference is to a sheet that does not exist and LibreOffice wrote it as text.
-Structural edits: 14 of 14 imported files reload to the live state (0 replay
-differences). Round-trip differences: 0 for every export that succeeded. Two
-exports fail (`repo-lo-cells`, `repo-lo-ledger`). Eight files are refused on import.
+Totals: 15 of 22 imported. Of the 15, 14 files agree with the cached values on every
+formula. The five disagreements are all in `lohelp-cl-test.ods`, a LibreOffice
+development build, which caches `1/0` as `#NUM!` in cells I24 to I28; the release
+LibreOffice used here gives `#DIV/0!`, which is what we compute and keep. The same
+file has ten formulas that call unimplemented functions (ERROR.TYPE and
+LEGACY.NORMSDIST, five each); those are excluded from the comparison. Two formulas
+are unparsed, both in `gen-lo-errors.xlsx`, where the reference is to a sheet that
+does not exist and LibreOffice wrote it as text. Structural edits: 15 of 15 imported
+files reload to the live state (0 replay differences). Round-trip differences: 0 for
+every export that succeeded. Export failures: 0. Seven files are refused on import.
 
-The zero disagreements are a weak result on their own. For the LibreOffice files
-the cached values were computed by LibreOffice, and for the Excel files by Excel,
-so the check compares our engine with each producer on the formulas we implement.
+The disagreement count is a weak result on its own. For the LibreOffice files the
+cached values were computed by LibreOffice, and for the Excel files by Excel, so the
+check compares our engine with each producer on the formulas we implement.
 Formulas that call unimplemented functions are excluded from that comparison.
 
 ## Refusals and gaps, by reason
 
-Import refusals (8 files, after the fixes):
+Import refusals (7 files):
 
 | Count | Reason | Files |
 | --- | --- | --- |
 | 2 | Excel 97-2003 (BIFF) has no cell model; the reader refuses it | `office-SOLVSAMP.xls`, `CUDA_Occupancy_Calculator.xls` |
-| 2 | Text section in a number format (`@`) is not implemented | `lohelp-conditionalformatting.ods`, `lohelp-statistics_data.ods` |
-| 1 | Number format element `scientific-number` is not implemented | `lohelp-cl-test.ods` |
+| 2 | Unsupported cell content (pivot table, `draw:frame`, `draw:image`, `draw:object`) | `lohelp-pivot.ods`, `lohelp-statistics_data.ods` |
+| 1 | Unsupported worksheet structure (calcext conditional formats) | `lohelp-conditionalformatting.ods` |
 | 1 | Merged or matrix cells (array formulas, `number-matrix-*`) | `lohelp-function_fourier.ods` |
-| 1 | Unsupported cell content (pivot table, `draw:frame`) | `lohelp-pivot.ods` |
-| 1 | Defined name refers to a missing sheet (LibreOffice wrote `#REF!`) | `gen-lo-errors.ods` |
+| 1 | Unsupported defined-name expression (the name refers to a sheet that does not exist; LibreOffice wrote `#REF!`) | `gen-lo-errors.ods` |
 
 The last refusal is correct behaviour. The name has no valid target.
 
-Export failures (2 files, both ODS): a text format (`@`) and a scientific format
-(`0.00E+00`) are not written by the ODS writer.
+Export failures: none. Two ODS exports failed before the text and scientific
+number formats were written (`repo-lo-cells`, `repo-lo-ledger`); both now succeed
+with no differences.
 
-Unimplemented functions, by formula count. Each of these appears in a single file:
+Unimplemented functions: none in the imported files. Before this run, 93 formulas
+called unimplemented functions: IM* (60, in `lohelp-imtrigon.ods`), trigonometric
+(21, in `lohelp-trigon.ods`) and FORMULA (12, in `lohelp-functions_ifs.ods`). All are
+now implemented. The one file that still calls unimplemented functions is
+`lohelp-cl-test.ods`:
 
 | Formulas | Function | File |
 | --- | --- | --- |
-| 20 each | IMAGINARY, IMREAL | `lohelp-imtrigon.ods` |
-| 2 each | IMCOS, IMCOSH, IMCOT, IMCSC, IMCSCH, IMSEC, IMSECH, IMSIN, IMSINH, IMTAN | `lohelp-imtrigon.ods` |
-| 12 | FORMULA | `lohelp-functions_ifs.ods` |
-| 1 each | ACOS, ACOSH, ACOT, ACOTH, ASIN, ASINH, ATAN, ATAN2, ATANH, COS, COSH, COT, COTH, CSC, CSCH, SEC, SECH, SIN, SINH, TAN, TANH | `lohelp-trigon.ods` |
-
-The trigonometric family is the cheapest next step: 21 functions, all over
-numbers, and one file would then recalculate in full. The complex-number family
-(IM*) and FORMULA need more work.
+| 5 | ERROR.TYPE | `lohelp-cl-test.ods` |
+| 5 | LEGACY.NORMSDIST | `lohelp-cl-test.ods` |
 
 ## What was fixed
 
@@ -164,18 +167,47 @@ Smaller fixes made in the same pass, each blocking one file:
 8. **Refusal messages name the attribute**, so a refusal can be triaged without
    reading the source.
 
-After these fixes, `gen-lo-sales.ods` imports with 66 formulas, agrees with
-LibreOffice's values, and round-trips to xlsx and ods with no differences.
+Added in the text, scientific-format and function pass:
+
+9. **Text (`@`) and scientific number formats** (`0.00E+00`, `0.0E+0`, `##0.0E+0`) are
+   read from ODS styles, written to ODS, and used by `TEXT()`. A bare `#` digit
+   placeholder is supported, so `TEXT(0.5,"#")` is "1". Blocked two imports
+   (`lohelp-conditionalformatting.ods` and `lohelp-statistics_data.ods` had reached
+   the text format; `lohelp-cl-test.ods` the scientific one), and the two ODS export
+   failures. (`src/formats/odf/numbers.rs`, `src/calc.rs`, `src/writer_ods.rs`)
+10. **Trigonometric and hyperbolic functions** (SIN to CSCH, ATAN2, ACOT, ACOTH,
+    DEGREES, RADIANS) with Excel's domain errors. `lohelp-trigon.ods` now recalculates
+    in full, with no disagreements. (`src/calc.rs`)
+11. **Complex-number family** (COMPLEX, IMREAL, IMAGINARY, IMABS, IMARGUMENT,
+    IMCONJUGATE, IMSUM, IMPRODUCT, IMSUB, IMDIV, IMPOWER, IMSQRT and the unary IM
+    functions). `lohelp-imtrigon.ods` now recalculates in full. Cached complex text
+    from LibreOffice uses decimal commas and differs in the last digit, so complex text
+    is compared by value with a relative tolerance of 1e-9; other text is still compared
+    exactly, and `"007"` still differs from `"7"`. (`src/calc.rs`, `complex_close`)
+12. **FORMULA** returns `=` and the stored formula text of the referenced cell, and
+    `#N/A` when the cell has no formula. `lohelp-functions_ifs.ods` now agrees with
+    LibreOffice on all 12 of its FORMULA cells. (`src/calc.rs`, `formula_text`)
 
 ## What remains
 
-- **Import refusals:** BIFF `.xls` (no cell model); text and scientific number
-  formats; array (matrix) formulas; pivot tables; defined names that refer to nothing
-  (correct refusal).
-- **Export gaps:** text (`@`) and scientific number formats are not written to ODS.
-- **Functions:** the trigonometric family (21 functions), the IM* complex-number
-  family, and FORMULA. Still unreported in this run: functions that appear only in
-  files that are refused on import.
+- **Import refusals:** BIFF `.xls` (no cell model); array (matrix) formulas; pivot
+  tables and drawing frames inside cells; conditional formats; defined names that
+  refer to nothing (correct refusal).
+- **Functions:** ERROR.TYPE and LEGACY.NORMSDIST, both only in `lohelp-cl-test.ods`.
+  These are outside the scope of this pass.
+- **LibreOffice development build:** `lohelp-cl-test.ods` caches `1/0` as `#NUM!`.
+  We keep `#DIV/0!`, which the release LibreOffice gives. This is recorded here and
+  not changed.
+- **Documented convention differences** (Excel's behaviour kept where LibreOffice
+  differs; each is recorded in `COMPLETION_ROADMAP.md` and in the tests): `#DIV/0!`
+  for COT, CSC, COTH and CSCH at zero and ATAN2(0,0); `#NUM!` for out-of-domain
+  inverse functions, where LibreOffice gives `Err:502`; IMPOWER with an exact integer
+  power, where LibreOffice uses the polar form.
+- **General-format text of very small or large numbers:** `format_number`
+  (`src/formats/mod.rs`) prints the shortest Rust representation with no exponent, so
+  concatenating a tiny or huge number, or `1/3`, gives 16 significant digits where
+  Excel and LibreOffice give 15 and an exponent. The `TEXT()` and complex paths use
+  their own 15-digit rendering. This is not changed in this pass.
 - **Loss reporting:** presentation formatting (font, fill, borders, alignment) is
   read and ignored on ODS import, as the xlsx reader ignores it. Nothing reports the
   loss, because no loss-report channel exists yet. This is recorded in
@@ -185,6 +217,14 @@ LibreOffice's values, and round-trips to xlsx and ods with no differences.
   `tests/structural_edit.rs`.
 - **Excel's side is its cache, not a run:** Excel is not installed here, so for the
   Excel files the oracle is the cached value Excel stored.
+
+## Totals
+
+22 files; 15 imported; 7 refused (2 BIFF, 2 unsupported cell content, 1 worksheet
+structure, 1 matrix, 1 defined name); 5 disagreements (one LibreOffice development
+build); 10 formulas with unimplemented functions (one file); 2 unparsed formulas; 0
+round-trip differences; 0 export failures; 15 of 15 imported files pass the structural
+edit replay.
 
 ## Reproducing
 

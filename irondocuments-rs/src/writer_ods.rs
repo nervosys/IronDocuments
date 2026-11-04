@@ -247,7 +247,7 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     // defaults (case-sensitive, regular expressions), where the same formulas
     // give different answers.
     let mut body = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet><table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\" table:search-criteria-must-apply-to-whole-cell=\"true\" table:null-year=\"1950\"/>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet><table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\" table:search-criteria-must-apply-to-whole-cell=\"true\" table:null-year=\"1950\"/>",
     );
     let mut number_styles = String::new();
     for (index, pieces) in formats.iter().enumerate() {
@@ -668,7 +668,7 @@ mod tests {
                 serde_json::to_value(&book).unwrap()
             );
         }
-        for format in ["0.0000000", "General", "0.0E+00", "[Red]0.00", "@"] {
+        for format in ["0.0000000", "General", "[Red]0.00", "0.00E+00%"] {
             assert!(crate::formats::odf::numbers::parse_code(format).is_err());
         }
     }
@@ -695,6 +695,14 @@ mod tests {
             "h:mm AM/PM",
             "mm:ss",
             "yyyy-mm-dd hh:mm",
+            "@",
+            "\"Total: \"@",
+            "0.00E+00",
+            "0.0E+0",
+            "##0.0E+0",
+            "0.0E-00",
+            "#",
+            "#.00",
         ];
         let mut sheet = Sheet::new("Formats");
         for (row, format) in formats.iter().enumerate() {

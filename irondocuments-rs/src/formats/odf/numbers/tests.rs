@@ -50,6 +50,16 @@ fn canonical_codes_parse_and_render_to_themselves() {
         "mm:ss",
         "yyyy-mm-dd hh:mm",
         "ss",
+        "#",
+        "#.00",
+        "#.0000",
+        "@",
+        "\"Total: \"@",
+        "0.00E+00",
+        "0.0E+0",
+        "0E-00",
+        "##0.0E+0",
+        "##0.000E+000",
     ] {
         let pieces = parse_code(code).unwrap_or_else(|why| panic!("{code}: {why}"));
         assert_eq!(render_code(&pieces), code, "{code}");
@@ -82,9 +92,14 @@ fn formats_that_cannot_be_expressed_are_refused_with_a_reason() {
         ("0.#", "optional decimal places"),
         ("#.##", "not implemented"),
         ("0.0000000", "more than 6 decimal places"),
-        ("0.0E+00", "'e'"),
+        ("0.0E+00%", "percent sign with scientific"),
+        ("0.0E+", "exponent digits"),
+        ("#E+00", "with scientific notation is not implemented"),
+        ("0.0E+0000", "more than 3 exponent digits"),
+        ("0.0E+00 0", "more than one number"),
+        ("@0", "text placeholder cannot"),
+        ("@ dd", "text placeholder cannot"),
         ("General", "'g'"),
-        ("@", "'@'"),
         ("_(0.00", "'_'"),
         ("ddddd", "'ddddd'"),
         ("yyy", "'yyy'"),
@@ -214,18 +229,25 @@ fn boolean_styles_change_nothing_and_text_formats_are_refused() {
         ),
         Ok(None)
     );
-    let why =
-        format_of("<number:text-style style:name=\"N\"><number:text-content/></number:text-style>")
-            .unwrap_err();
-    assert!(why.contains("text formats"), "{why}");
+    // A text style with a placeholder is the `@` format; one without has no number,
+    // percent, date or text part to show, and is refused.
+    assert_eq!(
+        format_of("<number:text-style style:name=\"N\"><number:text-content/></number:text-style>"),
+        Ok(Some(("@".into(), Family::Text)))
+    );
+    let why = format_of(
+        "<number:text-style style:name=\"N\"><number:text>x</number:text></number:text-style>",
+    )
+    .unwrap_err();
+    assert!(why.contains("no number, percent or date part"), "{why}");
 }
 
 #[test]
 fn ods_data_styles_that_cannot_be_expressed_are_refused_with_a_reason() {
     for (style, reason) in [
         (
-            "<number:number-style style:name=\"N\"><number:scientific-number number:decimal-places=\"1\"/></number:number-style>",
-            "scientific-number",
+            "<number:number-style style:name=\"N\"><number:scientific-number number:decimal-places=\"1\" number:min-integer-digits=\"2\"/></number:number-style>",
+            "integer digit",
         ),
         (
             "<number:number-style style:name=\"N\"><number:fraction number:min-integer-digits=\"1\"/></number:number-style>",
@@ -252,8 +274,8 @@ fn ods_data_styles_that_cannot_be_expressed_are_refused_with_a_reason() {
             "minimum decimal",
         ),
         (
-            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\" number:min-integer-digits=\"0\"/></number:number-style>",
-            "integer digit",
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\" number:min-integer-digits=\"17\"/></number:number-style>",
+            "more than 16 integer digits",
         ),
         (
             "<number:date-style style:name=\"N\" number:calendar=\"hijri\"><number:year/></number:date-style>",
@@ -314,4 +336,71 @@ fn a_plain_cell_style_inherits_its_parents_number_format() {
     );
     let (code, family) = catalog(&body).resolve("C").unwrap().unwrap();
     assert_eq!((code.as_str(), family), ("0.00", Family::Number));
+}
+
+#[test]
+fn text_placeholders_read_from_text_styles() {
+    let text = "<number:text-style style:name=\"N\"><number:text-content/></number:text-style>";
+    assert_eq!(format_of(text).unwrap(), Some(("@".into(), Family::Text)));
+    let quoted = "<number:text-style style:name=\"N\"><number:text>Total: </number:text><number:text-content/></number:text-style>";
+    assert_eq!(code_of(quoted), "\"Total: \"@");
+    // A text style with no placeholder would show nothing of the cell's text.
+    let bare =
+        "<number:text-style style:name=\"N\"><number:text>x</number:text></number:text-style>";
+    assert!(format_of(bare).is_err());
+    // A placeholder outside a text style has no meaning there.
+    let misplaced =
+        "<number:number-style style:name=\"N\"><number:text-content/></number:number-style>";
+    assert!(
+        format_of(misplaced)
+            .unwrap_err()
+            .contains("text placeholder")
+    );
+}
+
+#[test]
+fn scientific_notation_reads_from_number_styles() {
+    let scientific = |attributes: &str| {
+        format!(
+            "<number:number-style style:name=\"N\"><number:scientific-number {attributes}/></number:number-style>"
+        )
+    };
+    assert_eq!(
+        code_of(&scientific(
+            "number:decimal-places=\"2\" loext:min-decimal-places=\"2\" number:min-integer-digits=\"1\" number:min-exponent-digits=\"2\" loext:exponent-interval=\"1\" loext:forced-exponent-sign=\"true\""
+        )),
+        "0.00E+00"
+    );
+    assert_eq!(
+        code_of(&scientific(
+            "number:decimal-places=\"1\" loext:min-decimal-places=\"1\" number:min-integer-digits=\"1\" number:min-exponent-digits=\"1\" loext:exponent-interval=\"3\" loext:forced-exponent-sign=\"false\""
+        )),
+        "##0.0E-0"
+    );
+    // A decimal count that is not the minimum, a second integer digit, an odd
+    // interval and an unknown attribute are each refused by name.
+    for (attributes, reason) in [
+        (
+            "number:decimal-places=\"2\" loext:min-decimal-places=\"1\"",
+            "minimum decimal count",
+        ),
+        (
+            "number:decimal-places=\"2\" number:min-integer-digits=\"2\"",
+            "integer digit",
+        ),
+        (
+            "number:decimal-places=\"2\" loext:exponent-interval=\"2\"",
+            "exponent interval",
+        ),
+        (
+            "number:decimal-places=\"2\" number:grouping=\"true\"",
+            "scientific attribute 'number:grouping'",
+        ),
+    ] {
+        let why = format_of(&scientific(attributes)).expect_err(attributes);
+        assert!(why.contains(reason), "{attributes}: {why}");
+    }
+    // Scientific notation is a number, not a percentage or a date.
+    let percentage = "<number:percentage-style style:name=\"N\"><number:scientific-number number:decimal-places=\"2\"/><number:text>%</number:text></number:percentage-style>";
+    assert!(format_of(percentage).is_err());
 }

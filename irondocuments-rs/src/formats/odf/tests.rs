@@ -1173,12 +1173,12 @@ fn typed_ods_refuses_a_cell_style_with_an_unlisted_property_and_says_so() {
 
 #[test]
 fn typed_ods_refuses_an_unexpressible_format_only_where_a_cell_uses_it() {
-    let styles = r#"<number:number-style style:name="N1"><number:scientific-number number:decimal-places="1" number:min-integer-digits="1"/></number:number-style><style:style style:name="C1" style:family="table-cell" style:data-style-name="N1"/>"#;
+    let styles = r#"<number:number-style style:name="N1"><number:fraction number:min-integer-digits="1"/></number:number-style><style:style style:name="C1" style:family="table-cell" style:data-style-name="N1"/>"#;
     let plain = r#"<office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
     assert!(super::workbook::parse(&package(MIME_ODS, styles, plain, &[])).is_ok());
     let used = r#"<office:spreadsheet><table:table table:name="S"><table:table-row><table:table-cell table:style-name="C1" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
     let why = typed_refusal(&package(MIME_ODS, styles, used, &[]));
-    assert!(why.contains("scientific-number"), "{why}");
+    assert!(why.contains("fraction"), "{why}");
 }
 
 #[test]

@@ -111,6 +111,7 @@ pub fn tool_defs() -> Vec<Value> {
     vec![
         json!({"name":"edit_state","description":"Read editable root block IDs, typed workbook cells, and a schema-2 revision token. Prose editing covers the first section.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"}}),&["transaction"])}),
+        json!({"name":"recover","description":"Salvage a truncated native ADF document into a new file at an explicit confined output path, which must not already exist. Keeps the snapshot and every operation that decodes whole, and reports which operations were kept and which were lost. Refuses a damaged snapshot or an op log altered in place. Never changes the input.","inputSchema":path_schema(json!({"output":{"type":"string","description":"New native ADF path within served roots; must not already exist"}}),&["output"])}),
         json!({"name":"execute_transaction","description":"Apply a typed transaction and atomically write native ADF to an explicit confined output path. Preserves original import provenance and history; optional idempotency_key recognizes committed retries; stale new or invalid batches are refused.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
         json!({
             "name": "formats",
@@ -265,6 +266,12 @@ fn run_tool_in(
         return to_json(&crate::describe_formats());
     }
 
+    // Recovery is answered before the document is opened: a damaged file is
+    // exactly what it is for, and opening it would refuse it.
+    if name == "recover" {
+        return recover_tool(args, sandbox);
+    }
+
     let path = args
         .get("path")
         .and_then(|p| p.as_str())
@@ -336,7 +343,7 @@ fn run_tool_in(
             output_guard
                 .take()
                 .expect("transaction acquired its output guard")
-                .write(&bytes)
+                .write_checked(&bytes, &crate::file_io::verify_adf)
                 .map_err(|e| format!("cannot write {output}: {e}"))?;
             return to_json(
                 &serde_json::json!({"receipt":receipt,"path":output,"bytes":bytes.len()}),
@@ -396,8 +403,17 @@ fn run_tool_in(
                     // can write.
                     let target = sandbox.resolve_write(out)?;
                     #[cfg(not(target_arch = "wasm32"))]
-                    crate::file_io::write_atomic(&target, &bytes)
-                        .map_err(|e| format!("cannot write {out}: {e}"))?;
+                    let written = if to.eq_ignore_ascii_case("adf") {
+                        crate::file_io::write_atomic_checked(
+                            &target,
+                            &bytes,
+                            &crate::file_io::verify_adf,
+                        )
+                    } else {
+                        crate::file_io::write_atomic(&target, &bytes)
+                    };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    written.map_err(|e| format!("cannot write {out}: {e}"))?;
                     #[cfg(target_arch = "wasm32")]
                     {
                         let _ = target;
@@ -473,6 +489,42 @@ fn run_tool_in(
             to_json(&document.extract_all(size.clamp(50, 10_000), overlap))
         }
         other => Err(format!("unknown tool: {}", other)),
+    }
+}
+
+/// Salvage a damaged native ADF file into a new file at a confined output path.
+/// The source is only read, and the output must not already exist.
+fn recover_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<String, String> {
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing required argument: path".to_string())?;
+    let output = args
+        .get("output")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing required argument: output".to_string())?;
+    let source = sandbox.resolve_read(path)?;
+    let target = sandbox.resolve_write(output)?;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (source, target);
+        Err("filesystem output is unavailable in the browser".to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let data = std::fs::read(&source).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let (bytes, mut report) = crate::agent_ops::recover(&data).map_err(|e| e.to_string())?;
+        crate::file_io::create_atomic_checked(&target, &bytes, &crate::file_io::verify_adf)
+            .map_err(|e| format!("cannot write {output}: {e}"))?;
+        let leftovers = crate::file_io::staging_leftovers(&source).map_err(|e| e.to_string())?;
+        report["path"] = json!(output);
+        report["staging_leftovers"] = json!(
+            leftovers
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+        );
+        to_json(&report)
     }
 }
 
@@ -565,6 +617,48 @@ mod sandbox_tests {
             b"ORIGINAL",
             "the refusal must leave the file untouched"
         );
+    }
+
+    #[test]
+    fn recover_salvages_a_truncated_file_only_into_the_served_root() {
+        let served = TempDir::new("recover-served");
+        let elsewhere = TempDir::new("recover-elsewhere");
+        let saved = crate::editing::Editor::open(b"# Report\n\nAlpha.\n\nBeta.\n", Some("r.md"))
+            .unwrap()
+            .save("r.md")
+            .unwrap();
+        let header = crate::adf::Header::read(&saved).unwrap();
+        let damaged = served.path().join("damaged.adf");
+        let cut = header.oplog_offset as usize + header.oplog_len as usize / 2;
+        fs::write(&damaged, &saved[..cut]).unwrap();
+        let victim = elsewhere.path().join("victim.adf");
+        fs::write(&victim, b"UNCHANGED").unwrap();
+        let sandbox = Sandbox::with_root(served.path());
+
+        let refused = run_tool_in(
+            "recover",
+            &json!({"path": damaged, "output": victim}),
+            &sandbox,
+        )
+        .expect_err("recovery outside the served root must fail");
+        assert!(refused.contains("outside the permitted roots"), "{refused}");
+        assert_eq!(fs::read(&victim).unwrap(), b"UNCHANGED");
+
+        let output = served.path().join("recovered.adf");
+        let report: Value = serde_json::from_str(
+            &run_tool_in(
+                "recover",
+                &json!({"path": damaged, "output": output}),
+                &sandbox,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["outcome"], "log_truncated");
+        assert_eq!(report["exact"], false);
+        let bytes = fs::read(&output).unwrap();
+        assert!(crate::adf::AdfDoc::open(&bytes).is_ok());
+        assert_eq!(fs::read(&damaged).unwrap(), &saved[..cut], "input is only read");
     }
 
     #[test]

@@ -336,6 +336,19 @@ enum Commands {
         #[arg(short, long)]
         output: Option<String>,
     },
+    /// Salvage a truncated ADF document into a new file, and report what was lost (ADF only).
+    ///
+    /// Keeps the snapshot and every operation that decodes whole. Refuses when
+    /// the snapshot is damaged or the op log was altered in place, because
+    /// neither can be salvaged without guessing. The input is never changed,
+    /// and the output path must not exist.
+    Recover {
+        /// Path to the damaged ADF document
+        file: String,
+        /// Where to write the recovered document; defaults to `<name>.recovered.adf`
+        #[arg(short, long)]
+        output: Option<String>,
+    },
     /// List every document format this build can read
     Formats {
         /// Output format: text or json
@@ -461,6 +474,7 @@ pub fn main() {
                 sanitize,
                 output,
             } => cmd_convert(&file, &to, sanitize, output.as_deref()),
+            Commands::Recover { file, output } => cmd_recover(&file, output.as_deref()),
             Commands::Formats { format } => cmd_formats(&format),
             Commands::Mcp => irondocuments::mcp::serve().map_err(PdfError::from),
             Commands::Describe => cmd_describe(),
@@ -488,6 +502,14 @@ pub fn main() {
 fn load_document(path: &str) -> Result<Document, PdfError> {
     let data = fs::read(path)?;
     Document::open_with_hint(&data, Some(path))
+}
+
+/// Write a command's output file. The target is replaced only once the new
+/// bytes are synced, so an interrupted run leaves the previous file intact.
+#[cfg(feature = "cli")]
+fn write_output(path: &str, bytes: impl AsRef<[u8]>) -> Result<(), PdfError> {
+    irondocuments::file_io::write_atomic(std::path::Path::new(path), bytes.as_ref())?;
+    Ok(())
 }
 
 #[cfg(feature = "cli")]
@@ -543,7 +565,7 @@ fn cmd_text(
     };
 
     match output {
-        Some(path) => fs::write(path, &result)?,
+        Some(path) => write_output(path, &result)?,
         None => println!("{}", result),
     }
 
@@ -615,7 +637,7 @@ fn cmd_markdown(
     let (start, end) = parse_page_range(pages, document.page_count());
     let md = document.to_markdown_range(start, end);
     match output {
-        Some(path) => fs::write(path, &md)?,
+        Some(path) => write_output(path, &md)?,
         None => println!("{}", md),
     }
     Ok(())
@@ -642,7 +664,7 @@ fn cmd_table(
         _ => irondocuments::tables::to_markdown(&tables),
     };
     match output {
-        Some(path) => fs::write(path, &result)?,
+        Some(path) => write_output(path, &result)?,
         None => println!("{}", result),
     }
     eprintln!("Found {} tables", tables.len());
@@ -921,7 +943,7 @@ fn cmd_layout(file: &str, pages: Option<&str>, output: Option<&str>) -> Result<(
     let json = serde_json::to_string_pretty(&structured)
         .map_err(|e| PdfError::ExportError(e.to_string()))?;
     match output {
-        Some(path) => fs::write(path, &json)?,
+        Some(path) => write_output(path, &json)?,
         None => println!("{}", json),
     }
     Ok(())
@@ -1077,7 +1099,7 @@ fn cmd_chunk(
     };
 
     match output {
-        Some(path) => fs::write(path, &result)?,
+        Some(path) => write_output(path, &result)?,
         None => println!("{}", result),
     }
 
@@ -1108,7 +1130,7 @@ fn cmd_all(
         serde_json::to_string_pretty(&full).map_err(|e| PdfError::ExportError(e.to_string()))?;
 
     match output {
-        Some(path) => fs::write(path, &json)?,
+        Some(path) => write_output(path, &json)?,
         None => println!("{}", json),
     }
 
@@ -1295,6 +1317,14 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
     };
 
     match output {
+        // Native ADF is read back and verified before it replaces the target.
+        Some(path) if to.eq_ignore_ascii_case("adf") => {
+            irondocuments::file_io::write_atomic_checked(
+                std::path::Path::new(path),
+                &result,
+                &irondocuments::file_io::verify_adf,
+            )?
+        }
         Some(path) => irondocuments::file_io::write_atomic(std::path::Path::new(path), &result)?,
         // Binary on stdout would corrupt a terminal, and piping it is what
         // `--output` is for.
@@ -1310,6 +1340,42 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
         None => println!("{}", String::from_utf8_lossy(&result)),
     }
     eprintln!("Converted {} → {}", document.format().label(), to);
+    Ok(())
+}
+
+/// Salvage a damaged ADF document. The input is only read. The output is
+/// created with create-only semantics, so an existing file is never replaced.
+#[cfg(feature = "cli")]
+fn cmd_recover(file: &str, output: Option<&str>) -> Result<(), PdfError> {
+    let source = std::path::Path::new(file);
+    let destination = match output {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            let stem = source
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "document".into());
+            source.with_file_name(format!("{stem}.recovered.adf"))
+        }
+    };
+    let data = fs::read(source)?;
+    let (bytes, mut report) = irondocuments::agent_ops::recover(&data)?;
+    irondocuments::file_io::create_atomic_checked(
+        &destination,
+        &bytes,
+        &irondocuments::file_io::verify_adf,
+    )?;
+    report["path"] = serde_json::json!(destination.display().to_string());
+    report["staging_leftovers"] = serde_json::json!(
+        irondocuments::file_io::staging_leftovers(source)?
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report).map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
     Ok(())
 }
 
@@ -1366,7 +1432,7 @@ fn cmd_transaction(
         let bytes = editor.save(file)?;
         guard
             .expect("commit acquired its output guard")
-            .write(&bytes)?;
+            .write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
         serde_json::json!({"receipt":receipt,"path":destination,"bytes":bytes.len()})
     };
     println!(
@@ -1460,7 +1526,7 @@ fn cmd_sheet(
     };
 
     match output {
-        Some(path) => fs::write(path, rendered.as_bytes())?,
+        Some(path) => write_output(path, rendered.as_bytes())?,
         None => println!("{rendered}"),
     }
     Ok(())

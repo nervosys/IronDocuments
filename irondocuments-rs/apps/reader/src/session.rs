@@ -862,7 +862,7 @@ impl Session {
         let reopened = Document::open(&bytes)?;
         let baseline = FileVersion::from_bytes(&bytes);
         let length = bytes.len();
-        guard.write(&bytes)?;
+        guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
         self.accept_save(bytes, reopened);
         self.save_target = Some((path.clone(), baseline));
         Ok((path, length))

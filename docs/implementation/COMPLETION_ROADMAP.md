@@ -130,7 +130,26 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
 - [x] Snapshot/log ownership rule: reopening never drops or double-applies an edit.
       Snapshot = import-time original, log = current truth; pinned by
       `tests/identity.rs`. History compaction must preserve it.
-- [ ] Incremental append, autosave, interrupted-write recovery, with fault-injection tests.
+- [x] Interrupted-write safety, with fault-injection tests (`tests/persistence_faults.rs`).
+      Every native Rust write (CLI, MCP, reader save, ADF convert, transaction output) stages a
+      hidden temporary in the destination directory, syncs it, and renames it over the target
+      (create-only writes hard-link instead). Native ADF writes are read back and verified
+      before the rename. A failure at each of the file's byte offsets leaves the committed file
+      byte-identical with no temporary left behind; a silent short write is caught by read-back.
+      The ADF footer (header flag bit 0) checksums the chunk table and op log, so a flipped byte
+      in any checked region is refused. Unchecked: the header profile word and inter-payload
+      padding, both inert. `irondoc recover` and MCP `recover` salvage a file cut inside its op
+      log into a new file, keep every operation that decodes whole, and report the loss
+      (`exact` for complete logs, a lower bound once bytes are cut, since the format stores no
+      operation total). Snapshot damage and in-place damage are refused, not salvaged.
+      Gaps: unix parent-directory fsync only (Windows rename durability rests on the journal);
+      power loss, the browser File System Access path, and the iOS `.atomic` write are not
+      fault-injected from Rust.
+- [ ] Autosave. The engine's answer is decided (`TRANSACTION_PROTOCOL.md`, "Autosave"): an
+      atomic, verified full rewrite. Incremental append is not offered, because appending in
+      place cannot be made crash-safe without per-segment checksums (a format change). No shell
+      runs an autosave timer yet; desktop checkpoints to the recovery store are the only
+      background persistence. Costs are measured in `BENCHMARKS.md`.
 - [ ] Rebuild or incrementally patch retrieval index, provenance, cached geometry after edits.
 - [ ] Original-import evidence kept; edited nodes keep identity but are distinguishable.
 - [ ] Undo coalescing (typing units), selective rollback with conflict detection.

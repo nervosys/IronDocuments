@@ -37,13 +37,27 @@
 //! ├──────────────────────────────────────────────┤
 //! │ Chunk table — `chunk_count` × 32 bytes       │
 //! ├──────────────────────────────────────────────┤
-//! │ Op log — append-only, grows without rewrite  │
+//! │ Op log — append-only segments                │
+//! ├──────────────────────────────────────────────┤
+//! │ Footer — 8-byte checksum of table and log    │
 //! └──────────────────────────────────────────────┘
 //! ```
 //!
 //! The chunk table sits after the payloads so that writing is a single forward
 //! pass: payload offsets are only known once the payloads are written. The op
-//! log sits last so an edit can be appended without moving anything.
+//! log sits last, before the footer, so an edit can be appended by rewriting
+//! only the tail.
+//!
+//! # Integrity
+//!
+//! Opening a file checks the header checksum, that the chunk table and op log
+//! lie inside the file, the content hash of every chunk, and the footer over the
+//! table and log. A damaged or truncated file is refused with the failing part
+//! named. Decoding stays lazy: opening does not parse sections or the op log.
+//! Files written before the footer existed open with the table and log
+//! unchecked; [`AdfDoc::is_checksummed`] reports which. [`recover::recover`] salvages a
+//! file that was cut short. Padding between payloads is not covered, and neither
+//! is the header's profile word, which sits after the header checksum.
 //!
 //! # What "zero-copy" does and does not mean here
 //!
@@ -60,6 +74,7 @@ pub mod index;
 pub mod oplog;
 pub mod provenance;
 pub mod read;
+pub mod recover;
 pub mod sha256;
 pub mod wire;
 pub mod write;
@@ -69,6 +84,13 @@ mod tests;
 
 pub use read::AdfDoc;
 pub use write::AdfWriter;
+
+/// Check that `bytes` is a complete, verifiable ADF document: every check
+/// [`AdfDoc::open`] makes, plus a decode of the op log. This is what a native
+/// save runs on the bytes it read back from disk before replacing the target.
+pub fn verify(bytes: &[u8]) -> Result<(), AdfError> {
+    AdfDoc::open(bytes)?.oplog().map(|_| ())
+}
 
 use crate::PdfError;
 
@@ -110,6 +132,63 @@ pub const HEADER_LEN: usize = 64;
 
 /// Size of one chunk-table entry, in bytes.
 pub const ENTRY_LEN: usize = 32;
+
+/// Header flag bit 0: the file ends with an [`FOOTER_LEN`]-byte checksum of
+/// everything from the chunk table to the footer: the table, the padding, and
+/// the op log. Every file this build writes carries it.
+///
+/// Chunk hashes cover payloads only. The table's own fields (kind, id, flags,
+/// raw length) are covered by nothing else, so the footer is what makes a
+/// flipped table entry visible.
+///
+/// This is a flag rather than a minor bump because a reader that predates it
+/// locates every region through the header and never reads past the op log, and
+/// it ignores flag bits it does not know. The byte layout of everything else is
+/// unchanged.
+pub const FLAG_FOOTER: u32 = 1 << 0;
+
+/// Length of the footer when [`FLAG_FOOTER`] is set.
+pub const FOOTER_LEN: usize = 8;
+
+/// The footer over `covered`: SHA-256 truncated to 64 bits, little endian. Chunk
+/// hashes use the same function, so one checksum scheme covers the file.
+pub fn file_footer(covered: &[u8]) -> [u8; FOOTER_LEN] {
+    sha256::sha256_u64(covered).to_le_bytes()
+}
+
+/// Where the footer sits: straight after the op log when there is one, otherwise
+/// straight after the chunk table. `None` when the header's offsets overflow.
+pub fn footer_offset(header: &Header) -> Option<usize> {
+    if header.oplog_len == 0 {
+        let table = (header.chunk_count as usize).checked_mul(ENTRY_LEN)?;
+        (header.chunk_table_offset as usize).checked_add(table)
+    } else {
+        (header.oplog_offset as usize).checked_add(header.oplog_len as usize)
+    }
+}
+
+/// Lay out the tail of a file: `out` must end where its chunk table ends, and
+/// `header.chunk_table_offset` must be set. Appends the op log (empty writes
+/// none) at the next aligned offset, then the footer, then writes the header.
+/// Writing and appending both end here, so they cannot disagree on the layout.
+pub(crate) fn seal(out: &mut Vec<u8>, header: &mut Header, log: &[u8]) {
+    if log.is_empty() {
+        header.oplog_offset = 0;
+        header.oplog_len = 0;
+    } else {
+        let offset = wire::align_up(out.len());
+        out.resize(offset, 0);
+        out.extend_from_slice(log);
+        header.oplog_offset = offset as u64;
+        header.oplog_len = log.len() as u64;
+    }
+    header.flags |= FLAG_FOOTER;
+    let footer = file_footer(&out[header.chunk_table_offset as usize..]);
+    out.extend_from_slice(&footer);
+    let mut head = wire::Writer::new();
+    header.write(&mut head);
+    out[..HEADER_LEN].copy_from_slice(&head.bytes);
+}
 
 /// What a chunk holds.
 ///
@@ -391,6 +470,12 @@ pub enum AdfError {
     UnsupportedVersion(u16),
     /// A chunk referenced by the table is not present.
     MissingChunk(ChunkKind),
+    /// A chunk's bytes do not match the content hash its table entry records:
+    /// the file was altered or damaged after it was written.
+    ChunkChecksum { kind: ChunkKind, id: u32 },
+    /// The footer does not match the chunk table or op log: they were altered in
+    /// place. A file cut short is reported as [`AdfError::Truncated`] instead.
+    FooterChecksum,
 }
 
 impl std::fmt::Display for AdfError {
@@ -406,6 +491,14 @@ impl std::fmt::Display for AdfError {
                 )
             }
             AdfError::MissingChunk(kind) => write!(f, "ADF document has no {kind:?} chunk"),
+            AdfError::ChunkChecksum { kind, id } => write!(
+                f,
+                "ADF {kind:?} chunk {id} fails its checksum; the file was altered or damaged"
+            ),
+            AdfError::FooterChecksum => write!(
+                f,
+                "ADF footer does not match the chunk table or operation log; the file was altered or damaged"
+            ),
         }
     }
 }

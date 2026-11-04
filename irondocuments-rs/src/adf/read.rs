@@ -18,7 +18,10 @@ use super::index::{Embeddings, RetrievalChunk, TermIndex};
 use super::oplog::{Change, OpLog};
 use super::provenance::ProvenanceTable;
 use super::wire::Reader;
-use super::{AdfError, ChunkEntry, ChunkKind, ENTRY_LEN, Header, Profile};
+use super::{
+    AdfError, ChunkEntry, ChunkKind, ENTRY_LEN, FLAG_FOOTER, FOOTER_LEN, Header, Profile,
+    file_footer, footer_offset,
+};
 
 /// A document opened from ADF bytes.
 #[derive(Debug)]
@@ -39,7 +42,13 @@ impl<'a> AdfDoc<'a> {
         bytes.starts_with(&super::MAGIC)
     }
 
-    /// Open a document, reading only the header and chunk table.
+    /// Open a document and verify its integrity.
+    ///
+    /// Opening checks the header, the chunk table and op-log bounds, the content
+    /// hash of every chunk, and the op-log footer. It does not decode sections
+    /// or the op log, so the cost is one pass over the chunk bytes rather than a
+    /// decode of any content. A damaged or truncated file is refused here with
+    /// the part that failed named.
     pub fn open(bytes: &'a [u8]) -> Result<AdfDoc<'a>, AdfError> {
         let header = Header::read(bytes)?;
 
@@ -74,6 +83,7 @@ impl<'a> AdfDoc<'a> {
             strings_key: None,
         };
         document.inflate_all()?;
+        document.verify_stored()?;
         document.strings_key = document
             .find(ChunkKind::Strings, 0)
             .map(|entry| (entry.kind.to_u16(), entry.id));
@@ -99,10 +109,73 @@ impl<'a> AdfDoc<'a> {
             let payload =
                 miniz_oxide::inflate::decompress_to_vec_with_limit(raw, entry.raw_len as usize)
                     .map_err(|_| AdfError::Malformed("chunk failed to inflate"))?;
+            // The hash covers the uncompressed bytes, so it also catches damage
+            // that inflates without error.
+            if super::sha256::sha256_u64(&payload) != entry.hash {
+                return Err(AdfError::ChunkChecksum {
+                    kind: entry.kind,
+                    id: entry.id,
+                });
+            }
             self.inflated
                 .insert((entry.kind.to_u16(), entry.id), payload);
         }
         Ok(())
+    }
+
+    /// The checks [`Self::inflate_all`] does not make: the content hash of each
+    /// stored chunk, then the op-log region and its footer.
+    fn verify_stored(&self) -> Result<(), AdfError> {
+        for entry in &self.entries {
+            if entry.is_compressed() {
+                continue;
+            }
+            let start = entry.offset as usize;
+            let raw = self
+                .bytes
+                .get(start..start + entry.len as usize)
+                .ok_or(AdfError::Truncated)?;
+            if super::sha256::sha256_u64(raw) != entry.hash {
+                return Err(AdfError::ChunkChecksum {
+                    kind: entry.kind,
+                    id: entry.id,
+                });
+            }
+        }
+        self.verify_footer()
+    }
+
+    /// The op log must lie inside the file. When the header sets the footer
+    /// flag, the footer must match the chunk table and log it covers.
+    fn verify_footer(&self) -> Result<(), AdfError> {
+        if self.header.oplog_len > 0 {
+            let start = self.header.oplog_offset as usize;
+            let end = start
+                .checked_add(self.header.oplog_len as usize)
+                .ok_or(AdfError::Truncated)?;
+            self.bytes.get(start..end).ok_or(AdfError::Truncated)?;
+        }
+        if self.header.flags & FLAG_FOOTER == 0 {
+            return Ok(());
+        }
+        let at = footer_offset(&self.header).ok_or(AdfError::Malformed(
+            "footer offset overflows",
+        ))?;
+        let footer_end = at.checked_add(FOOTER_LEN).ok_or(AdfError::Truncated)?;
+        let footer = self.bytes.get(at..footer_end).ok_or(AdfError::Truncated)?;
+        let table = self.header.chunk_table_offset as usize;
+        let covered = self.bytes.get(table..at).ok_or(AdfError::Truncated)?;
+        if footer != file_footer(covered) {
+            return Err(AdfError::FooterChecksum);
+        }
+        Ok(())
+    }
+
+    /// Whether the chunk table and op log are protected by a footer. A file
+    /// written before the footer existed returns `false`: its table and log
+    /// decode, but their bytes cannot be checked.
+    pub fn is_checksummed(&self) -> bool {
+        self.header.flags & FLAG_FOOTER != 0
     }
 
     pub fn header(&self) -> &Header {

@@ -597,6 +597,15 @@ fn build_ontology_inner() -> serde_json::Value {
                 ]
             },
             {
+                "name": "recover",
+                "description": "Salvage an ADF file that failed its integrity check. Reports whether the file was intact, or how many operations were kept and how many are lost at least. Writes a verified copy and never changes the input.",
+                "usage": "irondoc recover <FILE> [--output path]",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to the damaged ADF file" },
+                    { "name": "--output", "type": "string", "required": false, "description": "Where to write the recovered file. Defaults to <stem>.recovered.adf beside the input." }
+                ]
+            },
+            {
                 "name": "displaylist",
                 "description": "Emit one page's device-space display list (fills, strokes, text runs, images) as JSON, for GPU rendering. Available for every format: PDF geometry is read from the file, and everything else is laid out by the typesetter.",
                 "usage": "irondoc displaylist <FILE> [--page N]",

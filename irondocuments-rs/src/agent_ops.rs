@@ -167,6 +167,41 @@ fn scan_semantic(semantic: &doc::SemanticDoc, query: &str) -> Vec<Value> {
     found
 }
 
+/// Salvage a truncated native ADF file. Returns the recovered bytes and a
+/// report of what was kept and what was lost. Nothing is written here: the
+/// caller stores the bytes at a new path, create-only.
+pub fn recover(data: &[u8]) -> Result<(Vec<u8>, Value), PdfError> {
+    if !AdfDoc::sniff(data) {
+        return Err(PdfError::Unsupported(
+            "only ADF documents can be recovered; this file is not ADF".into(),
+        ));
+    }
+    let recovered = crate::adf::recover::recover(data)?;
+    let report = recovered.report;
+    let outcome = match report.outcome {
+        crate::adf::recover::Outcome::Intact => "intact",
+        crate::adf::recover::Outcome::LogTruncated => "log_truncated",
+    };
+    let value = json!({
+        "outcome": outcome,
+        // A truncated log does not record its size, so these counts are lower
+        // bounds unless `exact` is true.
+        "exact": report.exact,
+        "operations": {
+            "declared_at_least": report.declared_at_least,
+            "recovered": report.recovered,
+            "lost_at_least": report.lost_at_least,
+        },
+        "bytes": {
+            "discarded": report.bytes_discarded,
+            "missing": report.bytes_missing,
+        },
+        "footer_restored": report.footer_restored,
+        "output_bytes": recovered.bytes.len(),
+    });
+    Ok((recovered.bytes, value))
+}
+
 /// Check a quotation against recorded provenance.
 pub fn verify(data: &[u8], text: &str, section: u32, block: u32) -> Result<Value, PdfError> {
     if !AdfDoc::sniff(data) {

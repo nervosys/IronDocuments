@@ -164,7 +164,9 @@ fn every_command_either_reads_any_document_or_says_it_is_pdf_only() {
             .lines()
             .find(|l| l.trim_start().starts_with(&format!("{name} ")))
             .unwrap_or_default();
-        let claims_a_restriction = line.contains("PDF only") || line.contains("spreadsheets only");
+        let claims_a_restriction = ["PDF only", "spreadsheets only", "ADF only"]
+            .iter()
+            .any(|phrase| line.contains(phrase));
 
         if refused != claims_a_restriction {
             wrong.push(format!(

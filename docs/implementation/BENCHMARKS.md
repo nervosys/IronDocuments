@@ -32,3 +32,25 @@ is lazy. (2) Log replay merges cell edits in one pass (`Sheet::apply_batch`) ins
   serializing the whole workbook as JSON.
 - Reopening a 1M-cell file takes ~8 s. No budget exists yet to judge it.
 - Not measured: 10M cells, memory high-water during edits, incremental recalculation, WASM.
+
+# Persistence costs (measured 2026-11-04)
+
+Release build, `cargo test --release --test persistence_bench -- --ignored --nocapture`, median of 3 runs per step,
+on the development machine (Windows 11, NVMe scratch directory under the system temp dir). Each workload is opened,
+edited once, then saved and written three times. "Atomic write" is `write_atomic` (stage, fsync, rename);
+"read-back verified" is `write_atomic_checked` (stage, reopen, `verify_adf`, rename). Open time is dominated by
+decoding and by the chunk and footer verification that `open` performs on every load.
+
+| Workload | Stored size | Open (verifies all) | Save (serialize, log, layout) | Atomic write | Atomic write, read-back verified | Verification alone |
+|---|---|---|---|---|---|---|
+| 100-page prose document | 0.66 MB | 68 ms | 2.5 ms | 3.3 ms | 12.8 ms | 6.6 ms |
+| ~10 MB prose document | 9.71 MB | 1.11 s | 42 ms | 9.3 ms | 96 ms | 82 ms |
+| 1M-cell workbook | 4.36 MB | 4.84 s | 1.7 ms | 6.5 ms | 129 ms | 112 ms |
+
+What this means for autosave: a full atomic rewrite with read-back costs about 13 ms for a 100-page document,
+about 0.1 s for a 10 MB document, and about 0.13 s for a 1M-cell workbook, which is cheap enough to run after a
+debounce. The 1M-cell open cost (~4.8 s) is now the largest number here; it is the decode and verification
+on load, not the save, and it is not yet optimized.
+
+Not measured: power-loss durability (no fault injection of the OS or the disk), Windows directory durability
+(rename is the only guarantee there), 10M cells, and browser or mobile write paths.

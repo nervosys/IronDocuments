@@ -15,7 +15,7 @@ use super::codec::{self, StringTable};
 use super::index::{self, RetrievalChunk, TermIndexBuilder};
 use super::oplog::OpLog;
 use super::provenance::{self, Provenance};
-use super::wire::{self, Writer};
+use super::wire::Writer;
 use super::{
     ChunkEntry, ChunkKind, Header, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR, VERSION_MINOR,
     chunk_flags,
@@ -350,15 +350,9 @@ impl AdfWriter {
             entry.write(&mut out);
         }
 
-        let (oplog_offset, oplog_len) = match &self.oplog {
-            Some(log) if !log.is_empty() => {
-                out.pad_to_align();
-                let offset = out.len() as u64;
-                let bytes = log.encode();
-                out.raw(&bytes);
-                (offset, bytes.len() as u64)
-            }
-            _ => (0, 0),
+        let log_bytes = match &self.oplog {
+            Some(log) if !log.is_empty() => log.encode(),
+            _ => Vec::new(),
         };
 
         // A document with no explicit identity gets one derived from its
@@ -368,21 +362,18 @@ impl AdfWriter {
             self.doc_id = super::sha256::sha256_16(&out.bytes[super::HEADER_LEN..]);
         }
 
-        let header = Header {
+        let mut header = Header {
             version_major: VERSION_MAJOR,
             version_minor: minor_for(self.oplog.as_ref()),
             flags: 0,
             chunk_count: entries.len() as u32,
             chunk_table_offset,
-            oplog_offset,
-            oplog_len,
+            oplog_offset: 0,
+            oplog_len: 0,
             doc_id: self.doc_id,
             profile: self.profile,
         };
-        let mut head = Writer::new();
-        header.write(&mut head);
-        out.bytes[..super::HEADER_LEN].copy_from_slice(&head.bytes);
-
+        super::seal(&mut out.bytes, &mut header, &log_bytes);
         out.bytes
     }
 }
@@ -417,19 +408,28 @@ pub fn append_ops(file: &mut Vec<u8>, log: &OpLog, _since: Option<super::oplog::
         return;
     }
 
-    // A file written without a log has no log region yet; start one at the end.
-    if header.oplog_offset == 0 {
-        let padded = wire::align_up(file.len());
-        file.resize(padded, 0);
-        header.oplog_offset = padded as u64;
-        header.oplog_len = 0;
-    }
+    // The new log is the old region followed by the segment. Everything from
+    // the chunk table on is rebuilt by `seal`, which drops the old log and
+    // footer, so the tail is written once and the layout has one definition.
+    let mut region = if header.oplog_len == 0 {
+        Vec::new()
+    } else {
+        let start = header.oplog_offset as usize;
+        match file.get(start..start + header.oplog_len as usize) {
+            Some(bytes) => bytes.to_vec(),
+            None => return,
+        }
+    };
+    region.extend_from_slice(&segment);
 
-    file.extend_from_slice(&segment);
+    let table_end = match (header.chunk_count as usize)
+        .checked_mul(super::ENTRY_LEN)
+        .and_then(|len| (header.chunk_table_offset as usize).checked_add(len))
+    {
+        Some(end) if end <= file.len() => end,
+        _ => return,
+    };
+    file.truncate(table_end);
     header.version_minor = header.version_minor.max(minor_for(Some(log)));
-    header.oplog_len += segment.len() as u64;
-
-    let mut head = Writer::new();
-    header.write(&mut head);
-    file[..super::HEADER_LEN].copy_from_slice(&head.bytes);
+    super::seal(file, &mut header, &region);
 }

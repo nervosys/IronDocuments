@@ -338,6 +338,22 @@ fn capabilities() -> Vec<Capability> {
         })
         .reachable(Invocation::machine("convert")),
         Capability::cli_read(
+            "document.recover",
+            "recover",
+            "Salvage a truncated native ADF document: keep its snapshot and every operation that \
+             decodes whole, write the result to a new path that must not exist, and report which \
+             operations were kept and which were lost. Never changes the input.",
+        )
+        .mutating(local(), false)
+        .refusing(Refusal {
+            when: "the snapshot is damaged, or the op log was altered in place rather than cut short",
+            response: "exit 1, naming the failed chunk or the op-log checksum",
+            because: "a chunk dropped from the snapshot changes the document without telling \
+                      anyone, and an operation in a log altered in place cannot be located to \
+                      exclude; either would be a guess presented as recovery.",
+        })
+        .reachable(Invocation::machine("recover")),
+        Capability::cli_read(
             "engine.mcp",
             "mcp",
             "Serve the engine's capabilities over the Model Context Protocol on stdio.",

@@ -510,6 +510,92 @@ impl OpLog {
         }
         Ok(log)
     }
+
+    /// Decode as much of a log region as is complete, for salvage.
+    ///
+    /// Returns every operation that decodes whole, in file order, and a
+    /// [`LogScan`] saying where decoding stopped. Use it only on bytes known to
+    /// be a prefix of the original region (a truncated file): an operation that
+    /// decodes is then exactly the one that was written. Bytes altered in place
+    /// can decode to different operations, which nothing here can detect.
+    pub fn scan_prefix(bytes: &[u8]) -> (OpLog, LogScan) {
+        let mut reader = Reader::new(bytes);
+        let mut log = OpLog::new();
+        let mut scan = LogScan {
+            recovered: 0,
+            declared: 0,
+            valid_bytes: 0,
+            stopped: None,
+        };
+
+        'segments: while !reader.is_empty() {
+            let actor_count = match reader.count() {
+                Ok(count) => count,
+                Err(error) => {
+                    scan.stopped = Some(error);
+                    break;
+                }
+            };
+            for _ in 0..actor_count {
+                let actor = (|| -> Result<Actor, AdfError> {
+                    let id = reader.u64()?;
+                    let name = std::str::from_utf8(reader.bytes_with_len()?)
+                        .map_err(|_| AdfError::Malformed("actor name is not UTF-8"))?
+                        .to_string();
+                    let is_agent = reader.u8()? != 0;
+                    Ok(Actor { id, name, is_agent })
+                })();
+                match actor {
+                    Ok(actor) => log.register_actor(actor),
+                    Err(error) => {
+                        scan.stopped = Some(error);
+                        break 'segments;
+                    }
+                }
+            }
+
+            let op_count = match reader.count() {
+                Ok(count) => count,
+                Err(error) => {
+                    scan.stopped = Some(error);
+                    break;
+                }
+            };
+            scan.declared += op_count;
+            for _ in 0..op_count {
+                match decode_op(&mut reader) {
+                    Ok(op) => {
+                        log.ops.entry(op.id).or_insert(op);
+                        scan.recovered += 1;
+                        scan.valid_bytes = reader.position();
+                    }
+                    Err(error) => {
+                        scan.stopped = Some(error);
+                        break 'segments;
+                    }
+                }
+            }
+            scan.valid_bytes = reader.position();
+        }
+        (log, scan)
+    }
+}
+
+/// What a salvage read of an op-log region found. See [`OpLog::scan_prefix`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogScan {
+    /// Operations decoded whole.
+    pub recovered: usize,
+    /// Operations declared by the segment headers that were read completely: a
+    /// lower bound on what the region holds. A segment whose operation count
+    /// was cut off, and every segment after it, is not counted, and the region
+    /// does not say how many operations those held.
+    pub declared: usize,
+    /// Bytes through the last whole operation, or through the last complete
+    /// segment when that is later.
+    pub valid_bytes: usize,
+    /// The decode error that ended the scan, if it did not reach the end.
+    pub stopped: Option<AdfError>,
 }
 
 fn encode_op(out: &mut Writer, op: &Op) {

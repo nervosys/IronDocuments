@@ -508,7 +508,7 @@ impl Session {
         after: Option<OpId>,
         block: Block,
     ) -> Result<OpId, Refusal> {
-        self.apply_commands(author, vec![Command::InsertBlock { after, block }])
+        self.apply_commands(author, vec![Command::InsertBlock { after, block, section: None }])
             .map(|receipt| receipt.operations[0])
     }
 

@@ -32,17 +32,18 @@ pub fn search(data: &[u8], document: &Document, query: &str) -> Result<Value, Pd
         // the live blocks), so a hit's block indexes the live sequence. Name
         // the node only when the live block at that index says the same thing:
         // a wrong identity is worse than none, and null means "cannot say".
-        let live = adf
+        let sections = adf
             .oplog()
-            .map(|log| log.materialize_with_ids(crate::id::NodeId::ROOT))
+            .map(|log| log.sections_with_ids())
             .unwrap_or_default();
         adf.search(query)?
             .into_iter()
             .map(|(chunk, text)| {
                 let block = chunk.blocks[0];
-                let node = (chunk.section == 0)
-                    .then(|| live.get(block as usize))
-                    .flatten()
+                let node = sections
+                    .iter()
+                    .find(|(section, _)| *section == chunk.section)
+                    .and_then(|(_, live)| live.get(block as usize))
                     .filter(|(_, candidate)| {
                         let mut body = String::new();
                         doc::block_text_into(candidate, &mut body);
@@ -177,13 +178,9 @@ pub fn verify(data: &[u8], text: &str, section: u32, block: u32) -> Result<Value
     // Provenance is keyed by import-time position. Where the history can say
     // which node that position was, name it, so a caller can cite by identity
     // from here on and stop depending on where the block happens to sit.
-    let node = if section == 0 {
-        original_nodes(&adf)
-            .get(block as usize)
-            .map(|id| json!({ "counter": id.counter, "actor": id.actor }))
-    } else {
-        None
-    };
+    let node = original_nodes(&adf, section)
+        .get(block as usize)
+        .map(|id| json!({ "counter": id.counter, "actor": id.actor }));
 
     Ok(match adf.provenance().verify(section, block, text) {
         Verification::Matches(row) => json!({
@@ -205,29 +202,30 @@ pub fn verify(data: &[u8], text: &str, section: u32, block: u32) -> Result<Value
     })
 }
 
-/// The node each import-time block of the first section was, in import order.
+/// The node each import-time block of `section` was, in import order.
 ///
 /// ADF keeps the snapshot as imported and the log as current, so the snapshot's
-/// block count is the number of originals, and the log's first root-level
-/// inserts, in id order, are those originals (`from_blocks` seeds them first).
-/// A position past that count is a title or a note, not a body block, and is
-/// correctly left out.
+/// block count is the number of originals, and the log's first inserts under
+/// that section's parent, in id order, are those originals (`from_sections`
+/// seeds them first). A position past that count is a title or a note, not a
+/// body block, and is correctly left out.
 ///
 /// Empty means "cannot say", never "no such node": the log may be absent, or
 /// seeded some other way. Every seeded block is checked against the hash
 /// recorded at import, so a log that disagrees with the provenance is refused
 /// rather than trusted. A wrong identity would be worse than none.
-fn original_nodes(adf: &AdfDoc) -> Vec<crate::id::NodeId> {
-    use crate::adf::oplog::Change;
+fn original_nodes(adf: &AdfDoc, section: u32) -> Vec<crate::id::NodeId> {
+    use crate::adf::oplog::{Change, section_parent};
 
     let Ok(log) = adf.oplog() else {
         return Vec::new();
     };
-    let count = adf.section(0).map_or(0, |section| section.blocks.len());
+    let count = adf.section(section).map_or(0, |section| section.blocks.len());
+    let parent = section_parent(section);
     let originals: Vec<_> = log
         .ops()
         .filter_map(|op| match &op.change {
-            Change::Insert { parent, block, .. } if parent.is_root() => Some((op.id, block)),
+            Change::Insert { parent: under, block, .. } if *under == parent => Some((op.id, block)),
             _ => None,
         })
         .take(count)
@@ -236,7 +234,7 @@ fn original_nodes(adf: &AdfDoc) -> Vec<crate::id::NodeId> {
         return Vec::new();
     }
     for (index, (_, block)) in originals.iter().enumerate() {
-        if let Some(row) = adf.provenance().find(0, index as u32) {
+        if let Some(row) = adf.provenance().find(section, index as u32) {
             let mut text = String::new();
             doc::block_text_into(block, &mut text);
             if crate::adf::provenance::Provenance::hash_text(text.trim()) != row.hash {
@@ -263,7 +261,11 @@ pub fn verify_node(data: &[u8], text: &str, node: crate::id::NodeId) -> Result<V
     }
     let adf = AdfDoc::open(data)?;
     let log = adf.oplog()?;
-    let live = log.materialize_with_ids(crate::id::NodeId::ROOT);
+    // The node's section is the parent its insert hangs under. Positions below
+    // are within that section.
+    let parent = log.parent_of(node);
+    let section = parent.and_then(crate::adf::oplog::section_of_parent);
+    let live = parent.map_or_else(Vec::new, |parent| log.materialize_with_ids(parent));
     let current = live.iter().position(|(id, _)| *id == node);
     let deleted = log.deleted().contains(&node);
     let named = json!({ "counter": node.counter, "actor": node.actor });
@@ -293,8 +295,9 @@ pub fn verify_node(data: &[u8], text: &str, node: crate::id::NodeId) -> Result<V
         .unwrap_or_default();
     let says_so = digest(&current_text) == digest(text);
 
-    let imported_as = original_nodes(&adf).iter().position(|id| *id == node);
-    let row = imported_as.and_then(|block| adf.provenance().find(0, block as u32));
+    let home = section.unwrap_or(0);
+    let imported_as = original_nodes(&adf, home).iter().position(|id| *id == node);
+    let row = imported_as.and_then(|block| adf.provenance().find(home, block as u32));
     let provenance = match row {
         Some(row) => json!({
             "source_page": row.page,
@@ -311,6 +314,7 @@ pub fn verify_node(data: &[u8], text: &str, node: crate::id::NodeId) -> Result<V
     Ok(json!({
         "status": if says_so { "matched" } else { "drifted" },
         "node": named,
+        "section": section,
         "current_block": current,
         "moved": match (current, imported_as) {
             (Some(now), Some(then)) => now != then,

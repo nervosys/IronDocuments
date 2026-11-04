@@ -426,17 +426,24 @@ impl<'a> AdfDoc<'a> {
         if log.is_empty() || self.profile() != Profile::Document {
             return Ok(true);
         }
-        let snapshot = if self.section_count() == 0 {
-            Vec::new()
-        } else {
-            self.section(0)?.blocks
-        };
-        let current = log.materialize(super::oplog::OpId::ROOT);
         let encode = |blocks: &[crate::doc::Block]| {
             serde_json::to_vec(blocks)
                 .map_err(|_| AdfError::Malformed("block content cannot be serialized"))
         };
-        Ok(encode(&snapshot)? == encode(&current)?)
+        // Every section the log addresses must still match its snapshot. A
+        // section the log does not address keeps its snapshot by definition.
+        for (section, live) in log.sections_with_ids() {
+            let snapshot = if (section as usize) < self.section_count() {
+                self.section(section)?.blocks
+            } else {
+                Vec::new()
+            };
+            let current: Vec<crate::doc::Block> = live.into_iter().map(|(_, block)| block).collect();
+            if encode(&snapshot)? != encode(&current)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Decode the whole document.
@@ -478,18 +485,28 @@ impl<'a> AdfDoc<'a> {
             document.sections.push(sheet.to_section());
         }
 
-        // The current block log addresses the first section. It must be
-        // replayed by every consumer, not just the reader's export path.
-        // Other sections and typed workbook cells retain their snapshot.
+        // The block log addresses every prose section it holds blocks for. It
+        // must be replayed by every consumer, not just the reader's export path.
+        // A section the log does not address keeps its snapshot, and so do
+        // typed workbook cells.
         let log = self.oplog()?;
         if !log.is_empty() && self.profile() == Profile::Document {
-            let blocks = log.materialize(super::oplog::OpId::ROOT);
-            match document.sections.first_mut() {
-                Some(section) => section.blocks = blocks,
-                None => document.sections.push(Section {
-                    blocks,
-                    ..Section::default()
-                }),
+            for (section, live) in log.sections_with_ids() {
+                let blocks: Vec<crate::doc::Block> = live.into_iter().map(|(_, block)| block).collect();
+                match section {
+                    0 => match document.sections.first_mut() {
+                        Some(first) => first.blocks = blocks,
+                        None => document.sections.push(Section {
+                            blocks,
+                            ..Section::default()
+                        }),
+                    },
+                    later => {
+                        if let Some(target) = document.sections.get_mut(later as usize) {
+                            target.blocks = blocks;
+                        }
+                    }
+                }
             }
         }
 

@@ -2,17 +2,23 @@
 //! Atomic block and workbook commands shared by human and agent clients.
 //! Prose commands currently address the root block sequence.
 
-use crate::adf::oplog::{Actor, Change, OpLog};
+use crate::adf::oplog::{Actor, Change, OpLog, section_of_parent, section_parent};
 use crate::doc::Block;
 use crate::id::NodeId;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
+    /// Insert a block after `after`, or first in its section when `after` is
+    /// absent. `section` names the prose section (0 when omitted); with an
+    /// anchor the anchor's section decides, and a disagreeing value is refused.
     InsertBlock {
         after: Option<NodeId>,
         block: Block,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<u32>,
     },
     ReplaceBlock {
         target: NodeId,
@@ -146,12 +152,30 @@ pub fn revision(log: &OpLog) -> Option<Revision> {
     })
 }
 
+/// One prose section's live blocks, each with the node that produced it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SectionBlocks {
+    pub section: u32,
+    pub blocks: Vec<(NodeId, Block)>,
+}
+
+/// Every prose section's live blocks, in section order. Section 0 is always first.
+pub fn section_views(log: &OpLog) -> Vec<SectionBlocks> {
+    log.sections_with_ids()
+        .into_iter()
+        .map(|(section, blocks)| SectionBlocks { section, blocks })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Preview {
     pub base_revision: Option<Revision>,
     pub receipt: ChangeSet,
-    /// Proposed root blocks; workbook edits use the typed workbook below.
+    /// Proposed blocks of the first prose section. Every section is in
+    /// `sections`; workbook edits use the typed workbook below.
     pub blocks: Vec<(NodeId, Block)>,
+    /// Proposed blocks of every prose section, in section order.
+    pub sections: Vec<SectionBlocks>,
     pub workbook: Option<crate::sheet::Workbook>,
     /// Net modeled changes, in stable identity/address order. Includes hidden
     /// content and cached formula values; absence is represented by null.
@@ -163,8 +187,13 @@ pub struct Preview {
 pub enum SemanticChange {
     Block {
         target: NodeId,
+        /// The prose section the block is in, after the change (before it, for
+        /// a deletion).
+        section: u32,
         before: Option<Box<Block>>,
         after: Option<Box<Block>>,
+        /// Positions in the flattened block sequence of all sections, in
+        /// section order.
         before_index: Option<usize>,
         after_index: Option<usize>,
     },
@@ -177,24 +206,30 @@ pub enum SemanticChange {
     },
 }
 
+/// Every block of every section, keyed by node, with its position in the
+/// flattened sequence and its section.
+fn index_blocks(sections: &[SectionBlocks]) -> BTreeMap<NodeId, (usize, u32, &Block)> {
+    let mut index = 0;
+    let mut out = BTreeMap::new();
+    for division in sections {
+        for (id, block) in &division.blocks {
+            out.insert(*id, (index, division.section, block));
+            index += 1;
+        }
+    }
+    out
+}
+
 fn semantic_diff(
     log: &OpLog,
     workbook: Option<&crate::sheet::Workbook>,
     staged: &Staged,
-    blocks: &[(NodeId, Block)],
+    sections: &[SectionBlocks],
 ) -> Vec<SemanticChange> {
-    use std::collections::{BTreeMap, BTreeSet};
-    let original = log.materialize_with_ids(NodeId::ROOT);
-    let before: BTreeMap<_, _> = original
-        .iter()
-        .enumerate()
-        .map(|(i, (id, block))| (*id, (i, block)))
-        .collect();
-    let after: BTreeMap<_, _> = blocks
-        .iter()
-        .enumerate()
-        .map(|(i, (id, block))| (*id, (i, block)))
-        .collect();
+    use std::collections::BTreeSet;
+    let original = section_views(log);
+    let before = index_blocks(&original);
+    let after = index_blocks(sections);
     let mut diff = Vec::new();
     for target in staged
         .receipt
@@ -207,17 +242,18 @@ fn semantic_diff(
         let new = after.get(&target);
         // Compare the full modeled block, including runs and hidden content.
         // Unchanged peers whose positions shift are not separate edits.
-        if serde_json::to_value(old.map(|(_, block)| block)).expect("serializable block")
-            == serde_json::to_value(new.map(|(_, block)| block)).expect("serializable block")
+        if serde_json::to_value(old.map(|(_, _, block)| *block)).expect("serializable block")
+            == serde_json::to_value(new.map(|(_, _, block)| *block)).expect("serializable block")
         {
             continue;
         }
         diff.push(SemanticChange::Block {
             target,
-            before: old.map(|(_, block)| Box::new((*block).clone())),
-            after: new.map(|(_, block)| Box::new((*block).clone())),
-            before_index: old.map(|(i, _)| *i),
-            after_index: new.map(|(i, _)| *i),
+            section: new.or(old).map_or(0, |(_, section, _)| *section),
+            before: old.map(|(_, _, block)| Box::new((*block).clone())),
+            after: new.map(|(_, _, block)| Box::new((*block).clone())),
+            before_index: old.map(|(i, _, _)| *i),
+            after_index: new.map(|(i, _, _)| *i),
         });
     }
     for (sheet, row, column) in staged
@@ -258,12 +294,17 @@ pub fn preview(
 ) -> Result<Preview, Refusal> {
     let base_revision = transaction.base_revision;
     let staged = stage(log, workbook, actor, authority, transaction)?;
-    let blocks = staged.log.materialize_with_ids(NodeId::ROOT);
-    let diff = semantic_diff(log, workbook, &staged, &blocks);
+    let sections = section_views(&staged.log);
+    let diff = semantic_diff(log, workbook, &staged, &sections);
+    let blocks = sections
+        .first()
+        .map(|division| division.blocks.clone())
+        .unwrap_or_default();
     Ok(Preview {
         base_revision,
         receipt: staged.receipt,
         blocks,
+        sections,
         workbook: staged.workbook,
         diff,
     })
@@ -520,7 +561,7 @@ fn stage(
             command,
             Command::InsertBlock { .. } | Command::ReplaceBlock { .. } | Command::DeleteBlock { .. }
         ) {
-            staged.materialize_with_ids(NodeId::ROOT)
+            staged.live_blocks()
         } else {
             Vec::new()
         };
@@ -650,11 +691,12 @@ fn stage(
                 )
             }
             Command::RestoreBlock { target } => {
-                if !staged.deleted().contains(&target) || !staged.ops().any(|op| {
-                    op.id == target
-                        && matches!(op.change,Change::Insert {parent,..} if parent==NodeId::ROOT)
-                }) {
-                    return Err(refuse("the restore target is not a deleted root block"));
+                if !staged.deleted().contains(&target)
+                    || !staged.parent_of(target).is_some_and(|parent| {
+                        section_of_parent(parent).is_some()
+                    })
+                {
+                    return Err(refuse("the restore target is not a deleted prose block"));
                 }
                 inverse = Some(Command::DeleteBlock { target });
                 (Change::Restore { target }, Some(target))
@@ -690,13 +732,40 @@ fn stage(
                 }
                 (Change::SetCell { sheet, cell }, None)
             }
-            Command::InsertBlock { after, block } => {
-                if after.is_some_and(|id| !exists(id)) {
-                    return Err(refuse("the insertion anchor is absent or deleted"));
-                }
+            Command::InsertBlock {
+                after,
+                block,
+                section,
+            } => {
+                // The section comes from the anchor when there is one, so a
+                // block can never be placed under a parent other than its own
+                // neighbour's. Without an anchor the block opens the section.
+                let parent = match after {
+                    Some(anchor) => {
+                        if !exists(anchor) {
+                            return Err(refuse("the insertion anchor is absent or deleted"));
+                        }
+                        let parent = staged
+                            .parent_of(anchor)
+                            .ok_or_else(|| refuse("the insertion anchor is not a block"))?;
+                        if section.is_some_and(|wanted| section_parent(wanted) != parent) {
+                            return Err(refuse("the insertion anchor is not in that section"));
+                        }
+                        parent
+                    }
+                    None => {
+                        let wanted = section.unwrap_or(0);
+                        if !staged.section_is_logged(wanted) {
+                            return Err(refuse(
+                                "that section has no blocks in this document's history and cannot take edits",
+                            ));
+                        }
+                        section_parent(wanted)
+                    }
+                };
                 (
                     Change::Insert {
-                        parent: NodeId::ROOT,
+                        parent,
                         left: after,
                         block,
                     },
@@ -822,6 +891,7 @@ mod tests {
             commands: vec![Command::InsertBlock {
                 after: None,
                 block: Block::paragraph("left"),
+                section: None,
             }],
         };
         let mut left = log.clone();
@@ -830,6 +900,7 @@ mod tests {
         divergent.commands = vec![Command::InsertBlock {
             after: None,
             block: Block::paragraph("right"),
+            section: None,
         }];
         // Give the other branch a distinct clock while retaining the same base.
         divergent.timestamp = 2;
@@ -906,6 +977,7 @@ mod tests {
             commands: vec![Command::InsertBlock {
                 after: None,
                 block: Block::paragraph("stale insertion"),
+                section: None,
             }],
         };
         log.apply(crate::adf::oplog::Op {
@@ -1141,6 +1213,7 @@ mod tests {
                 Command::InsertBlock {
                     after: None,
                     block: Block::paragraph("must roll back"),
+                    section: None,
                 },
                 Command::DeleteBlock {
                     target: NodeId::ROOT,

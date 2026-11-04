@@ -230,7 +230,7 @@ pub fn fingerprint(
         .filter(|op| wanted.contains(&op.id))
         .filter_map(|op| touch(op.id, &op.change))
         .collect();
-    let blocks = log.materialize_with_ids(NodeId::ROOT);
+    let blocks = log.live_blocks();
     let state: Vec<serde_json::Value> = keys
         .into_iter()
         .map(|key| match key {

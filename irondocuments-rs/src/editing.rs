@@ -36,13 +36,17 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
     let is_workbook =
         log.is_empty() && crate::agent_ops::workbook_of(document.data(), document).is_ok();
     if log.is_empty() && !is_workbook {
+        // Every prose section is seeded, each under its own parent. A single
+        // section seeds exactly as it always did.
         let semantic = document.semantic_view();
-        let blocks = semantic
-            .sections
-            .first()
-            .map(|section| section.blocks.as_slice())
-            .unwrap_or(&[]);
-        log = crate::adf::oplog::from_blocks(blocks, USER_ACTOR, 0);
+        log = crate::adf::oplog::from_sections(
+            semantic
+                .sections
+                .iter()
+                .map(|section| section.blocks.as_slice()),
+            USER_ACTOR,
+            0,
+        );
         log.register_actor(Actor {
             id: USER_ACTOR,
             name: "user".into(),
@@ -82,7 +86,14 @@ impl Editor {
         self.log.actor(AGENT_ACTOR).cloned().unwrap_or_else(agent)
     }
     pub fn state(&self) -> serde_json::Value {
-        serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"]},"blocks":self.log.materialize_with_ids(crate::id::NodeId::ROOT),"workbook":self.workbook,"scope":"first prose section or typed workbook cells"})
+        // `blocks` stays the first prose section, as it always was. `sections`
+        // lists every section, so a block in a later section can be addressed.
+        let sections = command::section_views(&self.log);
+        let first = sections
+            .first()
+            .map(|section| section.blocks.clone())
+            .unwrap_or_default();
+        serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"]},"blocks":first,"sections":sections,"workbook":self.workbook,"scope":"typed workbook cells, or every prose section's blocks (insert_block takes an optional section)"})
     }
     pub fn preview(
         &self,

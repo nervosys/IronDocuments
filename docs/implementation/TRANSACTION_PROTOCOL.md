@@ -16,7 +16,7 @@ The token detects history changes. It is not document lineage identity or cross-
 
 1. Read the current blocks or workbook and retain the full revision.
 2. Submit `preview_transaction` with that `base_revision` and a typed `commands` array.
-3. Inspect `preview.diff`, `preview.blocks`, `preview.workbook`, and `preview.receipt`. Blocks are the current root sequence only; later prose sections are outside this editing scope. Receipts include changed IDs/cells, warnings, proposed operations, and a proposed revision.
+3. Inspect `preview.diff`, `preview.blocks`, `preview.sections`, `preview.workbook`, and `preview.receipt`. `preview.blocks` is the first prose section; `preview.sections` holds every prose section's blocks in section order, and each block diff names its `section`. Receipts include changed IDs/cells, warnings, proposed operations, and a proposed revision.
 4. Apply the reviewed commands using `execute_transaction` and the **original base revision**, not the proposed receipt revision.
 5. If any history changed, refresh and preview again. A stale request is refused without applying any part of the batch.
 
@@ -26,7 +26,17 @@ Both actions accept prose insert/replace/delete/restore, cell set/clear, explici
 
 The reader host supplies a new advisory timestamp on each call. Consequently the preview's proposed revision fingerprint can differ from a subsequent commit even when the commands and semantic result agree. At the Rust API, identical actor, authority, base state, commands, and timestamp produce the same receipt in preview and commit.
 
-Staging uses one disposable log/workbook copy for either path. Previews return the entire proposed root sequence and typed workbook as well as focused diffs; response pagination, resource budgets, and incremental execution remain performance work. Cancellation, section-addressed edits, typing coalescence, and durable draft review remain unimplemented.
+Staging uses one disposable log/workbook copy for either path. Previews return the entire proposed block sequences and typed workbook as well as focused diffs; response pagination, resource budgets, and incremental execution remain performance work. Cancellation, typing coalescence, and durable draft review remain unimplemented.
+
+### Prose sections
+
+Every prose section's blocks are edited through the same log. Section 0 is seeded under the log root, as it always was. Section `n` (n ≥ 1) is seeded under the parent node `{ counter: 0, actor: n }`, which no operation can take, so a log that edits only section 0 is byte-for-byte what earlier versions wrote. Node ids are assigned in document order when the log is created and do not change when other blocks are inserted, deleted or restored.
+
+`insert_block` takes an optional `section` (default 0). With an `after` anchor the anchor's section decides, and a disagreeing `section` is refused. `replace_block`, `delete_block` and `restore_block` address a node, so the section comes from the node. A section must have blocks in the log to take edits: a section that was empty at import has none and is refused by number. A file whose log predates section parents keeps the snapshot for its later sections and refuses edits to them, until the document is re-imported.
+
+`state` returns `blocks` (section 0, unchanged) and `sections`: `[{ "section": n, "blocks": [[id, block], ...] }]`. Files whose log holds blocks under a later section are stamped ADF minor 9; all others stay minor 8.
+
+Not yet: nested blocks inside tables and lists are not addressable (a table is replaced whole), runs and styles are not editable, and the reader UI still shows and edits section 0 only.
 
 ### Durable request retries
 
@@ -88,7 +98,7 @@ Committed IndexedDB checkpoints survive the tested page reload; edits before a s
 
 ### Semantic preview diffs
 
-`preview.diff` is an additive schema-2 field: an array of net modeled changes. Each entry has `kind: "block"` or `kind: "cell"`, plus `before` and `after`. Null means absent: insertion has a null `before`, deletion has a null `after`. Block entries carry `target`, `before_index`, and `after_index` in the root sequence. Cell entries carry zero-based `sheet`, `row`, and `column` addresses and full typed cells, including formulas, formats, hyperlinks, and cached values.
+`preview.diff` is an additive schema-2 field: an array of net modeled changes. Each entry has `kind: "block"` or `kind: "cell"`, plus `before` and `after`. Null means absent: insertion has a null `before`, deletion has a null `after`. Block entries carry `target`, `section`, `before_index`, and `after_index`; the indexes are positions in the flattened sequence of all prose sections, in section order (identical to the root sequence for a one-section document). Cell entries carry zero-based `sheet`, `row`, and `column` addresses and full typed cells, including formulas, formats, hyperlinks, and cached values.
 
 Entries are ordered by block ID followed by cell address. Repeated edits to one object produce one final diff entry; edits that restore the initial modeled content produce none, although their operation receipts and history remain. Peers whose indexes shift because of another block's insertion or deletion are not separate edits. Undo/redo previews use this same diff path.
 

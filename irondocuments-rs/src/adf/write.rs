@@ -16,7 +16,19 @@ use super::index::{self, RetrievalChunk, TermIndexBuilder};
 use super::oplog::OpLog;
 use super::provenance::{self, Provenance};
 use super::wire::{self, Writer};
-use super::{ChunkEntry, ChunkKind, Header, Profile, VERSION_MAJOR, VERSION_MINOR, chunk_flags};
+use super::{
+    ChunkEntry, ChunkKind, Header, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR, VERSION_MINOR,
+    chunk_flags,
+};
+
+/// The minor a file needs for `log`: 9 only when the log holds blocks under a
+/// section parent, which a minor 8 reader would replay wrongly.
+fn minor_for(log: Option<&OpLog>) -> u16 {
+    match log {
+        Some(log) if log.has_section_blocks() => VERSION_MINOR,
+        _ => MINOR_WITHOUT_SECTIONS,
+    }
+}
 
 /// Builds an ADF file.
 #[derive(Debug, Default)]
@@ -358,7 +370,7 @@ impl AdfWriter {
 
         let header = Header {
             version_major: VERSION_MAJOR,
-            version_minor: VERSION_MINOR,
+            version_minor: minor_for(self.oplog.as_ref()),
             flags: 0,
             chunk_count: entries.len() as u32,
             chunk_table_offset,
@@ -414,7 +426,7 @@ pub fn append_ops(file: &mut Vec<u8>, log: &OpLog, _since: Option<super::oplog::
     }
 
     file.extend_from_slice(&segment);
-    header.version_minor = header.version_minor.max(VERSION_MINOR);
+    header.version_minor = header.version_minor.max(minor_for(Some(log)));
     header.oplog_len += segment.len() as u64;
 
     let mut head = Writer::new();

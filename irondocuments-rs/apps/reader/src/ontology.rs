@@ -106,7 +106,7 @@ pub fn capabilities() -> serde_json::Value {
             },
             {
                 "name": "insert_block",
-                "summary": "Insert a block after another, or at the start.",
+                "summary": "Insert a block after another, or at the start of the first prose section. An after anchor in any section inserts in that section; the reader action takes no section argument.",
                 "arguments": { "after": "op id or null", "markdown": "string" },
                 "attribution": "recorded against the agent actor"
             },

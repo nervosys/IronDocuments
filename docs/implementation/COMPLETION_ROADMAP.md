@@ -93,10 +93,26 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       *Partial (2026-11-02):* provenance can be verified by node id for the first
       prose section (`verify --node`); chunks, search hits, reader selections,
       other sections and sheets are still positional. See IDENTITY_SURVEY.md.
+      *Partial (2026-11-04):* every prose section's blocks now have node ids
+      (section `n` is seeded under parent `{counter 0, actor n}`; section 0
+      under the root, so one-section files are byte-identical). `verify --node`
+      and search hits name a node in any section. Still positional: chunks and
+      their stored index positions, reader selections, sheets, slides' titles and
+      notes, and the search `block` field (an index, not the node).
+      Sections empty at import have no ids and cannot take edits yet.
 
 ### 2b. One mutation path (ORI phase 2, ICP §2)
 - [ ] Extend the existing executor past the first section: nested blocks, runs,
       styles, tables, comments, assets, metadata.
+      *Partial (2026-11-04):* top-level blocks of every prose section go through
+      `insert_block` (optional `section`), `replace_block`, `delete_block` and
+      `restore_block`, with undo/redo, preview (diffs carry `section`), retry,
+      save and reopen (`tests/multi_section_edit.rs`). ADF minor 9 is written only
+      when the log holds later-section blocks. Remaining: nested blocks inside
+      tables and lists (a table is replaced whole), runs, styles, comments,
+      assets, metadata; reader UI still edits section 0 only; sections empty at
+      import are not addressable; a pre-section-parent log keeps later sections
+      read-only until re-import.
 - [ ] Idempotency keys, cancellation, transaction cause/rationale.
 - [ ] Changed ids, invalidated layout/index regions and recalc effects in receipts.
 - [ ] Prove CLI, MCP, reader and web produce equivalent semantic results for the

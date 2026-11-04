@@ -94,7 +94,16 @@ pub const VERSION_MAJOR: u16 = 1;
 // Minor 8 adds merges: a merge or unmerge of a range as tag 12, and the merged
 // ranges an undo of a delete restores, as tag 11. Minor 7 decoders reject both
 // tags, so they refuse the file rather than replay a sheet with wrong merges.
-pub const VERSION_MINOR: u16 = 8;
+// Minor 9 lets the log hold blocks under a section parent (`oplog::section_parent`),
+// so prose sections after the first are edited through the log. A minor 8 reader
+// replays only the root sequence and would show later sections as imported.
+// Only a file whose log holds such blocks is stamped 9; every other file keeps
+// minor 8 (`MINOR_WITHOUT_SECTIONS`), so single-section files do not change.
+pub const VERSION_MINOR: u16 = 9;
+
+/// The minor a log without section-parented blocks is written under. It is the
+/// minor those logs had before section parents existed.
+pub const MINOR_WITHOUT_SECTIONS: u16 = 8;
 
 /// Size of the fixed header, in bytes.
 pub const HEADER_LEN: usize = 64;

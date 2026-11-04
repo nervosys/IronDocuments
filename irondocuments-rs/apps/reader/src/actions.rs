@@ -332,7 +332,11 @@ pub(crate) fn execute_as(
                 .map_or(0, |op| op.id.counter);
             let mut commands = Vec::with_capacity(blocks.len());
             for block in blocks {
-                commands.push(irondocuments::command::Command::InsertBlock { after: left, block });
+                commands.push(irondocuments::command::Command::InsertBlock {
+                    after: left,
+                    block,
+                    section: None,
+                });
                 let Some(next) = counter.checked_add(1) else {
                     return error("the operation counter is exhausted");
                 };
@@ -559,7 +563,11 @@ fn block_edit_request(params: &Value, actor: u64) -> Result<Value, String> {
             // identical keyed preview remains identical after commit/reopen.
             let mut counter = revision.map_or(0, |revision| revision.head.counter);
             for block in blocks {
-                commands.push(Command::InsertBlock { after, block });
+                commands.push(Command::InsertBlock {
+                    after,
+                    block,
+                    section: None,
+                });
                 counter = counter
                     .checked_add(1)
                     .ok_or("the operation counter is exhausted")?;

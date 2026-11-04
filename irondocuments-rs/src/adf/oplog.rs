@@ -34,7 +34,7 @@
 //! actor is an agent — so attribution and history come from the storage layer
 //! instead of being maintained beside it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::doc::Block;
 
@@ -257,6 +257,61 @@ impl OpLog {
             .into_iter()
             .filter_map(|id| self.resolve(id).map(|block| (id, block)))
             .collect()
+    }
+
+    /// Every section the log addresses, in section order, each with its live
+    /// blocks. Section 0 is always present; a later section appears only when
+    /// the log holds blocks under its section parent.
+    pub fn sections_with_ids(&self) -> Vec<(u32, Vec<(OpId, Block)>)> {
+        let mut sections: BTreeSet<u32> = BTreeSet::from([0]);
+        for op in self.ops.values() {
+            if let Change::Insert { parent, .. } = op.change
+                && let Some(section) = section_of_parent(parent)
+            {
+                sections.insert(section);
+            }
+        }
+        sections
+            .into_iter()
+            .map(|section| (section, self.materialize_with_ids(section_parent(section))))
+            .collect()
+    }
+
+    /// The live blocks of every section, flattened in section order.
+    pub fn live_blocks(&self) -> Vec<(OpId, Block)> {
+        self.sections_with_ids()
+            .into_iter()
+            .flat_map(|(_, blocks)| blocks)
+            .collect()
+    }
+
+    /// The parent an inserted block hangs under, or `None` if `node` is not an
+    /// insert in this log.
+    pub fn parent_of(&self, node: OpId) -> Option<OpId> {
+        match self.ops.get(&node)?.change {
+            Change::Insert { parent, .. } => Some(parent),
+            _ => None,
+        }
+    }
+
+    /// Whether section `section` can take edits through this log. Section 0
+    /// always can. A later section can once the log holds its blocks, deleted
+    /// ones included; a section that was empty at import has none, and is
+    /// refused until a later format gives it an anchor.
+    pub fn section_is_logged(&self, section: u32) -> bool {
+        section == 0
+            || self.ops.values().any(|op| {
+                matches!(op.change, Change::Insert { parent, .. } if parent == section_parent(section))
+            })
+    }
+
+    /// Whether any block sits under a section other than the first. Only such
+    /// a log needs the newer file minor; every other log keeps the old bytes.
+    pub fn has_section_blocks(&self) -> bool {
+        self.ops.values().any(|op| {
+            matches!(op.change, Change::Insert { parent, .. }
+                if section_of_parent(parent).is_some_and(|section| section != 0))
+        })
     }
 
     /// Tombstoned nodes, so a caller can distinguish "never existed" from
@@ -760,21 +815,56 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
     })
 }
 
+/// The parent node of prose section `section`'s blocks.
+///
+/// Section 0 hangs under [`OpId::ROOT`], as it always has, so a log that only
+/// edits the first section is byte-for-byte what earlier versions wrote. Section
+/// `n` hangs under `{ counter: 0, actor: n }`. Operation ids are allocated from
+/// counter 1, so no operation can take one of these ids.
+pub fn section_parent(section: u32) -> OpId {
+    OpId {
+        counter: 0,
+        actor: u64::from(section),
+    }
+}
+
+/// The section whose blocks hang under `parent`, if `parent` is a section parent.
+pub fn section_of_parent(parent: OpId) -> Option<u32> {
+    if parent.counter != 0 {
+        return None;
+    }
+    u32::try_from(parent.actor).ok()
+}
+
 /// Build a log that reproduces an existing document, so an imported file can be
 /// edited collaboratively from the moment it is opened.
 pub fn from_blocks(blocks: &[Block], author: u64, timestamp: u64) -> OpLog {
+    from_sections([blocks], author, timestamp)
+}
+
+/// Build a log that reproduces every prose section of a document. Section `n`'s
+/// blocks are inserted in order under [`section_parent`]`(n)`. Section 0 is
+/// seeded first, so for a single section this is exactly [`from_blocks`].
+pub fn from_sections<'a>(
+    sections: impl IntoIterator<Item = &'a [Block]>,
+    author: u64,
+    timestamp: u64,
+) -> OpLog {
     let mut log = OpLog::new();
-    let mut left = None;
-    for block in blocks {
-        left = Some(log.push(
-            author,
-            timestamp,
-            Change::Insert {
-                parent: OpId::ROOT,
-                left,
-                block: block.clone(),
-            },
-        ));
+    for (section, blocks) in sections.into_iter().enumerate() {
+        let parent = section_parent(section as u32);
+        let mut left = None;
+        for block in blocks {
+            left = Some(log.push(
+                author,
+                timestamp,
+                Change::Insert {
+                    parent,
+                    left,
+                    block: block.clone(),
+                },
+            ));
+        }
     }
     log
 }

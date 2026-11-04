@@ -61,6 +61,15 @@ pub struct Hit {
     pub score: Option<f32>,
 }
 
+/// One prose section as the reader lists it. See [`Session::prose_sections`].
+#[derive(Debug, Clone)]
+pub struct ProseSection {
+    pub section: u32,
+    pub editable: bool,
+    /// Each block with its node id, or `None` for a read-only section.
+    pub blocks: Vec<(Option<OpId>, irondocuments::doc::Block)>,
+}
+
 /// An open document and everything the app knows about it.
 /// A page together with the pixel budget it was decoded for: the same page
 /// shown in a bigger window is a different set of textures.
@@ -869,16 +878,70 @@ impl Session {
             semantic.sections = workbook.to_semantic().sections;
             return semantic;
         }
-        let blocks = self.log.materialize(OpId::ROOT);
-
-        match semantic.sections.first_mut() {
-            Some(section) => section.blocks = blocks,
-            None => semantic.sections.push(irondocuments::doc::Section {
-                blocks,
-                ..irondocuments::doc::Section::default()
-            }),
+        // Every section the log addresses replaces its snapshot blocks, so an
+        // edit in a later section shows and exports. A section the log does not
+        // address keeps the blocks it was opened with.
+        for (section, blocks) in self.log.sections_with_ids() {
+            let index = section as usize;
+            if semantic.sections.len() <= index {
+                semantic
+                    .sections
+                    .resize_with(index + 1, irondocuments::doc::Section::default);
+            }
+            semantic.sections[index].blocks = blocks.into_iter().map(|(_, block)| block).collect();
         }
         semantic
+    }
+
+    /// Every prose section in document order. `editable` is whether the log
+    /// can take edits to it. An editable section's blocks carry their node
+    /// ids; a read-only section lists its opened blocks with none.
+    pub fn prose_sections(&self) -> Vec<ProseSection> {
+        if self.workbook.is_some() {
+            return vec![ProseSection {
+                section: 0,
+                editable: true,
+                blocks: Vec::new(),
+            }];
+        }
+        let snapshot = self.document.semantic_view();
+        let logged_count = self
+            .log
+            .sections_with_ids()
+            .last()
+            .map_or(0, |(section, _)| *section as usize + 1);
+        let count = snapshot.sections.len().max(logged_count).max(1);
+        (0..count)
+            .map(|index| {
+                let section = index as u32;
+                if self.log.section_is_logged(section) {
+                    ProseSection {
+                        section,
+                        editable: true,
+                        blocks: self
+                            .log
+                            .materialize_with_ids(irondocuments::adf::oplog::section_parent(
+                                section,
+                            ))
+                            .into_iter()
+                            .map(|(id, block)| (Some(id), block))
+                            .collect(),
+                    }
+                } else {
+                    ProseSection {
+                        section,
+                        editable: false,
+                        blocks: snapshot
+                            .sections
+                            .get(index)
+                            .map_or_else(Vec::new, |opened| opened.blocks.clone())
+                            .into_iter()
+                            .map(|block| (None, block))
+                            .collect(),
+                    }
+                }
+            })
+            .collect()
     }
 
     /// Export to a text format.

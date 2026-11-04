@@ -286,30 +286,29 @@ pub(crate) fn execute_as(
             json!({ "hits": hits_to_json(&hits) })
         }
 
-        "get_blocks" => json!({
-            "history": irondocuments::history::items(session.log()),
-            "revision": irondocuments::command::revision(session.log()),
-            "blocks": session
-                .blocks()
-                .iter()
-                .enumerate()
-                .map(|(index, (id, block))| {
-                    let mut text = String::new();
-                    irondocuments::doc::block_text_into(block, &mut text);
-                    let (author, is_agent) = session
-                        .attribution(*id)
-                        .map(|(name, is_agent, _)| (name, is_agent))
-                        .unwrap_or_else(|| ("unknown".to_string(), false));
-                    json!({
-                        "index": index,
-                        "id": op_id_to_json(*id),
-                        "text": text.trim(),
-                        "author": author,
-                        "by_agent": is_agent,
-                    })
-                })
-                .collect::<Vec<_>>()
-        }),
+        // `blocks` is still the first prose section, as it always was. Every
+        // section, in document order, is under `sections`.
+        "get_blocks" => {
+            let sections = session.prose_sections();
+            let first = sections
+                .first()
+                .map(|section| section_blocks_json(session, &section.blocks))
+                .unwrap_or_default();
+            json!({
+                "history": irondocuments::history::items(session.log()),
+                "revision": irondocuments::command::revision(session.log()),
+                "blocks": first,
+                "sections": sections
+                    .iter()
+                    .map(|section| json!({
+                        "section": section.section,
+                        "editable": section.editable,
+                        "reason": (!section.editable).then_some(irondocuments::command::UNLOGGED_SECTION_REFUSAL),
+                        "blocks": section_blocks_json(session, &section.blocks),
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        }
 
         "insert_block" => {
             let Some(markdown) = params.get("markdown").and_then(Value::as_str) else {
@@ -323,6 +322,10 @@ pub(crate) fn execute_as(
             if blocks.is_empty() {
                 return error("'markdown' parsed to no blocks");
             }
+            let section = match section_param(params) {
+                Ok(section) => section,
+                Err(why) => return error(&why),
+            };
 
             let mut left = after;
             let mut counter = session
@@ -335,7 +338,7 @@ pub(crate) fn execute_as(
                 commands.push(irondocuments::command::Command::InsertBlock {
                     after: left,
                     block,
-                    section: None,
+                    section,
                 });
                 let Some(next) = counter.checked_add(1) else {
                     return error("the operation counter is exhausted");
@@ -553,6 +556,7 @@ fn block_edit_request(params: &Value, actor: u64) -> Result<Value, String> {
                 block: blocks.into_iter().next().unwrap(),
             });
         } else if operation == "insert" {
+            let section = section_param(params)?;
             let mut after = match params.get("after") {
                 None | Some(Value::Null) => None,
                 Some(value) => {
@@ -566,7 +570,7 @@ fn block_edit_request(params: &Value, actor: u64) -> Result<Value, String> {
                 commands.push(Command::InsertBlock {
                     after,
                     block,
-                    section: None,
+                    section,
                 });
                 counter = counter
                     .checked_add(1)
@@ -611,6 +615,45 @@ fn hits_to_json(hits: &[Hit]) -> Vec<Value> {
                 "page": hit.page,
                 "text": hit.text,
                 "score": hit.score,
+            })
+        })
+        .collect()
+}
+
+/// The optional `section` argument of an insert. Absent means section 0, as
+/// it always was; a section with an anchor is decided by the anchor instead.
+fn section_param(params: &Value) -> Result<Option<u32>, String> {
+    match params.get("section") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|number| u32::try_from(number).ok())
+            .map(Some)
+            .ok_or_else(|| "'section' must be a non-negative integer".to_string()),
+    }
+}
+
+/// Blocks as the reader lists them. A read-only section's blocks have no id.
+fn section_blocks_json(
+    session: &Session,
+    blocks: &[(Option<OpId>, irondocuments::doc::Block)],
+) -> Vec<Value> {
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(index, (id, block))| {
+            let mut text = String::new();
+            irondocuments::doc::block_text_into(block, &mut text);
+            let (author, is_agent) = id
+                .and_then(|id| session.attribution(id))
+                .map(|(name, is_agent, _)| (name, is_agent))
+                .unwrap_or_else(|| ("unknown".to_string(), false));
+            json!({
+                "index": index,
+                "id": id.map(op_id_to_json),
+                "text": text.trim(),
+                "author": author,
+                "by_agent": is_agent,
             })
         })
         .collect()
@@ -1110,6 +1153,161 @@ Body text.
         let before = session.as_ref().unwrap().blocks().len();
         execute(&mut session, "delete_block", &json!({ "target": target }));
         assert_eq!(session.as_ref().unwrap().blocks().len(), before - 1);
+    }
+
+    fn sectioned(html: &str) -> Option<Session> {
+        Some(Session::open_with_hint(html.as_bytes().to_vec(), Some("report.html")).unwrap())
+    }
+
+    #[test]
+    fn every_prose_section_lists_inserts_replaces_deletes_and_undoes_by_id() {
+        let mut session = sectioned(
+            "<section><p>Alpha</p></section><section><p>Bravo</p></section><section><p>Charlie</p></section>",
+        );
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        let sections = state["sections"].as_array().unwrap().clone();
+        assert_eq!(sections.len(), 3);
+        assert!(
+            sections
+                .iter()
+                .all(|s| s["editable"] == true && s["reason"].is_null())
+        );
+        assert_eq!(state["blocks"], sections[0]["blocks"]);
+        assert_eq!(sections[2]["blocks"][0]["text"], "Charlie");
+        let bravo = sections[1]["blocks"][0]["id"].clone();
+        let charlie = sections[2]["blocks"][0]["id"].clone();
+
+        // Replacing by id reaches section 3, and the edit shows in export.
+        let replaced = execute(
+            &mut session,
+            "replace_block",
+            &json!({"target": charlie, "markdown": "Charlie revised"}),
+        );
+        assert!(replaced["replaced"].is_object(), "{replaced}");
+        assert!(
+            session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Charlie revised")
+        );
+
+        // An after anchor decides the section, so no section argument is needed.
+        let inserted = execute(
+            &mut session,
+            "insert_block",
+            &json!({"after": bravo, "markdown": "Bravo two"}),
+        );
+        assert!(inserted["inserted"].is_array(), "{inserted}");
+        // Naming a section with no anchor opens it.
+        let opened = execute(
+            &mut session,
+            "insert_block",
+            &json!({"section": 2, "markdown": "Delta opens three"}),
+        );
+        assert!(opened["inserted"].is_array(), "{opened}");
+
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        let texts = |state: &Value, section: usize| -> Vec<String> {
+            state["sections"][section]["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|block| block["text"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(texts(&state, 1), ["Bravo", "Bravo two"]);
+        assert_eq!(texts(&state, 2), ["Delta opens three", "Charlie revised"]);
+        assert_eq!(texts(&state, 0), ["Alpha"]);
+
+        // A disagreeing section beside an anchor is refused and changes nothing.
+        let refused = execute(
+            &mut session,
+            "insert_block",
+            &json!({"after": bravo, "section": 2, "markdown": "Wrong place"}),
+        );
+        assert!(
+            refused["error"].as_str().unwrap().contains("anchor"),
+            "{refused}"
+        );
+        assert_eq!(
+            execute(&mut session, "get_blocks", &json!({}))["revision"],
+            state["revision"]
+        );
+
+        // Delete in section 2, then undo brings it back in order.
+        let deleted = execute(&mut session, "delete_block", &json!({"target": bravo}));
+        assert!(deleted["deleted"].is_object(), "{deleted}");
+        let after_delete = execute(&mut session, "get_blocks", &json!({}));
+        assert_eq!(texts(&after_delete, 1), ["Bravo two"]);
+        let undone = execute(
+            &mut session,
+            "undo",
+            &json!({"base_revision": after_delete["revision"]}),
+        );
+        assert!(undone.get("error").is_none(), "{undone}");
+        assert_eq!(
+            texts(&execute(&mut session, "get_blocks", &json!({})), 1),
+            ["Bravo", "Bravo two"]
+        );
+        assert!(
+            session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Delta opens three")
+        );
+    }
+
+    #[test]
+    fn a_section_empty_at_import_is_listed_read_only_with_the_core_reason() {
+        let mut session = sectioned(
+            "<section><p>Alpha</p></section><section></section><section><p>Charlie</p></section>",
+        );
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        let sections = state["sections"].as_array().unwrap().clone();
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[1]["editable"], false);
+        assert_eq!(
+            sections[1]["reason"],
+            irondocuments::command::UNLOGGED_SECTION_REFUSAL
+        );
+        assert!(sections[1]["blocks"].as_array().unwrap().is_empty());
+
+        let refused = execute(
+            &mut session,
+            "insert_block",
+            &json!({"section": 1, "markdown": "Nope"}),
+        );
+        assert_eq!(
+            refused["error"],
+            irondocuments::command::UNLOGGED_SECTION_REFUSAL
+        );
+        let malformed = execute(
+            &mut session,
+            "insert_block",
+            &json!({"section": "two", "markdown": "Nope"}),
+        );
+        assert!(malformed["error"].as_str().unwrap().contains("section"));
+
+        // The section after it still takes edits by id.
+        let charlie = sections[2]["blocks"][0]["id"].clone();
+        let replaced = execute(
+            &mut session,
+            "replace_block",
+            &json!({"target": charlie, "markdown": "Charlie again"}),
+        );
+        assert!(replaced["replaced"].is_object(), "{replaced}");
+        assert!(
+            session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Charlie again")
+        );
     }
 
     #[test]

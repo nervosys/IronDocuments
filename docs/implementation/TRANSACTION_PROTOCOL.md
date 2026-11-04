@@ -36,7 +36,9 @@ Every prose section's blocks are edited through the same log. Section 0 is seede
 
 `state` returns `blocks` (section 0, unchanged) and `sections`: `[{ "section": n, "blocks": [[id, block], ...] }]`. Files whose log holds blocks under a later section are stamped ADF minor 9; all others stay minor 8.
 
-Not yet: nested blocks inside tables and lists are not addressable (a table is replaced whole), runs and styles are not editable, and the reader UI still shows and edits section 0 only.
+The reader's `get_blocks` returns `blocks` (section 0, unchanged) and `sections`: `[{ "section", "editable", "reason", "blocks" }]` in document order. A section that cannot take edits lists its blocks without ids and gives the core refusal as `reason`. The reader's `insert_block` takes the same optional `section`. The web edit panel lists every section.
+
+Not yet: nested blocks inside tables and lists are not addressable (a table is replaced whole), and runs and styles are not editable.
 
 ### Durable request retries
 

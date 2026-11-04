@@ -100,6 +100,12 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       their stored index positions, reader selections, sheets, slides' titles and
       notes, and the search `block` field (an index, not the node).
       Sections empty at import have no ids and cannot take edits yet.
+      *Partial (2026-11-04, reader):* the reader's `get_blocks` lists every
+      section (`sections`: `section`, `editable`, `reason`, `blocks`); the web
+      edit panel lists them in order, with "Beginning of section N" insert
+      targets; undo, save and reopen cover later sections
+      (`apps/reader/web/test-sections.mjs`). Read-only sections carry the core
+      refusal text (`UNLOGGED_SECTION_REFUSAL`) as their reason.
 
 ### 2b. One mutation path (ORI phase 2, ICP §2)
 - [ ] Extend the existing executor past the first section: nested blocks, runs,
@@ -110,9 +116,9 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       save and reopen (`tests/multi_section_edit.rs`). ADF minor 9 is written only
       when the log holds later-section blocks. Remaining: nested blocks inside
       tables and lists (a table is replaced whole), runs, styles, comments,
-      assets, metadata; reader UI still edits section 0 only; sections empty at
-      import are not addressable; a pre-section-parent log keeps later sections
-      read-only until re-import.
+      assets, metadata; sections empty at import are not addressable; a
+      pre-section-parent log keeps later sections read-only until re-import.
+      The reader's agent actions and web UI reach every section (2026-11-04).
 - [ ] Idempotency keys, cancellation, transaction cause/rationale.
 - [ ] Changed ids, invalidated layout/index regions and recalc effects in receipts.
 - [ ] Prove CLI, MCP, reader and web produce equivalent semantic results for the

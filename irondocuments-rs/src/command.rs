@@ -8,6 +8,12 @@ use crate::id::NodeId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Why an insert into a prose section is refused when that section has no
+/// blocks in the log: it was empty at import, or predates section parents.
+/// Readers show this text as the reason the section is read-only.
+pub const UNLOGGED_SECTION_REFUSAL: &str =
+    "that section has no blocks in this document's history and cannot take edits";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
@@ -756,9 +762,7 @@ fn stage(
                     None => {
                         let wanted = section.unwrap_or(0);
                         if !staged.section_is_logged(wanted) {
-                            return Err(refuse(
-                                "that section has no blocks in this document's history and cannot take edits",
-                            ));
+                            return Err(refuse(UNLOGGED_SECTION_REFUSAL));
                         }
                         section_parent(wanted)
                     }

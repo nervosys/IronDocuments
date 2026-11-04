@@ -68,7 +68,7 @@ pub fn capabilities() -> serde_json::Value {
             {"name":"preview_block_edit","summary":"Parse an insert, whole-block replacement or deletion into an exact typed transaction and validate a read-only preview. Replace requires exactly one Markdown block; insertion accepts up to 256 blocks and 1 MiB of Markdown. Commit the returned request through execute_transaction at the same revision.","arguments":{"operation":"insert | replace | delete","base_revision":"required complete revision or null","markdown":"required for insert/replace","target":"block ID for replace/delete","after":"optional block ID or null for insert","idempotency_key":"optional retry key retained in the generated request"},"returns":"request and semantic preview, or a refusal without mutation"},
             { "name": "create", "summary": "Create a native document, workbook or slide document in the same reader.", "arguments": { "kind": "document | spreadsheet | presentation" } },
             { "name": "open_bytes", "summary": "Open a document from supplied bytes; the only way in on platforms with no filesystem.", "arguments": { "bytes": "array of integers 0..=255", "name": "optional file name; its extension tells CSV and other plain-text formats apart" }, "returns": "an open summary, or a refusal naming why the bytes could not be opened" },
-            { "name": "get_blocks", "summary": "Read the current root blocks with their stable IDs, attribution and edit history, plus the complete revision to pass as base_revision.", "returns": "history, revision and blocks" },
+            { "name": "get_blocks", "summary": "Read the blocks with their stable IDs, attribution and edit history, plus the complete revision to pass as base_revision. `blocks` is the first prose section; `sections` lists every prose section in document order with `editable` and, when false, the `reason` it is read-only (a section with no blocks in the history). Only editable blocks have an id.", "returns": "history, revision, blocks (section 0) and sections: [{section, editable, reason, blocks}]" },
             { "name": "goto_page", "summary": "Move the viewport to a page. Changes view state only; never the document.", "arguments": { "page": "required page number" }, "returns": "the page now shown and the page count" },
             { "name": "capabilities", "summary": "Describe this application: formats read and written, every operation, and the concurrency model.", "returns": "this description" },
             { "name": "get_workbook", "summary": "Read the current typed workbook and revision; unavailable for documents without a cell model." },
@@ -106,16 +106,16 @@ pub fn capabilities() -> serde_json::Value {
             },
             {
                 "name": "insert_block",
-                "summary": "Insert a block after another, or at the start of the first prose section. An after anchor in any section inserts in that section; the reader action takes no section argument.",
-                "arguments": { "after": "op id or null", "markdown": "string" },
+                "summary": "Insert blocks after an anchor block, or at the start of a prose section. An after anchor decides the section and a disagreeing section is refused. With no anchor, `section` (default 0) names the section to open; that section must have blocks in the history.",
+                "arguments": { "after": "op id or null", "markdown": "string", "section": "optional prose section number, default 0; with an after anchor it must match the anchor's section" },
                 "attribution": "recorded against the agent actor"
             },
             {
                 "name": "replace_block",
-                "summary": "Replace a block's content, last-writer-wins.",
+                "summary": "Replace a block's content, last-writer-wins. The target's id decides its section, so any section's block can be replaced.",
                 "arguments": { "target": "op id", "markdown": "string" }
             },
-            { "name": "delete_block", "arguments": { "target": "op id" } },
+            { "name": "delete_block", "summary": "Delete a block by id, in any prose section.", "arguments": { "target": "op id" } },
             {
                 "name": "save",
                 "summary": "Save native ADF. Native hosts use guarded replacement at the opened/last-saved target; imports default to a sibling .adf. Conflicts preserve pending state. Browser hosts return bytes.",

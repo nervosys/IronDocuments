@@ -44,6 +44,13 @@
     background: var(--panel); color: var(--fg); border: 1px solid #777; border-radius: 6px; padding: 8px; font: inherit; }
   #blockEditor textarea { min-height: 140px; }
   #blockEditor pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #blockList h3 { font-size: 15px; margin: 16px 0 4px; }
+  #blockList ol { list-style: none; margin: 0; padding: 0; }
+  #blockList li { margin: 4px 0; }
+  #blockList button { width: 100%; min-height: 44px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  #blockList button[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: -3px; }
+  #blockList p { margin: 4px 0; opacity: .85; }
+  #blockList button:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
   #editReview article { border-top: 1px solid #777; padding-top: 8px; }
   .editActions { display: flex; flex-wrap: wrap; gap: 8px; }
   button:disabled { opacity: .5; cursor: default; }
@@ -105,6 +112,7 @@
       <h2>Edit document blocks</h2>
       <p>Write a Markdown draft, then preview the complete block changes before applying.</p>
       <p>Save keeps edits in a native document copy.</p>
+      <div id="blockList" aria-label="Document blocks by section"></div>
       <label>Change <select id="editOperation"><option value="insert">Insert blocks</option><option value="replace">Replace one block</option><option value="delete">Delete one block</option></select></label>
       <label id="editTargetLabel">Insert after <select id="editTarget"></select></label>
       <pre id="editCurrent" aria-label="Current visible block text"></pre>

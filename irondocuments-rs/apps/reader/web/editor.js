@@ -46,6 +46,7 @@ export class BlockEditor {
     this.current = document.getElementById("editCurrent");
     this.review = document.getElementById("editReview");
     this.apply = document.getElementById("applyDraft");
+    this.list = document.getElementById("blockList");
     this.pending = null; this.state = null;
     document.getElementById("editBlocks").onclick = () => {
       document.getElementById("cellEditor").hidden = true;
@@ -82,38 +83,107 @@ export class BlockEditor {
     const state = this.act("get_blocks");
     if (state.error) { this.say(state.error); return; }
     const safeId = (id) => Number.isSafeInteger(id?.counter) && Number.isSafeInteger(id?.actor);
-    if (state.blocks.some((block) => !safeId(block.id)) ||
-        (state.revision && (!safeId(state.revision.head) || state.revision.head.counter > Number.MAX_SAFE_INTEGER - 257))) {
+    // Read-only sections list their blocks without ids, so only ids that are present are checked.
+    const unsafe = (state.sections || []).some((section) => section.blocks.some((block) => block.id && !safeId(block.id)));
+    if (unsafe || (state.revision && (!safeId(state.revision.head) || state.revision.head.counter > Number.MAX_SAFE_INTEGER - 257))) {
       this.state = null; this.invalidate();
       this.say("This document uses identifiers beyond this browser's editing range."); return;
     }
     this.state = state; this.invalidate(); this.populate();
   }
+  // Editable sections only: a read-only section has no ids to target.
   populate() {
     const selected = this.target.value;
-    const options = (this.state?.blocks || []).map((block) => {
-      const option = document.createElement("option");
-      option.value = JSON.stringify(block.id);
-      option.textContent = `${block.index + 1}. ${block.text.slice(0, 100) || "Non-text block"}`;
-      return option;
+    const inserting = this.operation.value === "insert";
+    const groups = [];
+    const all = [];
+    for (const section of this.state?.sections || []) {
+      if (!section.editable) continue;
+      const options = [];
+      if (inserting) {
+        const start = document.createElement("option");
+        start.value = section.section === 0 ? "null" : JSON.stringify({ section: section.section });
+        start.textContent = section.section === 0 ? "Beginning of document" : `Beginning of section ${section.section + 1}`;
+        options.push(start);
+      }
+      for (const block of section.blocks) {
+        const option = document.createElement("option");
+        option.value = JSON.stringify(block.id);
+        option.textContent = `${block.index + 1}. ${block.text.slice(0, 100) || "Non-text block"}`;
+        options.push(option);
+      }
+      all.push(...options);
+      groups.push({ section: section.section, options });
+    }
+    const children = groups.map(({ section, options }) => {
+      const group = document.createElement("optgroup"); group.label = `Section ${section + 1}`;
+      group.append(...options);
+      return group;
     });
-    if (this.operation.value === "insert") {
-      const first = document.createElement("option"); first.value = "null"; first.textContent = "Beginning of document";
-      options.unshift(first);
-    }
-    if (selected && selected !== "null" && !options.some((option) => option.value === selected)) {
+    if (selected && selected !== "null" && !all.some((option) => option.value === selected)) {
       const missing = document.createElement("option"); missing.value = selected; missing.textContent = "Selected block no longer exists";
-      options.push(missing);
+      children.push(missing);
     }
-    this.target.replaceChildren(...options);
-    if (options.some((option) => option.value === selected)) this.target.value = selected;
-    document.getElementById("editTargetLabel").firstChild.textContent = this.operation.value === "insert" ? "Insert after " : "Target block ";
+    if (!children.length && inserting) {
+      const first = document.createElement("option"); first.value = "null"; first.textContent = "Beginning of document";
+      children.push(first);
+    }
+    this.target.replaceChildren(...children);
+    if (all.some((option) => option.value === selected) || selected === "null") this.target.value = selected;
+    document.getElementById("editTargetLabel").firstChild.textContent = inserting ? "Insert after " : "Target block ";
     this.markdown.disabled = this.operation.value === "delete";
+    this.renderList();
     this.showCurrent();
   }
+  // Every prose section in document order, each under a labelled region. A
+  // read-only section says why, in the words the core refused the edit with.
+  renderList() {
+    const sections = this.state?.sections || [];
+    const regions = sections.map((section) => {
+      const heading = document.createElement("h3");
+      heading.id = `blockSection${section.section}`;
+      heading.textContent = `Section ${section.section + 1} of ${sections.length}${section.editable ? "" : " (read-only)"}`;
+      const region = document.createElement("section");
+      region.setAttribute("aria-labelledby", heading.id);
+      region.append(heading);
+      if (!section.editable) {
+        const note = document.createElement("p"); note.textContent = `Read-only: ${section.reason}`; region.append(note);
+      } else if (!section.blocks.length) {
+        const note = document.createElement("p"); note.textContent = "No blocks yet. Insert at the beginning of this section."; region.append(note);
+      }
+      const list = document.createElement("ol");
+      for (const block of section.blocks) {
+        const item = document.createElement("li");
+        const label = `${block.index + 1}. ${block.text.slice(0, 100) || "Non-text block"}`;
+        if (block.id) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = label;
+          button.dataset.id = JSON.stringify(block.id);
+          button.onclick = () => this.choose(section.section, block);
+          item.append(button);
+        } else {
+          item.textContent = label;
+        }
+        list.append(item);
+      }
+      region.append(list);
+      return region;
+    });
+    this.list.replaceChildren(...regions);
+  }
+  choose(section, block) {
+    this.target.value = JSON.stringify(block.id);
+    this.invalidate(); this.showCurrent();
+    this.say(`Selected block ${block.index + 1} in section ${section + 1}.`);
+  }
   showCurrent() {
-    const block = this.state?.blocks.find((block) => JSON.stringify(block.id) === this.target.value);
+    const block = (this.state?.sections || []).flatMap((section) => section.blocks)
+      .find((block) => block.id && JSON.stringify(block.id) === this.target.value);
     this.current.textContent = block?.text || "";
+    for (const button of this.list.querySelectorAll("button[data-id]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.id === this.target.value));
+    }
   }
   preview() {
     this.invalidate();
@@ -121,7 +191,12 @@ export class BlockEditor {
     const params = { operation: this.operation.value, base_revision: this.state.revision,
       markdown: this.markdown.value, idempotency_key: `draft-${crypto.randomUUID()}` };
     const id = JSON.parse(this.target.value || "null");
-    params[this.operation.value === "insert" ? "after" : "target"] = id;
+    if (this.operation.value === "insert" && id?.section !== undefined) {
+      // "Beginning of section N" names a section rather than an anchor block.
+      params.after = null; params.section = id.section;
+    } else {
+      params[this.operation.value === "insert" ? "after" : "target"] = id;
+    }
     const result = this.act("preview_block_edit", params);
     if (result.error) { this.say(result.error); return; }
     this.pending = result.request;

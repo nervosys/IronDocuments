@@ -1,0 +1,1549 @@
+{
+  "prose": {
+    "final": {
+      "revision_head": {
+        "actor": 2,
+        "counter": 14
+      },
+      "sections": [
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 1
+              },
+              "text": "Alpha one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 2
+              },
+              "text": "Alpha two."
+            }
+          ],
+          "section": 0
+        },
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 2,
+                "counter": 9
+              },
+              "text": "Inserted at the head of section two."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 3
+              },
+              "text": "Beta one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 4
+              },
+              "text": "Beta two."
+            }
+          ],
+          "section": 1
+        },
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 5
+              },
+              "text": "Gamma one, replaced."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 6
+              },
+              "text": "Gamma two."
+            }
+          ],
+          "section": 2
+        }
+      ],
+      "workbook": null
+    },
+    "start": {
+      "revision_head": {
+        "actor": 1,
+        "counter": 6
+      },
+      "sections": [
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 1
+              },
+              "text": "Alpha one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 2
+              },
+              "text": "Alpha two."
+            }
+          ],
+          "section": 0
+        },
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 3
+              },
+              "text": "Beta one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 4
+              },
+              "text": "Beta two."
+            }
+          ],
+          "section": 1
+        },
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 5
+              },
+              "text": "Gamma one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 6
+              },
+              "text": "Gamma two."
+            }
+          ],
+          "section": 2
+        }
+      ],
+      "workbook": null
+    },
+    "steps": [
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 1,
+            "counter": 5
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 7
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 8
+        },
+        "status": "applied",
+        "step": "replace_block",
+        "transaction": {
+          "actor": 2,
+          "counter": 8
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 10
+        },
+        "status": "applied",
+        "step": "insert_block",
+        "transaction": {
+          "actor": 2,
+          "counter": 10
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 1,
+            "counter": 2
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "Delete"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 11
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 12
+        },
+        "status": "applied",
+        "step": "delete_block",
+        "transaction": {
+          "actor": 2,
+          "counter": 12
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 1,
+            "counter": 2
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "Delete"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "Restore"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 13
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 14
+        },
+        "status": "applied",
+        "step": "undo_delete_block",
+        "transaction": {
+          "actor": 2,
+          "counter": 14
+        },
+        "warnings": []
+      },
+      {
+        "because": "the replacement target is absent or deleted",
+        "status": "refused",
+        "step": "refused_unknown_node"
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "Delete"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "Restore"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "replayed": true,
+        "revision_head": {
+          "actor": 2,
+          "counter": 14
+        },
+        "status": "applied",
+        "step": "idempotent_retry_insert",
+        "transaction": {
+          "actor": 2,
+          "counter": 10
+        },
+        "warnings": []
+      }
+    ]
+  },
+  "workbook": {
+    "final": {
+      "revision_head": {
+        "actor": 2,
+        "counter": 10
+      },
+      "sections": [
+        {
+          "blocks": [],
+          "section": 0
+        }
+      ],
+      "workbook": {
+        "sheets": [
+          {
+            "cells": [
+              {
+                "column": 1,
+                "row": 0,
+                "value": {
+                  "type": "text",
+                  "value": "Value"
+                }
+              },
+              {
+                "column": 0,
+                "row": 1,
+                "value": {
+                  "type": "text",
+                  "value": "Rent"
+                }
+              },
+              {
+                "column": 1,
+                "row": 1,
+                "value": {
+                  "type": "number",
+                  "value": 1200.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 2,
+                "value": {
+                  "type": "text",
+                  "value": "Food"
+                }
+              },
+              {
+                "column": 1,
+                "row": 2,
+                "value": {
+                  "type": "number",
+                  "value": 450.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 4,
+                "value": {
+                  "type": "text",
+                  "value": "Travel"
+                }
+              },
+              {
+                "column": 1,
+                "row": 4,
+                "value": {
+                  "type": "number",
+                  "value": 90.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 5,
+                "value": {
+                  "type": "text",
+                  "value": "Total"
+                }
+              },
+              {
+                "column": 1,
+                "formula": "B2+B3+B5",
+                "row": 5,
+                "value": {
+                  "type": "number",
+                  "value": 1740.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 31,
+                "value": {
+                  "type": "text",
+                  "value": "XS-SET"
+                }
+              }
+            ],
+            "name": "Ledger"
+          }
+        ]
+      }
+    },
+    "start": {
+      "revision_head": null,
+      "sections": [
+        {
+          "blocks": [],
+          "section": 0
+        }
+      ],
+      "workbook": {
+        "sheets": [
+          {
+            "cells": [
+              {
+                "column": 0,
+                "row": 0,
+                "value": {
+                  "type": "text",
+                  "value": "Label"
+                }
+              },
+              {
+                "column": 1,
+                "row": 0,
+                "value": {
+                  "type": "text",
+                  "value": "Value"
+                }
+              },
+              {
+                "column": 0,
+                "row": 1,
+                "value": {
+                  "type": "text",
+                  "value": "Rent"
+                }
+              },
+              {
+                "column": 1,
+                "row": 1,
+                "value": {
+                  "type": "number",
+                  "value": 1200.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 2,
+                "value": {
+                  "type": "text",
+                  "value": "Food"
+                }
+              },
+              {
+                "column": 1,
+                "row": 2,
+                "value": {
+                  "type": "number",
+                  "value": 450.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 3,
+                "value": {
+                  "type": "text",
+                  "value": "Travel"
+                }
+              },
+              {
+                "column": 1,
+                "row": 3,
+                "value": {
+                  "type": "number",
+                  "value": 90.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 4,
+                "value": {
+                  "type": "text",
+                  "value": "Total"
+                }
+              },
+              {
+                "column": 1,
+                "formula": "B2+B3+B4",
+                "row": 4,
+                "value": {
+                  "type": "number",
+                  "value": 1740.0
+                }
+              }
+            ],
+            "name": "Ledger"
+          }
+        ]
+      }
+    },
+    "steps": [
+      {
+        "changed_cells": [
+          [
+            0,
+            30,
+            0
+          ]
+        ],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 1
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 2
+        },
+        "status": "applied",
+        "step": "set_cell",
+        "transaction": {
+          "actor": 2,
+          "counter": 2
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 3
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 4
+        },
+        "status": "applied",
+        "step": "clear_cell",
+        "transaction": {
+          "actor": 2,
+          "counter": 4
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 5
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 6
+        },
+        "status": "applied",
+        "step": "structural_edit",
+        "transaction": {
+          "actor": 2,
+          "counter": 6
+        },
+        "warnings": [
+          "structural edit on sheet 0: cells and references moved; changed cells are not itemized"
+        ]
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 7
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 8
+        },
+        "status": "applied",
+        "step": "merge_cells",
+        "transaction": {
+          "actor": 2,
+          "counter": 8
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 10
+        },
+        "status": "applied",
+        "step": "undo_merge_cells",
+        "transaction": {
+          "actor": 2,
+          "counter": 10
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [],
+        "replayed": false,
+        "revision_head": {
+          "actor": 2,
+          "counter": 10
+        },
+        "status": "applied",
+        "step": "recalculate",
+        "transaction": null,
+        "warnings": []
+      },
+      {
+        "because": "the worksheet does not exist",
+        "status": "refused",
+        "step": "refused_no_such_sheet"
+      },
+      {
+        "changed_cells": [
+          [
+            0,
+            30,
+            0
+          ]
+        ],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 1
+          }
+        ],
+        "replayed": true,
+        "revision_head": {
+          "actor": 2,
+          "counter": 10
+        },
+        "status": "applied",
+        "step": "idempotent_retry_set_cell",
+        "transaction": {
+          "actor": 2,
+          "counter": 2
+        },
+        "warnings": []
+      }
+    ]
+  }
+}

@@ -123,6 +123,14 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
 - [ ] Changed ids, invalidated layout/index regions and recalc effects in receipts.
 - [ ] Prove CLI, MCP, reader and web produce equivalent semantic results for the
       same actor, base revision and commands (cross-surface test).
+      *Partial (2026-11-04):* receipts, revision heads, operation logs, materialized
+      content and refusal text agree across the library, CLI, MCP, the reader
+      (native) and the browser build, for the scenario in `tests/cross_surface/`
+      (`tests/cross_surface.rs`, `apps/reader/tests/cross_surface.rs`,
+      `apps/reader/web/test-cross-surface.mjs`). Open: the raw revision token
+      differs on every surface, because each operation's wall-clock timestamp is
+      hashed into the log, and transaction entries store digests of that log.
+      See `docs/implementation/CROSS_SURFACE.md`.
 - [ ] Revision-token cost: incremental digest cache and a large-history benchmark
       (TRANSACTION_PROTOCOL notes the full-log re-encode).
 
@@ -173,6 +181,14 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
 **Exit gate (M1):** headless create → edit prose and a cell → save → reopen →
 search → verify citation → undo, through CLI and MCP, with measured results
 recorded. Record the limits.
+
+*Met (2026-11-04), CLI and MCP.* `tests/m1_exit_gate.rs` runs the full flow through
+both surfaces with the same assertions: prose from markdown→docx and from three
+HTML sections→ADF (the edit lands in a later section), and workbooks of 21 rows
+and of 100,000 cells. Timings and the limits found are in
+`docs/implementation/M1_EXIT_GATE.md`. The limits that matter for M1: cells have
+no citation identity (verify is prose-only), the CLI cannot create a workbook, and
+markdown or docx prose opens as one section.
 
 ---
 

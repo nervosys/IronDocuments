@@ -450,7 +450,74 @@ mod span_tests {
     }
 }
 
+/// A number as the General format shows it in text: `=A1&""`, `TEXT`, CONCAT
+/// and the cell's text in CSV and in the document's text.
+///
+/// It follows LibreOffice's conversion, which was checked case by case against
+/// LibreOffice 26.8 (`=x&""` read back as text). Fifteen significant digits,
+/// trailing zeros dropped. The result is written in fixed notation when the
+/// decimal exponent, after rounding to fifteen digits, is from -14 to 14:
+/// `1/3` is `0.333333333333333`, `0.1+0.2` is `0.3`, `0.00001` is `0.00001`.
+/// Outside that range it is written with an exponent: `1E+21`, `1.5E-15`,
+/// `1.23457E+19`. Integers below 2^53 are written in full even past fifteen
+/// digits, as LibreOffice does: `1234567890123456` is written in full.
+///
+/// Excel differs in two places, recorded here because it was not available to
+/// check: its exponent threshold for large values is 1E+15 in text, and its
+/// exponent has at least two digits (`1E+15`, `1E-05`). This writes two digits
+/// too; this LibreOffice build on Windows pads to three (`1E+021`).
+///
+/// Not for values that must round-trip: those use [`format_number_exact`].
 pub(crate) fn format_number(value: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    if value.fract() == 0.0 && value.abs() < EXACT_INTEGER_LIMIT {
+        return format!("{}", value as i64);
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    // Fifteen significant digits: `d.dddddddddddddde±x`, correctly rounded.
+    let rounded = format!("{:.14e}", value.abs());
+    let (mantissa, exponent) = rounded.split_once('e').unwrap_or((rounded.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    if (-14..=14).contains(&exponent) {
+        let body = if exponent >= 0 {
+            let point = exponent as usize + 1;
+            let (whole, fraction) = digits.split_at(point);
+            match fraction.is_empty() {
+                true => whole.to_string(),
+                false => format!("{whole}.{fraction}"),
+            }
+        } else {
+            let zeros = "0".repeat(exponent.unsigned_abs() as usize - 1);
+            format!("0.{zeros}{digits}")
+        };
+        let body = match body.contains('.') {
+            true => body.trim_end_matches('0').trim_end_matches('.').to_string(),
+            false => body,
+        };
+        return format!("{sign}{body}");
+    }
+    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+    format!(
+        "{sign}{mantissa}E{}{:02}",
+        if exponent < 0 { '-' } else { '+' },
+        exponent.unsigned_abs()
+    )
+}
+
+/// Integers below this are written in full by [`format_number`].
+const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
+
+/// A number as the shortest text that reads back as the same `f64`, with no
+/// exponent. This is what the stored forms need: the value attributes of ODS,
+/// the `<v>` of xlsx, the text read from BIFF, and the text the ADF index and
+/// its provenance hash are made from. Changing it would change stored values.
+pub(crate) fn format_number_exact(value: f64) -> String {
     if !value.is_finite() {
         return String::new();
     }
@@ -464,11 +531,11 @@ pub(crate) fn format_number(value: f64) -> String {
     text
 }
 
-/// The same, from stored text. Text that is not a number is returned unchanged,
-/// which is what keeps an error code like `#DIV/0!` intact.
+/// The exact form of stored number text. Text that is not a number is returned
+/// unchanged, which is what keeps an error code like `#DIV/0!` intact.
 pub(crate) fn format_number_text(text: &str) -> String {
     match text.parse::<f64>() {
-        Ok(value) => format_number(value),
+        Ok(value) => format_number_exact(value),
         Err(_) => text.to_string(),
     }
 }
@@ -700,5 +767,73 @@ mod date_tests {
         // condition in brackets is neither.
         assert!(!is_date_format(169, Some(r#""May" #,##0"#)));
         assert!(!is_date_format(170, Some("[Red]-#,##0.00")));
+    }
+}
+
+#[cfg(test)]
+mod general_text_tests {
+    use super::{format_number, format_number_exact, format_number_text};
+
+    /// Each expected text was read back from LibreOffice 26.8 (`=x&""`).
+    #[test]
+    fn general_text_matches_libreoffice() {
+        let cases: &[(f64, &str)] = &[
+            (1.0 / 3.0, "0.333333333333333"),
+            (-1.0 / 3.0, "-0.333333333333333"),
+            (0.1 + 0.2, "0.3"),
+            (0.1 * 3.0, "0.3"),
+            (1e14, "100000000000000"),
+            (1e15, "1000000000000000"),
+            (1e11, "100000000000"),
+            (1e21, "1E+21"),
+            (-1e15 - 0.0, "-1000000000000000"),
+            (1e20, "1E+20"),
+            (123456789012345678.0, "1.23456789012346E+17"),
+            (2f64.powi(70), "1.18059162071741E+21"),
+            (2f64.powi(53), "9.00719925474099E+15"),
+            (2f64.powi(53) - 1.0, "9007199254740991"),
+            (1234567890123456.0, "1234567890123456"),
+            (9.1e15, "9.1E+15"),
+            (0.00001, "0.00001"),
+            (0.000001234, "0.000001234"),
+            (1e-9, "0.000000001"),
+            (1.5e-14, "0.000000000000015"),
+            (1e-14, "0.00000000000001"),
+            (1e-15, "1E-15"),
+            (1.23e-15, "1.23E-15"),
+            (2f64.powi(-52), "2.22044604925031E-16"),
+            (1e-300, "1E-300"),
+            (123456789.123_456_79, "123456789.123457"),
+            (1.0 / 7.0, "0.142857142857143"),
+            (100.0 / 7.0, "14.2857142857143"),
+            (1234567.1234567891, "1234567.12345679"),
+            (0.5, "0.5"),
+            (0.0, "0"),
+            (-0.0, "0"),
+            (42.0, "42"),
+            (-42.5, "-42.5"),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(format_number(*value), *expected, "value {value:e}");
+        }
+    }
+
+    /// The exact form keeps every digit a stored value needs.
+    #[test]
+    fn exact_form_round_trips_every_value() {
+        for value in [0.1 + 0.2, 1.0 / 3.0, 1e-300, 1e21, 2f64.powi(70), 1e-15, -0.00001] {
+            let text = format_number_exact(value);
+            assert_eq!(text.parse::<f64>().ok(), Some(value), "{text}");
+        }
+        assert_eq!(format_number_exact(0.1 + 0.2), "0.30000000000000004");
+        assert_eq!(format_number_text("0.30000000000000004"), "0.30000000000000004");
+        assert_eq!(format_number_text("#DIV/0!"), "#DIV/0!");
+    }
+
+    /// Non-finite numbers have no text, as before.
+    #[test]
+    fn a_non_finite_number_has_no_general_text() {
+        assert_eq!(format_number(f64::NAN), "");
+        assert_eq!(format_number(f64::INFINITY), "");
     }
 }

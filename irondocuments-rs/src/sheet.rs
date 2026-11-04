@@ -244,7 +244,7 @@ impl Sheet {
 pub fn row_text(cells: &[Cell]) -> String {
     let mut text = String::new();
     for cell in cells {
-        let value = cell.value.to_text();
+        let value = cell.value.to_exact_text();
         if value.is_empty() {
             continue;
         }
@@ -326,15 +326,26 @@ pub enum Value {
 }
 
 impl Value {
-    /// How the cell reads to a human, ignoring number formatting.
+    /// How the cell reads to a human, ignoring number formatting: a number in
+    /// General form, to fifteen significant digits (see `formats::format_number`).
     pub fn to_text(&self) -> String {
         match self {
             Value::Empty => String::new(),
-            Value::Number(number) => crate::formats::format_number_text(&number.to_string()),
+            Value::Number(number) => crate::formats::format_number(*number),
             Value::Text(text) => text.clone(),
             Value::Bool(true) => "TRUE".to_string(),
             Value::Bool(false) => "FALSE".to_string(),
             Value::Error(error) => error.code().to_string(),
+        }
+    }
+
+    /// The same, except that a number is the shortest text that reads back as
+    /// the same `f64`. For the index and the provenance hash, which must not
+    /// change when the display rounds.
+    pub fn to_exact_text(&self) -> String {
+        match self {
+            Value::Number(number) => crate::formats::format_number_exact(*number),
+            other => other.to_text(),
         }
     }
 

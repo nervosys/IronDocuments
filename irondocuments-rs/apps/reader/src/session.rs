@@ -537,7 +537,7 @@ impl Session {
             // Replay the complete sorted log so conflicting cells converge
             // regardless of which branch was merged first.
             // KNOWN LIMIT: this replays cell operations onto the current workbook,
-            // so a merged log carrying structural edits is not replayed here;
+            // so a merged log carrying structural edits or merges is not replayed here;
             // reopen the saved file for the exact result (roadmap Stage 2/3).
             for op in self.log.ops() {
                 if let Change::ClearCell { sheet, row, column } = &op.change

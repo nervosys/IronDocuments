@@ -95,7 +95,9 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         }
         Change::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
         Change::ClearCell { sheet, row, column } => Some(Touch::Cell(*sheet, *row, *column)),
-        Change::Structure { sheet, .. } => Some(Touch::Sheet(*sheet)),
+        Change::Structure { sheet, .. } | Change::MergeCells { sheet, .. } => {
+            Some(Touch::Sheet(*sheet))
+        }
         Change::Transaction { .. } => None,
     }
 }
@@ -106,7 +108,9 @@ fn command_touch(command: &Command) -> Option<Touch> {
         | Command::RestoreBlock { target } => Some(Touch::Block(*target)),
         Command::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
         Command::ClearCell { sheet, row, column } => Some(Touch::Cell(*sheet, *row, *column)),
-        Command::StructuralEdit { sheet, .. } => Some(Touch::Sheet(*sheet)),
+        Command::StructuralEdit { sheet, .. }
+        | Command::MergeCells { sheet, .. }
+        | Command::UnmergeCells { sheet, .. } => Some(Touch::Sheet(*sheet)),
         _ => None,
     }
 }
@@ -239,7 +243,7 @@ pub fn fingerprint(
             ]),
             // Conservative: any later edit anywhere in the workbook blocks the
             // undo of a structural edit, because positions have shifted.
-            Touch::Sheet(_) => serde_json::json!([key, workbook]),
+            Touch::Sheet(_) => serde_json::json!([key, canonical_workbook(workbook)]),
             Touch::Cell(sheet, row, column) => serde_json::json!([
                 key,
                 workbook
@@ -249,6 +253,22 @@ pub fn fingerprint(
         })
         .collect();
     crate::adf::sha256::sha256(&serde_json::to_vec(&state).expect("modeled state serializes"))
+}
+
+/// The workbook as JSON, with each sheet's merges in a fixed order. The order a
+/// merge is recorded in is not content: an unmerge and its undo append the merge
+/// again, so the list can return in a different order, and a redo of the unmerge
+/// would then be refused as if later work had changed the sheet.
+fn canonical_workbook(workbook: Option<&crate::sheet::Workbook>) -> serde_json::Value {
+    let mut value = serde_json::to_value(workbook).unwrap_or(serde_json::Value::Null);
+    if let Some(sheets) = value.get_mut("sheets").and_then(|s| s.as_array_mut()) {
+        for sheet in sheets {
+            if let Some(merges) = sheet.get_mut("merges").and_then(|m| m.as_array_mut()) {
+                merges.sort_by_key(|merge| merge.to_string());
+            }
+        }
+    }
+    value
 }
 
 pub fn next(log: &OpLog, redo: bool) -> Option<NodeId> {

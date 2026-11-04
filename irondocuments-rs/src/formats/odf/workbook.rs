@@ -506,7 +506,7 @@ fn cell(
         "number-matrix-rows-spanned",
     ] {
         if e.attr_local(key).is_some() {
-            return Err(refuse("merged or matrix cells are not implemented"));
+            return Err(refuse("matrix (array) formulas are not implemented"));
         }
     }
     allowed(
@@ -1637,6 +1637,35 @@ mod tests {
             );
             assert!(parse(&data).is_err());
         }
+    }
+
+    /// LibreOffice styles the covered cells of a merge (borders, fills). A covered
+    /// cell holds nothing, so its style is accepted and the merge is read.
+    #[test]
+    fn a_styled_covered_cell_is_accepted_and_the_merge_is_read() {
+        let data = package(
+            "",
+            r#"<table:table table:name="M"><table:table-row><table:table-cell table:number-columns-spanned="2" office:value-type="string"><text:p>Title</text:p></table:table-cell><table:covered-table-cell table:style-name="ce1"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let merges: Vec<_> = book.sheets[0].merges.iter().map(|m| m.reference()).collect();
+        assert_eq!(merges, ["A1:B1"]);
+        assert!(book.sheets[0].cell(0, 1).is_none(), "a covered cell is not a value");
+    }
+
+    /// A matrix (array) formula is the one merge-like span still refused, and the
+    /// refusal says what it is.
+    #[test]
+    fn matrix_formulas_are_refused_by_name() {
+        let data = package(
+            "",
+            r#"<table:table table:name="X"><table:table-row><table:table-cell table:formula="of:={1;2}" table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="2" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table>"#,
+        );
+        let why = match parse(&data) {
+            Err(crate::PdfError::Unsupported(message)) => message,
+            other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
+        };
+        assert!(why.contains("matrix (array) formulas are not implemented"), "{why}");
     }
 
     #[test]

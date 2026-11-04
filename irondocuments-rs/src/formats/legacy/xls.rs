@@ -542,7 +542,7 @@ fn read_sheet(
                     &mut grid,
                     row as usize,
                     column as usize,
-                    format_number(value),
+                    format_number_exact(value),
                 );
             }
             // The string result of the formula immediately before it.
@@ -701,7 +701,7 @@ fn decode_rk(raw: u32) -> f64 {
     if scaled { value / 100.0 } else { value }
 }
 
-use crate::formats::format_number;
+use crate::formats::{format_number_exact, format_number};
 
 /// A number as its cell shows it: a date where the format says so, otherwise
 /// the number itself.

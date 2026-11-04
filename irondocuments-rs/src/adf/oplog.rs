@@ -110,6 +110,16 @@ pub enum Change {
         restore: Vec<(u32, crate::sheet::Cell)>,
         layout: Option<crate::sheet_edit::StructureLayout>,
     },
+    /// Merge (`merge` true) or unmerge one range of a sheet. A merge removes the
+    /// cells the range covers, which `restore` lists so the log says what was
+    /// discarded; an unmerge removes the merge and sets `restore`, the covered
+    /// cells an undo gives back. Added in ADF 1.8 as tag 12.
+    MergeCells {
+        sheet: u32,
+        range: crate::sheet::Range,
+        merge: bool,
+        restore: Vec<(u32, crate::sheet::Cell)>,
+    },
 }
 
 /// An operation: an identified, attributed, timestamped change.
@@ -143,6 +153,12 @@ const TAG_STRUCTURE_LAYOUT: u8 = 9;
 /// new field on tag 9, so tag 9 keeps its bytes for every layout without a
 /// frozen pane. Added in ADF 1.7.
 const TAG_STRUCTURE_LAYOUT_FROZEN: u8 = 10;
+/// A structural layout that carries the merged ranges an undo of a delete puts
+/// back. Its own tag: the frozen count is an optional field here, not a trailing
+/// `u32`, so tags 9 and 10 keep their bytes. Added in ADF 1.8.
+const TAG_STRUCTURE_LAYOUT_MERGES: u8 = 11;
+/// A merge or unmerge of one range. Added in ADF 1.8; a 1.7 reader rejects it.
+const TAG_MERGE_CELLS: u8 = 12;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -496,6 +512,7 @@ fn encode_op(out: &mut Writer, op: &Op) {
             layout,
         } => {
             out.u8(match layout {
+                Some(layout) if layout.merges.is_some() => TAG_STRUCTURE_LAYOUT_MERGES,
                 Some(layout) if layout.frozen.is_some() => TAG_STRUCTURE_LAYOUT_FROZEN,
                 Some(_) => TAG_STRUCTURE_LAYOUT,
                 None => TAG_STRUCTURE,
@@ -521,9 +538,37 @@ fn encode_op(out: &mut Writer, op: &Op) {
                     out.u32(*position);
                     out.u32(*index);
                 }
-                if let Some(frozen) = layout.frozen {
+                if let Some(merges) = &layout.merges {
+                    out.option(layout.frozen, |w, frozen| w.u32(frozen));
+                    out.usize(merges.len());
+                    for merge in merges {
+                        out.u32(merge.first_row);
+                        out.u32(merge.first_column);
+                        out.u32(merge.last_row);
+                        out.u32(merge.last_column);
+                    }
+                } else if let Some(frozen) = layout.frozen {
                     out.u32(frozen);
                 }
+            }
+        }
+        Change::MergeCells {
+            sheet,
+            range,
+            merge,
+            restore,
+        } => {
+            out.u8(TAG_MERGE_CELLS);
+            out.u32(*sheet);
+            out.u8(u8::from(*merge));
+            out.u32(range.first_row);
+            out.u32(range.first_column);
+            out.u32(range.last_row);
+            out.u32(range.last_column);
+            out.usize(restore.len());
+            for (target, cell) in restore {
+                out.u32(*target);
+                out.bytes_with_len(&codec::encode_cell_standalone(cell));
             }
         }
         Change::Transaction { entry } => {
@@ -600,7 +645,37 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
             )
             .map_err(|_| AdfError::Malformed("invalid transaction history"))?,
         },
-        tag @ (TAG_STRUCTURE | TAG_STRUCTURE_LAYOUT | TAG_STRUCTURE_LAYOUT_FROZEN) => {
+        TAG_MERGE_CELLS => {
+            let sheet = reader.u32()?;
+            let merge = match reader.u8()? {
+                0 => false,
+                1 => true,
+                _ => return Err(AdfError::Malformed("unknown merge kind")),
+            };
+            let range = crate::sheet::Range {
+                first_row: reader.u32()?,
+                first_column: reader.u32()?,
+                last_row: reader.u32()?,
+                last_column: reader.u32()?,
+            };
+            let count = reader.count()?;
+            let mut restore = Vec::with_capacity(count.min(4096));
+            for _ in 0..count {
+                let target = reader.u32()?;
+                restore.push((target, codec::decode_cell_standalone(reader.bytes_with_len()?)?));
+            }
+            Change::MergeCells {
+                sheet,
+                range,
+                merge,
+                restore,
+            }
+        }
+        tag
+            @ (TAG_STRUCTURE
+            | TAG_STRUCTURE_LAYOUT
+            | TAG_STRUCTURE_LAYOUT_FROZEN
+            | TAG_STRUCTURE_LAYOUT_MERGES) => {
             let sheet = reader.u32()?;
             let axis = match reader.u8()? {
                 0 => crate::sheet_edit::Axis::Row,
@@ -638,16 +713,33 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
                 for _ in 0..hidden_count {
                     hidden.push((reader.u32()?, reader.u32()?));
                 }
-                let frozen = if tag == TAG_STRUCTURE_LAYOUT_FROZEN {
-                    Some(reader.u32()?)
+                let (frozen, merges) = if tag == TAG_STRUCTURE_LAYOUT_MERGES {
+                    let frozen = reader.option(|r| r.u32())?;
+                    let merge_count = reader.count()?;
+                    let mut merges = Vec::with_capacity(merge_count.min(4096));
+                    for _ in 0..merge_count {
+                        merges.push(crate::sheet::Range {
+                            first_row: reader.u32()?,
+                            first_column: reader.u32()?,
+                            last_row: reader.u32()?,
+                            last_column: reader.u32()?,
+                        });
+                    }
+                    (frozen, Some(merges))
                 } else {
-                    None
+                    let frozen = if tag == TAG_STRUCTURE_LAYOUT_FROZEN {
+                        Some(reader.u32()?)
+                    } else {
+                        None
+                    };
+                    (frozen, None)
                 };
                 Some(crate::sheet_edit::StructureLayout {
                     len,
                     sizes,
                     hidden,
                     frozen,
+                    merges,
                 })
             };
             Change::Structure {
@@ -754,6 +846,7 @@ mod tests {
             sizes: vec![2.5, 0.0],
             hidden: vec![(0, 1), (3, 2)],
             frozen: None,
+            merges: None,
         };
         let mut log = OpLog::new();
         log.apply(structural(Some(layout.clone())));
@@ -796,6 +889,7 @@ mod tests {
             sizes: vec![2.5],
             hidden: vec![(0, 1)],
             frozen: None,
+            merges: None,
         };
         let mut log = OpLog::new();
         log.apply(structural(Some(layout.clone())));
@@ -821,6 +915,7 @@ mod tests {
             sizes: vec![2.5],
             hidden: vec![(0, 1)],
             frozen: Some(3),
+            merges: None,
         };
         let mut log = OpLog::new();
         log.apply(structural(Some(layout.clone())));
@@ -835,5 +930,89 @@ mod tests {
             } => assert_eq!(*read, layout),
             other => panic!("frozen count lost: {other:?}"),
         }
+    }
+
+    fn merge_op(merge: bool, restore: Vec<(u32, crate::sheet::Cell)>) -> Op {
+        Op {
+            id: OpId { counter: 1, actor: 2 },
+            author: 2,
+            timestamp: 3,
+            change: Change::MergeCells {
+                sheet: 0,
+                range: crate::sheet::Range::parse("B2:C3").unwrap(),
+                merge,
+                restore,
+            },
+        }
+    }
+
+    /// A merge operation round trips under tag 12, with the cells it discarded
+    /// and the cells an unmerge gives back.
+    #[test]
+    fn a_merge_round_trips_under_its_own_tag() {
+        let cell = crate::sheet::Cell::new(2, 2, crate::sheet::Value::Number(7.0));
+        for (merge, restore) in [
+            (true, vec![(0, cell.clone())]),
+            (false, vec![(0, cell.clone())]),
+            (false, vec![]),
+        ] {
+            let mut log = OpLog::new();
+            log.apply(merge_op(merge, restore.clone()));
+            let bytes = log.encode();
+            assert!(bytes.contains(&TAG_MERGE_CELLS));
+            let parsed = OpLog::parse(&bytes).unwrap();
+            match &parsed.ops().next().unwrap().change {
+                Change::MergeCells {
+                    sheet,
+                    range,
+                    merge: read_merge,
+                    restore: read_restore,
+                } => {
+                    assert_eq!(*sheet, 0);
+                    assert_eq!(*read_merge, merge);
+                    assert_eq!(range.reference(), "B2:C3");
+                    assert_eq!(read_restore.len(), restore.len());
+                }
+                other => panic!("merge lost: {other:?}"),
+            }
+        }
+    }
+
+    /// A layout with merges round trips under tag 11, with and without a frozen
+    /// pane, and a layout without merges keeps tags 9 and 10.
+    #[test]
+    fn a_layout_with_merges_round_trips_under_tag_eleven() {
+        let merges = vec![
+            crate::sheet::Range::parse("A1:B2").unwrap(),
+            crate::sheet::Range::parse("D4:D9").unwrap(),
+        ];
+        for frozen in [None, Some(3)] {
+            let layout = StructureLayout {
+                len: 4,
+                sizes: vec![2.5],
+                hidden: vec![(0, 1)],
+                frozen,
+                merges: Some(merges.clone()),
+            };
+            let mut log = OpLog::new();
+            log.apply(structural(Some(layout.clone())));
+            let bytes = log.encode();
+            assert!(bytes.contains(&TAG_STRUCTURE_LAYOUT_MERGES));
+            let parsed = OpLog::parse(&bytes).unwrap();
+            match &parsed.ops().next().unwrap().change {
+                Change::Structure { layout: Some(read), .. } => assert_eq!(*read, layout),
+                other => panic!("merges lost: {other:?}"),
+            }
+        }
+        let plain = StructureLayout {
+            len: 4,
+            sizes: vec![2.5],
+            hidden: vec![(0, 1)],
+            frozen: Some(3),
+            merges: None,
+        };
+        let mut log = OpLog::new();
+        log.apply(structural(Some(plain)));
+        assert!(log.encode().contains(&TAG_STRUCTURE_LAYOUT_FROZEN));
     }
 }

@@ -47,12 +47,52 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout: Option<crate::sheet_edit::StructureLayout>,
     },
+    /// Merge a range into one cell, keeping its top-left cell. The cells it
+    /// covers must hold nothing, unless `discard` is set; cells that hold only a
+    /// style are removed. The undo gives the removed cells back. The range is
+    /// `"A1:C3"` or the object form `{first_row, first_column, last_row,
+    /// last_column}`.
+    MergeCells {
+        sheet: u32,
+        #[serde(deserialize_with = "range_argument")]
+        range: crate::sheet::Range,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        discard: bool,
+    },
+    /// Remove the merge that is exactly `range`. `restore` sets the covered cells
+    /// that an undo of a merge gives back; each must lie inside the range.
+    UnmergeCells {
+        sheet: u32,
+        #[serde(deserialize_with = "range_argument")]
+        range: crate::sheet::Range,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        restore: Vec<(u32, crate::sheet::Cell)>,
+    },
     Undo {
         transaction: NodeId,
     },
     Redo {
         transaction: NodeId,
     },
+}
+
+/// A range as an agent writes it (`"A1:C3"`), or in the object form it serializes to.
+fn range_argument<'de, D>(deserializer: D) -> Result<crate::sheet::Range, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Argument {
+        Text(String),
+        Span(crate::sheet::Range),
+    }
+    match Argument::deserialize(deserializer)? {
+        Argument::Text(text) => crate::sheet::Range::parse(&text).ok_or_else(|| {
+            serde::de::Error::custom(format!("{text} is not a cell range such as A1:C3"))
+        }),
+        Argument::Span(range) => Ok(range),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -387,6 +427,8 @@ fn stage(
                 Command::SetCell { .. }
                     | Command::ClearCell { .. }
                     | Command::StructuralEdit { .. }
+                    | Command::MergeCells { .. }
+                    | Command::UnmergeCells { .. }
                     | Command::Recalculate
             )
         })
@@ -542,6 +584,71 @@ fn stage(
                     None,
                 )
             }
+            Command::MergeCells {
+                sheet,
+                range,
+                discard,
+            } => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                let removed = book
+                    .merge_cells(sheet as usize, range, discard)
+                    .map_err(|why| Refusal { because: why })?;
+                for (_, cell) in &removed {
+                    let address = (sheet, cell.row, cell.column);
+                    if !result.changed_cells.contains(&address) {
+                        result.changed_cells.push(address);
+                    }
+                }
+                inverse = Some(Command::UnmergeCells {
+                    sheet,
+                    range,
+                    restore: removed.clone(),
+                });
+                (
+                    Change::MergeCells {
+                        sheet,
+                        range,
+                        merge: true,
+                        restore: removed,
+                    },
+                    None,
+                )
+            }
+            Command::UnmergeCells {
+                sheet,
+                range,
+                restore,
+            } => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                book.unmerge_cells(sheet as usize, range, &restore)
+                    .map_err(|why| Refusal { because: why })?;
+                for (_, cell) in &restore {
+                    let address = (sheet, cell.row, cell.column);
+                    if !result.changed_cells.contains(&address) {
+                        result.changed_cells.push(address);
+                    }
+                }
+                // The undo of an unmerge merges again and discards what the
+                // unmerge restored, which is what the merge had discarded.
+                inverse = Some(Command::MergeCells {
+                    sheet,
+                    range,
+                    discard: true,
+                });
+                (
+                    Change::MergeCells {
+                        sheet,
+                        range,
+                        merge: false,
+                        restore,
+                    },
+                    None,
+                )
+            }
             Command::RestoreBlock { target } => {
                 if !staged.deleted().contains(&target) || !staged.ops().any(|op| {
                     op.id == target
@@ -616,7 +723,10 @@ fn stage(
         };
         let is_cell = matches!(
             change,
-            Change::SetCell { .. } | Change::ClearCell { .. } | Change::Structure { .. }
+            Change::SetCell { .. }
+                | Change::ClearCell { .. }
+                | Change::Structure { .. }
+                | Change::MergeCells { .. }
         );
         let is_insert = matches!(change, Change::Insert { .. });
         let operation = staged.push(transaction.actor, transaction.timestamp, change);

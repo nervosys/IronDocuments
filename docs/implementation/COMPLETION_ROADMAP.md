@@ -136,8 +136,27 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       `sheet_edit.rs`; `structural_edit` Command, durable in the op log as ADF 1.5,
       undoable, replayed on open; CLI/MCP flags still to do), sheet add/remove/rename;
       formula references rewritten; merges, names and panes follow.
-- [ ] Merge creation/editing (currently preserved but read-only), repeated
-      merged anchors, styled covered cells.
+- [x] Merge creation and editing: `merge_cells` and `unmerge_cells` are undoable
+      executor commands (ADF 1.8, tags 11 and 12). A merge keeps its top-left
+      cell and refuses covered cells that hold a value, formula or link unless
+      `"discard": true`; cells that hold only a style are removed, and the undo
+      gives them back. Overlapping, degenerate, out-of-bounds and oversized
+      (over 250,000 cells per sheet) ranges are refused. An undo of a delete
+      restores the merges the delete touched (`StructureLayout::merges`). ODS and
+      xlsx keep merges, styled covered cells import, and an empty top-left cell is
+      written as a spanning cell. LibreOffice 26.8 reads the spans as written and
+      re-saves them unchanged (`tests/merge_cells.rs`, ignored test
+      `writes_merged_workbooks_for_libreoffice`). Still open: repeated merged
+      anchors. Matrix (array) formulas stay refused by name.
+- [x] General number text follows LibreOffice (`formats::format_number`): 15
+      significant digits, trailing zeros dropped, exponent form outside decimal
+      exponents -14 to 14 (`1E+21`, `1.5E-15`), and integers below 2^53 written in
+      full. Checked against LibreOffice 26.8 with `=x&""` for the values in
+      `general_text_matches_libreoffice`. Exact
+      paths (ODS and xlsx values, BIFF text, ADF, the index and its provenance hash)
+      use `format_number_exact`, the shortest round-trip text, which is unchanged.
+      Excel's threshold for large integers is 1E+15 in text and it is not checked
+      here; the exponent has at least two digits, as Excel's does.
 - [ ] Replace the sorted `Vec<Cell>` in `src/sheet.rs` after measuring; chunked
       or columnar store.
 - [ ] Persistent dependency graph and incremental recalculation.

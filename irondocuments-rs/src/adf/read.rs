@@ -216,6 +216,44 @@ impl<'a> AdfDoc<'a> {
                     }
                 }
             }
+            if let super::oplog::Change::MergeCells {
+                sheet: target,
+                range,
+                merge,
+                restore,
+            } = &operation.change
+            {
+                if range.last_row >= 1_048_576
+                    || range.last_column >= 16_384
+                    || *target as usize >= self.sheet_count()
+                {
+                    return Err(AdfError::Malformed(
+                        "merge operation exceeds workbook bounds",
+                    ));
+                }
+                if *target == index {
+                    // Covered cells are removed by the merge itself, so the
+                    // pending edits must land first.
+                    sheet.apply_batch(&mut pending);
+                    match merge {
+                        true => {
+                            crate::sheet_edit::check_new_merge(&sheet, *range)
+                                .map_err(|_| AdfError::Malformed("merge operation does not apply to its sheet"))?;
+                            sheet.add_merge(*range);
+                        }
+                        false => {
+                            sheet
+                                .remove_merge(*range)
+                                .map_err(|_| AdfError::Malformed("unmerge operation does not apply to its sheet"))?;
+                            for (to, cell) in restore {
+                                if *to == index {
+                                    pending.insert((cell.row, cell.column), Some(cell.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if let super::oplog::Change::ClearCell {
                 sheet: target,
                 row,
@@ -494,6 +532,7 @@ impl<'a> AdfDoc<'a> {
                     super::oplog::Change::SetCell { .. }
                         | super::oplog::Change::ClearCell { .. }
                         | super::oplog::Change::Structure { .. }
+                        | super::oplog::Change::MergeCells { .. }
                 )
             }));
         }

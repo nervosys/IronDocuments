@@ -347,6 +347,12 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                         )
                     })
                     .unwrap_or_default();
+                if merge.is_some() && sheet.cell(row, column).is_none() {
+                    // A merge whose top-left cell holds nothing still spans its cells.
+                    body.push_str(&format!("<table:table-cell{span}/>"));
+                    column += 1;
+                    continue;
+                }
                 let Some(cell) = sheet.cell(row, column) else {
                     let start = column;
                     column += 1;
@@ -742,7 +748,23 @@ mod tests {
         );
     }
     #[test]
-    fn merge_overlap_missing_anchor_and_covered_data_are_refused() {
+    fn a_merge_whose_top_left_cell_is_empty_still_exports_as_a_merge() {
+        let mut sheet = Sheet::new("Merged");
+        sheet.set(Cell::new(1, 2, Value::Number(7.0)));
+        sheet.merges = vec![crate::sheet::Range::parse("A1:B2").unwrap()];
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        let doc = crate::document::Document::open(&bytes).unwrap();
+        let restored = crate::agent_ops::workbook_of(&bytes, &doc).unwrap();
+        assert_eq!(restored.sheets[0].merges, book.sheets[0].merges);
+        assert_eq!(restored.sheets[0].cell(1, 2), book.sheets[0].cell(1, 2));
+    }
+
+    #[test]
+    fn merge_overlap_and_covered_data_are_refused() {
         let base = || {
             let mut sheet = Sheet::new("Merged");
             sheet.set(Cell::new(0, 0, Value::Text("Anchor".into())));
@@ -759,9 +781,6 @@ mod tests {
         book.sheets[0]
             .merges
             .push(crate::sheet::Range::parse("A1:C3").unwrap());
-        assert!(ods(&book).is_err());
-        let mut book = base();
-        book.sheets[0].cells.clear();
         assert!(ods(&book).is_err());
         let mut book = base();
         book.sheets[0].merges[0].last_row = u32::MAX;

@@ -82,7 +82,7 @@ impl Editor {
         self.log.actor(AGENT_ACTOR).cloned().unwrap_or_else(agent)
     }
     pub fn state(&self) -> serde_json::Value {
-        serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","structural_edit","recalculate","undo","redo"]}else{vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"]},"blocks":self.log.materialize_with_ids(crate::id::NodeId::ROOT),"workbook":self.workbook,"scope":"first prose section or typed workbook cells"})
+        serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"]},"blocks":self.log.materialize_with_ids(crate::id::NodeId::ROOT),"workbook":self.workbook,"scope":"first prose section or typed workbook cells"})
     }
     pub fn preview(
         &self,

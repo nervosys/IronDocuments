@@ -110,7 +110,7 @@ Import refusals (7 files):
 | 2 | Excel 97-2003 (BIFF) has no cell model; the reader refuses it | `office-SOLVSAMP.xls`, `CUDA_Occupancy_Calculator.xls` |
 | 2 | Unsupported cell content (pivot table, `draw:frame`, `draw:image`, `draw:object`) | `lohelp-pivot.ods`, `lohelp-statistics_data.ods` |
 | 1 | Unsupported worksheet structure (calcext conditional formats) | `lohelp-conditionalformatting.ods` |
-| 1 | Merged or matrix cells (array formulas, `number-matrix-*`) | `lohelp-function_fourier.ods` |
+| 1 | Matrix (array) formulas (`number-matrix-*`) | `lohelp-function_fourier.ods` |
 | 1 | Unsupported defined-name expression (the name refers to a sheet that does not exist; LibreOffice wrote `#REF!`) | `gen-lo-errors.ods` |
 
 The last refusal is correct behaviour. The name has no valid target.
@@ -203,11 +203,9 @@ Added in the text, scientific-format and function pass:
   for COT, CSC, COTH and CSCH at zero and ATAN2(0,0); `#NUM!` for out-of-domain
   inverse functions, where LibreOffice gives `Err:502`; IMPOWER with an exact integer
   power, where LibreOffice uses the polar form.
-- **General-format text of very small or large numbers:** `format_number`
-  (`src/formats/mod.rs`) prints the shortest Rust representation with no exponent, so
-  concatenating a tiny or huge number, or `1/3`, gives 16 significant digits where
-  Excel and LibreOffice give 15 and an exponent. The `TEXT()` and complex paths use
-  their own 15-digit rendering. This is not changed in this pass.
+- **General-format text:** fixed in the merge and number pass. `format_number`
+  follows LibreOffice's text conversion (see COMPLETION_ROADMAP.md). Excel's
+  threshold for large integers was not checked, as Excel is not available here.
 - **Loss reporting:** presentation formatting (font, fill, borders, alignment) is
   read and ignored on ODS import, as the xlsx reader ignores it. Nothing reports the
   loss, because no loss-report channel exists yet. This is recorded in

@@ -91,7 +91,10 @@ pub const VERSION_MAJOR: u16 = 1;
 // Older decoders reject that tag rather than undo a delete without its layout.
 // Minor 7 adds the frozen count an undo of a delete restores, as tag 10; layouts
 // without a frozen pane keep tag 9. Minor 6 decoders reject tag 10.
-pub const VERSION_MINOR: u16 = 7;
+// Minor 8 adds merges: a merge or unmerge of a range as tag 12, and the merged
+// ranges an undo of a delete restores, as tag 11. Minor 7 decoders reject both
+// tags, so they refuse the file rather than replay a sheet with wrong merges.
+pub const VERSION_MINOR: u16 = 8;
 
 /// Size of the fixed header, in bytes.
 pub const HEADER_LEN: usize = 64;

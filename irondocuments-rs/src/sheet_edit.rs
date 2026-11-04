@@ -13,6 +13,10 @@
 //! A reference whose target is deleted becomes `#REF!`, as in Excel. A range
 //! that is partly deleted shrinks. An insertion inside a range grows it.
 //!
+//! Merges are made and removed by [`Workbook::merge_cells`] and
+//! [`Workbook::unmerge_cells`]. A merge keeps its top-left cell; the cells it
+//! covers are removed when it is made, and given back when it is undone.
+//!
 //! Not handled, and left untouched rather than guessed at: whole-column and
 //! whole-row references (`A:A`, `1:1`), and 3-D references across sheets.
 
@@ -22,6 +26,10 @@ use serde::{Deserialize, Serialize};
 /// Spreadsheet bounds shared with the cell commands.
 pub const MAX_ROWS: u32 = 1_048_576;
 pub const MAX_COLUMNS: u32 = 16_384;
+
+/// The most cells one sheet may have under merges. The ODS writer lays out
+/// every covered position, so a sheet past this could be made but not saved.
+pub const MERGE_AREA_LIMIT: u64 = 250_000;
 
 /// Which direction a structural edit runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +108,14 @@ pub struct StructureLayout {
     /// frozen pane, and the pane is left as the edit leaves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<u32>,
+    /// The sheet's merged ranges before the delete, in their order, when the
+    /// delete touched one of them. A delete shrinks or drops a merge, and an
+    /// insert cannot give back the exact range (a merge whose top-left row is
+    /// deleted moves its anchor), so the undo restores the whole list. `None`
+    /// when no merge overlapped the deleted indices; the merges then follow the
+    /// edit alone. Added in ADF 1.8 as tag 11.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merges: Option<Vec<Range>>,
 }
 
 impl StructureLayout {
@@ -129,6 +145,9 @@ impl StructureLayout {
                 "the frozen pane in the layout is outside supported worksheet bounds".into(),
             );
         }
+        if let Some(merges) = &self.merges {
+            check_merges(merges)?;
+        }
         let mut last: Option<u32> = None;
         for &(position, index) in &self.hidden {
             if index < s.at || index - s.at >= s.count || index >= s.limit() {
@@ -141,6 +160,75 @@ impl StructureLayout {
         }
         Ok(())
     }
+}
+
+/// Whether two inclusive ranges share a cell.
+fn overlaps(a: &Range, b: &Range) -> bool {
+    a.first_row <= b.last_row
+        && b.first_row <= a.last_row
+        && a.first_column <= b.last_column
+        && b.first_column <= a.last_column
+}
+
+/// A list of merged ranges is sound: each is in bounds, covers two or more
+/// cells, does not overlap another, and the total stays under
+/// [`MERGE_AREA_LIMIT`]. The check walks the covered cells, so its cost is
+/// bounded by that limit.
+fn check_merges(merges: &[Range]) -> Result<(), String> {
+    let mut area: u64 = 0;
+    let mut covered = std::collections::HashSet::new();
+    for m in merges {
+        if m.first_row > m.last_row
+            || m.first_column > m.last_column
+            || m.last_row >= MAX_ROWS
+            || m.last_column >= MAX_COLUMNS
+        {
+            return Err("a merged range is outside supported worksheet bounds".into());
+        }
+        let cells = u64::from(m.last_row - m.first_row + 1)
+            * u64::from(m.last_column - m.first_column + 1);
+        if cells < 2 {
+            return Err("a merged range must cover at least two cells".into());
+        }
+        area += cells;
+        if area > MERGE_AREA_LIMIT {
+            return Err("merged ranges cover more cells than this build supports".into());
+        }
+        for row in m.first_row..=m.last_row {
+            for column in m.first_column..=m.last_column {
+                if !covered.insert((row, column)) {
+                    return Err("merged ranges overlap".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a cell holds anything a merge would lose: a value, a formula or a link.
+fn holds_content(cell: &Cell) -> bool {
+    !cell.value.is_empty() || cell.formula.is_some() || cell.href.is_some()
+}
+
+/// Whether `range` may be merged on `sheet`: well formed, clear of every
+/// existing merge, and within the bounds and [`MERGE_AREA_LIMIT`].
+pub fn check_new_merge(sheet: &Sheet, range: Range) -> Result<(), String> {
+    if range.first_row > range.last_row || range.first_column > range.last_column {
+        return Err(format!(
+            "{} does not run from its top-left to its bottom-right cell",
+            range.reference()
+        ));
+    }
+    if let Some(existing) = sheet.merges.iter().find(|m| overlaps(m, &range)) {
+        return Err(format!(
+            "{} overlaps the existing merge {}; unmerge it first",
+            range.reference(),
+            existing.reference()
+        ));
+    }
+    let mut merged = sheet.merges.clone();
+    merged.push(range);
+    check_merges(&merged)
 }
 
 /// What a coordinate becomes after the edit; `None` if it was deleted.
@@ -565,6 +653,9 @@ impl Sheet {
         if let Some(pane) = frozen {
             self.frozen = Some(pane);
         }
+        if let Some(merges) = &layout.merges {
+            self.merges = merges.clone();
+        }
         sizes.resize(layout.len as usize, 0.0);
         for (offset, size) in layout.sizes.iter().enumerate() {
             if let Some(slot) = sizes.get_mut(at + offset) {
@@ -669,11 +760,23 @@ impl Workbook {
             Axis::Row => rows,
             Axis::Column => columns,
         });
+        // A merge that overlaps the deleted indices is shrunk or dropped by the
+        // delete, and only the whole list says where it was.
+        let span = s.at..s.at.saturating_add(s.count);
+        let touched = sheet.merges.iter().any(|m| {
+            let (first, last) = match s.axis {
+                Axis::Row => (m.first_row, m.last_row),
+                Axis::Column => (m.first_column, m.last_column),
+            };
+            first < span.end && span.start <= last
+        });
+        let merges = touched.then(|| sheet.merges.clone());
         Some(StructureLayout {
             len: len as u32,
             sizes: deleted_sizes,
             hidden,
             frozen,
+            merges,
         })
     }
 
@@ -754,6 +857,114 @@ impl Workbook {
     /// Delete `count` columns starting at column `at`.
     pub fn delete_columns(&mut self, sheet: usize, at: u32, count: u32) -> Result<(), String> {
         self.structural(sheet, Axis::Column, Edit::Delete { at, count })
+    }
+}
+
+impl Sheet {
+    /// The cells a merge of `range` would cover: every cell inside it except its
+    /// top-left one, in reading order.
+    pub fn covered_cells(&self, range: Range) -> Vec<Cell> {
+        let anchor = (range.first_row, range.first_column);
+        self.cells
+            .iter()
+            .filter(|cell| range.contains(cell.row, cell.column) && (cell.row, cell.column) != anchor)
+            .cloned()
+            .collect()
+    }
+
+    /// Record `range` as merged and remove the cells it covers, returning them.
+    /// The caller has checked the range with [`check_new_merge`].
+    pub fn add_merge(&mut self, range: Range) -> Vec<Cell> {
+        let covered = self.covered_cells(range);
+        let positions: std::collections::HashSet<(u32, u32)> =
+            covered.iter().map(|cell| (cell.row, cell.column)).collect();
+        self.cells.retain(|cell| !positions.contains(&(cell.row, cell.column)));
+        self.merges.push(range);
+        covered
+    }
+
+    /// Remove the merge that is exactly `range`.
+    pub fn remove_merge(&mut self, range: Range) -> Result<(), String> {
+        let at = self
+            .merges
+            .iter()
+            .position(|m| *m == range)
+            .ok_or_else(|| format!("no merge covers exactly {}", range.reference()))?;
+        self.merges.remove(at);
+        Ok(())
+    }
+}
+
+impl Workbook {
+    /// Merge `range` on sheet `sheet`, keeping its top-left cell.
+    ///
+    /// The cells it covers must hold nothing, unless `discard` is set: a merge
+    /// keeps only the top-left value, so the rest is refused rather than lost.
+    /// Covered cells that hold no content (a style, a format) are removed
+    /// silently. Returns every cell removed, tagged with the sheet index, which
+    /// is what the undo restores.
+    pub fn merge_cells(
+        &mut self,
+        sheet: usize,
+        range: Range,
+        discard: bool,
+    ) -> Result<Vec<(u32, Cell)>, String> {
+        let worksheet = self
+            .sheets
+            .get_mut(sheet)
+            .ok_or_else(|| format!("no sheet at index {sheet}"))?;
+        check_new_merge(worksheet, range)?;
+        let covered = worksheet.covered_cells(range);
+        if let Some(cell) = covered.iter().find(|cell| !discard && holds_content(cell)) {
+            return Err(format!(
+                "{} holds content that merging {} would discard; clear it first, or pass discard: true",
+                cell.reference(),
+                range.reference()
+            ));
+        }
+        worksheet.add_merge(range);
+        Ok(covered.into_iter().map(|cell| (sheet as u32, cell)).collect())
+    }
+
+    /// Unmerge the merge that is exactly `range` on sheet `sheet`, then set
+    /// `restore`: the covered cells an undo of a merge gives back.
+    ///
+    /// Each restored cell must be on this sheet, inside the range, and not its
+    /// top-left cell, which the merge never removed.
+    pub fn unmerge_cells(
+        &mut self,
+        sheet: usize,
+        range: Range,
+        restore: &[(u32, Cell)],
+    ) -> Result<(), String> {
+        let worksheet = self
+            .sheets
+            .get(sheet)
+            .ok_or_else(|| format!("no sheet at index {sheet}"))?;
+        if !worksheet.merges.contains(&range) {
+            return Err(format!("no merge covers exactly {}", range.reference()));
+        }
+        let anchor = (range.first_row, range.first_column);
+        for (target, cell) in restore {
+            if *target as usize != sheet {
+                return Err("a restored cell names another sheet".into());
+            }
+            if !range.contains(cell.row, cell.column) || (cell.row, cell.column) == anchor {
+                return Err(format!(
+                    "a restored cell lies outside the covered cells of {}",
+                    range.reference()
+                ));
+            }
+            if matches!(cell.value, crate::sheet::Value::Number(n) if !n.is_finite()) {
+                return Err("numeric cells must contain finite values".into());
+            }
+        }
+        let worksheet = &mut self.sheets[sheet];
+        worksheet.remove_merge(range)?;
+        for (_, cell) in restore {
+            worksheet.set(cell.clone());
+        }
+        Ok(())
     }
 }
 

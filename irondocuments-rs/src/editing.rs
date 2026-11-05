@@ -200,6 +200,15 @@ impl Editor {
     ) -> Result<NodeId, Refusal> {
         proposal::withdraw(&mut self.log, proposer, authority, id, timestamp)
     }
+    /// Whether an edit can be undone now, and which later edits in effect stand
+    /// in the way. Read-only.
+    pub fn history_conflicts(
+        &self,
+        transaction: NodeId,
+    ) -> Result<crate::history::ConflictReport, Refusal> {
+        crate::history::report(&self.log, self.workbook.as_ref(), transaction)
+    }
+
     /// Preserve original import provenance and snapshots, then append edits.
     /// Filesystem authority and atomic replacement belong to the host.
     pub fn save(&self, source_name: &str) -> Result<Vec<u8>, PdfError> {
@@ -230,7 +239,16 @@ pub fn request(
             .clone(),
     )
     .map_err(|_| refuse("commands do not match the typed schema"))?;
+    let coalesce = value
+        .get("coalesce")
+        .map(|value| {
+            serde_json::from_value(value.clone()).map_err(|_| {
+                refuse("coalesce must be {\"group\": text, \"window_ms\": optional milliseconds}")
+            })
+        })
+        .transpose()?;
     Ok(Transaction {
+        coalesce,
         idempotency_key: value
             .get("idempotency_key")
             .map(|value| {

@@ -41,6 +41,7 @@ fn run(editor: &mut Editor, commands: Vec<Command>) -> irondocuments::command::C
                 idempotency_key: None,
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
+                coalesce: None,
                 timestamp: 1,
                 commands,
             },
@@ -170,6 +171,7 @@ fn a_later_edit_blocks_undo_of_a_structural_edit() {
                 idempotency_key: None,
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
+                coalesce: None,
                 timestamp: 2,
                 commands: vec![Command::Undo {
                     transaction: receipt.transaction.unwrap(),
@@ -192,6 +194,7 @@ fn out_of_bounds_edits_are_refused() {
                 idempotency_key: None,
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
+                coalesce: None,
                 timestamp: 1,
                 commands: vec![Command::StructuralEdit {
                     sheet: 0,

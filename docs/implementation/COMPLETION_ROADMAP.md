@@ -176,7 +176,17 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       browser. Tested by the reader unit tests and `web/test-autosave.mjs`.
 - [ ] Rebuild or incrementally patch retrieval index, provenance, cached geometry after edits.
 - [ ] Original-import evidence kept; edited nodes keep identity but are distinguishable.
-- [ ] Undo coalescing (typing units), selective rollback with conflict detection.
+- [x] Undo coalescing (typing units), selective rollback with conflict detection. A transaction
+      with `coalesce: {group}` joins the previous edit by the same actor on the same block or cell
+      when it is within 1500 ms of the caller's timestamps and nothing else touched that target in
+      between. Undo or redo of the unit's latest transaction reverts or reapplies every member in
+      one transaction. Grouped entries are stored under op tag 15 (ADF minor 12); files without
+      them keep their bytes (`tests/undo_units.rs`). Selective undo of an older edit works when
+      nothing later touched the same objects. A refusal names the conflicting later transactions,
+      and `history_conflicts` reports them read-only on the library, CLI (`irondoc history
+      conflicts`), MCP and reader. Browser: `apps/reader/web/test-undo-units.mjs`. Gaps: the
+      browser clock is 0, so its window never expires; undoing one member of a unit is refused by
+      design; only single-target replace, set_cell and clear_cell coalesce.
 - [x] Persisted staged agent changes: preview → accept/reject queue (today a
       discarded preview response is the only rejection).
       *Met (2026-11-04).* A proposal is recorded in the ADF log (ADF 1.11, tags 13 and 14).

@@ -115,6 +115,24 @@ pub struct Transaction {
     pub base_revision: Option<Revision>,
     pub timestamp: u64,
     pub commands: Vec<Command>,
+    /// Opt-in undo units for a run of edits to one block or one cell, such as
+    /// keystrokes. Absent for every other transaction. See [`Coalesce`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coalesce: Option<Coalesce>,
+}
+
+/// Asks for this edit to join the undo unit of the previous edit in the same
+/// `group`, by the same actor on the same block or cell. It joins only when
+/// that edit is still in effect, was made within `window_ms` of this
+/// transaction's `timestamp` (the caller's clock, default 1500 ms), and no other
+/// transaction has touched the target since. Otherwise it starts a new unit.
+/// Undo of any member reverts the whole unit; see `history`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coalesce {
+    pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -537,6 +555,14 @@ pub(crate) fn stage(
     }
     let (commands, action) = crate::history::expand(log, workbook, &transaction.commands)?;
     transaction.commands = commands;
+    let plan = crate::history::plan_coalescing(
+        log,
+        transaction.actor,
+        transaction.timestamp,
+        transaction.coalesce.as_ref(),
+        &transaction.commands,
+        &action,
+    )?;
     let mut history = crate::history::Entry {
         operations: Vec::new(),
         undo: Vec::new(),
@@ -545,6 +571,7 @@ pub(crate) fn stage(
         before: [0; 32],
         after: [0; 32],
         retry: None,
+        coalesce: None,
     };
     let budget = transaction
         .commands
@@ -930,6 +957,13 @@ pub(crate) fn stage(
             &staged,
         );
         history.operations = result.operations.clone();
+        if let Some(plan) = plan {
+            // A new unit is named by its first operation, which exists only now.
+            history.coalesce = Some(crate::history::Grouping {
+                group: plan.group,
+                unit: plan.joins.unwrap_or(result.operations[0]),
+            });
+        }
         history.undo.reverse();
         if let Some((key, fingerprint, base_schema)) = retry {
             // Revision includes this record, so persist only the receipt's
@@ -996,6 +1030,7 @@ mod tests {
             idempotency_key: Some("shared".into()),
             actor: 2,
             base_revision: None,
+            coalesce: None,
             timestamp: 1,
             commands: vec![Command::InsertBlock {
                 after: None,
@@ -1082,6 +1117,7 @@ mod tests {
             idempotency_key: None,
             actor: 2,
             base_revision: old,
+            coalesce: None,
             timestamp: 7,
             commands: vec![Command::InsertBlock {
                 after: None,
@@ -1141,6 +1177,7 @@ mod tests {
             idempotency_key: None,
             actor: 2,
             base_revision: revision(&log),
+            coalesce: None,
             timestamp: 9,
             commands: vec![Command::ReplaceBlock {
                 target,
@@ -1172,6 +1209,7 @@ mod tests {
             idempotency_key: None,
             actor: 2,
             base_revision: None,
+            coalesce: None,
             timestamp: 8,
             commands: vec![
                 Command::SetCell {
@@ -1240,6 +1278,7 @@ mod tests {
             idempotency_key: None,
             actor: 2,
             base_revision: None,
+            coalesce: None,
             timestamp: 9,
             commands: vec![Command::Recalculate],
         };
@@ -1274,6 +1313,7 @@ mod tests {
             idempotency_key: None,
             actor: 2,
             base_revision: None,
+            coalesce: None,
             timestamp: 1,
             commands: vec![],
         };
@@ -1317,6 +1357,7 @@ mod tests {
             idempotency_key: None,
             actor: 2,
             base_revision: revision(&log),
+            coalesce: None,
             timestamp: 1,
             commands: vec![
                 Command::InsertBlock {
@@ -1356,6 +1397,7 @@ mod tests {
             idempotency_key: None,
             actor: 1,
             base_revision: revision(&log),
+            coalesce: None,
             timestamp: 1,
             commands: vec![Command::ReplaceBlock {
                 target,

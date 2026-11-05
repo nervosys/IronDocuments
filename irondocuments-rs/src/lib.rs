@@ -618,6 +618,15 @@ fn build_ontology_inner() -> serde_json::Value {
                 ]
             },
             {
+                "name": "history",
+                "description": "Inspect a file's undo history. `history conflicts` reports whether one recorded edit can be undone now, and the later edits still in effect that touch the same blocks or cells, with the reason an undo is refused. An edit in a typing unit is undone with its unit. Read-only.",
+                "usage": "irondoc history conflicts <FILE> --transaction COUNTER:ACTOR",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to the ADF file holding the history" },
+                    { "name": "--transaction", "type": "string", "required": true, "description": "Transaction id of the edit, as counter:actor, from state" }
+                ]
+            },
+            {
                 "name": "displaylist",
                 "description": "Emit one page's device-space display list (fills, strokes, text runs, images) as JSON, for GPU rendering. Available for every format: PDF geometry is read from the file, and everything else is laid out by the typesetter.",
                 "usage": "irondoc displaylist <FILE> [--page N]",

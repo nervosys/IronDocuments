@@ -130,7 +130,14 @@ pub const VERSION_MAJOR: u16 = 1;
 // resolution as tag 14 (`oplog::Change::Proposal`). A minor 10 reader refuses
 // both tags, so it refuses the file rather than replay a queue it cannot see.
 // Only a file holding queue operations is stamped 11.
-pub const VERSION_MINOR: u16 = 11;
+// Minor 12 adds undo units: a transaction history entry that belongs to a typing
+// unit is stored under tag 15 (`oplog::TAG_GROUPED_TRANSACTION`). A minor 11
+// reader refuses that tag, so it refuses the file rather than undo one member of
+// a unit. Only a file holding such an entry is stamped 12.
+pub const VERSION_MINOR: u16 = 12;
+
+/// The minor a log holding an undo unit is written under.
+pub const MINOR_WITH_COALESCING: u16 = 12;
 
 /// The minor a log with blocks under a later section is written under.
 pub const MINOR_WITH_SECTIONS: u16 = 9;

@@ -328,6 +328,7 @@ pub fn preview_stored(
         idempotency_key: None,
         actor: view.proposer,
         base_revision: command::revision(log),
+        coalesce: None,
         timestamp: 0,
         commands: view.commands,
     };
@@ -398,6 +399,7 @@ pub fn accept(
         idempotency_key: None,
         actor: reviewer.id,
         base_revision: view.base_revision,
+        coalesce: None,
         timestamp,
         commands: view.commands,
     };
@@ -445,6 +447,7 @@ fn preview_as_proposed(
         idempotency_key: None,
         actor: view.proposer,
         base_revision: view.base_revision,
+        coalesce: None,
         timestamp: 0,
         commands: view.commands,
     };

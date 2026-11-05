@@ -201,6 +201,10 @@ const TAG_MERGE_CELLS: u8 = 12;
 const TAG_PROPOSAL: u8 = 13;
 /// The resolution of a proposal. Added in ADF 1.11; a 1.10 reader rejects it.
 const TAG_PROPOSAL_RESOLUTION: u8 = 14;
+/// A transaction history entry that belongs to an undo unit
+/// (`history::Entry::coalesce`). Its own tag, so a reader without undo units
+/// refuses the file rather than undo one member of a unit. Added in ADF 1.12.
+const TAG_GROUPED_TRANSACTION: u8 = 15;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -524,6 +528,14 @@ impl OpLog {
         self.ops.values().any(|op| op.change.is_queue())
     }
 
+    /// Whether the log holds an edit in an undo unit. Such a log needs ADF minor
+    /// 12, which older readers refuse by tag.
+    pub fn has_coalescing(&self) -> bool {
+        self.ops.values().any(|op| {
+            matches!(&op.change, Change::Transaction { entry } if entry.coalesce.is_some())
+        })
+    }
+
     /// The encoding the schema-2 revision digest is computed over: [`OpLog::encode`]
     /// with the review queue left out, so a schema-2 token keeps matching the
     /// history it was issued for when proposals are added beside it. Identical to
@@ -843,7 +855,11 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             }
         }
         Change::Transaction { entry } => {
-            out.u8(TAG_TRANSACTION);
+            out.u8(if entry.coalesce.is_some() {
+                TAG_GROUPED_TRANSACTION
+            } else {
+                TAG_TRANSACTION
+            });
             let encoded = if stamped || entry.retry.is_none() {
                 serde_json::to_vec(entry).expect("history entries are serializable")
             } else {
@@ -956,16 +972,24 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
             row: reader.u32()?,
             column: reader.u32()?,
         },
-        TAG_TRANSACTION => Change::Transaction {
-            entry: serde_json::from_slice(
+        tag @ (TAG_TRANSACTION | TAG_GROUPED_TRANSACTION) => {
+            let entry: crate::history::Entry = serde_json::from_slice(
                 &miniz_oxide::inflate::decompress_to_vec_with_limit(
                     reader.bytes_with_len()?,
                     64 * 1024 * 1024,
                 )
                 .map_err(|_| AdfError::Malformed("invalid or oversized transaction history"))?,
             )
-            .map_err(|_| AdfError::Malformed("invalid transaction history"))?,
-        },
+            .map_err(|_| AdfError::Malformed("invalid transaction history"))?;
+            // The tag says whether the edit belongs to an undo unit, so a reader
+            // that ignores the grouping never sees a grouped edit under tag 7.
+            if entry.coalesce.is_some() != (tag == TAG_GROUPED_TRANSACTION) {
+                return Err(AdfError::Malformed(
+                    "transaction history uses the wrong tag for its undo unit",
+                ));
+            }
+            Change::Transaction { entry }
+        }
         TAG_MERGE_CELLS => {
             let sheet = reader.u32()?;
             let merge = match reader.u8()? {

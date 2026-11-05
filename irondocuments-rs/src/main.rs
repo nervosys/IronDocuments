@@ -82,6 +82,18 @@ enum ProposalCommands {
     },
 }
 
+#[cfg(feature = "cli")]
+#[derive(Subcommand)]
+enum HistoryCommands {
+    /// Report whether an edit can be undone now, and the later edits still in effect that touch the same blocks or cells. Read-only
+    Conflicts {
+        file: String,
+        /// Transaction id of the edit, as `counter:actor`
+        #[arg(long)]
+        transaction: String,
+    },
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// Inspect editable block IDs, typed cells and the complete revision token
@@ -110,6 +122,11 @@ enum Commands {
     Proposals {
         #[command(subcommand)]
         action: ProposalCommands,
+    },
+    /// Inspect the undo history: whether an edit can be undone, and which later edits conflict with it
+    History {
+        #[command(subcommand)]
+        action: HistoryCommands,
     },
     /// Extract text content from any supported document
     Text {
@@ -445,6 +462,7 @@ pub fn main() {
                 rationale.as_deref(),
             ),
             Commands::Proposals { action } => cmd_proposals(action),
+            Commands::History { action } => cmd_history(action),
             Commands::Text {
                 file,
                 pages,
@@ -1452,6 +1470,23 @@ fn cmd_edit_state(file: &str) -> Result<(), PdfError> {
             .map_err(|e| PdfError::ExportError(e.to_string()))?
     );
     Ok(())
+}
+
+/// `irondoc history ...`. Read-only: it reports, and changes nothing.
+#[cfg(feature = "cli")]
+fn cmd_history(action: HistoryCommands) -> Result<(), PdfError> {
+    match action {
+        HistoryCommands::Conflicts { file, transaction } => {
+            let id = irondocuments::proposal::parse_id(&transaction).ok_or_else(|| {
+                PdfError::Unsupported(format!(
+                    "{transaction} is not a transaction id; use counter:actor"
+                ))
+            })?;
+            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let report = editor.history_conflicts(id).map_err(refused)?;
+            print_json(&serde_json::json!(report))
+        }
+    }
 }
 
 /// The human reviewer. The CLI is the trusted operator, as `transaction` already

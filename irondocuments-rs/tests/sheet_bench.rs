@@ -220,6 +220,7 @@ fn replay_of_scattered_edits() {
                     idempotency_key: None,
                     actor: editing::AGENT_ACTOR,
                     base_revision: revision,
+                    coalesce: None,
                     timestamp: batch + 1,
                     commands,
                 },

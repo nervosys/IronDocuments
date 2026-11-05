@@ -739,6 +739,7 @@ impl Session {
             idempotency_key: None,
             actor: id,
             base_revision: irondocuments::command::revision(&self.log),
+            coalesce: None,
             timestamp: crate::now_millis(),
             commands,
         };
@@ -2167,6 +2168,7 @@ mod tests {
             idempotency_key: None,
             actor: ACTOR_AGENT,
             base_revision: irondocuments::command::revision(session.log()),
+            coalesce: None,
             timestamp: 12,
             commands: vec![Command::ReplaceBlock {
                 target,

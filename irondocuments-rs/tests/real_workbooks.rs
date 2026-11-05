@@ -264,6 +264,7 @@ fn edit_round_trip(bytes: &[u8], name: &str) -> String {
             idempotency_key: None,
             actor: editing::AGENT_ACTOR,
             base_revision: revision,
+            coalesce: None,
             timestamp: 1,
             commands: vec![Command::StructuralEdit {
                 sheet: 0,

@@ -88,6 +88,12 @@ export class BlockEditor {
   }
 
   say(text) { this.status.textContent = text; }
+  // One group per target block, kept while the target stays the same.
+  typingGroup(target) {
+    const key = JSON.stringify(target);
+    if (this.typing?.key !== key) this.typing = { key, group: `typing-${crypto.randomUUID()}` };
+    return this.typing.group;
+  }
   hasDraft() { return !!this.markdown.value.trim() || !!this.pending || this.operation.value === "delete"; }
   invalidate() { this.pending = null; this.apply.disabled = true; this.review.replaceChildren(); this.review.hidden = true; }
   reset(close = true) {
@@ -215,6 +221,9 @@ export class BlockEditor {
     } else {
       params[this.operation.value === "insert" ? "after" : "target"] = id;
     }
+    // Repeated replacements of one block are typing, so they share an undo unit.
+    // The engine decides, per apply, whether it joins the unit.
+    if (this.operation.value === "replace") params.coalesce = { group: this.typingGroup(id) };
     const result = this.act("preview_block_edit", params);
     if (result.error) { this.say(result.error); return; }
     this.pending = result.request;

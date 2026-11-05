@@ -325,7 +325,7 @@ fn proposals_survive_save_and_reopen_and_stay_reviewable() {
 
     assert_eq!(
         AdfDoc::open(&bytes).unwrap().header().version_minor,
-        irondocuments::adf::VERSION_MINOR,
+        irondocuments::adf::MINOR_WITH_PROPOSALS,
         "a file holding proposals is stamped with the queue's minor"
     );
 
@@ -565,6 +565,7 @@ fn proposal_on(replica: &mut OpLog, actor: u64, text: &str) -> NodeId {
         idempotency_key: None,
         actor,
         base_revision: revision,
+        coalesce: None,
         timestamp: 10,
         commands: vec![Command::InsertBlock {
             after: None,

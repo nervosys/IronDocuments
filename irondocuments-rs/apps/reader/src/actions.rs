@@ -57,6 +57,7 @@ pub const ACTIONS: &[&str] = &[
     "accept_proposal",
     "reject_proposal",
     "withdraw_proposal",
+    "history_conflicts",
     "capabilities",
 ];
 
@@ -265,6 +266,18 @@ pub(crate) fn execute_as(
             ) {
                 Ok(receipt) => json!({ "receipt": receipt }),
                 Err(refusal) => json!({ "error": refusal.because, "because": refusal.because }),
+            }
+        }
+        "history_conflicts" => {
+            let Some(value) = params.get("transaction") else {
+                return error("history_conflicts requires transaction, the edit's id as {counter, actor}");
+            };
+            match serde_json::from_value::<OpId>(value.clone()) {
+                Ok(id) => match irondocuments::history::report(session.log(), session.workbook(), id) {
+                    Ok(report) => json!(report),
+                    Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
+                },
+                Err(_) => error("transaction must be a transaction id as {counter, actor}"),
             }
         }
         "list_proposals" => json!({
@@ -752,6 +765,11 @@ fn block_edit_request(params: &Value, actor: u64) -> Result<Value, String> {
     let mut request = json!({"base_revision":base,"commands":commands});
     if let Some(key) = params.get("idempotency_key") {
         request["idempotency_key"] = key.clone();
+    }
+    // Undo units are opt-in: the caller names a group, and the engine decides
+    // whether this edit joins the previous one (see `history::plan_coalescing`).
+    if let Some(coalesce) = params.get("coalesce") {
+        request["coalesce"] = coalesce.clone();
     }
     Ok(request)
 }

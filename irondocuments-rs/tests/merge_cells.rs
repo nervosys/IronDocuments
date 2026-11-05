@@ -56,6 +56,7 @@ fn attempt(
                 idempotency_key: None,
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
+                coalesce: None,
                 timestamp: 1,
                 commands,
             },

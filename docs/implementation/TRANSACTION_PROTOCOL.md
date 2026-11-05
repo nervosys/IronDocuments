@@ -35,7 +35,7 @@ Unknown schemas are refused before anything is staged, with "base_revision uses 
 
 Keyed retries across the upgrade. A retry record stores the request fingerprint and a `base_schema` marker. A record written with a schema-2 base has no marker (`base_schema` is absent). A record written with a schema-3 base has `base_schema: 3`. A retry is recognized only when its base schema equals the record's and the fingerprint matches. So a schema-2 keyed commit replays when retried with the same schema-2 token, even after later edits, and a schema-3 commit replays with the same schema-3 token. A retry that mixes the two is refused as "already used for a different request": a schema-2 base cannot be recomputed from a later state. A client should therefore retry with the exact base token it first committed with.
 
-File format. A file whose log holds a schema-3 retry record is stamped ADF minor 10. Other files keep minor 8 or 9, unless they hold staged-change queue operations (minor 11; see "Staged changes"). A minor 9 reader does not know `base_schema`, so it would compare the fingerprint under schema 2 and refuse the retry; minor 10 makes that visible instead.
+File format. A file whose log holds a schema-3 retry record is stamped ADF minor 10. Other files keep minor 8 or 9, unless they hold staged-change queue operations (minor 11; see "Staged changes") or an undo unit (minor 12; see "Undo units (coalesced typing)"). A minor 9 reader does not know `base_schema`, so it would compare the fingerprint under schema 2 and refuse the retry; minor 10 makes that visible instead.
 
 Cost. Each token is one full pass over the encoded log, and each edit computes the base token and the resulting token. Measured by `tests/revision_cost.rs` (release, one 100,000-operation log, median of five per run). On the same machine, three alternating runs each: HEAD (schema 2) medians 151.6, 165.4 and 194.8 ms; schema 3 medians 225.4, 158.2 and 178.6 ms. The runs overlap, so the change has no measurable cost. The machine is noisy (single runs ranged from 137 to 281 ms), so compare medians across alternating runs, not single runs. Incremental digest caching is not implemented: it would have to be invalidated by every change to any operation, and it was not required to close the divergence.
 
@@ -226,7 +226,41 @@ Undo appends inverse content operations; it does not erase original history. Del
 
 Conflict checks compare the complete modeled state of touched blocks/cells to the group's recorded before/after fingerprints. Hidden runs and formula metadata participate. Divergent subsequent work on those objects causes an atomic refusal; unrelated edits do not block selective undo. Consecutive undo/redo is permitted when preceding compensation restored the required state. Authority and full-history revision checks still apply.
 
-ADF 1.4 adds restoration, cell-clearing, and compressed transaction-history records. New readers open older ADF files, but older readers cannot replay these new operation tags. History metadata is DEFLATE-compressed with a 64 MiB decoded-record limit. Only edits committed through this executor have inverse groups; legacy ungrouped/import operations cannot be automatically undone. Groups survive native save/reopen. Coalescing typing, history compaction, cross-process conflict coordination, nested-object undo, and large-history performance acceptance remain outstanding.
+ADF 1.4 adds restoration, cell-clearing, and compressed transaction-history records. New readers open older ADF files, but older readers cannot replay these new operation tags. History metadata is DEFLATE-compressed with a 64 MiB decoded-record limit. Only edits committed through this executor have inverse groups; legacy ungrouped/import operations cannot be automatically undone. Groups survive native save/reopen. History compaction, cross-process conflict coordination, nested-object undo, and large-history performance acceptance remain outstanding.
+
+### Undo units (coalesced typing)
+
+A transaction may carry `"coalesce": {"group": "...", "window_ms": 1500}`. `window_ms` is optional and defaults to 1500 ms, with a maximum of 60000. The field is refused unless every command edits one target: `replace_block`, `set_cell` or `clear_cell` on a single block or cell. Undo, redo, inserts and mixed batches cannot coalesce.
+
+A transaction joins the unit of the previous edit when all of these hold:
+
+- the previous edit is by the same actor, has the same group, and is still in effect;
+- it touched the same block or cell, and no transaction by anyone else has touched that target since;
+- its timestamp is within `window_ms` of this transaction's timestamp.
+
+Otherwise the transaction starts a unit. The engine reads no clock. It compares only the timestamps the caller supplies. The browser editor's clock is 0, so its window never expires. Coalescing is opt-in: an agent, CLI or MCP caller coalesces only when it passes the field.
+
+Undo or redo names the unit's **latest** transaction. The engine reverts (or reapplies) every member in one new transaction, in reverse (or forward) order. Naming an earlier member is refused, with a message that names the latest one. The conflict check runs once on the unit's target. Undo requires that state to equal the state the unit left; redo requires it to equal the state before the unit's first member. A later edit by anyone else on that target refuses the whole unit.
+
+A grouped entry records `coalesce: {group, unit}` in its history JSON. `unit` is the first content operation of the unit's first transaction, which is unique. Such an entry is stored under op tag 15 (`TAG_GROUPED_TRANSACTION`), and a file holding one is stamped ADF minor 12. A minor 11 reader refuses tag 15, so it cannot undo one member of a unit. Ungrouped entries keep tag 7 and omit the field, so ungrouped files keep their bytes, and `tests/undo_units.rs` pins them to the pre-coalescing digest. A grouped document's revision digest covers the grouping, because the entry is hashed as stored.
+
+The `state` history items carry `unit` only for grouped entries.
+
+### Selective rollback and conflicts
+
+Undoing an older edit has always worked when nothing later touched the same objects. `Command::Undo` takes any active edit, not only the latest. A refusal now names the conflicting later edits: "later edits changed the same block or cell (transaction 7:2); undo/redo would overwrite subsequent work".
+
+`history_conflicts` is read-only. It is `Editor::history_conflicts` in the library, `irondoc history conflicts FILE --transaction COUNTER:ACTOR` on the CLI, the `history_conflicts` MCP tool, and the reader `history_conflicts` action. Its result is:
+
+```json
+{ "transaction": {"counter": 5, "actor": 2}, "undoable": false,
+  "reason": "later edits changed the same block or cell (transaction 7:2); ...",
+  "conflicts": [{ "transaction": {"counter": 7, "actor": 2}, "targets": [{"Block": {"counter": 3, "actor": 1}}] }] }
+```
+
+`conflicts` lists the later **edits still in effect** whose touches overlap this edit's. Undone edits and undo or redo compensations are not listed, since they no longer change anything. A structural edit overlaps every cell and every other structural edit, because its fingerprint covers the whole workbook. `undoable` is the result of the same check an undo would run, and `reason` is set only when it is false. An edit that is already undone is reported as not undoable, with its conflicts relative to a redo. An undo or redo entry, or an unknown id, is refused.
+
+Not yet: undo of one member of a unit, coalescing of inserts or multi-target batches, and window expiry in the browser.
 
 ## Workbook merge replay
 

@@ -353,6 +353,14 @@ fn capabilities() -> Vec<Capability> {
                       exclude; either would be a guess presented as recovery.",
         })
         .reachable(Invocation::machine("recover")),
+        // -- undo units and conflicts ----------------------------------------
+        Capability::cli_read(
+            "document.history_conflicts",
+            "history",
+            "Report whether one recorded edit can be undone now (`undoable`, with the `reason` it cannot), and the later edits still in effect that touch the same blocks or cells (`conflicts`, each with its transaction and overlapping targets). An edit in a typing unit is undone with its unit, and the report names the unit's latest transaction. Read-only.",
+        )
+        .requiring(local())
+        .reachable(Invocation::machine("history_conflicts")),
         // -- the staged-change review queue -------------------------------
         Capability::cli_read(
             "document.proposal_list",

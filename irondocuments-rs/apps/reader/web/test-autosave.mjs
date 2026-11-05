@@ -124,16 +124,24 @@ try {
   await page.waitForFunction((n) => window.__disk.closed > n, beforeDraft, { timeout: 10000 });
 
   // --- A failed write keeps the old file and the edit; retry succeeds -------
+  // The backoff retry runs 5 s after a failure, and the button is hidden while
+  // that retry saves. A test that reacts later than 5 s would find Retry gone,
+  // so the failure holds until Retry has been clicked and has attempted a write.
   const beforeFailure = await diskBytes(page);
-  await page.evaluate(() => { window.__disk.failWrites = 1; window.apdf.act("insert_block", { markdown: "Failing edit." }); });
-  await page.waitForFunction(() => document.getElementById("autosaveStatus").textContent.includes("Autosave failed: simulated disk failure"), null, { timeout: 10000 });
-  assert.match(await autosaveText(page), /Retrying in 5 s/);
+  await page.evaluate(() => { window.__disk.failWrites = Infinity; window.apdf.act("insert_block", { markdown: "Failing edit." }); });
+  await page.waitForFunction(() => /Autosave failed: simulated disk failure\. Retrying in 5 s\./.test(document.getElementById("autosaveStatus").textContent), null, { timeout: 10000 });
   assert.equal(await page.evaluate(() => window.apdf.isDirty()), true, "a failed save keeps the edit unsaved");
   assert.ok(await page.evaluate(() => window.__disk.aborted) >= 1, "the failed stream is aborted");
   assert.deepEqual(await diskBytes(page), beforeFailure, "the previous file is untouched");
-  assert.equal(await page.locator("#autosaveRetry").isVisible(), true);
+  await page.locator("#autosaveRetry").waitFor({ state: "visible" });
+  const attemptsBeforeRetry = await page.evaluate(() => window.__disk.attempts);
   await page.click("#autosaveRetry");
-  await page.waitForFunction(() => window.apdf.isDirty() === false, null, { timeout: 10000 });
+  await page.waitForFunction((n) => window.__disk.attempts > n, attemptsBeforeRetry, { timeout: 10000 });
+  // The disk recovers and Retry is pressed again in the same step, so the write
+  // cannot race a timer. The timeout covers the longest backoff (60 s) in case
+  // that press lands while an earlier failed attempt is still in flight.
+  await page.evaluate(() => { window.__disk.failWrites = 0; document.getElementById("autosaveRetry").click(); });
+  await page.waitForFunction(() => window.apdf.isDirty() === false, null, { timeout: 70000 });
   assert.match(await autosaveText(page), /Saved at/);
 
   // --- Lost write access pauses autosave; it never loops, and restore asks once

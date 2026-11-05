@@ -2,7 +2,7 @@
 // The web build's share of cross-surface equivalence. The same scenario the
 // Rust tests run (tests/cross_surface/scenario.json) is applied through
 // `window.apdf.act("execute_transaction", ...)` in the browser, and the receipts,
-// revision heads and materialized content are compared with golden.json.
+// complete revision tokens and materialized content are compared with golden.json.
 //
 // The browser cannot read the operation log, so the per-step `log_after` field
 // is not compared here; the Rust reader test compares it. Everything else in the
@@ -56,7 +56,7 @@ const viewOf = (page) => page.evaluate(() => {
   const blocks = window.apdf.act("get_blocks");
   const workbook = window.apdf.act("get_workbook");
   return {
-    revision_head: blocks.revision ? blocks.revision.head : null,
+    revision: blocks.revision,
     sections: blocks.sections.map((section) => ({
       section: section.section,
       blocks: section.blocks.map((block) => ({ id: block.id, text: block.text })),
@@ -110,12 +110,21 @@ try {
         ? sent.get(step.replay_of)
         : resolve(step.request, context);
       sent.set(step.name, request);
+      // The token before this step is the chain's; a step that does not apply
+      // must leave the live token exactly there.
+      const before = context.chain;
       const response = await page.evaluate((req) => window.apdf.act("execute_transaction", req), request);
+      const live = await page.evaluate(() => window.apdf.act("get_blocks").revision);
       if (response.error !== undefined) {
-        steps.push({ step: step.name, status: "refused", because: response.because });
+        assert.deepEqual(live, before, `${lane}/${step.name}: a refused command changed the revision`);
+        steps.push({ step: step.name, status: "refused", because: response.because, revision: live });
         continue;
       }
       const receipt = response.receipt;
+      assert.deepEqual(receipt.revision, live, `${lane}/${step.name}: receipt revision is not the live revision`);
+      if (receipt.replayed === true) {
+        assert.deepEqual(live, before, `${lane}/${step.name}: a replay changed the revision`);
+      }
       steps.push({
         step: step.name,
         status: "applied",
@@ -125,7 +134,7 @@ try {
         changed_nodes: receipt.changed_nodes,
         changed_cells: receipt.changed_cells,
         warnings: receipt.warnings,
-        revision_head: receipt.revision.head,
+        revision: live,
       });
       context.chain = receipt.revision;
       context.transactions[step.name] = receipt.transaction;

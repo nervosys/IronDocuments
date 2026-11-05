@@ -33,6 +33,12 @@ pub struct Retry {
     pub key: String,
     pub fingerprint: [u8; 32],
     pub receipt: crate::command::ChangeSet,
+    /// The revision schema of the base token the fingerprint was computed
+    /// over. `None` is schema 2, which every record written before schema 3
+    /// has, and its absence is what keeps those records' bytes unchanged. A
+    /// schema-3 record is `Some(3)` and needs ADF minor 10.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_schema: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

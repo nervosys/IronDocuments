@@ -19,9 +19,10 @@ and the same command lists are applied through five surfaces:
   `$tx:step` for a transaction id. `replay_of` resends an earlier step's exact
   request, which is how the idempotent retry is made.
 - **Canonical result.** Per step: status, `replayed`, transaction id, operations,
-  `changed_nodes`, `changed_cells`, `warnings`, the revision head, the refusal text,
+  `changed_nodes`, `changed_cells`, `warnings`, the complete revision token (schema 3) after the step, the refusal text,
   and `log_after`, which is every operation in the log as its id, author and kind.
-  Per lane: the starting view and the final view (heads, sections as id and text,
+  The harness also checks each step against the live token: a receipt's revision must be the live one, and a refused or replayed step must leave it unchanged.
+  Per lane: the starting view and the final view (the complete revision token, sections as id and text,
   and the workbook JSON). `tests/support/scenario.rs` defines this once, and it is
   compiled into both test crates with `#[path]`.
 - **Library, CLI and MCP** are compared with each other and with
@@ -51,8 +52,9 @@ cover the UI.
 ## Result
 
 Every canonical field agrees across the library, the CLI, MCP, the reader (native)
-and the browser, for every command below. The only divergence is the raw revision
-token, which is not canonical and is described under D1.
+and the browser, for every command below, including the complete revision token
+after every step. There are no open divergences. D1 (the raw revision token) is
+closed by revision schema 3.
 
 | Command (scenario step) | Library | CLI | MCP | Reader (native) | Browser (WASM) |
 |---|---|---|---|---|---|
@@ -71,36 +73,29 @@ token, which is not canonical and is described under D1.
 | refused: `set_cell` on sheet 9 | same text | same text; envelope D2 | same text; envelope D2 | same text; envelope D2 | same text; envelope D2 |
 | idempotent retry of `set_cell` | same: `replayed` true | same | same | same | same (log not read) |
 
-"Same" means the receipt fields, the revision head, the operation log's shape and
-the materialized content are equal to the library's. "Log not read" means the
+"Same" means the receipt fields, the complete revision token, the operation log's
+shape and the materialized content are equal to the library's. "Log not read" means the
 browser does not compare `log_after`; the native reader test does.
 
 ## Divergences
 
-**D1. The raw revision token differs on every surface. Open.**
-The token is a SHA-256 of the encoded operation log. Each surface stamps the wall
-clock on the operations it writes (CLI and MCP read `SystemTime` per call, the
-native reader calls `now_millis`), so one edit leaves different bytes on each
-surface and on each run. Two further effects follow. A transaction entry stores
-`before` and `after` digests of the timestamped log, and an idempotency record
-stores a fingerprint of the request (actor, base revision and commands), so the
-base token's clock dependence reaches the fingerprint too. On
-WASM the reader's clock is zero (`apps/reader/src/lib.rs`), so the browser differs
-further still.
+**D1. The raw revision token differed on every surface. Closed by schema 3.**
+The schema-2 token was a SHA-256 of the timestamped operation log. Each surface
+stamps its own wall clock on the operations it writes (CLI and MCP read
+`SystemTime` per call, the native reader calls `now_millis`, and the WASM reader's
+clock is zero), so one edit left different bytes on each surface. The request
+fingerprint in a keyed transaction's retry record also bound the base token, so
+it inherited the clock.
 
-Measured in one run, the first four bytes of the token after the first step were
-`db35dfad` (library), `ad462365` (CLI) and `70930354` (MCP). The token differs at
-every applied step on every pair of surfaces. What agrees: the revision head (the
-transaction's own operation id, which is deterministic), the operation log's shape,
-and every receipt and content field. A replay appends nothing, so its receipt's revision
-equals the revision of the step immediately before it.
-
-Why it is not fixed here. Making the token surface-independent means removing the
-timestamps and the digests from the token, or from what the digests cover. That
-changes what a revision means and changes the bytes of every stored digest, so it
-is a protocol decision (`TRANSACTION_PROTOCOL.md`), not a small fix. Until it is
-made, a client must not compare revision tokens across surfaces. It can compare
-heads, which is what the golden file records.
+Resolution. Revision schema 3 hashes the log's content and causal structure and
+leaves out operation timestamps and the clock-inherited request fingerprint (see
+`TRANSACTION_PROTOCOL.md`, "Schema 3"). Timestamps are still stored. The golden
+file now records the complete token after every step, and the library, CLI, MCP,
+reader (native) and browser must all match it. `tests/cross_surface.rs` and
+`apps/reader/web/test-cross-surface.mjs` check every step against the live token,
+and `tests/m1_exit_gate.rs` checks that the CLI and MCP processes report the same
+token for the same flow. Schema-2 tokens are still accepted for the history they
+were issued for, for one release.
 
 **D2. Refusal envelope. Classified as envelope, not divergence.**
 The refusal text is the core's text on every surface. The CLI wraps it in
@@ -114,9 +109,9 @@ and nothing else, so a difference in the text itself would still fail the test.
 - A first version compared a clock-free fingerprint, computed by zeroing every
   operation's timestamp. It matched for the first step and then diverged at the
   first keyed insert, because the transaction entries' digests and the retry
-  fingerprint are computed over the timestamped log. That is D1. The comparison
-  was changed to the operation log's shape, which is clock-free and has no
-  digests in it.
+  fingerprint are computed over the timestamped log. That was D1. The comparison
+  was first changed to the operation log's shape, which hid the divergence. D1 is
+  now closed by schema 3, and the harness compares the complete token again.
 - The browser check first reused one page for both lanes. A session with unsaved
   edits refuses `open_bytes` ("save the current changes before opening"), and the
   check ignored the refusal, so the workbook lane ran on the prose document. Each
@@ -130,5 +125,7 @@ and nothing else, so a difference in the text itself would still fail the test.
 ```text
 cargo test --test cross_surface            # library, CLI, MCP against golden.json
 cargo test -p irondoc-reader --test cross_surface   # reader, native
+cargo test --test m1_exit_gate             # CLI and MCP tokens agree across processes
+cargo test --test revision_token           # schema 3 invariants and the schema-2 legacy file
 cd apps/reader && IRON_BROWSER_CHANNEL=msedge node web/test-cross-surface.mjs
 ```

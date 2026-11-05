@@ -15,14 +15,17 @@
 //! `apps/reader/tests/cross_surface.rs`. Sharing the source is what keeps the
 //! two from disagreeing about what was asked.
 //!
-//! What is canonical and what is not is decided here, in one place:
-//! - Canonical: receipt semantics, the head of each revision, the operation log
-//!   after each step (every operation's id, author and kind), the refusal text,
-//!   and the materialized content.
-//! - Not canonical: the raw revision token, and the digests stored inside the
-//!   log's transaction entries. Both are computed over the log's wall-clock
-//!   timestamps, so one edit made through two surfaces has two of each. The raw
-//!   tokens are reported in [`LaneRun::raw_revisions`] for the record.
+//! What is canonical is decided here, in one place:
+//! - Canonical: the complete revision token (schema 3) after every step, receipt
+//!   semantics, the operation log after each step (every operation's id, author
+//!   and kind), the refusal text, and the materialized content.
+//! - Checked on every step, not only recorded: a receipt's revision is the live
+//!   token; a refused command and a replayed request leave the live token where
+//!   it was.
+//!
+//! The revision token is clock-free (schema 3), so every surface must report
+//! the same token for the same commands from the same start state. Nothing is
+//! masked for the wall clock.
 #![allow(dead_code)]
 
 use irondocuments::adf::oplog::OpLog;
@@ -33,7 +36,7 @@ use std::path::Path;
 
 /// What a driver reports about one state of the document.
 pub struct View {
-    /// The raw revision token, `null` for a workbook with no history.
+    /// The complete revision token, `null` for a workbook with no history.
     pub revision: Value,
     /// Every prose section as `{section, blocks: [{id, text}]}`.
     pub sections: Value,
@@ -58,8 +61,6 @@ pub trait Driver {
 pub struct LaneRun {
     /// Compared across surfaces, and recorded in the golden file.
     pub canon: Value,
-    /// Raw revision tokens after each applied step, for the record only.
-    pub raw_revisions: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -143,7 +144,6 @@ pub fn run_lane(driver: &mut dyn Driver, scenario: &Value, lane: &str, fixtures:
 
     let mut sent: BTreeMap<String, Value> = BTreeMap::new();
     let mut steps = Vec::new();
-    let mut raw_revisions = Vec::new();
     for step in spec["steps"].as_array().expect("steps is a list") {
         let name = step["name"].as_str().expect("step name").to_string();
         let request = match step["replay_of"].as_str() {
@@ -154,8 +154,20 @@ pub fn run_lane(driver: &mut dyn Driver, scenario: &Value, lane: &str, fixtures:
             None => resolve(&step["request"], &context),
         };
         sent.insert(name.clone(), request.clone());
-        match driver.apply(&request) {
+        // The token before this step is the chain's; a step that does not apply
+        // must leave the live token exactly there.
+        let before = context.chain.clone();
+        let outcome = driver.apply(&request);
+        let live = driver.view().revision;
+        match outcome {
             Ok(receipt) => {
+                assert_eq!(
+                    receipt["revision"], live,
+                    "{name}: the receipt's revision is not the live revision"
+                );
+                if receipt["replayed"] == json!(true) {
+                    assert_eq!(live, before, "{name}: a replay changed the revision");
+                }
                 let log = driver.log_shape();
                 steps.push(json!({
                     "step": name,
@@ -166,20 +178,26 @@ pub fn run_lane(driver: &mut dyn Driver, scenario: &Value, lane: &str, fixtures:
                     "changed_nodes": receipt["changed_nodes"],
                     "changed_cells": receipt["changed_cells"],
                     "warnings": receipt["warnings"],
-                    "revision_head": receipt["revision"]["head"],
+                    "revision": live,
                     "log_after": log,
                 }));
-                raw_revisions.push(json!({ "step": name, "revision": receipt["revision"] }));
                 context.chain = receipt["revision"].clone();
                 context
                     .transactions
                     .insert(name, receipt["transaction"].clone());
             }
-            Err(because) => steps.push(json!({
-                "step": name,
-                "status": "refused",
-                "because": because,
-            })),
+            Err(because) => {
+                assert_eq!(
+                    live, before,
+                    "{name}: a refused command changed the revision"
+                );
+                steps.push(json!({
+                    "step": name,
+                    "status": "refused",
+                    "because": because,
+                    "revision": live,
+                }));
+            }
         }
     }
     let end = driver.view();
@@ -189,15 +207,14 @@ pub fn run_lane(driver: &mut dyn Driver, scenario: &Value, lane: &str, fixtures:
             "steps": steps,
             "final": canonical_view(&end),
         }),
-        raw_revisions,
     }
 }
 
-/// The canonical form of a view: the revision's head, the sections as ids and
-/// text, and the workbook. The raw token is deliberately absent.
+/// The canonical form of a view: the complete revision token, the sections as
+/// ids and text, and the workbook.
 pub fn canonical_view(view: &View) -> Value {
     json!({
-        "revision_head": view.revision.get("head").cloned().unwrap_or(Value::Null),
+        "revision": view.revision,
         "sections": view.sections,
         "workbook": view.workbook,
     })
@@ -236,9 +253,8 @@ pub fn view_from_state(state: &Value) -> View {
 
 /// Every operation in the log, in order, as its id, author and kind.
 ///
-/// The kind is the change's variant name. The operation's payload and the
-/// digests a transaction entry stores are left out: the digests hash the
-/// timestamped log, so they differ between surfaces by construction.
+/// The kind is the change's variant name. The payload is left out; the revision
+/// token already covers it.
 pub fn log_shape(log: &OpLog) -> Value {
     Value::Array(
         log.ops()

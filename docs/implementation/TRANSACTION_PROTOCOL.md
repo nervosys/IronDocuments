@@ -6,11 +6,38 @@ The Rust executor owns validation, staging, formula calculation, and commit. The
 
 ## Revision tokens
 
-Read `revision` from `get_blocks` or `get_workbook` and pass the complete value unchanged as `base_revision`. A nonempty history returns `{ "head": { "counter": ..., "actor": ... }, "fingerprint": [...] }`. The fingerprint is SHA-256 of the canonically encoded complete operation history, including payloads and actor records. Empty history returns `null`.
+Read `revision` from `get_blocks` or `get_workbook` and pass the complete value unchanged as `base_revision`. A nonempty history returns `{ "head": { "counter": ..., "actor": ... }, "fingerprint": [...], "schema": 3 }`. Empty history returns `null`.
 
-Schema 1 used only an operation ID. Those tokens are now refused: a highest operation ID cannot detect a merge of older unseen operations. Existing clients must query fresh state and pass the schema 2 token. Native ADF wire bytes are unchanged by this protocol revision.
+Schema 1 used only an operation ID. Those tokens are now refused: a highest operation ID cannot detect a merge of older unseen operations. Existing clients must query fresh state and pass a current token. Native ADF wire bytes are unchanged by schema 3, except that a file holding a schema-3 retry record is stamped minor 10 (see "File format" below).
 
-The token detects history changes. It is not document lineage identity or cross-document citation verification. Snapshot-only model identity remains separate work. Computing the fingerprint currently encodes the entire log; incremental digest caching and large-history benchmarks remain required.
+The token detects history changes. It is not document lineage identity or cross-document citation verification. Snapshot-only model identity remains separate work.
+
+### Schema 3 (issued)
+
+`fingerprint` is SHA-256 over a domain-separated encoding of the complete operation history: the actor records, and for every operation its id, author, causal structure (insert parents and left anchors, delete, restore and replace targets, sheet and cell changes, structure and merge records), and every transaction entry (its operations, undo and redo commands, action, modeled before/after digests, and its retry record's key, receipt and base schema).
+
+Two parts are left out, and nothing else:
+
+- **Wall-clock timestamps** on operations. Each surface stamps its own clock, so timestamps are not content and must not change identity. They are still stored in the log.
+- **The request fingerprint** inside a keyed transaction's retry record. It binds the base token as sent, so for a schema-2 base it inherits the clock. The digest zeroes it.
+
+The result is that the same commands from the same start state produce the same token on the library, CLI, MCP, the reader (native) and the reader (WASM, whose clock is zero), at any clock reading. The modeled before/after digests and a schema-3 request fingerprint are clock-free by construction.
+
+### Schema 2 (accepted for the transition, then deprecated)
+
+A token with no `schema` field, or with `"schema": 2`, is SHA-256 of the complete timestamped encoding. This is the digest every token had before schema 3. It is accepted as `base_revision` only when it names the current history exactly: the server computes the schema-2 digest of the live log on demand and compares it. Any later edit, undo or redo makes it stale, and it is refused with the usual message, "the document revision changed; refresh before retrying". No response issues a schema-2 token.
+
+Compatibility rule. A token is computed live from the log, and no stored data changes its meaning. So a schema-2 token keeps working for exactly the history it was issued for, with no migration of any file. Files written before schema 3 open, replay, undo, redo and accept new edits unchanged. `tests/revision_token.rs` checks this with `tests/cross_surface/legacy_v2.adf`, written by the schema-2 code at commit b5c6b5b. Its record, `legacy_v2.json`, holds the tokens that code issued.
+
+Deprecation. Schema-2 base acceptance exists for clients that still hold schema-2 tokens. It is scheduled for removal in the release after the one that introduced schema 3, and that removal will be announced in the changelog. Until then `matches_current` (`src/command.rs`) is the only place that compares a schema-2 digest, and the acceptance can be removed there in one step.
+
+Unknown schemas are refused before anything is staged, with "base_revision uses a revision schema this build does not recognize".
+
+Keyed retries across the upgrade. A retry record stores the request fingerprint and a `base_schema` marker. A record written with a schema-2 base has no marker (`base_schema` is absent). A record written with a schema-3 base has `base_schema: 3`. A retry is recognized only when its base schema equals the record's and the fingerprint matches. So a schema-2 keyed commit replays when retried with the same schema-2 token, even after later edits, and a schema-3 commit replays with the same schema-3 token. A retry that mixes the two is refused as "already used for a different request": a schema-2 base cannot be recomputed from a later state. A client should therefore retry with the exact base token it first committed with.
+
+File format. A file whose log holds a schema-3 retry record is stamped ADF minor 10, which is the only time this protocol revision changes what a file is stamped. Other files keep minor 8 or 9. A minor 9 reader does not know `base_schema`, so it would compare the fingerprint under schema 2 and refuse the retry; minor 10 makes that visible instead.
+
+Cost. Each token is one full pass over the encoded log, and each edit computes the base token and the resulting token. Measured by `tests/revision_cost.rs` (release, one 100,000-operation log, median of five per run). On the same machine, three alternating runs each: HEAD (schema 2) medians 151.6, 165.4 and 194.8 ms; schema 3 medians 225.4, 158.2 and 178.6 ms. The runs overlap, so the change has no measurable cost. The machine is noisy (single runs ranged from 137 to 281 ms), so compare medians across alternating runs, not single runs. Incremental digest caching is not implemented: it would have to be invalidated by every change to any operation, and it was not required to close the divergence.
 
 ## Preview, inspect, commit
 
@@ -24,7 +51,7 @@ Preview does not modify the live history, actor registry, cells, dirty flag, lay
 
 Both actions accept prose insert/replace/delete/restore, cell set/clear, explicit recalculation, and undo/redo. Typed workbooks accept cell commands and their undo/redo. Undo/redo must be standalone commands in a batch. Preview requires the same editing authority as commit. Invalid batches and authority failures return a refusal with `because`.
 
-The reader host supplies a new advisory timestamp on each call. Consequently the preview's proposed revision fingerprint can differ from a subsequent commit even when the commands and semantic result agree. At the Rust API, identical actor, authority, base state, commands, and timestamp produce the same receipt in preview and commit.
+The reader host supplies a new advisory timestamp on each call. Revision tokens are clock-free (schema 3), so the preview's proposed revision equals the revision of a commit with the same actor, base and commands, whatever timestamp either call supplies. The timestamp is still stored on the operations.
 
 Staging uses one disposable log/workbook copy for either path. Previews return the entire proposed block sequences and typed workbook as well as focused diffs; response pagination, resource budgets, and incremental execution remain performance work. Cancellation, typing coalescence, and durable draft review remain unimplemented.
 
@@ -193,7 +220,7 @@ irondoc state revised.adf
 
 MCP offers `edit_state` with `path`, `preview_transaction` with `path` and `transaction`, and `execute_transaction` with `path`, `transaction`, and `output`. The nested transaction object contains `base_revision` and `commands`. Reads and output paths must be within the served roots. Commits atomically replace the output; previews write nothing. Stale or invalid batches and out-of-root outputs leave files unchanged.
 
-CLI/MCP assign the agent actor in the host, ignoring an actor identity supplied in request JSON. Existing actor attribution is retained. Timestamps are advisory and assigned per call, so preview and commit fingerprints need not be identical across separate invocations.
+CLI/MCP assign the agent actor in the host, ignoring an actor identity supplied in request JSON. Existing actor attribution is retained. Timestamps are advisory and assigned per call. Revision tokens do not depend on them, so a preview and a commit from separate invocations report the same token.
 
 These operations read a file once and commit to the chosen destination. They do not hold a filesystem lock across independent processes; concurrent writers to the same path require external serialization or separate output paths. Collaboration transport and cross-process conflict coordination remain separate work.
 

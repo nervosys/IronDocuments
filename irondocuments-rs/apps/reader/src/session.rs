@@ -763,7 +763,9 @@ impl Session {
             ));
         }
         let mut session = Self::open(bytes)?;
-        if irondocuments::command::revision(&session.log) != revision {
+        // A snapshot taken before schema 3 carries a schema-2 token, which
+        // matches the history it was taken from.
+        if !irondocuments::command::revision_matches(&session.log, revision) {
             return Err(PdfError::Unsupported(
                 "recovery revision does not match stored history".into(),
             ));
@@ -799,7 +801,7 @@ impl Session {
                 "the save delivery token is unknown or superseded".into(),
             ));
         }
-        if pending.revision != irondocuments::command::revision(&self.log) {
+        if !irondocuments::command::revision_matches(&self.log, pending.revision) {
             return Err(PdfError::Unsupported(
                 "the document changed after preparing the save; newer edits remain unsaved".into(),
             ));

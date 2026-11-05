@@ -142,20 +142,106 @@ pub struct EditAuthority {
     pub can_edit: bool,
 }
 
+/// The revision token schema this build issues: a digest of the log's content
+/// and causal structure, with wall-clock timestamps left out.
+pub const REVISION_SCHEMA: u8 = 3;
+
+/// The schema of tokens issued before schema 3: a digest of the complete
+/// timestamped encoding. Still accepted as a base revision; see
+/// `docs/implementation/TRANSACTION_PROTOCOL.md` for the deprecation.
+pub const LEGACY_REVISION_SCHEMA: u8 = 2;
+
+fn legacy_revision_schema() -> u8 {
+    LEGACY_REVISION_SCHEMA
+}
+
 /// A complete-history token, not merely the highest Lamport clock.
 /// Older unseen operations and actor metadata changes invalidate this token.
+///
+/// The fingerprint is a digest of the history. Its schema says which digest:
+/// schema 3 hashes content and causal structure only, so the same commands
+/// from the same start state give the same token on every surface. A token
+/// without a schema field is schema 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Revision {
     pub head: NodeId,
     pub fingerprint: [u8; 32],
+    #[serde(default = "legacy_revision_schema")]
+    pub schema: u8,
 }
 
+/// The token for `log`'s current state, in [`REVISION_SCHEMA`].
 pub fn revision(log: &OpLog) -> Option<Revision> {
     log.ops().next_back().map(|op| Revision {
         head: op.id,
-        fingerprint: crate::adf::sha256::sha256(&log.encode()),
+        fingerprint: log.revision_digest(),
+        schema: REVISION_SCHEMA,
     })
+}
+
+/// Whether `token` names the current state of `log`.
+///
+/// A schema-3 token must equal the current token. A schema-2 token is checked
+/// against the schema-2 digest of the current log, computed here on demand, so
+/// a token a client already holds matches exactly the history it was issued
+/// for: any later edit changes the digest, and the token is then stale. Any
+/// other schema is refused.
+pub fn revision_matches(log: &OpLog, token: Option<Revision>) -> bool {
+    matches_current(log, revision(log), token)
+}
+
+fn matches_current(log: &OpLog, current: Option<Revision>, token: Option<Revision>) -> bool {
+    match (current, token) {
+        (None, None) => true,
+        (Some(current), Some(token)) if token.head == current.head => match token.schema {
+            REVISION_SCHEMA => token.fingerprint == current.fingerprint,
+            LEGACY_REVISION_SCHEMA => {
+                token.fingerprint == crate::adf::sha256::sha256(&log.encode())
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The schema a retry record's fingerprint is recorded under: `Some(3)` for a
+/// schema-3 base, `None` (schema 2, the historical form) for any other base.
+fn retry_schema(base: Option<Revision>) -> Option<u8> {
+    base.filter(|base| base.schema == REVISION_SCHEMA)
+        .map(|_| REVISION_SCHEMA)
+}
+
+/// The digest a keyed request is recorded and recognized by: the actor, the base
+/// token exactly as sent, and the commands. A schema-3 base hashes with its
+/// schema field. A schema-2 base, or none, hashes in the shape earlier writers
+/// used, so a record they wrote still matches the same request. The transaction
+/// timestamp is not part of it.
+fn request_fingerprint(
+    actor: u64,
+    base: Option<Revision>,
+    commands: &[Command],
+) -> serde_json::Result<[u8; 32]> {
+    #[derive(Serialize)]
+    struct SchemaTwoBase {
+        head: NodeId,
+        fingerprint: [u8; 32],
+    }
+    let bytes = match base {
+        Some(base) if base.schema == REVISION_SCHEMA => {
+            serde_json::to_vec(&(actor, Some(base), commands))?
+        }
+        Some(base) => serde_json::to_vec(&(
+            actor,
+            Some(SchemaTwoBase {
+                head: base.head,
+                fingerprint: base.fingerprint,
+            }),
+            commands,
+        ))?,
+        None => serde_json::to_vec(&(actor, None::<SchemaTwoBase>, commands))?,
+    };
+    Ok(crate::adf::sha256::sha256(&bytes))
 }
 
 /// One prose section's live blocks, each with the node that produced it.
@@ -368,6 +454,14 @@ fn stage(
     if actor.id == 0 {
         return Err(refuse("actor zero is reserved for the root"));
     }
+    if transaction
+        .base_revision
+        .is_some_and(|base| base.schema != LEGACY_REVISION_SCHEMA && base.schema != REVISION_SCHEMA)
+    {
+        return Err(refuse(
+            "base_revision uses a revision schema this build does not recognize; refresh the document state",
+        ));
+    }
     let current_revision = revision(log);
     let retry = transaction
         .idempotency_key
@@ -378,16 +472,20 @@ fn stage(
                     "idempotency_key must contain 1–256 UTF-8 bytes without control characters",
                 ));
             }
-            let bytes = serde_json::to_vec(&(
+            let fingerprint = request_fingerprint(
                 transaction.actor,
                 transaction.base_revision,
                 &transaction.commands,
-            ))
+            )
             .map_err(|_| refuse("the request cannot be fingerprinted"))?;
-            Ok((key.clone(), crate::adf::sha256::sha256(&bytes)))
+            Ok((
+                key.clone(),
+                fingerprint,
+                retry_schema(transaction.base_revision),
+            ))
         })
         .transpose()?;
-    if let Some((key, fingerprint)) = &retry {
+    if let Some((key, fingerprint, schema)) = &retry {
         let matches: Vec<_> = log
             .ops()
             .filter_map(|op| {
@@ -410,7 +508,10 @@ fn stage(
             ));
         }
         if let Some((id, saved)) = matches.first() {
-            if saved.fingerprint != *fingerprint {
+            // A record is recognized only under the same base schema it was
+            // recorded with. A schema-2 record cannot be matched by a schema-3
+            // base: the old base cannot be recomputed from a later state.
+            if saved.base_schema != *schema || saved.fingerprint != *fingerprint {
                 return Err(refuse(
                     "the idempotency key was already used for a different request",
                 ));
@@ -426,7 +527,7 @@ fn stage(
             });
         }
     }
-    if current_revision != transaction.base_revision {
+    if !matches_current(log, current_revision, transaction.base_revision) {
         return Err(refuse(
             "the document revision changed; refresh before retrying",
         ));
@@ -827,7 +928,7 @@ fn stage(
         );
         history.operations = result.operations.clone();
         history.undo.reverse();
-        if let Some((key, fingerprint)) = retry {
+        if let Some((key, fingerprint, base_schema)) = retry {
             // Revision includes this record, so persist only the receipt's
             // non-circular fields and return the live revision on retries.
             let mut receipt = result.clone();
@@ -836,6 +937,7 @@ fn stage(
                 key,
                 fingerprint,
                 receipt,
+                base_schema,
             }));
         }
         if serde_json::to_vec(&history)

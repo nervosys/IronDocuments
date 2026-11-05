@@ -114,25 +114,28 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       `insert_block` (optional `section`), `replace_block`, `delete_block` and
       `restore_block`, with undo/redo, preview (diffs carry `section`), retry,
       save and reopen (`tests/multi_section_edit.rs`). ADF minor 9 is written only
-      when the log holds later-section blocks. Remaining: nested blocks inside
+      when the log holds later-section blocks; minor 10 only when it holds a
+      schema-3 keyed-retry record. Remaining: nested blocks inside
       tables and lists (a table is replaced whole), runs, styles, comments,
       assets, metadata; sections empty at import are not addressable; a
       pre-section-parent log keeps later sections read-only until re-import.
       The reader's agent actions and web UI reach every section (2026-11-04).
 - [ ] Idempotency keys, cancellation, transaction cause/rationale.
 - [ ] Changed ids, invalidated layout/index regions and recalc effects in receipts.
-- [ ] Prove CLI, MCP, reader and web produce equivalent semantic results for the
+- [x] Prove CLI, MCP, reader and web produce equivalent semantic results for the
       same actor, base revision and commands (cross-surface test).
-      *Partial (2026-11-04):* receipts, revision heads, operation logs, materialized
-      content and refusal text agree across the library, CLI, MCP, the reader
-      (native) and the browser build, for the scenario in `tests/cross_surface/`
-      (`tests/cross_surface.rs`, `apps/reader/tests/cross_surface.rs`,
-      `apps/reader/web/test-cross-surface.mjs`). Open: the raw revision token
-      differs on every surface, because each operation's wall-clock timestamp is
-      hashed into the log, and transaction entries store digests of that log.
-      See `docs/implementation/CROSS_SURFACE.md`.
+      *Done (2026-11-04):* receipts, the complete revision token after every
+      step, operation logs, materialized content and refusal text agree across the
+      library, CLI, MCP, the reader (native) and the browser build, for the scenario
+      in `tests/cross_surface/` (`tests/cross_surface.rs`,
+      `apps/reader/tests/cross_surface.rs`, `apps/reader/web/test-cross-surface.mjs`).
+      The revision token is clock-free (schema 3), which closed D1
+      (`docs/implementation/CROSS_SURFACE.md`). Schema-2 tokens are accepted for the
+      history they name, for one release (`TRANSACTION_PROTOCOL.md`).
 - [ ] Revision-token cost: incremental digest cache and a large-history benchmark
-      (TRANSACTION_PROTOCOL notes the full-log re-encode).
+      (TRANSACTION_PROTOCOL notes the full-log re-encode). *Benchmark done:*
+      `tests/revision_cost.rs` measures the 100,000-operation token and the numbers
+      are recorded in TRANSACTION_PROTOCOL.md. The incremental cache is not built.
 
 ### 2c. Persistence and history (ORI phases 3–4, ICP §3)
 - [x] Snapshot/log ownership rule: reopening never drops or double-applies an edit.

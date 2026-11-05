@@ -17,15 +17,17 @@ use super::oplog::OpLog;
 use super::provenance::{self, Provenance};
 use super::wire::Writer;
 use super::{
-    ChunkEntry, ChunkKind, Header, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR, VERSION_MINOR,
-    chunk_flags,
+    ChunkEntry, ChunkKind, Header, MINOR_WITH_SECTIONS, MINOR_WITHOUT_SECTIONS, Profile,
+    VERSION_MAJOR, VERSION_MINOR, chunk_flags,
 };
 
-/// The minor a file needs for `log`: 9 only when the log holds blocks under a
-/// section parent, which a minor 8 reader would replay wrongly.
+/// The minor a file needs for `log`: 10 when the log holds a schema-3 retry
+/// record, 9 when it holds blocks under a section parent (which a minor 8 reader
+/// would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
-        Some(log) if log.has_section_blocks() => VERSION_MINOR,
+        Some(log) if log.has_schema3_retry() => VERSION_MINOR,
+        Some(log) if log.has_section_blocks() => MINOR_WITH_SECTIONS,
         _ => MINOR_WITHOUT_SECTIONS,
     }
 }

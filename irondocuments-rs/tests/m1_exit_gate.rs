@@ -16,6 +16,7 @@ mod support;
 
 use irondocuments::sheet::{Cell, Sheet, Value as CellValue, Workbook};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 use support::{Cli, Mcp, Scratch, Surface, receipt, text_of};
@@ -37,9 +38,28 @@ const LARGE_COLUMNS: u32 = 100;
 #[derive(Default)]
 struct Timings {
     rows: Vec<(String, String, String, f64)>,
+    /// Revision tokens by flow and step, with the surface that reported each.
+    /// The token is clock-free, so every surface must report the same one for
+    /// the same flow. Carried here so the cross-process check travels with the
+    /// timings, which every flow already takes.
+    tokens: BTreeMap<String, (&'static str, Value)>,
 }
 
 impl Timings {
+    /// Record `token` for `key`, or require it to equal what an earlier surface
+    /// reported for the same key.
+    fn agree(&mut self, key: String, who: &'static str, token: &Value) {
+        match self.tokens.get(&key) {
+            Some((first, expected)) => assert_eq!(
+                expected, token,
+                "{who} reports a different revision token for {key} than {first}"
+            ),
+            None => {
+                self.tokens.insert(key, (who, token.clone()));
+            }
+        }
+    }
+
     fn time<T>(&mut self, fixture: &str, surface: &str, step: &str, work: impl FnOnce() -> T) -> T {
         let start = Instant::now();
         let value = work();
@@ -121,7 +141,9 @@ fn prose_flow(
     } = *case;
     let who = surface.label();
     let created = scratch.path(&format!("created.{created_as}"));
-    let edited_text = format!("Edited through {who} in section {section_index}.");
+    // The same text on every surface: the revision token is compared across
+    // surfaces, so the edit must be identical content.
+    let edited_text = format!("Edited in section {section_index}.");
     timings.time(fixture, who, "create (convert)", || {
         surface
             .convert(source, created_as, &created)
@@ -131,6 +153,7 @@ fn prose_flow(
     let st0 = timings.time(fixture, who, "state: open created", || {
         surface.state(&created).expect("state")
     });
+    timings.agree(format!("{fixture} / open created"), who, &st0["revision"]);
     let block = &section(&st0, section_index)["blocks"][block_index];
     let target = block[0].clone();
     let original_text = text_of(&block[1]);
@@ -147,6 +170,7 @@ fn prose_flow(
         json!([target]),
         "{who}: the edit names the block it changed"
     );
+    timings.agree(format!("{fixture} / edit"), who, &r1["revision"]);
 
     let st1 = timings.time(fixture, who, "state: reopen after save", || {
         surface.state(&edit).expect("reopen")
@@ -183,6 +207,7 @@ fn prose_flow(
     });
     let r2 = receipt(&resp2).clone();
     assert_eq!(r2["changed_nodes"], json!([target]));
+    timings.agree(format!("{fixture} / undo"), who, &r2["revision"]);
 
     let st2 = timings.time(fixture, who, "state: reopen after undo", || {
         surface.state(&undone).expect("reopen undone")
@@ -255,7 +280,8 @@ fn workbook_flow(
     column: u32,
 ) {
     let who = surface.label();
-    let text = format!("M1GATE-{fixture}-{who}");
+    // Identical on every surface, for the same reason as the prose edit.
+    let text = format!("M1GATE-{fixture}");
     let st0 = timings.time(fixture, who, "state: open created", || {
         surface.state(created).expect("state")
     });
@@ -263,6 +289,7 @@ fn workbook_flow(
         st0["workbook"].is_object(),
         "{who}: a workbook opens as typed cells"
     );
+    timings.agree(format!("{fixture} / open created"), who, &st0["revision"]);
     let original_cell = cell_at(&st0, row, column).cloned();
 
     let edit = scratch.path("cell-edited.adf");
@@ -285,6 +312,7 @@ fn workbook_flow(
         json!([[0, row, column]]),
         "{who}: the receipt names the cell"
     );
+    timings.agree(format!("{fixture} / edit"), who, &r1["revision"]);
 
     let st1 = timings.time(fixture, who, "state: reopen after save", || {
         surface.state(&edit).expect("reopen")
@@ -310,6 +338,7 @@ fn workbook_flow(
         surface.transact(&edit, &undo, &undone).expect("undo cell")
     });
     let r2 = receipt(&resp2).clone();
+    timings.agree(format!("{fixture} / undo"), who, &r2["revision"]);
 
     let st2 = timings.time(fixture, who, "state: reopen after undo", || {
         surface.state(&undone).expect("reopen undone")
@@ -500,7 +529,8 @@ each MCP step is one JSON-RPC call to a single `irondoc mcp` process.\n\n\
 All flows pass on both surfaces: create, edit a prose block (including a\n\
 block in a later section) or a cell, save, reopen from disk, search for the\n\
 edited text, verify the citation by node id, undo, reopen, confirm the undone\n\
-content, confirm the revision token is identical on reopen, and confirm a stale\n\
+content, confirm the revision token is identical on reopen and between the CLI\n\
+and MCP processes for the same flow, and confirm a stale\n\
 `base_revision` is refused without writing a file.\n\n\
 ## Timings\n\n{table}\n\
 ## Limits the gate found\n\n{}\n",
@@ -532,9 +562,6 @@ or `transaction` (CLI), and the caller must keep the transaction id from the \
 receipt; the CLI has no history listing beyond `state`.",
     "There is no save step. Every transaction writes a new ADF output and leaves \
 its source untouched, so a chain of edits needs a new output path per step.",
-    "The raw revision fingerprint hashes wall-clock operation timestamps. The same \
-edit made through two surfaces gets two raw tokens; the cross-surface test \
-compares a clock-free fingerprint instead (see docs/implementation/CROSS_SURFACE.md).",
     "Still not addressable, per the roadmap: nested blocks inside tables and lists \
 (a table is replaced whole), sections empty at import, runs, styles, comments, \
 assets and metadata.",

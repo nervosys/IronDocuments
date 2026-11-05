@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Cross-surface equivalence. The same starting file, actor, base revision and
 //! command lists, applied through the library, the CLI and MCP, must produce
-//! the same receipts, revision heads, operation logs and materialized content. The reader crate runs the identical scenario in
+//! the same receipts, complete revision tokens, operation logs and materialized
+//! content. The reader crate runs the identical scenario in
 //! `apps/reader/tests/cross_surface.rs` and is held to the same golden file.
 //!
 //! The scenario and the canonical form live in `tests/support/scenario.rs`,
 //! which both crates compile. See `docs/implementation/CROSS_SURFACE.md` for the
-//! command-by-surface table and for what is deliberately not canonical.
+//! command-by-surface table.
 //!
 //! Regenerate the golden file with `IRON_UPDATE_GOLDEN=1 cargo test --test
 //! cross_surface`. It is written only from the library's result, and only after
@@ -252,30 +253,6 @@ fn every_surface_agrees_with_the_library_and_the_golden_file() {
                 show(reference),
                 "{} diverges from the library on the {lane} lane",
                 kind.name()
-            );
-        }
-
-        // Diagnostics, not compared: the raw token differs because each surface
-        // stamps its own clock on the operations.
-        for (kind, run) in &runs {
-            let raw: Vec<String> = run
-                .raw_revisions
-                .iter()
-                .map(|r| {
-                    let fp: String = r["revision"]["fingerprint"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .take(4)
-                        .map(|b| format!("{:02x}", b.as_u64().unwrap()))
-                        .collect();
-                    format!("{}={fp}", r["step"].as_str().unwrap())
-                })
-                .collect();
-            println!(
-                "[{lane}] {} raw fingerprints: {}",
-                kind.name(),
-                raw.join(" ")
             );
         }
 

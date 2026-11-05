@@ -427,9 +427,42 @@ impl OpLog {
 
         out.usize(self.ops.len());
         for op in self.ops.values() {
-            encode_op(&mut out, op);
+            encode_op(&mut out, op, true);
         }
         out.bytes
+    }
+
+    /// The schema-3 revision digest: SHA-256 over the log's content and causal
+    /// structure. The encoding is [`OpLog::encode`] with two things left out:
+    /// every operation's wall-clock timestamp, which each surface stamps
+    /// differently, and the request fingerprint inside a keyed transaction
+    /// entry, which hashes the base token and so inherits the clock. Operation
+    /// ids, authors, parents, anchors, changes, actors and the rest of each
+    /// transaction entry stay in, so any change to what the log says changes the
+    /// digest.
+    pub fn revision_digest(&self) -> [u8; 32] {
+        let mut out = Writer::new();
+        out.bytes.extend_from_slice(REVISION_DIGEST_DOMAIN);
+        out.usize(self.actors.len());
+        for actor in self.actors.values() {
+            out.u64(actor.id);
+            out.bytes_with_len(actor.name.as_bytes());
+            out.u8(u8::from(actor.is_agent));
+        }
+        out.usize(self.ops.len());
+        for op in self.ops.values() {
+            encode_op(&mut out, op, false);
+        }
+        crate::adf::sha256::sha256(&out.bytes)
+    }
+
+    /// Whether a keyed transaction records a schema-3 request fingerprint. Such
+    /// a log needs ADF minor 10, which an older reader would not match.
+    pub fn has_schema3_retry(&self) -> bool {
+        self.ops.values().any(|op| {
+            matches!(&op.change, Change::Transaction { entry }
+                if entry.retry.as_ref().is_some_and(|retry| retry.base_schema == Some(crate::command::REVISION_SCHEMA)))
+        })
     }
 
     /// Encode only operations after `since`, which is what an append writes.
@@ -458,7 +491,7 @@ impl OpLog {
         }
         out.usize(new.len());
         for op in new {
-            encode_op(&mut out, op);
+            encode_op(&mut out, op, true);
         }
         out.bytes
     }
@@ -598,11 +631,19 @@ pub struct LogScan {
     pub stopped: Option<AdfError>,
 }
 
-fn encode_op(out: &mut Writer, op: &Op) {
+/// Domain separator for [`OpLog::revision_digest`], so no other digest of the
+/// same bytes can be mistaken for a revision.
+const REVISION_DIGEST_DOMAIN: &[u8] = b"irondocuments revision schema 3\0";
+
+/// Encode one operation. `stamped` false leaves out the wall-clock timestamp
+/// and the request fingerprint of a keyed transaction, for the revision digest.
+fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
     out.u64(op.id.counter);
     out.u64(op.id.actor);
     out.u64(op.author);
-    out.u64(op.timestamp);
+    if stamped {
+        out.u64(op.timestamp);
+    }
 
     match &op.change {
         Change::Insert {
@@ -714,7 +755,18 @@ fn encode_op(out: &mut Writer, op: &Op) {
         }
         Change::Transaction { entry } => {
             out.u8(TAG_TRANSACTION);
-            let encoded = serde_json::to_vec(entry).expect("history entries are serializable");
+            let encoded = if stamped || entry.retry.is_none() {
+                serde_json::to_vec(entry).expect("history entries are serializable")
+            } else {
+                // The fingerprint binds the base token as sent, so it carries
+                // the clock whenever a schema-2 token was sent. The revision
+                // digest zeroes it; the entry's other fields are content.
+                let mut clock_free = entry.clone();
+                if let Some(retry) = clock_free.retry.as_mut() {
+                    retry.fingerprint = [0; 32];
+                }
+                serde_json::to_vec(&clock_free).expect("history entries are serializable")
+            };
             out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&encoded, 6));
         }
     }

@@ -583,7 +583,7 @@ fn build_ontology_inner() -> serde_json::Value {
             "version": "irondoc --version"
         },
         "commands": [
-            {"name":"state","description":"Read editable root block IDs, typed workbook cells, and a schema-2 revision token.","usage":"irondoc state <FILE>","parameters":[{"name":"file","type":"string","required":true}]},
+            {"name":"state","description":"Read editable root block IDs, typed workbook cells, and a clock-free schema-3 revision token.","usage":"irondoc state <FILE>","parameters":[{"name":"file","type":"string","required":true}]},
             {"name":"transaction","description":"Preview or apply a typed transaction through the shared runtime. Applying writes native ADF to an explicit output path; previews write nothing.","usage":"irondoc transaction <FILE> --request request.json (--preview | --output result.adf)","parameters":[{"name":"file","type":"string","required":true},{"name":"--request","type":"string","required":true},{"name":"--preview","type":"boolean","required":false},{"name":"--output","type":"string","required":false}]},
             {
                 "name": "convert",

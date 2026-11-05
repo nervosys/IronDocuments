@@ -10,7 +10,8 @@ each MCP step is one JSON-RPC call to a single `irondoc mcp` process.
 All flows pass on both surfaces: create, edit a prose block (including a
 block in a later section) or a cell, save, reopen from disk, search for the
 edited text, verify the citation by node id, undo, reopen, confirm the undone
-content, confirm the revision token is identical on reopen, and confirm a stale
+content, confirm the revision token is identical on reopen and between the CLI
+and MCP processes for the same flow, and confirm a stale
 `base_revision` is refused without writing a file.
 
 ## Timings
@@ -112,6 +113,5 @@ content, confirm the revision token is identical on reopen, and confirm a stale
 - Search hits in a workbook are whole rows (block = row index, text = the row's cells joined), with `node` null. A hit cannot name a cell address.
 - There is no undo tool. Undo is a command inside `execute_transaction` (MCP) or `transaction` (CLI), and the caller must keep the transaction id from the receipt; the CLI has no history listing beyond `state`.
 - There is no save step. Every transaction writes a new ADF output and leaves its source untouched, so a chain of edits needs a new output path per step.
-- The raw revision fingerprint hashes wall-clock operation timestamps. The same edit made through two surfaces gets two raw tokens; the cross-surface test compares a clock-free fingerprint instead (see docs/implementation/CROSS_SURFACE.md).
 - Still not addressable, per the roadmap: nested blocks inside tables and lists (a table is replaced whole), sections empty at import, runs, styles, comments, assets and metadata.
 - Each CLI or MCP call re-parses the whole file, and `state` serializes every cell; at 100k cells every step pays for the full workbook (see the timings).

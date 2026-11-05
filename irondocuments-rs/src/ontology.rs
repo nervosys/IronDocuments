@@ -102,7 +102,7 @@ fn read(name: &'static str, subcommand: &'static str, purpose: &'static str) -> 
 fn capabilities() -> Vec<Capability> {
     vec![
         // -- reading a document ------------------------------------------
-        read("document.edit_state","state","Read editable blocks, typed cells and a complete revision token. `blocks` is the first prose section, as before; `sections` lists every prose section as [node id, block] pairs under its section index, so a block in a later section can be addressed. insert_block takes an optional `section` (default 0; with an `after` anchor, the anchor's section).")
+        read("document.edit_state","state","Read editable blocks, typed cells and a complete revision token (schema 3, clock-free; a schema-2 token is accepted only while it names the current history). `blocks` is the first prose section, as before; `sections` lists every prose section as [node id, block] pairs under its section index, so a block in a later section can be addressed. insert_block takes an optional `section` (default 0; with an `after` anchor, the anchor's section).")
             .reachable(Invocation::machine("edit_state")),
         Capability::cli_read("document.transaction_preview","preview_transaction","Preview typed prose, cell, structural_edit (insert/delete rows or columns) and merge_cells/unmerge_cells commands and full before/after modeled block/cell diffs without writing; validates authority and revisions using the commit executor.")
             .on_surface(SurfaceKind::Machine).requiring(local()),

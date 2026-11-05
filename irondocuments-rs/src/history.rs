@@ -104,7 +104,9 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         Change::Structure { sheet, .. } | Change::MergeCells { sheet, .. } => {
             Some(Touch::Sheet(*sheet))
         }
-        Change::Transaction { .. } => None,
+        Change::Transaction { .. }
+        | Change::Proposal { .. }
+        | Change::ProposalResolution { .. } => None,
     }
 }
 fn command_touch(command: &Command) -> Option<Touch> {

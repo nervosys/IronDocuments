@@ -126,10 +126,20 @@ pub const VERSION_MAJOR: u16 = 1;
 // field, so it would compare the fingerprint under schema 2 and refuse the
 // retry as a different request. Only a file holding such a record is stamped
 // 10; every other file keeps the minor it had.
-pub const VERSION_MINOR: u16 = 10;
+// Minor 11 adds the staged-change review queue: a proposal as tag 13 and its
+// resolution as tag 14 (`oplog::Change::Proposal`). A minor 10 reader refuses
+// both tags, so it refuses the file rather than replay a queue it cannot see.
+// Only a file holding queue operations is stamped 11.
+pub const VERSION_MINOR: u16 = 11;
 
 /// The minor a log with blocks under a later section is written under.
 pub const MINOR_WITH_SECTIONS: u16 = 9;
+
+/// The minor a log holding a schema-3 retry record is written under.
+pub const MINOR_WITH_SCHEMA3_RETRY: u16 = 10;
+
+/// The minor a log holding review-queue operations is written under.
+pub const MINOR_WITH_PROPOSALS: u16 = 11;
 
 /// The minor a log without section-parented blocks is written under. It is the
 /// minor those logs had before section parents existed.

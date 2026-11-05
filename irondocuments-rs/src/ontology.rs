@@ -353,6 +353,34 @@ fn capabilities() -> Vec<Capability> {
                       exclude; either would be a guess presented as recovery.",
         })
         .reachable(Invocation::machine("recover")),
+        // -- the staged-change review queue -------------------------------
+        Capability::cli_read(
+            "document.proposal_list",
+            "proposals",
+            "List the proposed transactions in a document's review queue with their state (pending, stale, accepted, rejected or withdrawn), proposer, rationale and commands. `show` adds the commands previewed against the current revision. Read-only.",
+        )
+        .requiring(local())
+        .reachable(Invocation::machine("list_proposals")),
+        Capability::cli_read(
+            "document.proposal_create",
+            "transaction",
+            "Propose a typed transaction for review with `transaction --propose`: it is validated and previewed against the current revision and recorded in the document's review queue as a proposal. Nothing is applied, and the document's content and revision do not change. Written atomically to an explicit authorized path.",
+        )
+        .mutating(local(), true)
+        .agent_safe_because("A proposal changes no content and no revision, and takes effect only if a reviewer with editing authority accepts it.")
+        .reachable(Invocation::machine("propose_transaction")),
+        Capability::cli_read(
+            "document.proposal_review",
+            "proposals",
+            "Accept a pending proposal, which applies its commands as one transaction by the reviewer and records both actors, or reject it with a reason, or withdraw it as its proposer. Accept and reject need editing authority and are refused for the proposer and for a caller without it. A stale proposal, whose base revision is no longer current, is refused rather than rebased. Written atomically to an explicit authorized path.",
+        )
+        .mutating(local(), false)
+        .refusing(Refusal {
+            when: "the proposal is stale, already resolved, or the caller is its proposer or lacks editing authority to accept or reject it",
+            response: "exit 1 with the reason; nothing is written",
+            because: "applying a change that was previewed against an older document, or one a reviewer has not approved, would be an edit nobody reviewed.",
+        })
+        .reachable(Invocation::machine("resolve_proposal")),
         Capability::cli_read(
             "engine.mcp",
             "mcp",

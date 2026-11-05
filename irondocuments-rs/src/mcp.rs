@@ -111,6 +111,9 @@ pub fn tool_defs() -> Vec<Value> {
     vec![
         json!({"name":"edit_state","description":"Read editable root block IDs, typed workbook cells, and a clock-free schema-3 revision token. Prose editing covers the first section.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"}}),&["transaction"])}),
+        json!({"name":"list_proposals","description":"List the staged-change review queue: every proposed transaction with its state (pending, stale, accepted, rejected or withdrawn), its proposer, rationale, commands and the revision it was previewed against. Read-only.","inputSchema":path_schema(json!({}),&[])}),
+        json!({"name":"propose_transaction","description":"Propose a typed transaction for human review. The batch is validated and previewed against the current revision and recorded in the file's review queue, but nothing is applied and the document content and revision do not change. Written to an explicit confined output path. A reviewer accepts or rejects it; this agent may only withdraw its own proposals.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; idempotency keys are not used for proposals"},"rationale":{"type":"string","description":"Why the change is proposed, shown to the reviewer"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
+        json!({"name":"resolve_proposal","description":"Withdraw one of this agent's own pending proposals. Accepting or rejecting needs a human reviewer, so this tool refuses those actions; use the reader or `irondoc proposals`. Writes native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"proposal":{"type":"object","description":"Proposal id as given by list_proposals","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]},"action":{"type":"string","enum":["withdraw","accept","reject"]},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["proposal","action","output"])}),
         json!({"name":"recover","description":"Salvage a truncated native ADF document into a new file at an explicit confined output path, which must not already exist. Keeps the snapshot and every operation that decodes whole, and reports which operations were kept and which were lost. Refuses a damaged snapshot or an op log altered in place. Never changes the input.","inputSchema":path_schema(json!({"output":{"type":"string","description":"New native ADF path within served roots; must not already exist"}}),&["output"])}),
         json!({"name":"execute_transaction","description":"Apply a typed transaction and atomically write native ADF to an explicit confined output path. Preserves original import provenance and history; optional idempotency_key recognizes committed retries; stale new or invalid batches are refused.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
         json!({
@@ -280,7 +283,10 @@ fn run_tool_in(
     // one. Confine before touching the filesystem.
     let resolved = sandbox.resolve_read(path)?;
     #[cfg(not(target_arch = "wasm32"))]
-    let mut output_guard = if name == "execute_transaction" {
+    let mut output_guard = if matches!(
+        name,
+        "execute_transaction" | "propose_transaction" | "resolve_proposal"
+    ) {
         let output = args
             .get("output")
             .and_then(Value::as_str)
@@ -298,11 +304,70 @@ fn run_tool_in(
 
     if matches!(
         name,
-        "edit_state" | "preview_transaction" | "execute_transaction"
+        "edit_state"
+            | "preview_transaction"
+            | "execute_transaction"
+            | "list_proposals"
+            | "propose_transaction"
+            | "resolve_proposal"
     ) {
         let editor = crate::editing::Editor::from_document(document).map_err(|e| e.to_string())?;
         if name == "edit_state" {
             return to_json(&editor.state());
+        }
+        if name == "list_proposals" {
+            return to_json(&serde_json::json!({"proposals": editor.proposals()}));
+        }
+        if name == "resolve_proposal" {
+            // This server acts as the agent. Only the proposer may withdraw; a
+            // reviewer must accept or reject, so those are refused here.
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required argument: action".to_string())?;
+            if action != "withdraw" {
+                return Err(format!(
+                    "{action} needs a human reviewer; this server acts as the agent, which may only withdraw its own proposals. Use the reader or `irondoc proposals {action}`"
+                ));
+            }
+            let id: crate::id::NodeId = serde_json::from_value(
+                args.get("proposal")
+                    .cloned()
+                    .ok_or_else(|| "missing required argument: proposal".to_string())?,
+            )
+            .map_err(|_| "proposal must be an object with counter and actor".to_string())?;
+            let output = args
+                .get("output")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required argument: output".to_string())?;
+            let target = sandbox.resolve_write(output)?;
+            let agent = editor.agent_actor();
+            let authority = crate::command::EditAuthority {
+                actor: agent.id,
+                can_edit: false,
+            };
+            let mut editor = editor;
+            editor
+                .withdraw_proposal(agent, authority, id, mcp_now_millis())
+                .map_err(|r| r.because)?;
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = target;
+                return Err("filesystem output is unavailable in the browser".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let bytes = editor.save(path).map_err(|e| e.to_string())?;
+                let _ = target;
+                output_guard
+                    .take()
+                    .expect("resolution acquired its output guard")
+                    .write_checked(&bytes, &crate::file_io::verify_adf)
+                    .map_err(|e| format!("cannot write {output}: {e}"))?;
+                return to_json(
+                    &serde_json::json!({"withdrawn":id,"path":output,"bytes":bytes.len()}),
+                );
+            }
         }
         let value = args
             .get("transaction")
@@ -321,6 +386,42 @@ fn run_tool_in(
             return to_json(
                 &serde_json::json!({"preview":editor.preview(actor,authority,request).map_err(|r|r.because)?}),
             );
+        }
+        if name == "propose_transaction" {
+            // The proposer is not given editing authority. Its batch is checked
+            // with the same executor and recorded; nothing is applied.
+            let rationale = args.get("rationale").and_then(Value::as_str).unwrap_or("");
+            let output = args
+                .get("output")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required argument: output".to_string())?;
+            let target = sandbox.resolve_write(output)?;
+            let proposal_authority = crate::command::EditAuthority {
+                actor: actor.id,
+                can_edit: false,
+            };
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (target, proposal_authority, rationale);
+                return Err("filesystem output is unavailable in the browser".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut editor = editor;
+                let receipt = editor
+                    .propose(actor, proposal_authority, request, rationale)
+                    .map_err(|r| r.because)?;
+                let bytes = editor.save(path).map_err(|e| e.to_string())?;
+                let _ = target;
+                output_guard
+                    .take()
+                    .expect("proposal acquired its output guard")
+                    .write_checked(&bytes, &crate::file_io::verify_adf)
+                    .map_err(|e| format!("cannot write {output}: {e}"))?;
+                return to_json(
+                    &serde_json::json!({"proposal":receipt,"path":output,"bytes":bytes.len()}),
+                );
+            }
         }
         let output = args
             .get("output")
@@ -494,6 +595,13 @@ fn run_tool_in(
 
 /// Salvage a damaged native ADF file into a new file at a confined output path.
 /// The source is only read, and the output must not already exist.
+fn mcp_now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 fn recover_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<String, String> {
     let path = args
         .get("path")
@@ -769,6 +877,84 @@ mod sandbox_tests {
             fs::read(source).unwrap(),
             b"# Report\n\nOriginal forecast.\n"
         );
+    }
+
+    /// The agent proposes, lists and withdraws; it can neither accept nor
+    /// reject, and a refused resolution writes nothing.
+    #[test]
+    fn proposals_are_proposed_listed_and_withdrawn_but_never_accepted_over_mcp() {
+        let served = TempDir::new("proposals-mcp");
+        let source = served.path().join("report.md");
+        fs::write(&source, b"Original.\n").unwrap();
+        let queued = served.path().join("queued.adf");
+        let accepted = served.path().join("accepted.adf");
+        let sandbox = Sandbox::with_root(served.path());
+        let source_path = source.to_str().unwrap();
+
+        let state: Value = serde_json::from_str(
+            &run_tool_in("edit_state", &json!({ "path": source_path }), &sandbox).unwrap(),
+        )
+        .unwrap();
+        let proposed = run_tool_in(
+            "propose_transaction",
+            &json!({
+                "path": source_path,
+                "output": queued.to_str().unwrap(),
+                "rationale": "From MCP.",
+                "transaction": {
+                    "base_revision": state["revision"],
+                    "commands": [{"command": "insert_block", "after": null, "block": crate::doc::Block::paragraph("MCP proposed.")}]
+                }
+            }),
+            &sandbox,
+        )
+        .expect("an agent without editing authority may propose");
+        let id = serde_json::from_str::<Value>(&proposed).unwrap()["proposal"]["id"].clone();
+
+        let queued_path = queued.to_str().unwrap();
+        let listed: Value = serde_json::from_str(
+            &run_tool_in("list_proposals", &json!({ "path": queued_path }), &sandbox).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(listed["proposals"][0]["state"], "pending");
+        assert_eq!(listed["proposals"][0]["proposer_is_agent"], true);
+        assert_eq!(listed["proposals"][0]["rationale"], "From MCP.");
+
+        let refused = run_tool_in(
+            "resolve_proposal",
+            &json!({
+                "path": queued_path,
+                "proposal": id,
+                "action": "accept",
+                "output": accepted.to_str().unwrap()
+            }),
+            &sandbox,
+        )
+        .expect_err("the agent cannot accept");
+        assert!(refused.contains("human reviewer"), "{refused}");
+        assert!(!accepted.exists(), "a refused acceptance writes nothing");
+
+        run_tool_in(
+            "resolve_proposal",
+            &json!({
+                "path": queued_path,
+                "proposal": id,
+                "action": "withdraw",
+                "output": accepted.to_str().unwrap()
+            }),
+            &sandbox,
+        )
+        .expect("the proposer may withdraw");
+        let after: Value = serde_json::from_str(
+            &run_tool_in(
+                "list_proposals",
+                &json!({ "path": accepted.to_str().unwrap() }),
+                &sandbox,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(after["proposals"][0]["state"], "withdrawn");
     }
 
     #[test]

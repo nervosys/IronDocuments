@@ -35,7 +35,7 @@ Unknown schemas are refused before anything is staged, with "base_revision uses 
 
 Keyed retries across the upgrade. A retry record stores the request fingerprint and a `base_schema` marker. A record written with a schema-2 base has no marker (`base_schema` is absent). A record written with a schema-3 base has `base_schema: 3`. A retry is recognized only when its base schema equals the record's and the fingerprint matches. So a schema-2 keyed commit replays when retried with the same schema-2 token, even after later edits, and a schema-3 commit replays with the same schema-3 token. A retry that mixes the two is refused as "already used for a different request": a schema-2 base cannot be recomputed from a later state. A client should therefore retry with the exact base token it first committed with.
 
-File format. A file whose log holds a schema-3 retry record is stamped ADF minor 10, which is the only time this protocol revision changes what a file is stamped. Other files keep minor 8 or 9. A minor 9 reader does not know `base_schema`, so it would compare the fingerprint under schema 2 and refuse the retry; minor 10 makes that visible instead.
+File format. A file whose log holds a schema-3 retry record is stamped ADF minor 10. Other files keep minor 8 or 9, unless they hold staged-change queue operations (minor 11; see "Staged changes"). A minor 9 reader does not know `base_schema`, so it would compare the fingerprint under schema 2 and refuse the retry; minor 10 makes that visible instead.
 
 Cost. Each token is one full pass over the encoded log, and each edit computes the base token and the resulting token. Measured by `tests/revision_cost.rs` (release, one 100,000-operation log, median of five per run). On the same machine, three alternating runs each: HEAD (schema 2) medians 151.6, 165.4 and 194.8 ms; schema 3 medians 225.4, 158.2 and 178.6 ms. The runs overlap, so the change has no measurable cost. The machine is noisy (single runs ranged from 137 to 281 ms), so compare medians across alternating runs, not single runs. Incremental digest caching is not implemented: it would have to be invalidated by every change to any operation, and it was not required to close the divergence.
 
@@ -47,7 +47,7 @@ Cost. Each token is one full pass over the encoded log, and each edit computes t
 4. Apply the reviewed commands using `execute_transaction` and the **original base revision**, not the proposed receipt revision.
 5. If any history changed, refresh and preview again. A stale request is refused without applying any part of the batch.
 
-Preview does not modify the live history, actor registry, cells, dirty flag, layout, or saved markers. Discarding the response rejects the proposal. There is no persisted draft or acceptance queue yet.
+Preview does not modify the live history, actor registry, cells, dirty flag, layout, or saved markers. Discarding the response discards the preview. A preview that should be reviewed later is recorded as a proposal; see "Staged changes".
 
 Both actions accept prose insert/replace/delete/restore, cell set/clear, explicit recalculation, and undo/redo. Typed workbooks accept cell commands and their undo/redo. Undo/redo must be standalone commands in a batch. Preview requires the same editing authority as commit. Invalid batches and authority failures return a refusal with `because`.
 
@@ -163,6 +163,47 @@ Committed IndexedDB checkpoints survive the tested page reload; edits before a s
 Entries are ordered by block ID followed by cell address. Repeated edits to one object produce one final diff entry; edits that restore the initial modeled content produce none, although their operation receipts and history remain. Peers whose indexes shift because of another block's insertion or deletion are not separate edits. Undo/redo previews use this same diff path.
 
 Diffs include full modeled content, including hidden runs. They are an explicit editing inspection surface, not a visible-text search result. These are object-level before/after reports, not inline text redlines, original-package comparisons, durable review drafts, or paginated history diffs.
+
+## Staged changes
+
+A **proposal** is a transaction that is validated and previewed, then recorded in the log without being applied. An actor without editing authority can make one, and a reviewer decides whether it takes effect.
+
+### Lifecycle
+
+- **Propose** (`propose`, `transaction --propose`, MCP `propose_transaction`, reader `propose_transaction`). The batch is checked by the commit executor against the current revision, using the proposer's identity with editing authority internally, so the batch that would apply is the one that is checked. The proposer does not need `can_edit`. Recorded as `Change::Proposal` (tag 13): the base revision (schema 3), the proposer's name and kind, the commands as given, a rationale of at most 4096 bytes, and a digest of the modeled changes. Refused: idempotency keys (proposals are not retried), a stale base, and an actor other than the one the authority names.
+- **List and inspect** (`proposals list`, `proposals show`, MCP `list_proposals`, reader `list_proposals`, `preview_proposal`). Each proposal has a state: `pending`; `stale`, when its base is no longer the current revision; `accepted`, with the transaction it created; `rejected`, with its reason; or `withdrawn`. `show` and `preview_proposal` preview the stored commands against the **current** revision and change nothing.
+- **Accept** (`proposals accept`, reader `accept_proposal`). The reviewer needs `can_edit` and must not be the proposer. The acceptance re-checks the proposal: its commands must still produce the modeled changes recorded at proposal time, or it is refused. The commands are then applied as one ordinary transaction authored by the reviewer, and `Change::ProposalResolution` (tag 14) records the outcome with the transaction id. The proposer stays recorded on the proposal, so both actors are attributable. Undo and redo treat the acceptance like any other transaction.
+- **Stale.** Accept is refused with the reason, and nothing is rebased. The proposer may preview the commands against the current revision (`preview_proposal`), then propose again; the stale proposal is withdrawn.
+- **Reject** (`proposals reject`, reader `reject_proposal`). The reviewer needs `can_edit` and is not the proposer. A non-blank reason of at most 4096 bytes is required. The proposal stays in the log with its reason.
+- **Withdraw** (`proposals withdraw`, MCP `resolve_proposal`, reader `withdraw_proposal`). Only the proposer may withdraw.
+
+A resolved proposal cannot be resolved again. Accepting a stale proposal is refused rather than rebased, and an accepted proposal does not change when the document later moves on.
+
+### Concurrent replicas
+
+Each replica records its own proposals and resolutions. Merging is a set union, so every proposal is present after a merge. If two replicas resolve the same proposal, both resolutions are kept. Listing reports the proposal once, with `conflict: true`. An accepted outcome takes precedence over a rejection or withdrawal, and among several acceptances the one with the lowest operation id is reported. Two acceptances both apply their content, because the operations are immutable; undo one to revert it. The operation ids of queue records use the same actor-and-counter scheme as content, so replicas must have distinct actor ids, as sessions already do.
+
+### Revision and queue tokens
+
+Review-queue operations are excluded from the revision token. The head is the last content operation, and both the schema-3 digest and the schema-2 digest (used only for old tokens) leave them out. So proposing, rejecting and withdrawing change no `revision`, and a token held before a proposal is still valid after it. Accepting a proposal does change the revision, because it is an ordinary transaction.
+
+The queue has its own digest, `queue_revision`, which covers the queue operations and their timestamps. It is reported by `state`, `list_proposals` and `get_revision` (reader), so a client that keys its checkpoints on the revision alone can detect a queue change. These keys appear only once the log holds a queue operation, so a document without proposals reports exactly what it did before.
+
+A queue operation advances the operation counter, so a new block's node id in a later preview can differ from the one a proposal's preview showed. The acceptance digest therefore covers the changes (content, position, cell values), not node ids.
+
+### File format
+
+A log that holds queue operations is stamped ADF minor 11 (`MINOR_WITH_PROPOSALS`). Every other file keeps the minor it had. `tests/proposals.rs` checks that a document without proposals saves with minor 8, and the same bytes as the build before the queue existed, for a plain and an edited document. A minor 10 reader refuses a minor 11 file by its unknown operation tag, as earlier minors refuse tags they predate. `irondoc recover` decodes queue operations like any other, and a cut inside one loses only that operation.
+
+### Authority by surface
+
+- **CLI.** `transaction --propose` acts as the agent with `can_edit` false. `proposals accept` and `proposals reject` act as the human reviewer (`USER_ACTOR`, `can_edit` true). `proposals withdraw` acts as the agent, which must be the proposer.
+- **MCP.** `propose_transaction` and `resolve_proposal` act as the agent with `can_edit` false. `resolve_proposal` withdraws only. Accept and reject are refused with a message that names the reader and the CLI, because this server acts as the agent and an agent that could accept its own proposal would bypass review.
+- **Reader.** `propose_transaction`, `preview_proposal`, `list_proposals` and `withdraw_proposal` are agent actions. `accept_proposal` and `reject_proposal` run through `execute_user`, which grants editing authority to the human actor only. The web reader lists proposals in the "Proposed by agents" panel, under the block editor.
+
+### Not yet
+
+Expiry; a desktop queue panel; accepting part of a proposal; rebasing a stale proposal; a queue-specific undo (undo acts on the accepted transaction, as for any edit).
 
 ## Durable undo and redo
 

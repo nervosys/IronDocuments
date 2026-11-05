@@ -125,6 +125,11 @@
         <button id="discardDraft">Discard draft</button><button id="refreshDraft">Refresh document</button>
       </div>
       <div id="editReview" aria-label="Proposed changes" hidden></div>
+      <section id="proposalQueue" aria-labelledby="proposalHeading">
+        <h3 id="proposalHeading">Proposed by agents</h3>
+        <p id="proposalEmpty">No proposals. An agent can propose a change; it is not applied until you accept it.</p>
+        <ol id="proposalList" aria-label="Proposed changes awaiting review"></ol>
+      </section>
     </section>
   </div>
   <div id="status" role="status" aria-live="polite">Loading…</div>
@@ -143,6 +148,7 @@ import { RecoveryStore } from "./recovery.js";
 import { ExportPanel } from "./export.js";
 import { WorkbookEditor } from "./workbook-editor.js";
 import { BlockEditor } from "./editor.js";
+import { ProposalQueue } from "./proposals.js";
 import { Autosave } from "./autosave.js";
 
 const canvas   = document.getElementById("page");
@@ -152,7 +158,7 @@ const results  = document.getElementById("results");
 const position = document.getElementById("position");
 
 let reader, zoom = 1;
-let blockEditor, workbookEditor, exportPanel;
+let blockEditor, workbookEditor, exportPanel, proposalQueue;
 const hasDrafts = () => blockEditor?.hasDraft() || workbookEditor?.hasDraft();
 
 await init();
@@ -361,9 +367,11 @@ function flushRecovery() {
   recoveryTimer = undefined;
   return queueRecovery(async () => {
     if (!reader.is_dirty()) return { ok: true, checkpointed: false };
-    const revision = JSON.parse(reader.execute("get_revision", "{}")).revision;
+    // A queue change moves no revision, so the queue digest is part of the key.
+    const current = JSON.parse(reader.execute("get_revision", "{}"));
+    const revision = current.revision;
     const checkpointId = recoveryId;
-    const key = `${checkpointId}:${JSON.stringify(revision)}`;
+    const key = `${checkpointId}:${JSON.stringify(revision)}:${JSON.stringify(current.queue_revision ?? null)}`;
     if (key === lastCheckpointRevision) return { ok: true, checkpointed: true, id: checkpointId, revision };
     const snapshot = JSON.parse(reader.execute("recovery_snapshot", "{}"));
     if (snapshot.error) throw new Error(snapshot.error);
@@ -506,7 +514,8 @@ const dispatch = (action, params = {}, user = false) => {
 };
 const act = (action, params = {}) => dispatch(action, params);
 const actUser = (action, params = {}) => dispatch(action, params, true);
-blockEditor = new BlockEditor({ act: actUser, render, status, hasOtherDraft: () => workbookEditor?.hasDraft(), onHistory: () => workbookEditor?.view && workbookEditor.refresh() });
+proposalQueue = new ProposalQueue({ act: actUser, render, status, onChange: () => blockEditor.refresh() });
+blockEditor = new BlockEditor({ act: actUser, render, status, hasOtherDraft: () => workbookEditor?.hasDraft(), onHistory: () => workbookEditor?.view && workbookEditor.refresh(), onRefresh: () => proposalQueue.refresh() });
 workbookEditor = new WorkbookEditor({ act: actUser, render, status });
 exportPanel = new ExportPanel({ act: actUser, status, hasDrafts });
 document.getElementById("newWorkbook").onclick = () => { const result=actUser("create",{kind:"spreadsheet"}); status.textContent=result.error||"Created workbook."; if(!result.error){clearDelivery();render();workbookEditor.open();} };

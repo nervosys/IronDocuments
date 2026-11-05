@@ -8,6 +8,8 @@ use crate::{
     },
     command::{self, ChangeSet, EditAuthority, Preview, Refusal, Transaction},
     document::Document,
+    id::NodeId,
+    proposal::{self, Acceptance, ProposalReceipt, ProposalView},
     sheet::Workbook,
 };
 
@@ -93,7 +95,14 @@ impl Editor {
             .first()
             .map(|section| section.blocks.clone())
             .unwrap_or_default();
-        serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"]},"blocks":first,"sections":sections,"workbook":self.workbook,"scope":"typed workbook cells, or every prose section's blocks (insert_block takes an optional section)"})
+        let mut state = serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"]},"blocks":first,"sections":sections,"workbook":self.workbook,"scope":"typed workbook cells, or every prose section's blocks (insert_block takes an optional section)"});
+        // The review queue is listed only once a proposal exists, so a document
+        // without one reports exactly the state it always did.
+        if self.log.has_proposals() {
+            state["proposals"] = serde_json::json!(proposal::list(&self.log));
+            state["queue_revision"] = serde_json::json!(proposal::queue_revision(&self.log));
+        }
+        state
     }
     pub fn preview(
         &self,
@@ -122,6 +131,74 @@ impl Editor {
             authority,
             transaction,
         )
+    }
+    /// Record a proposal for review. Applies nothing, and the proposer's
+    /// `can_edit` is not consulted.
+    pub fn propose(
+        &mut self,
+        proposer: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+        rationale: &str,
+    ) -> Result<ProposalReceipt, Refusal> {
+        proposal::propose(
+            &mut self.log,
+            self.workbook.as_ref(),
+            proposer,
+            authority,
+            transaction,
+            rationale,
+        )
+    }
+    /// Every proposal in the queue, in the order they were made.
+    pub fn proposals(&self) -> Vec<ProposalView> {
+        proposal::list(&self.log)
+    }
+    /// One proposal, if `id` names one.
+    pub fn proposal(&self, id: NodeId) -> Option<ProposalView> {
+        proposal::get(&self.log, id)
+    }
+    /// The stored commands previewed against the current revision.
+    pub fn preview_proposal(&self, id: NodeId) -> Result<Preview, Refusal> {
+        proposal::preview_stored(&self.log, self.workbook.as_ref(), id)
+    }
+    /// Apply a pending proposal as one transaction by `reviewer`.
+    pub fn accept_proposal(
+        &mut self,
+        reviewer: Actor,
+        authority: EditAuthority,
+        id: NodeId,
+        timestamp: u64,
+    ) -> Result<Acceptance, Refusal> {
+        proposal::accept(
+            &mut self.log,
+            self.workbook.as_mut(),
+            reviewer,
+            authority,
+            id,
+            timestamp,
+        )
+    }
+    /// Reject a pending proposal, keeping `reason` in the queue.
+    pub fn reject_proposal(
+        &mut self,
+        reviewer: Actor,
+        authority: EditAuthority,
+        id: NodeId,
+        reason: &str,
+        timestamp: u64,
+    ) -> Result<NodeId, Refusal> {
+        proposal::reject(&mut self.log, reviewer, authority, id, reason, timestamp)
+    }
+    /// Withdraw a pending proposal. Only its proposer may.
+    pub fn withdraw_proposal(
+        &mut self,
+        proposer: Actor,
+        authority: EditAuthority,
+        id: NodeId,
+        timestamp: u64,
+    ) -> Result<NodeId, Refusal> {
+        proposal::withdraw(&mut self.log, proposer, authority, id, timestamp)
     }
     /// Preserve original import provenance and snapshots, then append edits.
     /// Filesystem authority and atomic replacement belong to the host.

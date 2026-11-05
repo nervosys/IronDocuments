@@ -36,9 +36,26 @@ export function describeBlock(block) {
   }
 }
 
+// One article per changed block: its kind, then what it was and what it is.
+// Drafts and proposed changes in the review queue both show their changes this way.
+export function appendDiff(review, diff) {
+  for (const change of diff) {
+    const entry = document.createElement("article");
+    const title = document.createElement("h3");
+    title.textContent = `${change.before == null ? "Insert" : change.after == null ? "Delete" : "Replace"} block`;
+    entry.append(title);
+    for (const [label, block] of [["Before", change.before], ["After", change.after]]) {
+      const heading = document.createElement("strong"); heading.textContent = label;
+      const content = document.createElement("pre"); content.textContent = describeBlock(block);
+      entry.append(heading, content);
+    }
+    review.append(entry);
+  }
+}
+
 export class BlockEditor {
-  constructor({ act, render, status, hasOtherDraft = () => false, onHistory = () => {} }) {
-    this.act = act; this.render = render; this.status = status;
+  constructor({ act, render, status, hasOtherDraft = () => false, onHistory = () => {}, onRefresh = () => {} }) {
+    this.act = act; this.render = render; this.status = status; this.onRefresh = onRefresh;
     this.panel = document.getElementById("blockEditor");
     this.operation = document.getElementById("editOperation");
     this.target = document.getElementById("editTarget");
@@ -90,6 +107,7 @@ export class BlockEditor {
       this.say("This document uses identifiers beyond this browser's editing range."); return;
     }
     this.state = state; this.invalidate(); this.populate();
+    this.onRefresh();
   }
   // Editable sections only: a read-only section has no ids to target.
   populate() {
@@ -206,18 +224,7 @@ export class BlockEditor {
       note.textContent = "This replaces the entire block, including its formatting and embedded content. Compare both sides before applying.";
       this.review.append(note);
     }
-    for (const change of result.preview.diff) {
-      const entry = document.createElement("article");
-      const title = document.createElement("h3");
-      title.textContent = `${change.before == null ? "Insert" : change.after == null ? "Delete" : "Replace"} block`;
-      entry.append(title);
-      for (const [label, block] of [["Before", change.before], ["After", change.after]]) {
-        const heading = document.createElement("strong"); heading.textContent = label;
-        const content = document.createElement("pre"); content.textContent = describeBlock(block);
-        entry.append(heading, content);
-      }
-      this.review.append(entry);
-    }
+    appendDiff(this.review, result.preview.diff);
     for (const warning of result.preview.receipt.warnings || []) {
       const note = document.createElement("p"); note.textContent = warning; this.review.append(note);
     }

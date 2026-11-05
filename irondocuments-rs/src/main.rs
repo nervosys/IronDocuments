@@ -41,6 +41,48 @@ struct Cli {
 
 #[cfg(feature = "cli")]
 #[derive(Subcommand)]
+enum ProposalCommands {
+    /// List every proposal in the file with its state (pending, stale, accepted, rejected, withdrawn)
+    List { file: String },
+    /// Show one proposal, and its commands previewed against the current revision
+    Show {
+        file: String,
+        /// Proposal id, as `counter:actor`
+        id: String,
+    },
+    /// Apply a pending proposal as one transaction by the reviewer, and write ADF
+    Accept {
+        file: String,
+        /// Proposal id, as `counter:actor`
+        id: String,
+        /// ADF destination
+        #[arg(short, long)]
+        output: String,
+    },
+    /// Reject a pending proposal with a reason, and write ADF
+    Reject {
+        file: String,
+        /// Proposal id, as `counter:actor`
+        id: String,
+        /// Why it is rejected; the proposer can read it
+        #[arg(long)]
+        reason: String,
+        /// ADF destination
+        #[arg(short, long)]
+        output: String,
+    },
+    /// Withdraw a pending proposal as its proposer, and write ADF
+    Withdraw {
+        file: String,
+        /// Proposal id, as `counter:actor`
+        id: String,
+        /// ADF destination
+        #[arg(short, long)]
+        output: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Commands {
     /// Inspect editable block IDs, typed cells and the complete revision token
     State { file: String },
@@ -56,6 +98,18 @@ enum Commands {
         /// Explicit ADF destination, required unless --preview is set
         #[arg(short, long, required_unless_present = "preview")]
         output: Option<String>,
+        /// Record the batch as a proposal for review instead of applying it.
+        /// Nothing changes in the document; the proposal is written to --output.
+        #[arg(long, conflicts_with = "preview")]
+        propose: bool,
+        /// Why the proposal is made, shown to the reviewer (with --propose)
+        #[arg(long, requires = "propose")]
+        rationale: Option<String>,
+    },
+    /// List, inspect, accept, reject or withdraw proposed transactions
+    Proposals {
+        #[command(subcommand)]
+        action: ProposalCommands,
     },
     /// Extract text content from any supported document
     Text {
@@ -380,7 +434,17 @@ pub fn main() {
                 request,
                 preview,
                 output,
-            } => cmd_transaction(&file, &request, preview, output.as_deref()),
+                propose,
+                rationale,
+            } => cmd_transaction(
+                &file,
+                &request,
+                preview,
+                output.as_deref(),
+                propose,
+                rationale.as_deref(),
+            ),
+            Commands::Proposals { action } => cmd_proposals(action),
             Commands::Text {
                 file,
                 pages,
@@ -1390,12 +1454,127 @@ fn cmd_edit_state(file: &str) -> Result<(), PdfError> {
     Ok(())
 }
 
+/// The human reviewer. The CLI is the trusted operator, as `transaction` already
+/// treats it; this is the actor the reader gives human edits.
+#[cfg(feature = "cli")]
+fn reviewer() -> irondocuments::adf::oplog::Actor {
+    irondocuments::adf::oplog::Actor {
+        id: irondocuments::editing::USER_ACTOR,
+        name: "user".into(),
+        is_agent: false,
+    }
+}
+
+#[cfg(feature = "cli")]
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[cfg(feature = "cli")]
+fn proposal_id(text: &str) -> Result<irondocuments::id::NodeId, PdfError> {
+    irondocuments::proposal::parse_id(text)
+        .ok_or_else(|| PdfError::Unsupported(format!("{text} is not a proposal id; use counter:actor")))
+}
+
+#[cfg(feature = "cli")]
+fn refused(refusal: irondocuments::command::Refusal) -> PdfError {
+    PdfError::Unsupported(refusal.because)
+}
+
+#[cfg(feature = "cli")]
+fn print_json(value: &serde_json::Value) -> Result<(), PdfError> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
+    Ok(())
+}
+
+/// `irondoc proposals ...`. Accept and reject act as the human reviewer with
+/// editing authority; withdraw acts as the proposer; list and show only read.
+#[cfg(feature = "cli")]
+fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
+    match action {
+        ProposalCommands::List { file } => {
+            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            print_json(&serde_json::json!({"proposals": editor.proposals()}))
+        }
+        ProposalCommands::Show { file, id } => {
+            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let id = proposal_id(&id)?;
+            let view = editor
+                .proposal(id)
+                .ok_or_else(|| PdfError::Unsupported("no proposal has that id".into()))?;
+            // The commands previewed against the current revision: the same
+            // as the proposal's own preview unless the document has moved on.
+            let preview = editor.preview_proposal(id).map_err(refused)?;
+            print_json(&serde_json::json!({"proposal": view, "preview": preview}))
+        }
+        ProposalCommands::Accept { file, id, output } => {
+            let id = proposal_id(&id)?;
+            let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
+            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let authority = irondocuments::command::EditAuthority {
+                actor: irondocuments::editing::USER_ACTOR,
+                can_edit: true,
+            };
+            let acceptance = editor
+                .accept_proposal(reviewer(), authority, id, now_millis())
+                .map_err(refused)?;
+            let bytes = editor.save(&file)?;
+            guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+            print_json(&serde_json::json!({"acceptance": acceptance, "path": output, "bytes": bytes.len()}))
+        }
+        ProposalCommands::Reject {
+            file,
+            id,
+            reason,
+            output,
+        } => {
+            let id = proposal_id(&id)?;
+            let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
+            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let authority = irondocuments::command::EditAuthority {
+                actor: irondocuments::editing::USER_ACTOR,
+                can_edit: true,
+            };
+            let rejection = editor
+                .reject_proposal(reviewer(), authority, id, &reason, now_millis())
+                .map_err(refused)?;
+            let bytes = editor.save(&file)?;
+            guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+            print_json(&serde_json::json!({"rejection": rejection, "path": output, "bytes": bytes.len()}))
+        }
+        ProposalCommands::Withdraw { file, id, output } => {
+            let id = proposal_id(&id)?;
+            let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
+            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let proposer = editor.agent_actor();
+            let authority = irondocuments::command::EditAuthority {
+                actor: proposer.id,
+                can_edit: false,
+            };
+            let withdrawal = editor
+                .withdraw_proposal(proposer, authority, id, now_millis())
+                .map_err(refused)?;
+            let bytes = editor.save(&file)?;
+            guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+            print_json(&serde_json::json!({"withdrawal": withdrawal, "path": output, "bytes": bytes.len()}))
+        }
+    }
+}
+
 #[cfg(feature = "cli")]
 fn cmd_transaction(
     file: &str,
     request_path: &str,
     preview: bool,
     output: Option<&str>,
+    propose: bool,
+    rationale: Option<&str>,
 ) -> Result<(), PdfError> {
     let guard = if preview {
         None
@@ -1410,17 +1589,28 @@ fn cmd_transaction(
     let value: serde_json::Value = serde_json::from_slice(&fs::read(request_path)?)
         .map_err(|e| PdfError::Unsupported(format!("invalid transaction JSON: {e}")))?;
     let actor = editor.agent_actor();
+    // A proposal is made by an actor that may not edit. Only the proposal is
+    // written; the document's content is unchanged until a reviewer accepts it.
     let authority = irondocuments::command::EditAuthority {
         actor: actor.id,
-        can_edit: true,
+        can_edit: !propose,
     };
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+    let timestamp = now_millis();
     let transaction = irondocuments::editing::request(&value, actor.id, timestamp)
         .map_err(|r| PdfError::Unsupported(r.because))?;
-    let response = if preview {
+    let response = if propose {
+        let destination = output.ok_or_else(|| {
+            PdfError::Unsupported("a proposal is written to --output".into())
+        })?;
+        let receipt = editor
+            .propose(actor, authority, transaction, rationale.unwrap_or(""))
+            .map_err(refused)?;
+        let bytes = editor.save(file)?;
+        guard
+            .expect("proposal acquired its output guard")
+            .write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+        serde_json::json!({"proposal":receipt,"path":destination,"bytes":bytes.len()})
+    } else if preview {
         serde_json::json!({"preview":editor.preview(actor,authority,transaction).map_err(|r|PdfError::Unsupported(r.because))?})
     } else {
         let destination = output.ok_or_else(|| {

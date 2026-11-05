@@ -51,6 +51,12 @@ pub const ACTIONS: &[&str] = &[
     "restore_recovery",
     "recover_file",
     "export",
+    "list_proposals",
+    "preview_proposal",
+    "propose_transaction",
+    "accept_proposal",
+    "reject_proposal",
+    "withdraw_proposal",
     "capabilities",
 ];
 
@@ -261,6 +267,73 @@ pub(crate) fn execute_as(
                 Err(refusal) => json!({ "error": refusal.because, "because": refusal.because }),
             }
         }
+        "list_proposals" => json!({
+            "proposals": session.proposals(),
+            "queue_revision": irondocuments::proposal::queue_revision(session.log()),
+        }),
+        "preview_proposal" => match proposal_id_param(params) {
+            Ok(id) => match session.preview_proposal(id) {
+                Ok(preview) => json!({"preview": preview}),
+                Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
+            },
+            Err(message) => error(message),
+        },
+        // A proposal is made by the agent, which may not edit: the batch is
+        // checked and recorded, and nothing is applied.
+        "propose_transaction" => {
+            let transaction = match irondocuments::editing::request(
+                params,
+                actor_id,
+                crate::now_millis(),
+            ) {
+                Ok(request) => request,
+                Err(refusal) => {
+                    return json!({"error": refusal.because, "because": refusal.because});
+                }
+            };
+            let rationale = params.get("rationale").and_then(Value::as_str).unwrap_or("");
+            let actor = actor_for(session, actor_id);
+            let authority = irondocuments::command::EditAuthority {
+                actor: actor_id,
+                can_edit: false,
+            };
+            match session.propose_transaction(actor, authority, transaction, rationale) {
+                Ok(receipt) => json!({"proposal": receipt}),
+                Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
+            }
+        }
+        // The host grants editing authority to the human reviewer only. The
+        // agent may accept or reject nothing, and may withdraw its own proposals.
+        "accept_proposal" | "reject_proposal" | "withdraw_proposal" => {
+            let id = match proposal_id_param(params) {
+                Ok(id) => id,
+                Err(message) => return error(message),
+            };
+            let actor = actor_for(session, actor_id);
+            let authority = irondocuments::command::EditAuthority {
+                actor: actor_id,
+                can_edit: action != "withdraw_proposal" && actor_id == crate::session::ACTOR_USER,
+            };
+            let timestamp = crate::now_millis();
+            let outcome = match action {
+                "accept_proposal" => session
+                    .accept_proposal(actor, authority, id, timestamp)
+                    .map(|acceptance| json!({"acceptance": acceptance})),
+                "reject_proposal" => {
+                    let reason = params.get("reason").and_then(Value::as_str).unwrap_or("");
+                    session
+                        .reject_proposal(actor, authority, id, reason, timestamp)
+                        .map(|rejection| json!({"rejection": rejection}))
+                }
+                _ => session
+                    .withdraw_proposal(actor, authority, id, timestamp)
+                    .map(|withdrawal| json!({"withdrawal": withdrawal})),
+            };
+            match outcome {
+                Ok(value) => value,
+                Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
+            }
+        }
         "search" => match params.get("query").and_then(Value::as_str) {
             Some(query) => json!({ "hits": hits_to_json(&session.search(query)) }),
             None => error("search requires a 'query' parameter"),
@@ -396,7 +469,15 @@ pub(crate) fn execute_as(
         },
 
         "get_revision" => {
-            json!({"revision":irondocuments::command::revision(session.log()),"dirty":session.is_dirty()})
+            let mut revision = json!({"revision":irondocuments::command::revision(session.log()),"dirty":session.is_dirty()});
+            // A queue change moves no revision, so a client that keys its
+            // checkpoints on the revision alone would miss it. The queue digest
+            // is listed only once a proposal exists.
+            if session.log().has_proposals() {
+                revision["queue_revision"] =
+                    json!(irondocuments::proposal::queue_revision(session.log()));
+            }
+            revision
         }
         "recovery_snapshot" => match session.recovery_snapshot() {
             Ok(snapshot) => {
@@ -750,6 +831,33 @@ fn section_blocks_json(
 ///
 /// A string would need parsing on the way back, and a malformed one would be
 /// indistinguishable from a node that no longer exists.
+/// The `proposal` parameter, as a `{counter, actor}` id.
+fn proposal_id_param(params: &Value) -> Result<OpId, &'static str> {
+    params
+        .get("proposal")
+        .and_then(op_id_from_json)
+        .ok_or("this action requires a 'proposal' id, as {counter, actor}")
+}
+
+/// The identity a session action acts as. A recorded actor keeps its name; an
+/// unseen one takes the host's default for its role.
+fn actor_for(session: &Session, actor_id: u64) -> irondocuments::adf::oplog::Actor {
+    session
+        .log()
+        .actor(actor_id)
+        .cloned()
+        .unwrap_or_else(|| irondocuments::adf::oplog::Actor {
+            id: actor_id,
+            name: if actor_id == crate::session::ACTOR_USER {
+                "user"
+            } else {
+                "agent"
+            }
+            .into(),
+            is_agent: actor_id != crate::session::ACTOR_USER,
+        })
+}
+
 fn op_id_to_json(id: OpId) -> Value {
     json!({ "counter": id.counter, "actor": id.actor })
 }
@@ -1099,6 +1207,82 @@ mod tests {
         );
         assert!(failed["because"].is_string());
         assert_eq!(current, execute(&mut session, "get_blocks", &json!({})));
+    }
+
+    /// The agent proposes and withdraws its own proposals; only the person
+    /// accepts or rejects. Nothing is applied until the person accepts.
+    #[test]
+    fn proposals_are_made_by_the_agent_and_resolved_only_by_the_person() {
+        let mut session = opened();
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        let proposal = execute(
+            &mut session,
+            "propose_transaction",
+            &json!({
+                "base_revision": state["revision"],
+                "commands": [{"command": "insert_block", "after": null, "block": Block::paragraph("Queued.")}],
+                "rationale": "Adds a line."
+            }),
+        );
+        assert!(proposal.get("proposal").is_some(), "{proposal}");
+        let id = proposal["proposal"]["id"].clone();
+        assert!(session.as_ref().unwrap().is_dirty(), "the queue is saved with the file");
+        assert!(!session.as_ref().unwrap().export("text").unwrap().contains("Queued."));
+
+        let listed = execute(&mut session, "list_proposals", &json!({}));
+        assert_eq!(listed["proposals"][0]["state"], "pending");
+        assert_eq!(listed["proposals"][0]["rationale"], "Adds a line.");
+
+        // The agent cannot accept, whatever it asks for.
+        let refused = execute(&mut session, "accept_proposal", &json!({"proposal": id}));
+        assert!(refused["because"].as_str().unwrap().contains("editing authority"), "{refused}");
+        assert!(!session.as_ref().unwrap().export("text").unwrap().contains("Queued."));
+
+        // The person accepts it, and the change is applied.
+        let accepted = execute_as(
+            &mut session,
+            "accept_proposal",
+            &json!({"proposal": id}),
+            crate::session::ACTOR_USER,
+        );
+        assert!(accepted.get("acceptance").is_some(), "{accepted}");
+        assert!(session.as_ref().unwrap().export("text").unwrap().contains("Queued."));
+
+        // A second proposal: rejected only by the person, with a reason; withdrawn only by its proposer.
+        let base = execute(&mut session, "get_blocks", &json!({}));
+        let second = execute(
+            &mut session,
+            "propose_transaction",
+            &json!({
+                "base_revision": base["revision"],
+                "commands": [{"command": "insert_block", "after": null, "block": Block::paragraph("Second.")}]
+            }),
+        );
+        let second_id = second["proposal"]["id"].clone();
+        let by_agent_reject = execute(
+            &mut session,
+            "reject_proposal",
+            &json!({"proposal": second_id, "reason": "Not wanted."}),
+        );
+        assert!(by_agent_reject.get("error").is_some(), "{by_agent_reject}");
+        let by_person_withdraw = execute_as(
+            &mut session,
+            "withdraw_proposal",
+            &json!({"proposal": second_id}),
+            crate::session::ACTOR_USER,
+        );
+        assert!(by_person_withdraw.get("error").is_some(), "{by_person_withdraw}");
+        let rejected = execute_as(
+            &mut session,
+            "reject_proposal",
+            &json!({"proposal": second_id, "reason": "Not wanted."}),
+            crate::session::ACTOR_USER,
+        );
+        assert!(rejected.get("rejection").is_some(), "{rejected}");
+        let after = execute(&mut session, "list_proposals", &json!({}));
+        assert_eq!(after["proposals"][1]["state"], "rejected");
+        assert_eq!(after["proposals"][1]["reason"], "Not wanted.");
+        assert!(!session.as_ref().unwrap().export("text").unwrap().contains("Second."));
     }
 
     #[test]

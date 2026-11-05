@@ -172,8 +172,11 @@ pub struct Revision {
 }
 
 /// The token for `log`'s current state, in [`REVISION_SCHEMA`].
+///
+/// The head is the last content operation. Review-queue operations are skipped,
+/// so queueing or resolving a proposal leaves every token unchanged.
 pub fn revision(log: &OpLog) -> Option<Revision> {
-    log.ops().next_back().map(|op| Revision {
+    log.ops().rev().find(|op| !op.change.is_queue()).map(|op| Revision {
         head: op.id,
         fingerprint: log.revision_digest(),
         schema: REVISION_SCHEMA,
@@ -197,7 +200,7 @@ fn matches_current(log: &OpLog, current: Option<Revision>, token: Option<Revisio
         (Some(current), Some(token)) if token.head == current.head => match token.schema {
             REVISION_SCHEMA => token.fingerprint == current.fingerprint,
             LEGACY_REVISION_SCHEMA => {
-                token.fingerprint == crate::adf::sha256::sha256(&log.encode())
+                token.fingerprint == crate::adf::sha256::sha256(&log.encode_without_queue())
             }
             _ => false,
         },
@@ -430,14 +433,14 @@ pub fn execute_with_workbook(
     Ok(staged.receipt)
 }
 
-struct Staged {
-    log: OpLog,
-    workbook: Option<crate::sheet::Workbook>,
-    receipt: ChangeSet,
+pub(crate) struct Staged {
+    pub(crate) log: OpLog,
+    pub(crate) workbook: Option<crate::sheet::Workbook>,
+    pub(crate) receipt: ChangeSet,
 }
 
 /// Shared staging avoids a second full log/workbook copy for dry runs.
-fn stage(
+pub(crate) fn stage(
     log: &OpLog,
     workbook: Option<&crate::sheet::Workbook>,
     actor: Actor,

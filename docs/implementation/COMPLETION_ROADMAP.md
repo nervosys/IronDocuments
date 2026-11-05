@@ -177,8 +177,19 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
 - [ ] Rebuild or incrementally patch retrieval index, provenance, cached geometry after edits.
 - [ ] Original-import evidence kept; edited nodes keep identity but are distinguishable.
 - [ ] Undo coalescing (typing units), selective rollback with conflict detection.
-- [ ] Persisted staged agent changes: preview → accept/reject queue (today a
+- [x] Persisted staged agent changes: preview → accept/reject queue (today a
       discarded preview response is the only rejection).
+      *Met (2026-11-04).* A proposal is recorded in the ADF log (ADF 1.11, tags 13 and 14).
+      An actor without `can_edit` proposes; the batch is previewed against the current
+      revision and listed with its state. A human reviewer accepts it as one transaction
+      that records the reviewer and names the proposer, or rejects it with a reason; the
+      proposer withdraws its own. A stale proposal is refused and never rebased. Proposals
+      change no revision; the queue has its own `queue_revision`. Surfaces: `transaction
+      --propose` and `proposals list|show|accept|reject|withdraw` (CLI), `propose_transaction`,
+      `list_proposals`, `resolve_proposal` (MCP), the reader actions and the web "Proposed by
+      agents" panel. Tests: `tests/proposals.rs`, `apps/reader/web/test-proposals.mjs`.
+      Limits: two replicas that accept the same proposal both apply it (listed as a
+      conflict; undo one); expiry is not implemented; the desktop shell has no queue panel.
 - [ ] History compaction with documented retention and a recovery check.
 
 **Exit gate (M1):** headless create → edit prose and a cell → save → reopen →

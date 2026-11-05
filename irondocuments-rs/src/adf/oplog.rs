@@ -120,6 +120,44 @@ pub enum Change {
         merge: bool,
         restore: Vec<(u32, crate::sheet::Cell)>,
     },
+    /// A transaction held for review. It changes no content and no revision;
+    /// accepting it later applies `commands` as an ordinary transaction. Added
+    /// in ADF 1.11 as tag 13. `base` is the schema-3 revision it was previewed
+    /// against, and `preview_digest` covers the modeled diff that preview showed.
+    Proposal {
+        base: Option<crate::command::Revision>,
+        proposer_name: String,
+        proposer_is_agent: bool,
+        commands: Vec<crate::command::Command>,
+        rationale: String,
+        preview_digest: [u8; 32],
+    },
+    /// The outcome of one proposal, appended by its reviewer or proposer. Added
+    /// in ADF 1.11 as tag 14.
+    ProposalResolution {
+        proposal: OpId,
+        outcome: ProposalOutcome,
+    },
+}
+
+/// How a proposal was resolved. See [`Change::ProposalResolution`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProposalOutcome {
+    /// Applied. `transaction` is the history entry the acceptance created, or
+    /// `None` when the commands changed nothing.
+    Accepted { transaction: Option<OpId> },
+    Rejected { reason: String },
+    /// Withdrawn by the proposer.
+    Withdrawn,
+}
+
+impl Change {
+    /// Whether this change belongs to the review queue. Queue changes never
+    /// alter content, history or the revision token; see
+    /// [`OpLog::revision_digest`].
+    pub fn is_queue(&self) -> bool {
+        matches!(self, Change::Proposal { .. } | Change::ProposalResolution { .. })
+    }
 }
 
 /// An operation: an identified, attributed, timestamped change.
@@ -159,6 +197,10 @@ const TAG_STRUCTURE_LAYOUT_FROZEN: u8 = 10;
 const TAG_STRUCTURE_LAYOUT_MERGES: u8 = 11;
 /// A merge or unmerge of one range. Added in ADF 1.8; a 1.7 reader rejects it.
 const TAG_MERGE_CELLS: u8 = 12;
+/// A proposal in the review queue. Added in ADF 1.11; a 1.10 reader rejects it.
+const TAG_PROPOSAL: u8 = 13;
+/// The resolution of a proposal. Added in ADF 1.11; a 1.10 reader rejects it.
+const TAG_PROPOSAL_RESOLUTION: u8 = 14;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -440,6 +482,11 @@ impl OpLog {
     /// ids, authors, parents, anchors, changes, actors and the rest of each
     /// transaction entry stay in, so any change to what the log says changes the
     /// digest.
+    ///
+    /// Review-queue operations ([`Change::is_queue`]) are left out entirely, so
+    /// proposing, rejecting or withdrawing changes no revision. An accepted
+    /// proposal is an ordinary transaction and does change it. A log with no
+    /// queue operations digests exactly as it did before the queue existed.
     pub fn revision_digest(&self) -> [u8; 32] {
         let mut out = Writer::new();
         out.bytes.extend_from_slice(REVISION_DIGEST_DOMAIN);
@@ -449,11 +496,50 @@ impl OpLog {
             out.bytes_with_len(actor.name.as_bytes());
             out.u8(u8::from(actor.is_agent));
         }
-        out.usize(self.ops.len());
-        for op in self.ops.values() {
+        out.usize(self.ops.values().filter(|op| !op.change.is_queue()).count());
+        for op in self.ops.values().filter(|op| !op.change.is_queue()) {
             encode_op(&mut out, op, false);
         }
         crate::adf::sha256::sha256(&out.bytes)
+    }
+
+    /// SHA-256 over the review-queue operations alone, in id order, with their
+    /// timestamps. It moves whenever the queue changes and never when content
+    /// does, so a client can detect queue changes that the revision token
+    /// cannot show. Empty when the log has no queue operations.
+    pub fn queue_digest(&self) -> [u8; 32] {
+        let mut out = Writer::new();
+        out.bytes.extend_from_slice(QUEUE_DIGEST_DOMAIN);
+        let queue: Vec<&Op> = self.ops.values().filter(|op| op.change.is_queue()).collect();
+        out.usize(queue.len());
+        for op in queue {
+            encode_op(&mut out, op, true);
+        }
+        crate::adf::sha256::sha256(&out.bytes)
+    }
+
+    /// Whether the log holds review-queue operations. Such a log needs ADF
+    /// minor 11, which older readers refuse by tag.
+    pub fn has_proposals(&self) -> bool {
+        self.ops.values().any(|op| op.change.is_queue())
+    }
+
+    /// The encoding the schema-2 revision digest is computed over: [`OpLog::encode`]
+    /// with the review queue left out, so a schema-2 token keeps matching the
+    /// history it was issued for when proposals are added beside it. Identical to
+    /// `encode` for a log without queue operations.
+    pub fn encode_without_queue(&self) -> Vec<u8> {
+        if !self.has_proposals() {
+            return self.encode();
+        }
+        let mut content = OpLog::new();
+        for actor in self.actors.values() {
+            content.register_actor(actor.clone());
+        }
+        for op in self.ops.values().filter(|op| !op.change.is_queue()) {
+            content.apply(op.clone());
+        }
+        content.encode()
     }
 
     /// Whether a keyed transaction records a schema-3 request fingerprint. Such
@@ -635,6 +721,9 @@ pub struct LogScan {
 /// same bytes can be mistaken for a revision.
 const REVISION_DIGEST_DOMAIN: &[u8] = b"irondocuments revision schema 3\0";
 
+/// Domain separator for [`OpLog::queue_digest`].
+const QUEUE_DIGEST_DOMAIN: &[u8] = b"irondocuments review queue\0";
+
 /// Encode one operation. `stamped` false leaves out the wall-clock timestamp
 /// and the request fingerprint of a keyed transaction, for the revision digest.
 fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
@@ -768,6 +857,45 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
                 serde_json::to_vec(&clock_free).expect("history entries are serializable")
             };
             out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&encoded, 6));
+        }
+        Change::Proposal {
+            base,
+            proposer_name,
+            proposer_is_agent,
+            commands,
+            rationale,
+            preview_digest,
+        } => {
+            out.u8(TAG_PROPOSAL);
+            out.option(*base, |w, revision| {
+                w.u64(revision.head.counter);
+                w.u64(revision.head.actor);
+                w.raw(&revision.fingerprint);
+            });
+            out.bytes_with_len(proposer_name.as_bytes());
+            out.u8(u8::from(*proposer_is_agent));
+            out.bytes_with_len(&serde_json::to_vec(commands).expect("commands are serializable"));
+            out.bytes_with_len(rationale.as_bytes());
+            out.raw(preview_digest);
+        }
+        Change::ProposalResolution { proposal, outcome } => {
+            out.u8(TAG_PROPOSAL_RESOLUTION);
+            out.u64(proposal.counter);
+            out.u64(proposal.actor);
+            match outcome {
+                ProposalOutcome::Accepted { transaction } => {
+                    out.u8(0);
+                    out.option(*transaction, |w, id| {
+                        w.u64(id.counter);
+                        w.u64(id.actor);
+                    });
+                }
+                ProposalOutcome::Rejected { reason } => {
+                    out.u8(1);
+                    out.bytes_with_len(reason.as_bytes());
+                }
+                ProposalOutcome::Withdrawn => out.u8(2),
+            }
         }
     }
 }
@@ -941,6 +1069,61 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
                 restore,
                 layout,
             }
+        }
+        TAG_PROPOSAL => {
+            let base = reader.option(|r| {
+                let head = OpId {
+                    counter: r.u64()?,
+                    actor: r.u64()?,
+                };
+                Ok(crate::command::Revision {
+                    head,
+                    fingerprint: r.digest()?,
+                    schema: crate::command::REVISION_SCHEMA,
+                })
+            })?;
+            let proposer_name = std::str::from_utf8(reader.bytes_with_len()?)
+                .map_err(|_| AdfError::Malformed("proposer name is not UTF-8"))?
+                .to_string();
+            let proposer_is_agent = reader.u8()? != 0;
+            let commands = serde_json::from_slice(reader.bytes_with_len()?)
+                .map_err(|_| AdfError::Malformed("proposal commands do not decode"))?;
+            let rationale = std::str::from_utf8(reader.bytes_with_len()?)
+                .map_err(|_| AdfError::Malformed("proposal rationale is not UTF-8"))?
+                .to_string();
+            let preview_digest = reader.digest()?;
+            Change::Proposal {
+                base,
+                proposer_name,
+                proposer_is_agent,
+                commands,
+                rationale,
+                preview_digest,
+            }
+        }
+        TAG_PROPOSAL_RESOLUTION => {
+            let proposal = OpId {
+                counter: reader.u64()?,
+                actor: reader.u64()?,
+            };
+            let outcome = match reader.u8()? {
+                0 => ProposalOutcome::Accepted {
+                    transaction: reader.option(|r| {
+                        Ok(OpId {
+                            counter: r.u64()?,
+                            actor: r.u64()?,
+                        })
+                    })?,
+                },
+                1 => ProposalOutcome::Rejected {
+                    reason: std::str::from_utf8(reader.bytes_with_len()?)
+                        .map_err(|_| AdfError::Malformed("rejection reason is not UTF-8"))?
+                        .to_string(),
+                },
+                2 => ProposalOutcome::Withdrawn,
+                _ => return Err(AdfError::Malformed("unknown proposal outcome")),
+            };
+            Change::ProposalResolution { proposal, outcome }
         }
         _ => return Err(AdfError::Malformed("unknown operation tag")),
     };

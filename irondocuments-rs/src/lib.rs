@@ -34,6 +34,7 @@ pub mod ocr;
 mod ods_merges;
 pub mod ontology;
 pub mod parser;
+pub mod proposal;
 pub mod sandbox;
 pub mod sanitize;
 pub mod shading;
@@ -584,7 +585,7 @@ fn build_ontology_inner() -> serde_json::Value {
         },
         "commands": [
             {"name":"state","description":"Read editable root block IDs, typed workbook cells, and a clock-free schema-3 revision token.","usage":"irondoc state <FILE>","parameters":[{"name":"file","type":"string","required":true}]},
-            {"name":"transaction","description":"Preview or apply a typed transaction through the shared runtime. Applying writes native ADF to an explicit output path; previews write nothing.","usage":"irondoc transaction <FILE> --request request.json (--preview | --output result.adf)","parameters":[{"name":"file","type":"string","required":true},{"name":"--request","type":"string","required":true},{"name":"--preview","type":"boolean","required":false},{"name":"--output","type":"string","required":false}]},
+            {"name":"transaction","description":"Preview or apply a typed transaction through the shared runtime. Applying writes native ADF to an explicit output path; previews write nothing.","usage":"irondoc transaction <FILE> --request request.json (--preview | --propose | --output result.adf) [--rationale text]","parameters":[{"name":"file","type":"string","required":true},{"name":"--request","type":"string","required":true},{"name":"--preview","type":"boolean","required":false},{"name":"--propose","type":"boolean","required":false},{"name":"--rationale","type":"string","required":false},{"name":"--output","type":"string","required":false}]},
             {
                 "name": "convert",
                 "description": "Convert a document to ADF or a text target, export typed workbooks to XLSX/CSV, or export a supported prose subset to DOCX. Writers preserve modeled content only; DOCX refuses unsupported modeled objects. ODF writers are not implemented.",
@@ -603,6 +604,17 @@ fn build_ontology_inner() -> serde_json::Value {
                 "parameters": [
                     { "name": "file", "type": "string", "required": true, "description": "Path to the damaged ADF file" },
                     { "name": "--output", "type": "string", "required": false, "description": "Where to write the recovered file. Defaults to <stem>.recovered.adf beside the input." }
+                ]
+            },
+            {
+                "name": "proposals",
+                "description": "List, show, accept, reject or withdraw proposed transactions in a file's review queue. A proposal is made with `transaction --propose` and changes nothing until a reviewer accepts it. Accept and reject act as the human reviewer and need editing authority; withdraw acts as the proposer. Accept, reject and withdraw write native ADF to an explicit output path.",
+                "usage": "irondoc proposals list|show <FILE> [ID] | irondoc proposals accept|withdraw <FILE> <ID> --output path | irondoc proposals reject <FILE> <ID> --reason text --output path",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to the ADF file holding the queue" },
+                    { "name": "id", "type": "string", "required": false, "description": "Proposal id as counter:actor, from list" },
+                    { "name": "--reason", "type": "string", "required": false, "description": "Why a proposal is rejected (reject only)" },
+                    { "name": "--output", "type": "string", "required": false, "description": "Native ADF destination (accept, reject and withdraw)" }
                 ]
             },
             {

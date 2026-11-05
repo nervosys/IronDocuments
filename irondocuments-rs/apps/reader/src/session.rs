@@ -524,6 +524,99 @@ impl Session {
         Ok(changes)
     }
 
+    /// Every proposal in the review queue.
+    pub fn proposals(&self) -> Vec<irondocuments::proposal::ProposalView> {
+        irondocuments::proposal::list(&self.log)
+    }
+
+    /// A stored proposal's commands previewed against the current revision.
+    pub fn preview_proposal(
+        &self,
+        id: irondocuments::id::NodeId,
+    ) -> Result<irondocuments::command::Preview, irondocuments::command::Refusal> {
+        irondocuments::proposal::preview_stored(&self.log, self.workbook.as_ref(), id)
+    }
+
+    /// Record a proposal. The document's content is unchanged, but the queue is
+    /// part of the saved file, so the session becomes dirty.
+    pub fn propose_transaction(
+        &mut self,
+        actor: irondocuments::adf::oplog::Actor,
+        authority: irondocuments::command::EditAuthority,
+        transaction: irondocuments::command::Transaction,
+        rationale: &str,
+    ) -> Result<irondocuments::proposal::ProposalReceipt, irondocuments::command::Refusal> {
+        let receipt = irondocuments::proposal::propose(
+            &mut self.log,
+            self.workbook.as_ref(),
+            actor,
+            authority,
+            transaction,
+            rationale,
+        )?;
+        self.dirty = true;
+        Ok(receipt)
+    }
+
+    /// Apply a pending proposal as one transaction by the reviewer.
+    pub fn accept_proposal(
+        &mut self,
+        reviewer: irondocuments::adf::oplog::Actor,
+        authority: irondocuments::command::EditAuthority,
+        id: irondocuments::id::NodeId,
+        timestamp: u64,
+    ) -> Result<irondocuments::proposal::Acceptance, irondocuments::command::Refusal> {
+        let acceptance = irondocuments::proposal::accept(
+            &mut self.log,
+            self.workbook.as_mut(),
+            reviewer,
+            authority,
+            id,
+            timestamp,
+        )?;
+        self.dirty = true;
+        // The acceptance changes content only when its commands changed something.
+        if acceptance.transaction.is_some() {
+            self.refresh_content();
+        }
+        Ok(acceptance)
+    }
+
+    /// Reject a pending proposal, keeping its reason.
+    pub fn reject_proposal(
+        &mut self,
+        reviewer: irondocuments::adf::oplog::Actor,
+        authority: irondocuments::command::EditAuthority,
+        id: irondocuments::id::NodeId,
+        reason: &str,
+        timestamp: u64,
+    ) -> Result<irondocuments::id::NodeId, irondocuments::command::Refusal> {
+        let rejection = irondocuments::proposal::reject(
+            &mut self.log,
+            reviewer,
+            authority,
+            id,
+            reason,
+            timestamp,
+        )?;
+        self.dirty = true;
+        Ok(rejection)
+    }
+
+    /// Withdraw a pending proposal. Only its proposer may.
+    pub fn withdraw_proposal(
+        &mut self,
+        proposer: irondocuments::adf::oplog::Actor,
+        authority: irondocuments::command::EditAuthority,
+        id: irondocuments::id::NodeId,
+        timestamp: u64,
+    ) -> Result<irondocuments::id::NodeId, irondocuments::command::Refusal> {
+        let withdrawal =
+            irondocuments::proposal::withdraw(&mut self.log, proposer, authority, id, timestamp)?;
+        self.dirty = true;
+        Ok(withdrawal)
+    }
+
     /// Insert a block after `after`, or at the start when `after` is `None`.
     pub fn insert_block(
         &mut self,

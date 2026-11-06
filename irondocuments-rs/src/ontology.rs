@@ -338,6 +338,18 @@ fn capabilities() -> Vec<Capability> {
         })
         .reachable(Invocation::machine("convert")),
         Capability::cli_read(
+            "document.compact",
+            "compact",
+            "Compact a native ADF document's history: keep the newest transactions, fold the rest into the snapshot, and keep node ids, the review queue and the import lineage. The result is checked against the source (content, ids, workbook layout, search, verify --node, editor state, and an undo then redo of the newest kept edit) before a new file is written. Undo of a dropped transaction and revision tokens from before the compaction are refused as compacted. Writes a new file only; --in-place replaces the input and keeps a backup. Dry runs write nothing.",
+        )
+        .mutating(local(), false)
+        .refusing(Refusal {
+            when: "the recovery check finds any difference between the source and the compacted result, or the output already exists",
+            response: "exit 1, naming the first mismatch or the existing file; nothing is written",
+            because: "a compaction that changed what the document says would be a silent edit of it, and dropping history is only safe when the check proves it did not.",
+        })
+        .reachable(Invocation::machine("compact")),
+        Capability::cli_read(
             "document.recover",
             "recover",
             "Salvage a truncated native ADF document: keep its snapshot and every operation that \

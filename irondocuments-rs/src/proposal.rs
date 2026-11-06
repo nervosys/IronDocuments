@@ -185,7 +185,12 @@ fn proposal_op(log: &OpLog, id: NodeId) -> Option<&Op> {
         .find(|op| op.id == id && matches!(op.change, Change::Proposal { .. }))
 }
 
-fn view_of(op: &Op, resolved: &Resolutions, current: Option<Revision>) -> Option<ProposalView> {
+fn view_of(
+    log: &OpLog,
+    op: &Op,
+    resolved: &Resolutions,
+    current: Option<Revision>,
+) -> Option<ProposalView> {
     let Change::Proposal {
         base,
         proposer_name,
@@ -204,7 +209,9 @@ fn view_of(op: &Op, resolved: &Resolutions, current: Option<Revision>) -> Option
         .find(|(_, _, outcome)| matches!(outcome, ProposalOutcome::Accepted { .. }))
         .or_else(|| recorded.first());
     let (state, resolved_by, transaction, reason) = match chosen {
-        None if *base == current => (State::Pending, None, None, None),
+        None if *base == current || base.is_some_and(|token| crate::compaction::folds_into_current(log, token, current)) => {
+            (State::Pending, None, None, None)
+        }
         None => (State::Stale, None, None, None),
         Some((_, by, ProposalOutcome::Accepted { transaction })) => {
             (State::Accepted, Some(*by), *transaction, None)
@@ -236,14 +243,14 @@ pub fn list(log: &OpLog) -> Vec<ProposalView> {
     let resolved = resolutions(log);
     let current = command::revision(log);
     log.ops()
-        .filter_map(|op| view_of(op, &resolved, current))
+        .filter_map(|op| view_of(log, op, &resolved, current))
         .collect()
 }
 
 /// The view of one proposal, if `id` names one.
 pub fn get(log: &OpLog, id: NodeId) -> Option<ProposalView> {
     let op = proposal_op(log, id)?;
-    view_of(op, &resolutions(log), command::revision(log))
+    view_of(log, op, &resolutions(log), command::revision(log))
 }
 
 /// Validate and preview a transaction without recording anything.

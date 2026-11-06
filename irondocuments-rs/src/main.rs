@@ -420,6 +420,36 @@ enum Commands {
         #[arg(short, long)]
         output: Option<String>,
     },
+    /// Compact a native ADF document's history into a new file (ADF only).
+    ///
+    /// Keeps the newest `--keep-last` transactions, folds the rest into the
+    /// snapshot, and keeps every node id, the review queue and the import
+    /// lineage. The result is checked by reopening it and comparing it with the
+    /// source (content, ids, workbook layout, search, verify --node, editor state,
+    /// and an undo then redo of the newest kept edit) before anything is written.
+    /// Undo of a dropped transaction is refused as compacted. Writes
+    /// `<name>.compacted.adf` beside the input unless --output names a path that
+    /// does not exist. --in-place replaces the input atomically and keeps
+    /// `<name>.pre-compact.adf` unless --discard-backup is given.
+    Compact {
+        /// Path to the ADF document
+        file: String,
+        /// Transactions to keep, undo and redo entries included
+        #[arg(long, default_value_t = irondocuments::compaction::DEFAULT_KEEP_LAST)]
+        keep_last: usize,
+        /// New file to create; must not exist
+        #[arg(short, long, conflicts_with_all = ["in_place", "dry_run"])]
+        output: Option<String>,
+        /// Replace the input after the check passes, keeping a backup
+        #[arg(long, conflicts_with = "dry_run")]
+        in_place: bool,
+        /// With --in-place, remove the backup once the replacement is verified
+        #[arg(long, requires = "in_place")]
+        discard_backup: bool,
+        /// Report what would be dropped and verified; write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// List every document format this build can read
     Formats {
         /// Output format: text or json
@@ -557,6 +587,21 @@ pub fn main() {
                 output,
             } => cmd_convert(&file, &to, sanitize, output.as_deref()),
             Commands::Recover { file, output } => cmd_recover(&file, output.as_deref()),
+            Commands::Compact {
+                file,
+                keep_last,
+                output,
+                in_place,
+                discard_backup,
+                dry_run,
+            } => cmd_compact(
+                &file,
+                keep_last,
+                output.as_deref(),
+                in_place,
+                discard_backup,
+                dry_run,
+            ),
             Commands::Formats { format } => cmd_formats(&format),
             Commands::Mcp => irondocuments::mcp::serve().map_err(PdfError::from),
             Commands::Describe => cmd_describe(),
@@ -1457,6 +1502,64 @@ fn cmd_recover(file: &str, output: Option<&str>) -> Result<(), PdfError> {
     println!(
         "{}",
         serde_json::to_string_pretty(&report).map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
+    Ok(())
+}
+
+/// `irondoc compact`: plan, build, check, then write create-only or in place.
+#[cfg(feature = "cli")]
+fn cmd_compact(
+    file: &str,
+    keep_last: usize,
+    output: Option<&str>,
+    in_place: bool,
+    discard_backup: bool,
+    dry_run: bool,
+) -> Result<(), PdfError> {
+    use irondocuments::compaction::{self, Policy};
+    use irondocuments::file_io;
+
+    let source = std::path::Path::new(file);
+    let data = fs::read(source)?;
+    let (bytes, report) = compaction::compact(&data, Policy { keep_last })?;
+    let mut json =
+        serde_json::to_value(&report).map_err(|e| PdfError::ExportError(e.to_string()))?;
+    json["dry_run"] = serde_json::json!(dry_run);
+    json["written"] = serde_json::Value::Null;
+    json["backup"] = serde_json::Value::Null;
+
+    if !dry_run && report.changed {
+        let stem = source
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".into());
+        if in_place {
+            // The backup is created first, create-only, and read back as ADF.
+            // The replacement is then guarded: it refuses if the input changed
+            // since it was read above.
+            let backup = source.with_file_name(format!("{stem}.pre-compact.adf"));
+            file_io::create_atomic_checked(&backup, &data, &file_io::verify_adf)?;
+            let guard = file_io::WriteGuard::acquire(source)?
+                .expect(&file_io::FileVersion::from_bytes(&data))?;
+            guard.write_checked(&bytes, &file_io::verify_adf)?;
+            json["written"] = serde_json::json!(source.display().to_string());
+            if discard_backup {
+                fs::remove_file(&backup)?;
+            } else {
+                json["backup"] = serde_json::json!(backup.display().to_string());
+            }
+        } else {
+            let destination = match output {
+                Some(path) => std::path::PathBuf::from(path),
+                None => source.with_file_name(format!("{stem}.compacted.adf")),
+            };
+            file_io::create_atomic_checked(&destination, &bytes, &file_io::verify_adf)?;
+            json["written"] = serde_json::json!(destination.display().to_string());
+        }
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json).map_err(|e| PdfError::ExportError(e.to_string()))?
     );
     Ok(())
 }

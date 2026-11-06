@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Compaction cost at two sizes: a 100,000-operation prose log and a 1,000,000-cell
+//! workbook. Ignored by default, because each run builds its history through the
+//! real executor and takes minutes in release. Run with:
+//!
+//! `cargo test --release --test compaction_bench -- --ignored --nocapture`
+//!
+//! The numbers it prints are the ones recorded in `docs/implementation/BENCHMARKS.md`.
+
+use std::time::Instant;
+
+use irondocuments::{
+    adf::{AdfDoc, oplog::Change},
+    command::{Command, EditAuthority},
+    compaction::{self, Policy},
+    detect::Format,
+    doc::{Block, SemanticDoc},
+    editing::{self, AGENT_ACTOR, Editor},
+    sheet::{Cell, Sheet, Value as CellValue, Workbook},
+};
+use serde_json::{Value, json};
+
+fn live_ids(state: &Value) -> Vec<Value> {
+    state["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| pair[0].clone())
+        .collect()
+}
+
+fn operations(bytes: &[u8]) -> usize {
+    AdfDoc::open(bytes).unwrap().oplog().unwrap().len()
+}
+
+fn transactions(bytes: &[u8]) -> usize {
+    AdfDoc::open(bytes)
+        .unwrap()
+        .oplog()
+        .unwrap()
+        .ops()
+        .filter(|op| matches!(op.change, Change::Transaction { .. }))
+        .count()
+}
+
+#[test]
+#[ignore = "benchmark: run in release with --ignored --nocapture"]
+fn prose_log_of_100k_operations() {
+    let markdown: String = (0..2_000)
+        .map(|i| format!("Paragraph {i} opens the section of the report.\n\n"))
+        .collect();
+    let mut editor = Editor::open(markdown.as_bytes(), Some("bench.md")).unwrap();
+
+    // 1,000 transactions of 100 replacements each: about 100,000 content operations.
+    let mut seed = 0x9e37_79b9_u64;
+    let started = Instant::now();
+    for transaction in 0..1_000u64 {
+        let state = editor.state();
+        let ids = live_ids(&state);
+        let commands: Vec<Command> = (0..100)
+            .map(|slot| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                let index = (seed >> 33) as usize % ids.len();
+                let target: irondocuments::id::NodeId =
+                    serde_json::from_value(ids[index].clone()).unwrap();
+                Command::ReplaceBlock {
+                    target,
+                    block: Block::paragraph(format!("Edit {transaction}.{slot} to paragraph {index}.")),
+                }
+            })
+            .collect();
+        let value = json!({"base_revision": state["revision"], "commands": commands});
+        let request = editing::request(&value, AGENT_ACTOR, transaction * 10 + 10).unwrap();
+        editor
+            .execute(
+                editing::agent(),
+                EditAuthority {
+                    actor: AGENT_ACTOR,
+                    can_edit: true,
+                },
+                request,
+            )
+            .unwrap();
+    }
+    eprintln!("[bench] built 1,000 transactions in {:.1} s", started.elapsed().as_secs_f64());
+
+    let bytes = editor.save("bench.md").unwrap();
+    eprintln!(
+        "[bench] prose: {} operations, {} transactions, {} bytes before compaction",
+        operations(&bytes),
+        transactions(&bytes),
+        bytes.len()
+    );
+
+    let started = Instant::now();
+    let (out, report) = compaction::compact(&bytes, Policy { keep_last: 50 }).unwrap();
+    let elapsed = started.elapsed().as_secs_f64();
+    eprintln!(
+        "[bench] prose compaction (keep 50, build + recovery check): {:.2} s; {} -> {} bytes; {} -> {} operations; {} transactions dropped",
+        elapsed,
+        bytes.len(),
+        out.len(),
+        report.operations_before,
+        report.operations_after,
+        report.transactions_dropped
+    );
+    assert!(report.changed);
+    assert!(out.len() < bytes.len());
+}
+
+#[test]
+#[ignore = "benchmark: run in release with --ignored --nocapture"]
+fn workbook_of_one_million_cells() {
+    // 1,000 rows by 1,000 columns of numbers.
+    let mut sheet = Sheet::new("Grid");
+    sheet.cells = (0..1_000u32)
+        .flat_map(|row| {
+            (0..1_000u32).map(move |column| {
+                Cell::new(row, column, CellValue::Number(f64::from(row) * 1_000.0 + f64::from(column)))
+            })
+        })
+        .collect();
+    let workbook = Workbook {
+        sheets: vec![sheet],
+        defined_names: Vec::new(),
+    };
+    let adf = irondocuments::agent_ops::write_adf_workbook(
+        &workbook,
+        &SemanticDoc::default(),
+        "grid.xlsx",
+        Format::Xlsx,
+    );
+    eprintln!("[bench] workbook ADF: {} bytes", adf.len());
+
+    let started = Instant::now();
+    let mut editor = Editor::open(&adf, Some("grid.adf")).unwrap();
+    eprintln!("[bench] open 1M-cell workbook: {:.2} s", started.elapsed().as_secs_f64());
+
+    // 60 single-cell transactions and 10 structural edits.
+    for step in 0..70u32 {
+        let state = editor.state();
+        let command = if step % 7 == 6 {
+            Command::StructuralEdit {
+                sheet: 0,
+                edit: irondocuments::sheet_edit::Structure {
+                    axis: irondocuments::sheet_edit::Axis::Row,
+                    delete: false,
+                    at: 2,
+                    count: 1,
+                },
+                restore: Vec::new(),
+                layout: None,
+            }
+        } else {
+            Command::SetCell {
+                sheet: 0,
+                cell: Cell::new(step, 3, CellValue::Number(f64::from(step) * 7.0)),
+            }
+        };
+        let value = json!({"base_revision": state["revision"], "commands": [command]});
+        let request = editing::request(&value, AGENT_ACTOR, u64::from(step) * 10 + 10).unwrap();
+        editor
+            .execute(
+                editing::agent(),
+                EditAuthority {
+                    actor: AGENT_ACTOR,
+                    can_edit: true,
+                },
+                request,
+            )
+            .unwrap();
+    }
+    let bytes = editor.save("grid.adf").unwrap();
+    eprintln!(
+        "[bench] workbook: {} operations, {} transactions, {} bytes before compaction",
+        operations(&bytes),
+        transactions(&bytes),
+        bytes.len()
+    );
+
+    let started = Instant::now();
+    let (out, report) = compaction::compact(&bytes, Policy { keep_last: 10 }).unwrap();
+    eprintln!(
+        "[bench] workbook compaction (keep 10, build + recovery check): {:.2} s; {} -> {} bytes; {} transactions dropped",
+        started.elapsed().as_secs_f64(),
+        bytes.len(),
+        out.len(),
+        report.transactions_dropped
+    );
+    assert!(report.changed);
+}

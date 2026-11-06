@@ -134,7 +134,14 @@ pub const VERSION_MAJOR: u16 = 1;
 // unit is stored under tag 15 (`oplog::TAG_GROUPED_TRANSACTION`). A minor 11
 // reader refuses that tag, so it refuses the file rather than undo one member of
 // a unit. Only a file holding such an entry is stamped 12.
-pub const VERSION_MINOR: u16 = 12;
+// Minor 13 adds the compaction record (`oplog::Change::Compaction`, tag 16),
+// which a compacted file holds so that the revision a client held before the
+// compaction is refused by name. A minor 12 reader refuses tag 16. Only a file
+// holding a compaction record is stamped 13; every other file keeps its minor.
+pub const VERSION_MINOR: u16 = 13;
+
+/// The minor a log holding a compaction record is written under.
+pub const MINOR_WITH_COMPACTION: u16 = 13;
 
 /// The minor a log holding an undo unit is written under.
 pub const MINOR_WITH_COALESCING: u16 = 12;

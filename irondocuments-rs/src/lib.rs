@@ -11,6 +11,7 @@ pub mod adf;
 pub mod agent_ops;
 pub mod calc;
 pub mod command;
+pub mod compaction;
 pub mod container;
 pub mod crypt;
 pub mod detect;
@@ -604,6 +605,19 @@ fn build_ontology_inner() -> serde_json::Value {
                 "parameters": [
                     { "name": "file", "type": "string", "required": true, "description": "Path to the damaged ADF file" },
                     { "name": "--output", "type": "string", "required": false, "description": "Where to write the recovered file. Defaults to <stem>.recovered.adf beside the input." }
+                ]
+            },
+            {
+                "name": "compact",
+                "description": "Compact a native ADF file's history (ADF only). Keeps the newest --keep-last transactions, folds the rest into the snapshot, and keeps node ids, the review queue and the import lineage. The compacted result is checked against the source before anything is written: content, ids, workbook layout, search, verify --node, editor state, and an undo then redo of the newest kept edit. Undo of a dropped transaction and revision tokens from before the compaction are refused as compacted. Writes <stem>.compacted.adf beside the input (create-only) unless --output names a new path; --in-place replaces the input after the check and keeps <stem>.pre-compact.adf unless --discard-backup; --dry-run writes nothing.",
+                "usage": "irondoc compact <FILE> [--keep-last N] [--output path | --in-place [--discard-backup]] [--dry-run]",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to the ADF file" },
+                    { "name": "--keep-last", "type": "integer", "required": false, "default": 50, "description": "Transactions to keep, undo and redo entries included" },
+                    { "name": "--output", "type": "string", "required": false, "description": "New file to create; must not exist" },
+                    { "name": "--in-place", "type": "boolean", "required": false, "description": "Replace the input after the check passes; keeps a backup" },
+                    { "name": "--discard-backup", "type": "boolean", "required": false, "description": "With --in-place, remove the backup once the replacement is verified" },
+                    { "name": "--dry-run", "type": "boolean", "required": false, "description": "Report what would be dropped and verified; write nothing" }
                 ]
             },
             {

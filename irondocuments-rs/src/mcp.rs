@@ -115,6 +115,7 @@ pub fn tool_defs() -> Vec<Value> {
         json!({"name":"list_proposals","description":"List the staged-change review queue: every proposed transaction with its state (pending, stale, accepted, rejected or withdrawn), its proposer, rationale, commands and the revision it was previewed against. Read-only.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"propose_transaction","description":"Propose a typed transaction for human review. The batch is validated and previewed against the current revision and recorded in the file's review queue, but nothing is applied and the document content and revision do not change. Written to an explicit confined output path. A reviewer accepts or rejects it; this agent may only withdraw its own proposals.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; idempotency keys are not used for proposals"},"rationale":{"type":"string","description":"Why the change is proposed, shown to the reviewer"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
         json!({"name":"resolve_proposal","description":"Withdraw one of this agent's own pending proposals. Accepting or rejecting needs a human reviewer, so this tool refuses those actions; use the reader or `irondoc proposals`. Writes native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"proposal":{"type":"object","description":"Proposal id as given by list_proposals","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]},"action":{"type":"string","enum":["withdraw","accept","reject"]},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["proposal","action","output"])}),
+        json!({"name":"compact","description":"Compact a native ADF document's history into a new file at an explicit confined output path, which must not already exist (create-only). Keeps the newest keep_last transactions (default 50) and folds older history into the snapshot, keeping node ids, the review queue and the import lineage. Before anything is written the result is reopened and compared with the source (content, ids, workbook layout, search, verify --node, editor state, undo then redo of the newest kept edit); a failed check writes nothing. dry_run reports what would change without writing. In-place replacement is CLI only.","inputSchema":path_schema(json!({"keep_last":{"type":"integer","minimum":0,"description":"Transactions to keep, undo and redo entries included; default 50"},"output":{"type":"string","description":"New native ADF path within served roots; must not already exist. Required unless dry_run."},"dry_run":{"type":"boolean","description":"Report only; write nothing"}}),&[])}),
         json!({"name":"recover","description":"Salvage a truncated native ADF document into a new file at an explicit confined output path, which must not already exist. Keeps the snapshot and every operation that decodes whole, and reports which operations were kept and which were lost. Refuses a damaged snapshot or an op log altered in place. Never changes the input.","inputSchema":path_schema(json!({"output":{"type":"string","description":"New native ADF path within served roots; must not already exist"}}),&["output"])}),
         json!({"name":"execute_transaction","description":"Apply a typed transaction and atomically write native ADF to an explicit confined output path. Preserves original import provenance and history; optional idempotency_key recognizes committed retries; stale new or invalid batches are refused.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
         json!({
@@ -274,6 +275,12 @@ fn run_tool_in(
     // exactly what it is for, and opening it would refuse it.
     if name == "recover" {
         return recover_tool(args, sandbox);
+    }
+
+    // Compaction, like recovery, writes a new file and never the input, so it
+    // is answered before the document is opened as an edit target.
+    if name == "compact" {
+        return compact_tool(args, sandbox);
     }
 
     let path = args
@@ -647,6 +654,47 @@ fn recover_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<Strin
     }
 }
 
+fn compact_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<String, String> {
+    let path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing required argument: path".to_string())?;
+    let source = sandbox.resolve_read(path)?;
+    let keep_last = args
+        .get("keep_last")
+        .and_then(Value::as_u64)
+        .map_or(crate::compaction::DEFAULT_KEEP_LAST, |n| n as usize);
+    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (source, keep_last, dry_run);
+        Err("filesystem output is unavailable in the browser".to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let data = std::fs::read(&source).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let (bytes, report) = crate::compaction::compact(
+            &data,
+            crate::compaction::Policy { keep_last },
+        )
+        .map_err(|e| e.to_string())?;
+        let mut report = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        report["dry_run"] = json!(dry_run);
+        report["written"] = Value::Null;
+        if !dry_run && report["changed"] == json!(true) {
+            let output = args
+                .get("output")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required argument: output".to_string())?;
+            let target = sandbox.resolve_write(output)?;
+            crate::file_io::create_atomic_checked(&target, &bytes, &crate::file_io::verify_adf)
+                .map_err(|e| format!("cannot write {output}: {e}"))?;
+            report["written"] = json!(output);
+        }
+        to_json(&report)
+    }
+}
+
 fn to_json<T: serde::Serialize + ?Sized>(v: &T) -> Result<String, String> {
     serde_json::to_string_pretty(v).map_err(|e| e.to_string())
 }
@@ -736,6 +784,87 @@ mod sandbox_tests {
             b"ORIGINAL",
             "the refusal must leave the file untouched"
         );
+    }
+
+    #[test]
+    fn compact_writes_a_new_file_only_inside_the_served_root() {
+        let served = TempDir::new("compact-served");
+        let elsewhere = TempDir::new("compact-elsewhere");
+        let mut editor =
+            crate::editing::Editor::open(b"# Report\n\nAlpha.\n\nBeta.\n", Some("r.md")).unwrap();
+        for text in ["One.", "Two.", "Three."] {
+            let state = editor.state();
+            let first = state["blocks"][0][0].clone();
+            let value = json!({"base_revision": state["revision"], "commands": [
+                {"command": "replace_block", "target": first,
+                 "block": serde_json::to_value(crate::doc::Block::paragraph(text)).unwrap()}]});
+            let request = crate::editing::request(&value, crate::editing::AGENT_ACTOR, 1).unwrap();
+            let authority = crate::command::EditAuthority {
+                actor: crate::editing::AGENT_ACTOR,
+                can_edit: true,
+            };
+            editor
+                .execute(crate::editing::agent(), authority, request)
+                .unwrap();
+        }
+        let saved = editor.save("r.md").unwrap();
+        let source = served.path().join("report.adf");
+        fs::write(&source, &saved).unwrap();
+        let sandbox = Sandbox::with_root(served.path());
+
+        // A dry run reports the plan and writes nothing.
+        let dry: Value = serde_json::from_str(
+            &run_tool_in(
+                "compact",
+                &json!({"path": source, "keep_last": 1, "dry_run": true}),
+                &sandbox,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(dry["changed"], true);
+        assert_eq!(dry["dry_run"], true);
+        assert!(dry["written"].is_null());
+        assert_eq!(fs::read(&source).unwrap(), saved);
+
+        // Output outside the served root is refused, and the victim is untouched.
+        let victim = elsewhere.path().join("victim.adf");
+        fs::write(&victim, b"UNCHANGED").unwrap();
+        let refused = run_tool_in(
+            "compact",
+            &json!({"path": source, "keep_last": 1, "output": victim}),
+            &sandbox,
+        )
+        .expect_err("compaction outside the served root must fail");
+        assert!(refused.contains("outside the permitted roots"), "{refused}");
+        assert_eq!(fs::read(&victim).unwrap(), b"UNCHANGED");
+
+        // Inside the root, the output is created, and only once.
+        let output = served.path().join("report.compacted.adf");
+        let report: Value = serde_json::from_str(
+            &run_tool_in(
+                "compact",
+                &json!({"path": source, "keep_last": 1, "output": output}),
+                &sandbox,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["changed"], true);
+        assert_eq!(report["transactions_kept"], 1);
+        let written = fs::read(&output).unwrap();
+        assert!(crate::adf::AdfDoc::open(&written).is_ok());
+        assert_eq!(fs::read(&source).unwrap(), saved, "the input is only read");
+        assert!(
+            run_tool_in(
+                "compact",
+                &json!({"path": source, "keep_last": 1, "output": output}),
+                &sandbox,
+            )
+            .is_err(),
+            "an existing output is never replaced"
+        );
+        assert_eq!(fs::read(&output).unwrap(), written);
     }
 
     #[test]

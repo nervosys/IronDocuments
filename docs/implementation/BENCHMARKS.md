@@ -54,3 +54,20 @@ on load, not the save, and it is not yet optimized.
 
 Not measured: power-loss durability (no fault injection of the OS or the disk), Windows directory durability
 (rename is the only guarantee there), 10M cells, and browser or mobile write paths.
+
+# History compaction (measured 2026-11-05, incomplete)
+
+Release build, `cargo test --release --test compaction_bench -- --ignored --nocapture`, one run, this Windows machine.
+Harness: `irondocuments-rs/tests/compaction_bench.rs`. Both benchmarks are `#[ignore]`.
+
+| Workload | Before | Compaction (keep last N) | Result |
+|---|---|---|---|
+| 1M-cell workbook, 70 transactions (140 operations), keep 10 | 7.80 MB ADF, open 13.7 s | **413.5 s** (build plus recovery check) | 7.80 MB -> 7.78 MB, 60 transactions dropped |
+| 2000-paragraph prose, 1000 transactions x 100 replacements, keep 50 | not measured | **not completed** | run killed by the 50-minute timeout before it printed |
+
+What this means: the workbook compaction is correct but not usable at this size. The likely cause is `check()`
+calls `verify_node` once per live block, which is O(n^2) on the block count, and the 1M-cell run took 413 s. This is not profiled yet. The prose benchmark did not finish; it may have the same cause. No budget exists yet. The next step is to
+batch the per-block verification in `check()` before these numbers are quoted as a result. The 7.80 MB -> 7.78 MB size
+reduction was not analysed; the workbook is positional and its snapshot at the cut keeps most of the cell payload.
+
+Not measured: memory high-water during compaction, the prose compaction time, and reopen time after compaction.

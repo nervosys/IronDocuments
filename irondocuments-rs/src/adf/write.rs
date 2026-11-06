@@ -27,6 +27,7 @@ use super::{
 /// replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_compaction() => super::MINOR_WITH_COMPACTION,
         Some(log) if log.has_coalescing() => MINOR_WITH_COALESCING,
         Some(log) if log.has_proposals() => MINOR_WITH_PROPOSALS,
         Some(log) if log.has_schema3_retry() => MINOR_WITH_SCHEMA3_RETRY,

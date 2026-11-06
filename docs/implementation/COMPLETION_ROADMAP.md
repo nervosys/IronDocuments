@@ -200,7 +200,27 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       agents" panel. Tests: `tests/proposals.rs`, `apps/reader/web/test-proposals.mjs`.
       Limits: two replicas that accept the same proposal both apply it (listed as a
       conflict; undo one); expiry is not implemented; the desktop shell has no queue panel.
-- [ ] History compaction with documented retention and a recovery check.
+- [x] History compaction with documented retention and a recovery check.
+      *Met for the library, CLI and MCP (2026-11-05); reader and browser not built.* `irondoc
+      compact FILE [--keep-last 50] [--output | --in-place [--discard-backup]] [--dry-run]`
+      writes a new ADF file, create-only by default. The snapshot becomes the current prose
+      content (workbooks: the state at the cut, because their edits are positional). Every
+      live node keeps its id through its original insert operation and anchor. The review queue
+      and the idempotency records of dropped keyed transactions are kept. The compacted log
+      holds a compaction record (tag 16, ADF minor 13) that refuses the pre-compaction token
+      by name and carries the import lineage that provenance positions resolve through.
+      Before anything is written, `compaction::check` reopens the result and proves equality
+      with the source (live blocks and ids, workbook with layout, search, `verify --node`
+      for every live block, editor state, surviving history, undo then redo of the newest
+      kept edit). Tests: `tests/compaction.rs` (200 prose transactions with replace, insert,
+      delete, undo, redo, a pending proposal and a keyed retry; a workbook with merges, layout
+      and frozen panes; fault injection at sampled byte offsets; CLI dry-run and create-only
+      behavior; idempotence), and an MCP unit test. Benchmark: `tests/compaction_bench.rs`
+      (ignored), numbers in `BENCHMARKS.md`. Retention and what is lost:
+      `TRANSACTION_PROTOCOL.md`, "History compaction".
+      *Not done:* the reader `compact` action and its web control, `web/test-compact.mjs`, the
+      desktop shell, carrying embedding matrices, and `verify --node` answering `deleted` for
+      nodes deleted before the cut.
 
 **Exit gate (M1):** headless create → edit prose and a cell → save → reopen →
 search → verify citation → undo, through CLI and MCP, with measured results

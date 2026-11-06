@@ -520,8 +520,10 @@ pub(crate) fn stage(
                     .retry
                     .as_ref()
                     .filter(|retry| retry.key == *key)
-                    .map(|retry| (op.id, retry))
+                    .map(|retry| (op.id, retry.as_ref()))
             })
+            // Records of transactions a compaction dropped stay recognized.
+            .chain(crate::compaction::retained_retries(log, transaction.actor, key))
             .collect();
         if matches.len() > 1 {
             return Err(refuse(
@@ -549,6 +551,12 @@ pub(crate) fn stage(
         }
     }
     if !matches_current(log, current_revision, transaction.base_revision) {
+        if transaction
+            .base_revision
+            .is_some_and(|base| crate::compaction::token_was_compacted(log, base))
+        {
+            return Err(refuse(crate::compaction::COMPACTED_TOKEN_REFUSAL));
+        }
         return Err(refuse(
             "the document revision changed; refresh before retrying",
         ));

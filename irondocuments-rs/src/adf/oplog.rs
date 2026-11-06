@@ -36,6 +36,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::doc::Block;
 
 use super::AdfError;
@@ -138,6 +140,56 @@ pub enum Change {
         proposal: OpId,
         outcome: ProposalOutcome,
     },
+    /// The record a compaction leaves in the log: what was folded or dropped,
+    /// the token of the state before it, the import lineage, and the idempotency
+    /// records of dropped keyed transactions. It changes content by nothing and
+    /// is a content operation, so the revision token moves past it. Added in ADF
+    /// 1.13 as tag 16; a 1.12 reader refuses the tag. See `crate::compaction`.
+    Compaction { record: Box<CompactionRecord> },
+}
+
+/// What a compaction recorded. Stored as deflated JSON under tag 16.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactionRecord {
+    /// The schema-3 token of the state compacted away. `None` when the log held
+    /// no content operation.
+    pub previous: Option<crate::command::Revision>,
+    /// The schema-2 digest of that same state, so a token issued before schema 3
+    /// is refused with the same explanation.
+    pub previous_legacy: Option<[u8; 32]>,
+    /// The oldest content operation kept. Every transaction whose operations all
+    /// lie below it has been dropped; a reference to one is refused as compacted.
+    pub cut: OpId,
+    /// Transactions dropped from history by this compaction.
+    pub dropped_transactions: u64,
+    /// Content operations dropped from the log by this compaction.
+    pub dropped_operations: u64,
+    /// SHA-256 of the file bytes this compaction consumed.
+    pub source_sha256: [u8; 32],
+    /// The import nodes of each section, in import order. Provenance rows name
+    /// blocks by their import position; this is how a position maps to a node
+    /// once the import's own operations are folded.
+    pub lineage: Vec<Lineage>,
+    /// Idempotency records of the dropped keyed transactions, so a retry of one
+    /// is still recognized (and not applied a second time).
+    pub retries: Vec<RetainedRetry>,
+}
+
+/// The import nodes of one prose section, in import order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lineage {
+    pub section: u32,
+    pub nodes: Vec<OpId>,
+}
+
+/// An idempotency record kept after its transaction was dropped.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RetainedRetry {
+    /// The dropped transaction's id, which a recognized retry reports.
+    pub transaction: OpId,
+    /// The actor the transaction was committed by. Keys are scoped to actors.
+    pub author: u64,
+    pub retry: crate::history::Retry,
 }
 
 /// How a proposal was resolved. See [`Change::ProposalResolution`].
@@ -205,6 +257,8 @@ const TAG_PROPOSAL_RESOLUTION: u8 = 14;
 /// (`history::Entry::coalesce`). Its own tag, so a reader without undo units
 /// refuses the file rather than undo one member of a unit. Added in ADF 1.12.
 const TAG_GROUPED_TRANSACTION: u8 = 15;
+/// The record a compaction leaves behind. Added in ADF 1.13; a 1.12 reader refuses it.
+const TAG_COMPACTION: u8 = 16;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -552,6 +606,38 @@ impl OpLog {
             content.apply(op.clone());
         }
         content.encode()
+    }
+
+    /// Whether the log holds a compaction record. Such a log needs ADF minor 13,
+    /// which older readers refuse by tag.
+    pub fn has_compaction(&self) -> bool {
+        self.ops
+            .values()
+            .any(|op| matches!(op.change, Change::Compaction { .. }))
+    }
+
+    /// Every compaction record in the log, in log order.
+    pub fn compactions(&self) -> impl Iterator<Item = &CompactionRecord> {
+        self.ops.values().filter_map(|op| match &op.change {
+            Change::Compaction { record } => Some(record.as_ref()),
+            _ => None,
+        })
+    }
+
+    /// The newest cut any compaction made. Operations below it may have been
+    /// folded or dropped, so a reference to one of them is refused as compacted.
+    pub fn compaction_cut(&self) -> Option<OpId> {
+        self.compactions().map(|record| record.cut).max()
+    }
+
+    /// The content a node carries under the replay's winning operation, whether
+    /// or not it is deleted. Compaction folds this into a baseline insert, so a
+    /// node later restored still carries its last content.
+    pub fn winning_block(&self, node: OpId) -> Option<Block> {
+        match &self.winning_op(node)?.change {
+            Change::Insert { block, .. } | Change::Replace { block, .. } => Some(block.clone()),
+            _ => None,
+        }
     }
 
     /// Whether a keyed transaction records a schema-3 request fingerprint. Such
@@ -913,6 +999,11 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
                 ProposalOutcome::Withdrawn => out.u8(2),
             }
         }
+        Change::Compaction { record } => {
+            out.u8(TAG_COMPACTION);
+            let json = serde_json::to_vec(record.as_ref()).expect("compaction records serialize");
+            out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&json, 6));
+        }
     }
 }
 
@@ -1148,6 +1239,18 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
                 _ => return Err(AdfError::Malformed("unknown proposal outcome")),
             };
             Change::ProposalResolution { proposal, outcome }
+        }
+        TAG_COMPACTION => {
+            let json = miniz_oxide::inflate::decompress_to_vec_with_limit(
+                reader.bytes_with_len()?,
+                64 * 1024 * 1024,
+            )
+            .map_err(|_| AdfError::Malformed("invalid or oversized compaction record"))?;
+            let record = serde_json::from_slice(&json)
+                .map_err(|_| AdfError::Malformed("invalid compaction record"))?;
+            Change::Compaction {
+                record: Box::new(record),
+            }
         }
         _ => return Err(AdfError::Malformed("unknown operation tag")),
     };

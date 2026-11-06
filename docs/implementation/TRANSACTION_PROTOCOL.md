@@ -77,7 +77,7 @@ An initial receipt has `replayed: false`. A recognized retry has `replayed: true
 
 CLI/MCP must retry against the saved native ADF containing the committed history, rather than an unchanged original import. Output paths still undergo normal host authorization and atomic writing; replaying to the same native file retains its bytes. Reader convenience `undo`/`redo` also accept keys, but require an explicit original edit transaction ID for keyed calls.
 
-Conflicting committed records for the same actor/key in merged history are refused. Idempotency alone does not coordinate simultaneous independent filesystem writers, reserve a key across disconnected branches, or establish document lineage. CLI/MCP output coordination is described below. Older ADF 1.4 implementations that do not understand retry metadata cannot guarantee retry recognition; they must not be used to rewrite keyed history. History compaction must preserve retry records or define an explicit retention/expiry contract before it is introduced.
+Conflicting committed records for the same actor/key in merged history are refused. Idempotency alone does not coordinate simultaneous independent filesystem writers, reserve a key across disconnected branches, or establish document lineage. CLI/MCP output coordination is described below. Older ADF 1.4 implementations that do not understand retry metadata cannot guarantee retry recognition; they must not be used to rewrite keyed history. History compaction keeps the retry records of dropped keyed transactions in its compaction record, so a retry is still recognized after compaction (see "History compaction").
 
 ### Guarded transaction file writes
 
@@ -226,7 +226,7 @@ Undo appends inverse content operations; it does not erase original history. Del
 
 Conflict checks compare the complete modeled state of touched blocks/cells to the group's recorded before/after fingerprints. Hidden runs and formula metadata participate. Divergent subsequent work on those objects causes an atomic refusal; unrelated edits do not block selective undo. Consecutive undo/redo is permitted when preceding compensation restored the required state. Authority and full-history revision checks still apply.
 
-ADF 1.4 adds restoration, cell-clearing, and compressed transaction-history records. New readers open older ADF files, but older readers cannot replay these new operation tags. History metadata is DEFLATE-compressed with a 64 MiB decoded-record limit. Only edits committed through this executor have inverse groups; legacy ungrouped/import operations cannot be automatically undone. Groups survive native save/reopen. History compaction, cross-process conflict coordination, nested-object undo, and large-history performance acceptance remain outstanding.
+ADF 1.4 adds restoration, cell-clearing, and compressed transaction-history records. New readers open older ADF files, but older readers cannot replay these new operation tags. History metadata is DEFLATE-compressed with a 64 MiB decoded-record limit. Only edits committed through this executor have inverse groups; legacy ungrouped/import operations cannot be automatically undone. Groups survive native save/reopen. Cross-process conflict coordination, nested-object undo, and large-history performance acceptance remain outstanding. History compaction is described under "History compaction".
 
 ### Undo units (coalesced typing)
 
@@ -261,6 +261,74 @@ Undoing an older edit has always worked when nothing later touched the same obje
 `conflicts` lists the later **edits still in effect** whose touches overlap this edit's. Undone edits and undo or redo compensations are not listed, since they no longer change anything. A structural edit overlaps every cell and every other structural edit, because its fingerprint covers the whole workbook. `undoable` is the result of the same check an undo would run, and `reason` is set only when it is false. An edit that is already undone is reported as not undoable, with its conflicts relative to a redo. An undo or redo entry, or an unknown id, is refused.
 
 Not yet: undo of one member of a unit, coalescing of inserts or multi-target batches, and window expiry in the browser.
+
+## History compaction
+
+A long-lived document can shed its old history with `irondoc compact FILE [--keep-last N] [--output PATH | --in-place [--discard-backup]] [--dry-run]`, the MCP tool `compact` (create-only, confined to the served roots, no in-place), or the library call `compaction::compact(bytes, Policy { keep_last })`. The default `keep_last` is 50. It counts transactions, undo and redo entries included.
+
+Compaction never changes a file it has not checked. It writes a **new** native ADF file, which by default is `<stem>.compacted.adf` beside the input and is created only if absent. `--in-place` first creates `<stem>.pre-compact.adf` (create-only, read back as ADF), then replaces the input under the output lock, refusing if the input changed since it was read. `--discard-backup` removes the backup after the replacement is verified. `--dry-run` reports everything, including the verification, and writes nothing. A file whose history already fits the policy comes back byte-identical, so compacting twice with one policy changes nothing.
+
+### What is kept
+
+- **Transactions**: the newest `keep_last`. A typing unit is never split, so if a kept transaction belongs to a unit, the unit is kept whole. The **cut** is the oldest operation a kept transaction owns. Every operation at or after it is kept.
+- **Prose node ids.** Every live block keeps its id, and so does every node a kept operation names, with each anchor those nodes depend on. A surviving insert keeps its original operation id, author, timestamp and anchor, and carries the node's current content. Replay of the content therefore picks the same winner, and the ordering is the same, because a tree of anchors restricted to an ancestor-closed set keeps its relative order. A node's last delete or restore is kept whatever its age, because it decides whether the node is live.
+- **Review queue.** Every proposal and every resolution is kept, pending and resolved alike.
+- **Earlier compaction records.** They are kept as they are.
+
+Nothing else is kept. In particular, an operation that a dropped transaction made and that no kept transaction names is dropped, and so is a superseded replacement.
+
+### Snapshot
+
+- **Prose**: the snapshot is the current content of every section. The provenance table is copied, with its source strings re-interned. The document identity (`doc_id`) is unchanged.
+- **Workbook**: the snapshot is the workbook **as it stood at the cut**, with every operation before the cut folded into it, layout, merges, frozen panes and defined names included. Workbook edits are positional, so a workbook cannot be folded to its current state while kept edits still name the cells they moved. Opening replays the kept operations onto the snapshot, as the original file did from its import base.
+
+The snapshot is written by the same writer as an import, so the retrieval index is rebuilt. An embedding matrix is not carried; the report says so when the source had one.
+
+### Compaction record
+
+A compacted log holds one `Change::Compaction` (tag 16, deflated JSON, ADF minor 13). It records:
+
+- `previous`, the schema-3 token of the state compacted away, and `previous_legacy`, the schema-2 digest of that same state;
+- `cut`, `dropped_transactions` and `dropped_operations`;
+- `source_sha256`, the SHA-256 of the file bytes compacted;
+- `lineage`, the import nodes of each section, in import order (below);
+- `retries`, the idempotency records of the dropped keyed transactions (below).
+
+It is a content operation, so the head of the revision moves to it.
+
+### Revision tokens and lineage
+
+The token changes, because the record is a content operation. A client holding the token of the state compacted away is refused with "the document was compacted: ...", not with the generic stale message. Only that exact token gets the named refusal. Older tokens, and a token from a state that was not the one just compacted, get the generic refusal.
+
+A proposal made at the state a compaction folded stays **pending** while no content has been committed since, however many compactions came after it. Any commit makes it stale, as it would have been without the compaction. Accepting a pending proposal after compaction re-checks its commands against the content, as usual, so the digest recorded at proposal time still has to match.
+
+Provenance rows name blocks by their import position. The import position of a node is the first `count` inserts of its section in id order, which is how `verify --node` found the import before compaction. The compacted log folds those inserts, so the lineage record keeps the list. `verify --node` reads the list when the log holds a compaction record. The compaction derives the list from the source with the same rule, and the recovery check then confirms that `verify --node` answers the same for every live block before and after.
+
+### Undo, redo and retries
+
+Undo or redo of a dropped transaction is refused with "transaction C:A was compacted: its history was folded into the snapshot and dropped, so it can no longer be undone or redone". Kept transactions undo and redo as before, because their operations are kept with their ids.
+
+A dropped keyed transaction keeps its idempotency record in the compaction record. A retry with the same key, actor, base revision and commands is recognized and returns `replayed: true` with the dropped transaction's id, so it is not applied twice. The retention is therefore not an expiry: keys are kept for every compaction, and the record grows only with the number of dropped keyed transactions.
+
+### Recovery check
+
+Before any bytes leave `compact`, `compaction::check` reopens the compacted file and compares it with the source. It checks that the file verifies; every live block of every section, by id and content; the workbook JSON, layout included; search results for eight words drawn from the document; `verify --node` for every live prose block; the editor state other than revision and history; the surviving history, which must be exactly the source history at or after the cut; and an undo then a redo of the newest kept edit in effect, which must restore the content. A mismatch is an error that names the first difference, and nothing is written. The tests inject a mismatched result to prove this.
+
+### What is lost
+
+- Undo and redo of transactions older than the cut.
+- Revision tokens older than the state compacted away, which get the generic stale refusal.
+- Intermediate states: superseded content, and the order in which the dropped edits happened.
+- Node ids of blocks deleted before the cut and not named by a kept transaction. `verify --node` for such an id now answers `unknown_node` where it answered `deleted`. Live blocks are unaffected, and so are blocks deleted after the cut.
+- Embeddings, as above.
+
+### Format
+
+A file holding a compaction record is stamped ADF minor 13. A minor 12 reader refuses tag 16, so it refuses the file rather than replay history it cannot see. Files never compacted keep the minor and bytes they had. `irondoc recover` salvages a compacted file like any other. A recovery that cuts inside the compaction record loses the record: the salvaged file keeps its snapshot and kept operations, but loses the named refusal, the lineage and the retries. The recovery report counts the record as one of the operations it lost.
+
+### Not yet
+
+The reader action and the web "Compact history…" control, the browser test, and the desktop shell are not built. Compaction is available through the library, the CLI and the MCP server.
 
 ## Workbook merge replay
 

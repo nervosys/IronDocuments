@@ -193,7 +193,8 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         }
         Change::Transaction { .. }
         | Change::Proposal { .. }
-        | Change::ProposalResolution { .. } => None,
+        | Change::ProposalResolution { .. }
+        | Change::Compaction { .. } => None,
     }
 }
 
@@ -327,7 +328,7 @@ pub fn expand(
     let marker = log
         .ops()
         .find(|op| op.id == target)
-        .ok_or_else(|| refuse("the transaction does not exist"))?;
+        .ok_or_else(|| refuse(&missing_transaction(log, target)))?;
     let Change::Transaction { entry } = &marker.change else {
         return Err(refuse("the target is not a recorded transaction"));
     };
@@ -425,6 +426,15 @@ pub fn expand(
     ))
 }
 
+/// Why a transaction id names no history entry: it was dropped by a compaction,
+/// or it never existed.
+fn missing_transaction(log: &OpLog, transaction: NodeId) -> String {
+    match crate::compaction::compacted_message(log, transaction) {
+        Some(message) => message,
+        None => "the transaction does not exist".into(),
+    }
+}
+
 /// The conflict report for an edit: whether its undo is accepted now, and the
 /// later edits in effect that touch the same blocks or cells.
 pub fn report(
@@ -436,7 +446,7 @@ pub fn report(
         .ops()
         .find(|op| op.id == transaction)
         .ok_or_else(|| Refusal {
-            because: "the transaction does not exist".into(),
+            because: missing_transaction(log, transaction),
         })?;
     let Change::Transaction { entry } = &marker.change else {
         return Err(Refusal {

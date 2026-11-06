@@ -255,6 +255,12 @@ fn original_nodes(adf: &AdfDoc, section: u32) -> Vec<crate::id::NodeId> {
     let Ok(log) = adf.oplog() else {
         return Vec::new();
     };
+    // A compacted log folds the import's own operations away, so its lineage
+    // record names the import nodes. The record is written only after the
+    // recovery check has confirmed the import provenance still resolves.
+    if let Some(nodes) = crate::compaction::lineage_for(&log, section) {
+        return nodes;
+    }
     let count = adf.section(section).map_or(0, |section| section.blocks.len());
     let parent = section_parent(section);
     let originals: Vec<_> = log

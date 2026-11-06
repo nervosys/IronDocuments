@@ -501,3 +501,11 @@ Stage 0 ─► Stage 1 ─► Stage 2 (M1) ─┬─► Stage 3 sheets ─┐
 - **Replayer drift** between desktop, web, Android, iOS.
 - **Process**: no branch protection; unreviewed ontology merge could turn a
   dependent team red.
+
+---
+
+## Competitive pointer (2026-11-06)
+
+The Craft apps comparison and the "beat them" gates (P0 to P11, each tied to a stage above) are in
+[ARTCRAFT_COMPARISON.md](ARTCRAFT_COMPARISON.md), sections 6 and 7. The plan adds no stage and
+ticks nothing here. Owner decisions it needs are listed in section 7 of that document.

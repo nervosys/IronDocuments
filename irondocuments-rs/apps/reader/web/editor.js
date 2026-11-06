@@ -18,6 +18,18 @@ function inlineText(value) {
   return `${style.hidden ? "[Hidden text] " : ""}${value.text || ""}${labels.length ? ` [${labels.join(", ")}]` : ""}`;
 }
 
+// Shown before a compaction. The copy is a new file; the open document keeps its history.
+export const COMPACT_CONFIRM = "Write a compacted copy of this document's history? The copy keeps the newest 50 transactions and the current content. Undo and redo of older edits, and revision tokens from before the compaction, will not work in the copy. This document keeps its full history.";
+
+// The compacted bytes as a downloadable file.
+export function compactionCopy(result) {
+  return new Blob([new Uint8Array(result.bytes)], { type: "application/octet-stream" });
+}
+
+export function compactionSummary(report) {
+  return `Compacted copy ready: ${report.transactions_dropped} transactions folded into the snapshot, ${report.transactions_kept} kept, ${report.bytes_before} to ${report.bytes_after} bytes. The open document is unchanged.`;
+}
+
 export function describeBlock(block) {
   if (!block) return "(Absent)";
   switch (block.block) {

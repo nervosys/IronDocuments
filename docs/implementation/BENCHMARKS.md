@@ -55,19 +55,38 @@ on load, not the save, and it is not yet optimized.
 Not measured: power-loss durability (no fault injection of the OS or the disk), Windows directory durability
 (rename is the only guarantee there), 10M cells, and browser or mobile write paths.
 
-# History compaction (measured 2026-11-05, incomplete)
+# History compaction (measured 2026-11-06)
 
-Release build, `cargo test --release --test compaction_bench -- --ignored --nocapture`, one run, this Windows machine.
-Harness: `irondocuments-rs/tests/compaction_bench.rs`. Both benchmarks are `#[ignore]`.
+Release build, `cargo test --release --test compaction_bench -- --ignored --nocapture`, one run per row unless stated, this Windows machine.
+Harness: `irondocuments-rs/tests/compaction_bench.rs`. Both benchmarks are `#[ignore]`. `IRON_BENCH_SIDE` (workbook grid side), `IRON_BENCH_PARAS` and `IRON_BENCH_TXNS` (prose) override the sizes for profiling; the rows below use the default sizes unless marked as profiling sizes.
 
-| Workload | Before | Compaction (keep last N) | Result |
-|---|---|---|---|
-| 1M-cell workbook, 70 transactions (140 operations), keep 10 | 7.80 MB ADF, open 13.7 s | **413.5 s** (build plus recovery check) | 7.80 MB -> 7.78 MB, 60 transactions dropped |
-| 2000-paragraph prose, 1000 transactions x 100 replacements, keep 50 | not measured | **not completed** | run killed by the 50-minute timeout before it printed |
+| Workload | Before | After | Target | Result |
+|---|---|---|---|---|
+| 1M-cell workbook, 70 transactions, keep 10 | 413.5 s (earlier run, before these fixes) | **66.1 s** and **68.7 s** (two runs) | under 60 s | **not met** |
+| 2000-paragraph prose, 1000 transactions x 100 replacements, keep 50 | did not finish in 50 min | **not measured**: the run hit its 30-minute timeout in the build phase, before compaction started | under 30 s | **not measured** |
+| 500-paragraph prose, 200 transactions, keep 50 (profiling size) | not measured | 1.51 s (check 1.10 s; verify loop 0.10 s) | n/a | n/a |
+| 100k-cell workbook, 70 transactions, keep 10 (profiling size, 316 x 316) | 11.65 s | 6.60 s | n/a | n/a |
 
-What this means: the workbook compaction is correct but not usable at this size. The likely cause is `check()`
-calls `verify_node` once per live block, which is O(n^2) on the block count, and the 1M-cell run took 413 s. This is not profiled yet. The prose benchmark did not finish; it may have the same cause. No budget exists yet. The next step is to
-batch the per-block verification in `check()` before these numbers are quoted as a result. The 7.80 MB -> 7.78 MB size
-reduction was not analysed; the workbook is positional and its snapshot at the cut keeps most of the cell payload.
+The 1M-cell "after" figures are the compaction only (build plus recovery check); the 70-transaction build is not timed. Output size: 7.80 MB to 7.78 MB (workbook; positional, so the snapshot keeps most of the cell payload).
 
-Not measured: memory high-water during compaction, the prose compaction time, and reopen time after compaction.
+Breakdown of the second 1M run (seconds, recovery check 65.2 s of 68.7 s total; build 3.2 s):
+
+| Check step | Seconds |
+|---|---|
+| Undo of the newest kept edit | 11.8 |
+| Redo of the newest kept edit | 13.3 |
+| Search: index rebuild for each side, then 8 queries | 14.1 |
+| Editor open for each side, then state | 12.0 |
+| Workbook JSON comparison (layout included) | 6.8 |
+| Verify and open each side | 0.6 |
+
+Dominant costs: undo and redo run through the shared executor, which copies the workbook for each command (about 25 s); then the search index rebuild (14 s, a full workbook rebuild per side); then editor reopen and state serialization (12 s). These are linear in cells at the sizes measured (100k: 6.6 s).
+
+What changed to bring the 1M case from 413.5 s to about 67 s, without weakening any check:
+
+- **Search rebuilt once per side.** A stale term index was rebuilt for every one of the 8 queries on both sides, 16 rebuilds in all. It is now built once per side and the rebuilt file is searched; the answers are the ones `search` gives. At 100k cells search fell from 5.5 s to 1.4 s.
+- **Prose verification opens each side once.** `verify --node` used to reopen and re-verify the file, re-decode its log, and re-materialize the section for every block (O(blocks x operations)). `agent_ops::NodeVerifier` does that work once per side and answers each block from caches; `verify_node` is the same code used once. The recovery check uses it.
+- **Materialization indexes once per call.** `OpLog::materialize_with_ids` used to rescan the whole log to find each node's winning replace and to rebuild the deleted set for each node. It now computes both once per call (`latest_replaces`), and compaction's build takes all winners in one pass (`winning_blocks`). Output is unchanged: golden digests of the sections, the encoded log, the saved bytes and the editor state for a 56-operation multi-edit history were identical before and after; `tests/oplog_materialize.rs` compares against a copy of the old algorithm on a multi-edit history and on a merged history with concurrent replaces.
+- **Smaller copies in the check.** The recovery check compares states in place rather than cloning the whole workbook JSON, and reads the redo base revision without serializing the state. Gain was within run-to-run noise (66.1 s to 68.7 s); kept because it does not change what is compared.
+
+Not measured: the 2000-paragraph prose target (build phase too slow for the time budget; the compaction phase itself was not reached), memory high-water during compaction, reopen time after compaction. The 1M target is not met: the remaining cost is in the undo/redo executor and in the search index rebuild, which are shared with the editor and are not changed here.

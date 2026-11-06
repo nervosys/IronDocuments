@@ -423,18 +423,7 @@ impl<'a> AdfDoc<'a> {
     /// Returns retrieval chunks with their text, so a caller gets something it
     /// can cite rather than a list of ids it has to resolve itself.
     pub fn search(&self, query: &str) -> Result<Vec<(RetrievalChunk, String)>, AdfError> {
-        if !self.index_matches_content()? {
-            // Appended operations do not rewrite the snapshot index. Build a
-            // current index for this query instead of returning deleted text.
-            let current = if self.profile() == Profile::Spreadsheet {
-                super::AdfWriter::new().write_workbook(
-                    &self.workbook()?,
-                    &self.to_semantic()?,
-                    "adf",
-                )
-            } else {
-                super::AdfWriter::new().write(&self.to_semantic()?, "adf")
-            };
+        if let Some(current) = self.current_index_file()? {
             return AdfDoc::open(&current)?.search(query);
         }
         let Some(index) = self.term_index() else {
@@ -452,6 +441,26 @@ impl<'a> AdfDoc<'a> {
                 Some((chunk.clone(), text.to_string()))
             })
             .collect())
+    }
+
+    /// A freshly written file whose term index matches the current content,
+    /// when this document's own index is stale. `None` when the stored index
+    /// already answers for the current content.
+    ///
+    /// Appended operations do not rewrite the snapshot index, so searching a
+    /// stale document goes through this file. A caller that searches many times
+    /// should build it once and search the returned file, which answers exactly
+    /// as [`AdfDoc::search`] would.
+    pub fn current_index_file(&self) -> Result<Option<Vec<u8>>, AdfError> {
+        if self.index_matches_content()? {
+            return Ok(None);
+        }
+        let current = if self.profile() == Profile::Spreadsheet {
+            super::AdfWriter::new().write_workbook(&self.workbook()?, &self.to_semantic()?, "adf")
+        } else {
+            super::AdfWriter::new().write(&self.to_semantic()?, "adf")
+        };
+        Ok(Some(current))
     }
 
     /// Semantic search, when the document carries embeddings.

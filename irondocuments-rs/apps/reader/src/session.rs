@@ -825,6 +825,27 @@ impl Session {
         })
     }
 
+    /// A compacted copy of the document as it stands, including unsaved edits.
+    ///
+    /// The session is not changed: the copy is a separate native file for the
+    /// host to write create-only, and the open document keeps its history.
+    pub fn compact_copy(
+        &self,
+        keep_last: usize,
+    ) -> Result<(Vec<u8>, irondocuments::compaction::Report), PdfError> {
+        let bytes = self.save_bytes()?;
+        irondocuments::compaction::compact(
+            &bytes,
+            irondocuments::compaction::Policy { keep_last },
+        )
+    }
+
+    /// The native path the document was opened from or last saved to, if any.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn save_path(&self) -> Option<&std::path::Path> {
+        self.save_target.as_ref().map(|(path, _)| path.as_path())
+    }
+
     /// Checkpoint durable history without preparing or acknowledging a save.
     pub fn recovery_snapshot(&self) -> Result<RecoverySnapshot, PdfError> {
         let bytes = self.save_bytes()?;

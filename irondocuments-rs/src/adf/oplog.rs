@@ -343,9 +343,10 @@ impl OpLog {
 
     /// Replay the log into the blocks under `parent`.
     pub fn materialize(&self, parent: OpId) -> Vec<Block> {
+        let latest = self.latest_replaces();
         self.order(parent)
             .into_iter()
-            .filter_map(|id| self.resolve(id))
+            .filter_map(|id| self.resolve(id, &latest))
             .collect()
     }
 
@@ -353,9 +354,24 @@ impl OpLog {
     /// callers that need to address nodes afterwards — an editor selection, or
     /// an agent citing what it just changed.
     pub fn materialize_with_ids(&self, parent: OpId) -> Vec<(OpId, Block)> {
+        let latest = self.latest_replaces();
         self.order(parent)
             .into_iter()
-            .filter_map(|id| self.resolve(id).map(|block| (id, block)))
+            .filter_map(|id| self.resolve(id, &latest).map(|block| (id, block)))
+            .collect()
+    }
+
+    /// The content each insert carries under its winning operation, for every
+    /// insert in the log: what [`OpLog::winning_block`] answers for each, computed
+    /// in one pass instead of one scan of the log per node.
+    pub fn winning_blocks(&self) -> HashMap<OpId, Block> {
+        let latest = self.latest_replaces();
+        self.ops
+            .values()
+            .filter_map(|op| match &op.change {
+                Change::Insert { .. } => self.content_with(op.id, &latest).map(|block| (op.id, block)),
+                _ => None,
+            })
             .collect()
     }
 
@@ -458,15 +474,44 @@ impl OpLog {
         Some(winner)
     }
 
-    /// The current content of a node, or `None` if it is deleted.
-    fn resolve(&self, node: OpId) -> Option<Block> {
-        if self.deleted().contains(&node) {
-            return None;
+    /// The greatest `Replace` of each target. [`OpLog::winning_op`] takes the
+    /// greatest replace of a node that is later than its insert, so the winner
+    /// is the greater of the insert and this entry. Computed once per
+    /// materialization, not once per node.
+    fn latest_replaces(&self) -> HashMap<OpId, &Op> {
+        let mut latest: HashMap<OpId, &Op> = HashMap::new();
+        for op in self.ops.values() {
+            if let Change::Replace { target, .. } = &op.change {
+                match latest.get(target) {
+                    Some(best) if best.id >= op.id => {}
+                    _ => {
+                        latest.insert(*target, op);
+                    }
+                }
+            }
         }
-        match &self.winning_op(node)?.change {
+        latest
+    }
+
+    /// The content a node carries under its winning operation, given the
+    /// replaces from [`OpLog::latest_replaces`]. Same answer as `winning_op`.
+    fn content_with(&self, node: OpId, latest: &HashMap<OpId, &Op>) -> Option<Block> {
+        let mut winner = self.ops.get(&node)?;
+        if let Some(replace) = latest.get(&node)
+            && replace.id > winner.id
+        {
+            winner = replace;
+        }
+        match &winner.change {
             Change::Insert { block, .. } | Change::Replace { block, .. } => Some(block.clone()),
             _ => None,
         }
+    }
+
+    /// The current content of a node that `order` kept, or `None` if it is
+    /// deleted. `order` drops deleted nodes, so this does not check them again.
+    fn resolve(&self, node: OpId, latest: &HashMap<OpId, &Op>) -> Option<Block> {
+        self.content_with(node, latest)
     }
 
     /// RGA ordering of `parent`'s live children.

@@ -12,9 +12,12 @@
 //! Results are `serde_json::Value` because two of the three callers serialise
 //! them; the CLI renders the same data as text.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::{Value, json};
 
-use crate::adf::provenance::Verification;
+use crate::adf::oplog::OpLog;
+use crate::adf::provenance::{Provenance, Verification};
 use crate::adf::{AdfDoc, AdfWriter};
 use crate::detect::Format;
 use crate::document::Document;
@@ -249,16 +252,18 @@ pub fn verify(data: &[u8], text: &str, section: u32, block: u32) -> Result<Value
 /// seeded some other way. Every seeded block is checked against the hash
 /// recorded at import, so a log that disagrees with the provenance is refused
 /// rather than trusted. A wrong identity would be worse than none.
-fn original_nodes(adf: &AdfDoc, section: u32) -> Vec<crate::id::NodeId> {
+fn original_nodes_in(
+    adf: &AdfDoc,
+    log: &OpLog,
+    rows: &HashMap<(u32, u32), Provenance>,
+    section: u32,
+) -> Vec<crate::id::NodeId> {
     use crate::adf::oplog::{Change, section_parent};
 
-    let Ok(log) = adf.oplog() else {
-        return Vec::new();
-    };
     // A compacted log folds the import's own operations away, so its lineage
     // record names the import nodes. The record is written only after the
     // recovery check has confirmed the import provenance still resolves.
-    if let Some(nodes) = crate::compaction::lineage_for(&log, section) {
+    if let Some(nodes) = crate::compaction::lineage_for(log, section) {
         return nodes;
     }
     let count = adf.section(section).map_or(0, |section| section.blocks.len());
@@ -275,7 +280,7 @@ fn original_nodes(adf: &AdfDoc, section: u32) -> Vec<crate::id::NodeId> {
         return Vec::new();
     }
     for (index, (_, block)) in originals.iter().enumerate() {
-        if let Some(row) = adf.provenance().find(section, index as u32) {
+        if let Some(row) = rows.get(&(section, index as u32)) {
             let mut text = String::new();
             doc::block_text_into(block, &mut text);
             if crate::adf::provenance::Provenance::hash_text(text.trim()) != row.hash {
@@ -284,6 +289,24 @@ fn original_nodes(adf: &AdfDoc, section: u32) -> Vec<crate::id::NodeId> {
         }
     }
     originals.into_iter().map(|(id, _)| id).collect()
+}
+
+/// The import provenance of a document, keyed by section and import block. The
+/// first row for a key is the one `ProvenanceTable::find` answers with.
+fn provenance_index(adf: &AdfDoc) -> HashMap<(u32, u32), Provenance> {
+    let mut rows = HashMap::new();
+    for row in adf.provenance().iter() {
+        rows.entry((row.section, row.block)).or_insert(row);
+    }
+    rows
+}
+
+/// [`original_nodes_in`] for one section, reading the log and provenance itself.
+fn original_nodes(adf: &AdfDoc, section: u32) -> Vec<crate::id::NodeId> {
+    let Ok(log) = adf.oplog() else {
+        return Vec::new();
+    };
+    original_nodes_in(adf, &log, &provenance_index(adf), section)
 }
 
 /// Check a quotation against a node by identity rather than by position.
@@ -295,74 +318,123 @@ fn original_nodes(adf: &AdfDoc, section: u32) -> Vec<crate::id::NodeId> {
 /// node still matches what was imported, where it sits today, and whether it
 /// was deleted.
 pub fn verify_node(data: &[u8], text: &str, node: crate::id::NodeId) -> Result<Value, PdfError> {
-    if !AdfDoc::sniff(data) {
-        return Err(PdfError::Unsupported(
-            "only ADF documents carry provenance; convert to adf first".into(),
-        ));
-    }
-    let adf = AdfDoc::open(data)?;
-    let log = adf.oplog()?;
-    // The node's section is the parent its insert hangs under. Positions below
-    // are within that section.
-    let parent = log.parent_of(node);
-    let section = parent.and_then(crate::adf::oplog::section_of_parent);
-    let live = parent.map_or_else(Vec::new, |parent| log.materialize_with_ids(parent));
-    let current = live.iter().position(|(id, _)| *id == node);
-    let deleted = log.deleted().contains(&node);
-    let named = json!({ "counter": node.counter, "actor": node.actor });
+    NodeVerifier::open(data)?.verify(text, node)
+}
 
-    if current.is_none() && !deleted && !log.ops().any(|op| op.id == node) {
-        return Ok(json!({
-            "status": "unknown_node",
-            "node": named,
-            "detail": "no such node in this document's history",
-        }));
-    }
-    if deleted {
-        return Ok(json!({
-            "status": "deleted",
-            "node": named,
-            "detail": "the node existed and has been deleted; it can be restored",
-        }));
-    }
+/// A document opened once for many `verify --node` answers. Opening verifies
+/// the file and decodes its log; each answer then reads only what its node
+/// needs, from caches filled on first use. Its answers are those of
+/// [`verify_node`], which is this type used once.
+pub struct NodeVerifier<'a> {
+    adf: AdfDoc<'a>,
+    log: OpLog,
+    ids: HashSet<crate::id::NodeId>,
+    deleted: HashSet<crate::id::NodeId>,
+    rows: HashMap<(u32, u32), Provenance>,
+    live: HashMap<crate::id::NodeId, Vec<(crate::id::NodeId, doc::Block)>>,
+    originals: HashMap<u32, Vec<crate::id::NodeId>>,
+}
 
-    let digest = |value: &str| crate::adf::provenance::Provenance::hash_text(value.trim());
-    let current_text = current
-        .map(|index| {
-            let mut out = String::new();
-            doc::block_text_into(&live[index].1, &mut out);
-            out
+impl<'a> NodeVerifier<'a> {
+    /// Open and verify `data`, which must be ADF.
+    pub fn open(data: &'a [u8]) -> Result<Self, PdfError> {
+        if !AdfDoc::sniff(data) {
+            return Err(PdfError::Unsupported(
+                "only ADF documents carry provenance; convert to adf first".into(),
+            ));
+        }
+        let adf = AdfDoc::open(data)?;
+        let log = adf.oplog()?;
+        let ids = log.ops().map(|op| op.id).collect();
+        let deleted = log.deleted();
+        let rows = provenance_index(&adf);
+        Ok(Self {
+            adf,
+            log,
+            ids,
+            deleted,
+            rows,
+            live: HashMap::new(),
+            originals: HashMap::new(),
         })
-        .unwrap_or_default();
-    let says_so = digest(&current_text) == digest(text);
+    }
 
-    let home = section.unwrap_or(0);
-    let imported_as = original_nodes(&adf, home).iter().position(|id| *id == node);
-    let row = imported_as.and_then(|block| adf.provenance().find(home, block as u32));
-    let provenance = match row {
-        Some(row) => json!({
-            "source_page": row.page,
-            "authored_here": row.is_authored(),
-            "import_block": imported_as,
-            "edited_since_import": row.hash != digest(&current_text),
-            "text_matches_import": row.hash == digest(text),
-        }),
-        None => json!({
-            "detail": "no import provenance: inserted after import, or not recorded",
-        }),
-    };
+    /// The answer for quotation `text` of `node`, as [`verify_node`] gives it.
+    pub fn verify(&mut self, text: &str, node: crate::id::NodeId) -> Result<Value, PdfError> {
+            // The node's section is the parent its insert hangs under. Positions below
+            // are within that section.
+            let parent = self.log.parent_of(node);
+            let section = parent.and_then(crate::adf::oplog::section_of_parent);
+            let home = section.unwrap_or(0);
+            if !self.originals.contains_key(&home) {
+                let nodes = original_nodes_in(&self.adf, &self.log, &self.rows, home);
+                self.originals.insert(home, nodes);
+            }
+            let log = &self.log;
+            let live: &[(crate::id::NodeId, doc::Block)] = match parent {
+                Some(parent) => self
+                    .live
+                    .entry(parent)
+                    .or_insert_with(|| log.materialize_with_ids(parent))
+                    .as_slice(),
+                None => &[],
+            };
+            let current = live.iter().position(|(id, _)| *id == node);
+            let deleted = self.deleted.contains(&node);
+            let named = json!({ "counter": node.counter, "actor": node.actor });
 
-    Ok(json!({
-        "status": if says_so { "matched" } else { "drifted" },
-        "node": named,
-        "section": section,
-        "current_block": current,
-        "moved": match (current, imported_as) {
-            (Some(now), Some(then)) => now != then,
-            _ => false,
-        },
-        "provenance": provenance,
-    }))
+            if current.is_none() && !deleted && !self.ids.contains(&node) {
+            return Ok(json!({
+                "status": "unknown_node",
+                "node": named,
+                "detail": "no such node in this document's history",
+            }));
+        }
+        if deleted {
+            return Ok(json!({
+                "status": "deleted",
+                "node": named,
+                "detail": "the node existed and has been deleted; it can be restored",
+            }));
+        }
+
+        let digest = |value: &str| crate::adf::provenance::Provenance::hash_text(value.trim());
+        let current_text = current
+            .map(|index| {
+                let mut out = String::new();
+                doc::block_text_into(&live[index].1, &mut out);
+                out
+            })
+            .unwrap_or_default();
+        let says_so = digest(&current_text) == digest(text);
+
+        let imported_as = self.originals[&home].iter().position(|id| *id == node);
+        let row = imported_as.and_then(|block| self.rows.get(&(home, block as u32)).copied());
+        let provenance = match row {
+            Some(row) => json!({
+                "source_page": row.page,
+                "authored_here": row.is_authored(),
+                "import_block": imported_as,
+                "edited_since_import": row.hash != digest(&current_text),
+                "text_matches_import": row.hash == digest(text),
+            }),
+            None => json!({
+                "detail": "no import provenance: inserted after import, or not recorded",
+            }),
+        };
+
+        Ok(json!({
+            "status": if says_so { "matched" } else { "drifted" },
+            "node": named,
+            "section": section,
+            "current_block": current,
+            "moved": match (current, imported_as) {
+                (Some(now), Some(then)) => now != then,
+                _ => false,
+            },
+            "provenance": provenance,
+        }))
+    }
 }
 
 /// The workbook behind a document, however it arrived.

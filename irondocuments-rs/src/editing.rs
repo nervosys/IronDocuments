@@ -87,6 +87,11 @@ impl Editor {
     pub fn agent_actor(&self) -> Actor {
         self.log.actor(AGENT_ACTOR).cloned().unwrap_or_else(agent)
     }
+    /// The revision token `state()` reports, without serialising the state.
+    pub fn revision(&self) -> Option<command::Revision> {
+        command::revision(&self.log)
+    }
+
     pub fn state(&self) -> serde_json::Value {
         // `blocks` stays the first prose section, as it always was. `sections`
         // lists every section, so a block in a later section can be addressed.

@@ -281,6 +281,11 @@ pub fn compact_with(
     report.idempotency_records_retained = retries.len();
 
     let keep = kept_operations(&log, &by_id, cut, &kept_transactions, profile);
+    let winning = if profile == Profile::Document {
+        log.winning_blocks()
+    } else {
+        HashMap::new()
+    };
     let mut kept = OpLog::new();
     for actor in log.actors() {
         kept.register_actor(actor.clone());
@@ -294,7 +299,7 @@ pub fn compact_with(
         // replay's winner is the content the document has now.
         if let Change::Insert { parent, left, .. } = op.change
             && profile == Profile::Document
-            && let Some(block) = log.winning_block(op.id)
+            && let Some(block) = winning.get(&op.id).cloned()
         {
             op.change = Change::Insert {
                 parent,
@@ -579,13 +584,25 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
             }
         }
     }
+    // A stale term index is rebuilt once per side, not once per query. Searching
+    // the rebuilt file answers exactly as `search` on the stale document would.
+    let rebuilt_before = before.current_index_file()?;
+    let rebuilt_after = after.current_index_file()?;
+    let searched_before = match &rebuilt_before {
+        Some(bytes) => AdfDoc::open(bytes)?,
+        None => AdfDoc::open(source)?,
+    };
+    let searched_after = match &rebuilt_after {
+        Some(bytes) => AdfDoc::open(bytes)?,
+        None => AdfDoc::open(compacted)?,
+    };
     for query in &queries {
         let results = |doc: &AdfDoc<'_>| -> Result<Vec<String>, PdfError> {
             let mut texts: Vec<String> = doc.search(query)?.into_iter().map(|(_, text)| text).collect();
             texts.sort();
             Ok(texts)
         };
-        if results(&before)? != results(&after)? {
+        if results(&searched_before)? != results(&searched_after)? {
             return Err(fail(format!("search for {query:?} differs")));
         }
     }
@@ -593,13 +610,17 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     // verify --node for every live prose block.
     let mut provenance_nodes_checked = 0;
     if !workbook_compared {
+        // Each side is opened and verified once; its answers are those of
+        // `verify_node`, which opens the file for every block.
+        let mut verify_before = crate::agent_ops::NodeVerifier::open(source)?;
+        let mut verify_after = crate::agent_ops::NodeVerifier::open(compacted)?;
         for (_, blocks) in &sections_before {
             for (id, block) in blocks {
                 let mut text = String::new();
                 block_text_into(block, &mut text);
                 let text = text.trim();
-                let a = crate::agent_ops::verify_node(source, text, *id)?;
-                let b = crate::agent_ops::verify_node(compacted, text, *id)?;
+                let a = verify_before.verify(text, *id)?;
+                let b = verify_after.verify(text, *id)?;
                 if a != b {
                     return Err(fail(format!(
                         "verify --node for {}:{} differs: {a} against {b}",
@@ -616,14 +637,8 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     let mut editor_after = Editor::open(compacted, None)?;
     let state_before = editor_before.state();
     let state_after = editor_after.state();
-    let (before, after) = (strip(&state_before), strip(&state_after));
-    if before != after {
-        let differing: Vec<&String> = before
-            .as_object()
-            .into_iter()
-            .flat_map(|object| object.keys())
-            .filter(|key| before[key.as_str()] != after[key.as_str()])
-            .collect();
+    let differing = differing_keys(&state_before, &state_after);
+    if !differing.is_empty() {
         return Err(fail(format!("the editor state differs apart from revision and history ({differing:?})")));
     }
     let cut = log_after.compaction_cut();
@@ -648,14 +663,13 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
                 "base_revision": state_after["revision"],
                 "commands": [{"command": "undo", "transaction": transaction}]
             });
-            let content_before = content_of(&state_after);
             run_history(&mut editor_after, &undo, "undo")?;
             let redo = serde_json::json!({
-                "base_revision": editor_after.state()["revision"],
+                "base_revision": editor_after.revision(),
                 "commands": [{"command": "redo", "transaction": transaction}]
             });
             run_history(&mut editor_after, &redo, "redo")?;
-            if content_of(&editor_after.state()) != content_before {
+            if !same_content(&state_after, &editor_after.state()) {
                 return Err(fail("undo then redo of the newest kept edit changed the content".into()));
             }
             "passed".to_string()
@@ -672,23 +686,27 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     })
 }
 
-/// The state with its revision and history removed.
-fn strip(state: &serde_json::Value) -> serde_json::Value {
-    let mut state = state.clone();
-    if let Some(object) = state.as_object_mut() {
-        object.remove("revision");
-        object.remove("history");
-    }
-    state
+/// The keys, other than revision and history, whose values differ between two
+/// states. Compared in place: a state holds the whole workbook, and copying it
+/// to compare it would cost as much as the check.
+fn differing_keys(before: &serde_json::Value, after: &serde_json::Value) -> Vec<String> {
+    let skipped = |key: &str| key == "revision" || key == "history";
+    let (Some(a), Some(b)) = (before.as_object(), after.as_object()) else {
+        return vec!["(the state is not an object)".into()];
+    };
+    let keys: BTreeSet<&String> = a.keys().chain(b.keys()).filter(|key| !skipped(key)).collect();
+    keys.into_iter()
+        .filter(|key| a.get(*key) != b.get(*key))
+        .cloned()
+        .collect()
 }
 
-/// The content of a state: blocks, sections and workbook.
-fn content_of(state: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "blocks": state["blocks"],
-        "sections": state["sections"],
-        "workbook": state["workbook"],
-    })
+/// Whether two states hold the same blocks, sections and workbook, compared in
+/// place (see [`differing_keys`]).
+fn same_content(before: &serde_json::Value, after: &serde_json::Value) -> bool {
+    ["blocks", "sections", "workbook"]
+        .iter()
+        .all(|key| before[*key] == after[*key])
 }
 
 /// Apply a history command to `editor` as the user, refusing with its reason.

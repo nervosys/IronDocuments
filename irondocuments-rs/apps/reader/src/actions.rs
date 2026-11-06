@@ -50,6 +50,7 @@ pub const ACTIONS: &[&str] = &[
     "recovery_snapshot",
     "restore_recovery",
     "recover_file",
+    "compact",
     "export",
     "list_proposals",
     "preview_proposal",
@@ -87,6 +88,9 @@ pub(crate) fn execute_as(
     // leaves the open one exactly as it is.
     if action == "recover_file" {
         return recover_file(params);
+    }
+    if action == "compact" {
+        return compact(session.as_ref(), params);
     }
     if action == "create" {
         let Some(kind) = params.get("kind").and_then(Value::as_str) else {
@@ -595,6 +599,70 @@ pub(crate) fn execute_as(
             "unknown action '{other}'; call 'capabilities' for the list"
         )),
     }
+}
+
+/// Compact the open document's history into a new native file. The session is
+/// not changed. Browser hosts receive the bytes; native hosts receive a path
+/// written create-only, by default `<stem>.compacted.adf` beside the document.
+/// Nothing is written when the history is already within `keep_last`.
+fn compact(session: Option<&Session>, params: &Value) -> Value {
+    let Some(session) = session else {
+        return error("no document is open; open or create one first");
+    };
+    let keep_last = match params.get("keep_last") {
+        None | Some(Value::Null) => irondocuments::compaction::DEFAULT_KEEP_LAST,
+        Some(value) => match value.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) => n,
+            None => return error("'keep_last' must be a non-negative integer"),
+        },
+    };
+    let (bytes, report) = match session.compact_copy(keep_last) {
+        Ok(done) => done,
+        Err(why) => return error(&format!("could not compact: {why}")),
+    };
+    if !report.changed {
+        return json!({"report": report, "written": false});
+    }
+    compact_output(session, params, bytes, report)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn compact_output(
+    session: &Session,
+    params: &Value,
+    bytes: Vec<u8>,
+    report: irondocuments::compaction::Report,
+) -> Value {
+    let output = match params.get("output").and_then(Value::as_str) {
+        Some(output) => std::path::PathBuf::from(output),
+        None => {
+            let Some(source) = session.save_path() else {
+                return error("compact needs an 'output' path: this document has no file yet");
+            };
+            let stem = match source.file_stem().and_then(|stem| stem.to_str()) {
+                Some(stem) => stem,
+                None => return error("the document's path has no file name"),
+            };
+            source.with_file_name(format!("{stem}.compacted.adf"))
+        }
+    };
+    match write_recovered(&output, &bytes) {
+        Ok(()) => json!({"report": report, "path": output, "byte_count": bytes.len()}),
+        Err(why) => error(&why),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn compact_output(
+    _session: &Session,
+    params: &Value,
+    bytes: Vec<u8>,
+    report: irondocuments::compaction::Report,
+) -> Value {
+    if params.get("output").is_some() {
+        return error("this platform has no filesystem; the compacted bytes are returned instead");
+    }
+    json!({"report": report, "bytes": bytes, "byte_count": bytes.len()})
 }
 
 /// Salvage a damaged ADF file. Takes `bytes` (any platform: returns the

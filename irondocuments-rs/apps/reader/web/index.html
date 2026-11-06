@@ -86,7 +86,7 @@
     <button id="editBlocks">Edit blocks</button>
     <button id="undoEdit">Undo</button>
     <button id="redoEdit">Redo</button>
-    <button id="save">Save</button><button id="exportOpen">Export</button>
+    <button id="save">Save</button><button id="exportOpen">Export</button><button id="compactHistory">Compact history…</button>
     <button id="confirmSave" hidden>Confirm download saved</button>
     <button id="cancelSave" hidden>Cancel save</button>
     <select id="recoveryEntries" aria-label="Unsaved recovery snapshots" hidden></select>
@@ -147,7 +147,7 @@ import init, { WebReader } from "./pkg/irondoc_reader.js";
 import { RecoveryStore } from "./recovery.js";
 import { ExportPanel } from "./export.js";
 import { WorkbookEditor } from "./workbook-editor.js";
-import { BlockEditor } from "./editor.js";
+import { BlockEditor, compactionCopy, compactionSummary, COMPACT_CONFIRM } from "./editor.js";
 import { ProposalQueue } from "./proposals.js";
 import { Autosave } from "./autosave.js";
 
@@ -508,7 +508,7 @@ const dispatch = (action, params = {}, user = false) => {
   if (!result.error) {
     if (["create", "open", "open_bytes", "restore_recovery"].includes(action)) { blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); detachTarget(); }
     if (action === "acknowledge_save" && result.acknowledged && !result.dirty) retireRecovery();
-    else if (reader.is_dirty() && !["recovery_snapshot", "prepare_save", "cancel_save"].includes(action)) { scheduleRecovery(); autosave.notifyEdit(); }
+    else if (reader.is_dirty() && !["recovery_snapshot", "prepare_save", "cancel_save", "compact"].includes(action)) { scheduleRecovery(); autosave.notifyEdit(); }
   }
   return result;
 };
@@ -518,6 +518,17 @@ proposalQueue = new ProposalQueue({ act: actUser, render, status, onChange: () =
 blockEditor = new BlockEditor({ act: actUser, render, status, hasOtherDraft: () => workbookEditor?.hasDraft(), onHistory: () => workbookEditor?.view && workbookEditor.refresh(), onRefresh: () => proposalQueue.refresh() });
 workbookEditor = new WorkbookEditor({ act: actUser, render, status });
 exportPanel = new ExportPanel({ act: actUser, status, hasDrafts });
+// Compaction writes a separate copy and leaves the open document and its history alone.
+document.getElementById("compactHistory").onclick = () => {
+  if (!window.confirm(COMPACT_CONFIRM)) { status.textContent = "Compaction cancelled. Nothing was written."; return; }
+  const result = actUser("compact");
+  if (result.error) { status.textContent = result.error; return; }
+  if (result.written === false) { status.textContent = "Nothing to compact: the history is already within the kept transactions."; return; }
+  const url = URL.createObjectURL(compactionCopy(result));
+  try { Object.assign(document.createElement("a"), { href: url, download: "document.compacted.adf" }).click(); }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  status.textContent = compactionSummary(result.report);
+};
 document.getElementById("newWorkbook").onclick = () => { const result=actUser("create",{kind:"spreadsheet"}); status.textContent=result.error||"Created workbook."; if(!result.error){clearDelivery();render();workbookEditor.open();} };
 document.getElementById("newDocument").onclick = () => {
   const result = actUser("create", { kind: "document" });

@@ -20,6 +20,15 @@ use irondocuments::{
 };
 use serde_json::{Value, json};
 
+/// A benchmark size from the environment, so small sizes can be profiled.
+/// Unset means the recorded size.
+fn size(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
 fn live_ids(state: &Value) -> Vec<Value> {
     state["blocks"]
         .as_array()
@@ -46,7 +55,10 @@ fn transactions(bytes: &[u8]) -> usize {
 #[test]
 #[ignore = "benchmark: run in release with --ignored --nocapture"]
 fn prose_log_of_100k_operations() {
-    let markdown: String = (0..2_000)
+    // IRON_BENCH_PARAS and IRON_BENCH_TXNS override the recorded 2,000 and 1,000.
+    let paragraphs = size("IRON_BENCH_PARAS", 2_000);
+    let transactions_total = size("IRON_BENCH_TXNS", 1_000) as u64;
+    let markdown: String = (0..paragraphs)
         .map(|i| format!("Paragraph {i} opens the section of the report.\n\n"))
         .collect();
     let mut editor = Editor::open(markdown.as_bytes(), Some("bench.md")).unwrap();
@@ -54,7 +66,7 @@ fn prose_log_of_100k_operations() {
     // 1,000 transactions of 100 replacements each: about 100,000 content operations.
     let mut seed = 0x9e37_79b9_u64;
     let started = Instant::now();
-    for transaction in 0..1_000u64 {
+    for transaction in 0..transactions_total {
         let state = editor.state();
         let ids = live_ids(&state);
         let commands: Vec<Command> = (0..100)
@@ -82,7 +94,7 @@ fn prose_log_of_100k_operations() {
             )
             .unwrap();
     }
-    eprintln!("[bench] built 1,000 transactions in {:.1} s", started.elapsed().as_secs_f64());
+    eprintln!("[bench] built {transactions_total} transactions in {:.1} s", started.elapsed().as_secs_f64());
 
     let bytes = editor.save("bench.md").unwrap();
     eprintln!(
@@ -113,9 +125,11 @@ fn prose_log_of_100k_operations() {
 fn workbook_of_one_million_cells() {
     // 1,000 rows by 1,000 columns of numbers.
     let mut sheet = Sheet::new("Grid");
-    sheet.cells = (0..1_000u32)
+    // IRON_BENCH_SIDE overrides the recorded 1,000 x 1,000 grid.
+    let side = size("IRON_BENCH_SIDE", 1_000) as u32;
+    sheet.cells = (0..side)
         .flat_map(|row| {
-            (0..1_000u32).map(move |column| {
+            (0..side).map(move |column| {
                 Cell::new(row, column, CellValue::Number(f64::from(row) * 1_000.0 + f64::from(column)))
             })
         })

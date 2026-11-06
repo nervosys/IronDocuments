@@ -1140,6 +1140,96 @@ mod tests {
         )
     }
 
+    /// Native only: the action writes a file. Create-only, refuses an existing
+    /// output, leaves the session as it was, and writes a file that verifies and
+    /// says what the session says, unsaved edits included.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn compact_writes_a_new_verified_file_and_leaves_the_session_alone() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "irondoc-compact-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        // A native ADF file with an import and no edits, then five unsaved edits.
+        let source = dir.join("doc.adf");
+        let editor = irondocuments::editing::Editor::open(
+            b"# Report\n\nAlpha.\n\nBeta.\n",
+            Some("doc.md"),
+        )
+        .unwrap();
+        fs::write(&source, editor.save("doc.md").unwrap()).unwrap();
+        let mut session = Some(Session::open_file(&source).unwrap());
+        for n in 0..5 {
+            let edit = execute(
+                &mut session,
+                "insert_block",
+                &json!({"markdown": format!("Edit {n}.")}),
+            );
+            assert!(edit.get("error").is_none(), "{edit}");
+        }
+        let log_before = session.as_ref().unwrap().log().encode();
+        let dirty_before = session.as_ref().unwrap().is_dirty();
+        let output = dir.join("doc.compacted.adf");
+
+        // An existing output is refused, and its bytes are kept.
+        fs::write(&output, b"sentinel").unwrap();
+        let refused = execute(&mut session, "compact", &json!({"keep_last": 2}));
+        assert!(refused.get("error").is_some(), "{refused}");
+        assert_eq!(fs::read(&output).unwrap(), b"sentinel");
+        assert_eq!(session.as_ref().unwrap().log().encode(), log_before);
+        fs::remove_file(&output).unwrap();
+
+        // The compacted copy is written beside the document, named by the stem.
+        let done = execute(&mut session, "compact", &json!({"keep_last": 2}));
+        assert!(done.get("error").is_none(), "{done}");
+        assert_eq!(done["report"]["changed"], true);
+        assert_eq!(done["report"]["keep_last"], 2);
+        assert!(done["report"]["transactions_dropped"].as_u64().unwrap() > 0);
+        let written = std::path::PathBuf::from(done["path"].as_str().unwrap());
+        assert_eq!(written.file_name().unwrap(), "doc.compacted.adf");
+        assert_eq!(
+            done["byte_count"].as_u64().unwrap(),
+            fs::metadata(&written).unwrap().len()
+        );
+
+        // The session is unchanged: same history, same saved mark.
+        assert_eq!(session.as_ref().unwrap().log().encode(), log_before);
+        assert_eq!(session.as_ref().unwrap().is_dirty(), dirty_before);
+
+        // The file verifies, and reads back the text the session holds.
+        let bytes = fs::read(&written).unwrap();
+        irondocuments::adf::verify(&bytes).unwrap();
+        let texts = |session: &mut Option<Session>| -> Vec<Value> {
+            execute(session, "get_blocks", &json!({}))["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|block| block["text"].clone())
+                .collect()
+        };
+        let expected = texts(&mut session);
+        assert!(expected.contains(&json!("Edit 4.")));
+        let mut reopened = Some(Session::open(bytes).unwrap());
+        assert_eq!(texts(&mut reopened), expected);
+
+        // Within keep_last there is nothing to write, and no file appears.
+        fs::remove_file(&written).unwrap();
+        let unchanged = execute(&mut session, "compact", &json!({"keep_last": 1000}));
+        assert_eq!(unchanged["written"], false, "{unchanged}");
+        assert!(!written.exists());
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn preview_keeps_session_clean_and_commit_uses_the_same_commands() {
         let mut session = opened();

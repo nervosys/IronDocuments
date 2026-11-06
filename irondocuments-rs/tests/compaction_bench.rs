@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Compaction cost at two sizes: a 100,000-operation prose log and a 1,000,000-cell
-//! workbook. Ignored by default, because each run builds its history through the
-//! real executor and takes minutes in release. Run with:
+//! workbook. Ignored by default. The prose history is built in bulk through
+//! `Editor::append_replacements`; the workbook history still goes through the real
+//! executor, which takes minutes in release. Run with:
 //!
 //! `cargo test --release --test compaction_bench -- --ignored --nocapture`
 //!
@@ -62,38 +63,33 @@ fn prose_log_of_100k_operations() {
         .map(|i| format!("Paragraph {i} opens the section of the report.\n\n"))
         .collect();
     let mut editor = Editor::open(markdown.as_bytes(), Some("bench.md")).unwrap();
+    // Replacements keep each block's id and position, so the ids are read once.
+    let ids: Vec<irondocuments::id::NodeId> = live_ids(&editor.state())
+        .into_iter()
+        .map(|id| serde_json::from_value(id).unwrap())
+        .collect();
 
     // 1,000 transactions of 100 replacements each: about 100,000 content operations.
+    // The history goes in through `append_replacements`, which writes what the
+    // executor writes (see tests/compaction_bulk.rs) without its per-command cost.
     let mut seed = 0x9e37_79b9_u64;
     let started = Instant::now();
-    for transaction in 0..transactions_total {
-        let state = editor.state();
-        let ids = live_ids(&state);
-        let commands: Vec<Command> = (0..100)
-            .map(|slot| {
-                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-                let index = (seed >> 33) as usize % ids.len();
-                let target: irondocuments::id::NodeId =
-                    serde_json::from_value(ids[index].clone()).unwrap();
-                Command::ReplaceBlock {
-                    target,
-                    block: Block::paragraph(format!("Edit {transaction}.{slot} to paragraph {index}.")),
-                }
-            })
-            .collect();
-        let value = json!({"base_revision": state["revision"], "commands": commands});
-        let request = editing::request(&value, AGENT_ACTOR, transaction * 10 + 10).unwrap();
-        editor
-            .execute(
-                editing::agent(),
-                EditAuthority {
-                    actor: AGENT_ACTOR,
-                    can_edit: true,
-                },
-                request,
-            )
-            .unwrap();
-    }
+    let batches: Vec<(u64, Vec<(irondocuments::id::NodeId, Block)>)> = (0..transactions_total)
+        .map(|transaction| {
+            let replacements = (0..100)
+                .map(|slot| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    let index = (seed >> 33) as usize % ids.len();
+                    (
+                        ids[index],
+                        Block::paragraph(format!("Edit {transaction}.{slot} to paragraph {index}.")),
+                    )
+                })
+                .collect();
+            (transaction * 10 + 10, replacements)
+        })
+        .collect();
+    editor.append_replacements(editing::agent(), &batches).unwrap();
     eprintln!("[bench] built {transactions_total} transactions in {:.1} s", started.elapsed().as_secs_f64());
 
     let bytes = editor.save("bench.md").unwrap();

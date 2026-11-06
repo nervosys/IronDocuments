@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Headless editing lifecycle shared by file-based clients and the reader.
+use std::collections::{BTreeSet, HashMap};
+
 use crate::{
     PdfError,
     adf::{
         AdfDoc,
-        oplog::{Actor, OpLog},
+        oplog::{Actor, Change, OpLog},
     },
-    command::{self, ChangeSet, EditAuthority, Preview, Refusal, Transaction},
+    command::{self, ChangeSet, Command, EditAuthority, Preview, Refusal, Transaction},
+    doc::Block,
     document::Document,
+    history::{self, Touch},
     id::NodeId,
     proposal::{self, Acceptance, ProposalReceipt, ProposalView},
     sheet::Workbook,
@@ -212,6 +216,98 @@ impl Editor {
         transaction: NodeId,
     ) -> Result<crate::history::ConflictReport, Refusal> {
         crate::history::report(&self.log, self.workbook.as_ref(), transaction)
+    }
+
+    /// Append one transaction per batch of prose block replacements, as `actor`.
+    ///
+    /// Each transaction gets the operations, history entry (undo, redo, action,
+    /// before and after fingerprints), and revision that [`command::execute`]
+    /// writes for the same commands in the same order. The executor does more
+    /// work per command than a history builder needs: it materializes the
+    /// document for each command, copies the log for each transaction, and
+    /// digests the whole log for each revision. Here the block contents are
+    /// tracked once and each transaction costs time proportional to its own
+    /// size, so a history of many transactions builds in time linear in its
+    /// operations. `tests/compaction_bulk.rs` proves the two paths save the same
+    /// bytes.
+    ///
+    /// Every target is checked before anything is appended, so a refusal leaves
+    /// the log unchanged. Prose only; authority is the caller's, as for the host
+    /// that holds the editor. Built for tests and benchmarks: production edits go
+    /// through [`Editor::execute`].
+    #[doc(hidden)]
+    pub fn append_replacements(
+        &mut self,
+        actor: Actor,
+        batches: &[(u64, Vec<(NodeId, Block)>)],
+    ) -> Result<(), Refusal> {
+        let refuse = |because: &str| Refusal {
+            because: because.into(),
+        };
+        if self.workbook.is_some() {
+            return Err(refuse("workbooks take typed cell commands, not block replacements"));
+        }
+        if actor.id == 0 {
+            return Err(refuse("actor zero is reserved for the root"));
+        }
+        let mut current: HashMap<NodeId, Block> = self.log.live_blocks().into_iter().collect();
+        if batches
+            .iter()
+            .flat_map(|(_, replacements)| replacements)
+            .any(|(target, _)| !current.contains_key(target))
+        {
+            return Err(refuse("the replacement target is absent or deleted"));
+        }
+        for (timestamp, replacements) in batches {
+            if replacements.is_empty() {
+                continue;
+            }
+            let targets: BTreeSet<Touch> = replacements
+                .iter()
+                .map(|(target, _)| Touch::Block(*target))
+                .collect();
+            let before = history::digest_of(targets.clone(), |id| current.get(&id), None);
+            let mut operations = Vec::with_capacity(replacements.len());
+            let mut undo = Vec::with_capacity(replacements.len());
+            let mut redo = Vec::with_capacity(replacements.len());
+            for (target, block) in replacements {
+                let previous = current[target].clone();
+                undo.push(Command::ReplaceBlock {
+                    target: *target,
+                    block: previous,
+                });
+                redo.push(Command::ReplaceBlock {
+                    target: *target,
+                    block: block.clone(),
+                });
+                let operation = self.log.push(
+                    actor.id,
+                    *timestamp,
+                    Change::Replace {
+                        target: *target,
+                        block: block.clone(),
+                    },
+                );
+                operations.push(operation);
+                current.insert(*target, block.clone());
+            }
+            let after = history::digest_of(targets, |id| current.get(&id), None);
+            // The executor records undo in reverse order of the commands.
+            undo.reverse();
+            let entry = history::Entry {
+                operations,
+                undo,
+                redo,
+                action: history::Action::Edit,
+                before,
+                after,
+                retry: None,
+                coalesce: None,
+            };
+            self.log.push(actor.id, *timestamp, Change::Transaction { entry });
+            self.log.register_actor(actor.clone());
+        }
+        Ok(())
     }
 
     /// Preserve original import provenance and snapshots, then append edits.

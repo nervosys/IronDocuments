@@ -10,6 +10,7 @@
 use crate::{
     adf::oplog::{Change, Op, OpLog},
     command::{Coalesce, Command, Refusal},
+    doc::Block,
     id::NodeId,
 };
 use serde::{Deserialize, Serialize};
@@ -592,16 +593,22 @@ pub fn fingerprint(
         .filter_map(|op| touch(op.id, &op.change))
         .collect();
     let blocks = log.live_blocks();
+    digest_of(keys, |id| blocks.iter().find(|(node, _)| *node == id).map(|(_, block)| block), workbook)
+}
+
+/// The digest of the modeled state of `keys`: each touched block's content under
+/// `block_of`, and each touched cell or sheet of `workbook`. [`fingerprint`] is
+/// this over a log's own blocks; a bulk builder that tracks block content
+/// itself uses it for the same bytes without rescanning the log.
+pub(crate) fn digest_of<'a>(
+    keys: std::collections::BTreeSet<Touch>,
+    block_of: impl Fn(NodeId) -> Option<&'a Block>,
+    workbook: Option<&crate::sheet::Workbook>,
+) -> [u8; 32] {
     let state: Vec<serde_json::Value> = keys
         .into_iter()
         .map(|key| match key {
-            Touch::Block(id) => serde_json::json!([
-                key,
-                blocks
-                    .iter()
-                    .find(|(node, _)| *node == id)
-                    .map(|(_, block)| block)
-            ]),
+            Touch::Block(id) => serde_json::json!([key, block_of(id)]),
             // Conservative: any later edit anywhere in the workbook blocks the
             // undo of a structural edit, because positions have shifted.
             Touch::Sheet(_) => serde_json::json!([key, canonical_workbook(workbook)]),

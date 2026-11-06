@@ -94,6 +94,23 @@ fn docx_preserves_significant_whitespace_between_runs() {
 }
 
 #[test]
+fn docx_keeps_a_trailing_space_written_without_xml_space() {
+    // Word writes "1.1 License. " with no xml:space marker and displays the
+    // space; trimming the run welded the sentence to the next run.
+    let zip = docx(r#"<w:p><w:r><w:t>1.1 License. </w:t></w:r><w:r><w:t>Subject</w:t></w:r></w:p>"#);
+    assert_eq!(to_markdown(&open(&zip, Format::Docx)), "1.1 License. Subject\n");
+}
+
+#[test]
+fn docx_keeps_a_symbol_font_character_as_its_code() {
+    // <w:sym w:char="F034"/> is a Wingdings arrow; the code is what the file stores.
+    let zip = docx(
+        r#"<w:p><w:r><w:t>Programs</w:t></w:r><w:r><w:sym w:font="Wingdings" w:char="F034"/></w:r><w:r><w:t>MS</w:t></w:r></w:p>"#,
+    );
+    assert_eq!(to_markdown(&open(&zip, Format::Docx)), "Programs\u{F034}MS\n");
+}
+
+#[test]
 fn docx_maps_heading_styles_to_levels() {
     let styles =
         br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">

@@ -664,10 +664,11 @@ impl SlideReader<'_> {
                             .or(element.attr_local("link"))
                             .map(str::to_string);
                     }
+                    // Only the author's alt text. The shape name ("Picture 5",
+                    // or a file name pasted in as a name) is not document text.
                     "cNvPr" => {
                         alt = element
                             .attr_local("descr")
-                            .or(element.attr_local("name"))
                             .filter(|value| !value.trim().is_empty())
                             .map(str::to_string);
                     }

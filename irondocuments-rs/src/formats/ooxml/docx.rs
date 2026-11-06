@@ -12,8 +12,9 @@
 //!
 //! - **`w:val="0"` means off.** `<w:b/>` is bold but `<w:b w:val="0"/>` is not,
 //!   and a style that switches formatting off is common in real documents.
-//! - **Whitespace is significant when marked.** `<w:t xml:space="preserve">`
-//!   carries the spaces *between* runs; trimming it welds words together.
+//! - **Whitespace inside a run is kept.** The spaces that separate words across
+//!   runs survive whether or not `<w:t xml:space="preserve">` is set; trimming
+//!   them welds words together.
 //! - **`<w:vanish/>` is hidden text.** It stays fully extractable while being
 //!   invisible on the page — the Word equivalent of `display:none`, and a
 //!   prompt-injection vector this reader flags rather than silently passes on.
@@ -430,16 +431,12 @@ impl DocxReader<'_> {
                         paper_behind(&mut style);
                     }
                     "t" => {
-                        let preserve_space = element.attr("xml:space") == Some("preserve");
+                        // The text of a run is kept as written. Word displays
+                        // a trailing space such as "1.1 License. " even when it
+                        // is not marked xml:space="preserve" (the NVIDIA
+                        // license in the real-document corpus does this), so
+                        // trimming here welded "License." to "Subject".
                         let text = crate::xml::text_of(reader, &element.qname);
-                        // Only `xml:space="preserve"` guarantees the spaces
-                        // matter; elsewhere leading/trailing whitespace is
-                        // formatting noise from a pretty-printed file.
-                        let text = if preserve_space {
-                            text
-                        } else {
-                            text.trim().to_string()
-                        };
                         if !text.is_empty() {
                             push_run(into, Run::styled(text, style.clone()));
                         }
@@ -453,6 +450,18 @@ impl DocxReader<'_> {
                         }
                     }
                     "tab" => push_run(into, Run::styled("\t", style.clone())),
+                    // A symbol-font character is stored as a code in the font's
+                    // private-use range (for example Wingdings F034, an arrow).
+                    // The code is kept as written, as LibreOffice keeps it.
+                    "sym" => {
+                        if let Some(code) = element
+                            .attr_local("char")
+                            .and_then(|c| u32::from_str_radix(c, 16).ok())
+                            .and_then(char::from_u32)
+                        {
+                            push_run(into, Run::styled(code.to_string(), style.clone()));
+                        }
+                    }
                     "br" => into.push(Inline::Break),
                     "noBreakHyphen" => push_run(into, Run::styled("\u{2011}", style.clone())),
                     "softHyphen" => push_run(into, Run::styled("\u{00AD}", style.clone())),

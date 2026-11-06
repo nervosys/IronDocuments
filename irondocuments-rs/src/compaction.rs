@@ -557,9 +557,12 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
 
     // The workbook, layout included.
     let workbook_compared = before.profile() == Profile::Spreadsheet;
-    if workbook_compared {
-        let a = serde_json::to_value(before.workbook()?).map_err(|e| fail(e.to_string()))?;
-        let b = serde_json::to_value(after.workbook()?).map_err(|e| fail(e.to_string()))?;
+    // Each side's workbook is replayed once; the search index below reuses it.
+    let workbook_before = if workbook_compared { Some(before.workbook()?) } else { None };
+    let workbook_after = if workbook_compared { Some(after.workbook()?) } else { None };
+    if let (Some(book_before), Some(book_after)) = (&workbook_before, &workbook_after) {
+        let a = serde_json::to_value(book_before).map_err(|e| fail(e.to_string()))?;
+        let b = serde_json::to_value(book_after).map_err(|e| fail(e.to_string()))?;
         if a != b {
             return Err(fail("the workbook differs, layout or merges included".into()));
         }
@@ -586,8 +589,18 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     }
     // A stale term index is rebuilt once per side, not once per query. Searching
     // the rebuilt file answers exactly as `search` on the stale document would.
-    let rebuilt_before = before.current_index_file()?;
-    let rebuilt_after = after.current_index_file()?;
+    // Each side's semantic view is decoded once, here or for the rebuild.
+    let rebuilt_before = if before.index_matches_content()? {
+        None
+    } else {
+        Some(before.rebuilt_index_file(&semantic, workbook_before.as_ref()))
+    };
+    let rebuilt_after = if after.index_matches_content()? {
+        None
+    } else {
+        let semantic_after = after.to_semantic()?;
+        Some(after.rebuilt_index_file(&semantic_after, workbook_after.as_ref()))
+    };
     let searched_before = match &rebuilt_before {
         Some(bytes) => AdfDoc::open(bytes)?,
         None => AdfDoc::open(source)?,

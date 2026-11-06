@@ -455,12 +455,22 @@ impl<'a> AdfDoc<'a> {
         if self.index_matches_content()? {
             return Ok(None);
         }
-        let current = if self.profile() == Profile::Spreadsheet {
-            super::AdfWriter::new().write_workbook(&self.workbook()?, &self.to_semantic()?, "adf")
-        } else {
-            super::AdfWriter::new().write(&self.to_semantic()?, "adf")
+        let semantic = self.to_semantic()?;
+        let workbook = match self.profile() {
+            Profile::Spreadsheet => Some(self.workbook()?),
+            _ => None,
         };
-        Ok(Some(current))
+        Ok(Some(self.rebuilt_index_file(&semantic, workbook.as_ref())))
+    }
+
+    /// The file a stale term index is rebuilt into, from a semantic view and,
+    /// for a workbook, the replayed workbook the caller already holds. Callers
+    /// that search several times reuse both instead of decoding them again.
+    pub fn rebuilt_index_file(&self, semantic: &SemanticDoc, workbook: Option<&Workbook>) -> Vec<u8> {
+        match workbook {
+            Some(workbook) => super::AdfWriter::new().write_workbook(workbook, semantic, "adf"),
+            None => super::AdfWriter::new().write(semantic, "adf"),
+        }
     }
 
     /// Semantic search, when the document carries embeddings.
@@ -492,7 +502,7 @@ impl<'a> AdfDoc<'a> {
     }
 
     /// Whether the persisted index still describes the current block content.
-    fn index_matches_content(&self) -> Result<bool, AdfError> {
+    pub fn index_matches_content(&self) -> Result<bool, AdfError> {
         let log = self.oplog()?;
         if self.profile() == Profile::Spreadsheet {
             return Ok(!log.ops().any(|op| {

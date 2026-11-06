@@ -29,6 +29,7 @@
 
 use crate::detect::{self, Format};
 use crate::doc::{self, SemanticDoc};
+use std::sync::OnceLock;
 use crate::engine::{self, DisplayList, PageImage, StructNode};
 use crate::typeset;
 use crate::{
@@ -36,18 +37,50 @@ use crate::{
     sanitize, tables,
 };
 
-/// A parsed document of any supported format.
+/// What the geometry of a document is made of.
 #[derive(Debug)]
-pub struct Document {
-    format: Format,
-    /// Authored structure. `None` for PDF, which has none to read.
-    semantic: Option<SemanticDoc>,
+struct Layout {
     /// Geometric view: read from the file for PDF, computed for everything else.
     geometric: PdfDocument,
     /// Computed geometry, for the formats whose pages the typesetter built.
     /// `None` for PDF, whose geometry comes from the file itself.
     typeset: Option<typeset::Typeset>,
     metadata: PdfMetadata,
+}
+
+/// Lay out a parsed document: the typesetter's pages, and the geometry and
+/// metadata that follow from them.
+fn layout_of(semantic: &SemanticDoc, format: Format, data_len: usize) -> Layout {
+    let laid_out = typeset::typeset(semantic);
+    let mut metadata = metadata_from_semantic(semantic, format, data_len);
+    metadata.has_annotations = !laid_out.annotations.is_empty();
+    // The rendered page count, not the section count: this is what every
+    // page-indexed call reports and accepts.
+    metadata.page_count = laid_out.pages.len();
+    Layout {
+        geometric: PdfDocument::from_parts(
+            String::new(),
+            laid_out.pages.clone(),
+            metadata.clone(),
+            laid_out.annotations.clone(),
+            Vec::new(),
+        ),
+        typeset: Some(laid_out),
+        metadata,
+    }
+}
+
+/// A parsed document of any supported format.
+#[derive(Debug)]
+pub struct Document {
+    format: Format,
+    /// Authored structure. `None` for PDF, which has none to read.
+    semantic: Option<SemanticDoc>,
+    /// Geometry, metadata and typeset. Read from the file for PDF; for every
+    /// other format computed on first use, because laying a document out costs
+    /// far more than parsing it (about 9 s for a 1M-cell workbook) and most
+    /// callers, editors included, never read the layout.
+    layout: OnceLock<Layout>,
     /// The original bytes, kept because several engine entry points re-parse
     /// from them rather than from an already-built document.
     data: Vec<u8>,
@@ -78,58 +111,44 @@ impl Document {
             return Ok(Document {
                 format,
                 semantic: None,
-                geometric,
-                typeset: None,
-                metadata,
+                layout: OnceLock::from(Layout {
+                    geometric,
+                    typeset: None,
+                    metadata,
+                }),
                 data: data.to_vec(),
             });
         }
 
+        // The structure is parsed now, so a malformed file is still refused
+        // here. The geometry is computed when something first reads it; see
+        // `Document::layout`.
         let semantic = crate::formats::parse(data, format)?;
-        let mut metadata = metadata_from_semantic(&semantic, format, data.len());
-
-        // Compute geometry up front. Everything downstream — bounding boxes,
-        // rendering, figure detection — needs it, and laying the document out
-        // twice would risk the two answers disagreeing.
-        let laid_out = typeset::typeset(&semantic);
-        metadata.has_annotations = !laid_out.annotations.is_empty();
-        // The rendered page count, not the section count: this is what every
-        // page-indexed call reports and accepts.
-        metadata.page_count = laid_out.pages.len();
-
         Ok(Document {
             format,
-            geometric: PdfDocument::from_parts(
-                String::new(),
-                laid_out.pages.clone(),
-                metadata.clone(),
-                laid_out.annotations.clone(),
-                Vec::new(),
-            ),
-            typeset: Some(laid_out),
             semantic: Some(semantic),
-            metadata,
+            layout: OnceLock::new(),
             data: data.to_vec(),
+        })
+    }
+
+    /// The geometry, metadata and typeset, computed from the structure on the
+    /// first call. PDF has them from the start.
+    fn layout(&self) -> &Layout {
+        self.layout.get_or_init(|| {
+            let semantic = self
+                .semantic
+                .as_ref()
+                .expect("a document without geometry has its authored structure");
+            layout_of(semantic, self.format, self.data.len())
         })
     }
 
     /// Replace semantic content and rebuild derived layout after a committed
     /// edit. On PDF input this is a semantic/reflow edit, not a PDF rewrite.
     pub fn replace_semantic(&mut self, semantic: SemanticDoc) {
-        let laid_out = typeset::typeset(&semantic);
-        let mut metadata = metadata_from_semantic(&semantic, self.format, self.data.len());
-        metadata.page_count = laid_out.pages.len();
-        metadata.has_annotations = !laid_out.annotations.is_empty();
-        self.geometric = PdfDocument::from_parts(
-            String::new(),
-            laid_out.pages.clone(),
-            metadata.clone(),
-            laid_out.annotations.clone(),
-            Vec::new(),
-        );
-        self.metadata = metadata;
-        self.typeset = Some(laid_out);
         self.semantic = Some(semantic);
+        self.layout = OnceLock::new();
     }
 
     /// The format this document was parsed as.
@@ -160,19 +179,19 @@ impl Document {
         match &self.semantic {
             Some(semantic) => std::borrow::Cow::Borrowed(semantic),
             None => {
-                std::borrow::Cow::Owned(structured_to_semantic(&self.geometric.to_structured()))
+                std::borrow::Cow::Owned(structured_to_semantic(&self.layout().geometric.to_structured()))
             }
         }
     }
 
     /// The geometric view. Empty for non-PDF formats until they are typeset.
     pub fn geometric(&self) -> &PdfDocument {
-        &self.geometric
+        &self.layout().geometric
     }
 
     /// Document metadata, including the source format.
     pub fn metadata(&self) -> &PdfMetadata {
-        &self.metadata
+        &self.layout().metadata
     }
 
     /// Number of pages.
@@ -182,7 +201,7 @@ impl Document {
     /// for a reflowable document it is however many pages the typesetter needed,
     /// which is generally more than the one section the content came from.
     pub fn page_count(&self) -> usize {
-        self.geometric.pages.len()
+        self.layout().geometric.pages.len()
     }
 
     /// Number of authored divisions: slides, worksheets, or the single flow of
@@ -190,7 +209,7 @@ impl Document {
     pub fn section_count(&self) -> usize {
         match &self.semantic {
             Some(semantic) => semantic.sections.len(),
-            None => self.geometric.pages.len(),
+            None => self.layout().geometric.pages.len(),
         }
     }
 
@@ -198,7 +217,7 @@ impl Document {
     pub fn to_markdown(&self) -> String {
         match &self.semantic {
             Some(semantic) => doc::to_markdown(semantic),
-            None => self.geometric.to_markdown(),
+            None => self.layout().geometric.to_markdown(),
         }
     }
 
@@ -214,7 +233,7 @@ impl Document {
             return self.to_markdown();
         }
 
-        let mut structured = self.geometric.to_structured();
+        let mut structured = self.layout().geometric.to_structured();
         structured
             .pages
             .retain(|page| page.page_number >= start && page.page_number <= end);
@@ -229,7 +248,7 @@ impl Document {
     pub fn to_html(&self) -> String {
         match &self.semantic {
             Some(semantic) => doc::to_html(semantic),
-            None => doc::to_html(&structured_to_semantic(&self.geometric.to_structured())),
+            None => doc::to_html(&structured_to_semantic(&self.layout().geometric.to_structured())),
         }
     }
 
@@ -237,7 +256,7 @@ impl Document {
     pub fn extract_text(&self) -> String {
         match &self.semantic {
             Some(semantic) => semantic.text(),
-            None => self.geometric.extract_text(),
+            None => self.layout().geometric.extract_text(),
         }
     }
 
@@ -262,7 +281,7 @@ impl Document {
             Some(semantic) => semantic_tables(semantic),
             None => {
                 let graphics = self.page_graphics();
-                tables::detect_tables(&graphics, &self.geometric.pages)
+                tables::detect_tables(&graphics, &self.layout().geometric.pages)
             }
         }
     }
@@ -274,7 +293,7 @@ impl Document {
     /// citation that says "page 4" is then something a reader can act on —
     /// which is the point of carrying provenance at all.
     pub fn generate_chunks(&self, max_chunk_size: usize, overlap: usize) -> Vec<SemanticChunk> {
-        self.geometric.generate_chunks(max_chunk_size, overlap)
+        self.layout().geometric.generate_chunks(max_chunk_size, overlap)
     }
 
     /// Scan for hidden text that an agent would read but a human would not see.
@@ -284,7 +303,7 @@ impl Document {
     /// styling that leaves it fully extractable.
     pub fn scan(&self) -> sanitize::ScanReport {
         let Some(semantic) = &self.semantic else {
-            return sanitize::scan(&self.geometric);
+            return sanitize::scan(&self.layout().geometric);
         };
 
         let findings: Vec<sanitize::Finding> = semantic
@@ -313,9 +332,11 @@ impl Document {
             return Document {
                 format: self.format,
                 semantic: None,
-                geometric: sanitize::sanitized(&self.geometric),
-                typeset: None,
-                metadata: self.metadata.clone(),
+                layout: OnceLock::from(Layout {
+                    geometric: sanitize::sanitized(&self.layout().geometric),
+                    typeset: None,
+                    metadata: self.layout().metadata.clone(),
+                }),
                 data: self.data.clone(),
             };
         };
@@ -327,30 +348,35 @@ impl Document {
         doc::strip_hidden(&mut stripped);
         let laid_out = typeset::typeset(&stripped);
 
+        // The metadata is this document's own, as it always was, not one
+        // recomputed from the stripped structure.
+        let metadata = self.layout().metadata.clone();
         Document {
             format: self.format,
-            geometric: PdfDocument::from_parts(
-                String::new(),
-                laid_out.pages.clone(),
-                self.metadata.clone(),
-                laid_out.annotations.clone(),
-                Vec::new(),
-            ),
-            typeset: Some(laid_out),
             semantic: Some(stripped),
-            metadata: self.metadata.clone(),
+            layout: OnceLock::from(Layout {
+                geometric: PdfDocument::from_parts(
+                    String::new(),
+                    laid_out.pages.clone(),
+                    metadata.clone(),
+                    laid_out.annotations.clone(),
+                    Vec::new(),
+                ),
+                typeset: Some(laid_out),
+                metadata,
+            }),
             data: self.data.clone(),
         }
     }
 
     /// Structured, reading-order layout with bounding boxes.
     pub fn to_structured(&self) -> Result<layout::StructuredDoc, PdfError> {
-        Ok(self.geometric.to_structured())
+        Ok(self.layout().geometric.to_structured())
     }
 
     /// A page's device-space display list, ready for a rasterizer.
     pub fn display_list(&self, page_number: usize) -> Result<DisplayList, PdfError> {
-        let Some(laid_out) = &self.typeset else {
+        let Some(laid_out) = &self.layout().typeset else {
             return engine::extract_display_list(&self.data, page_number);
         };
         laid_out
@@ -362,7 +388,7 @@ impl Document {
 
     /// A page's decoded images, keyed to match its display list.
     pub fn page_images(&self, page_number: usize) -> Result<Vec<PageImage>, PdfError> {
-        let Some(laid_out) = &self.typeset else {
+        let Some(laid_out) = &self.layout().typeset else {
             return engine::extract_page_images(&self.data, page_number);
         };
         laid_out
@@ -374,11 +400,11 @@ impl Document {
 
     /// Figures linked to their captions.
     pub fn figures(&self) -> Result<Vec<figures::Figure>, PdfError> {
-        let placed = match &self.typeset {
+        let placed = match &self.layout().typeset {
             Some(laid_out) => laid_out.placed_images(),
             None => engine::extract_placed_images(&self.data)?,
         };
-        Ok(figures::extract_figures_from(&placed, &self.geometric))
+        Ok(figures::extract_figures_from(&placed, &self.layout().geometric))
     }
 
     /// Best-effort LaTeX for detected formulas.
@@ -387,16 +413,16 @@ impl Document {
     /// rules out of the page, so it applies to typeset documents too — though a
     /// word processor's equations are usually embedded objects this cannot see.
     pub fn formulas(&self) -> Vec<formula::Formula> {
-        let graphics = match &self.typeset {
+        let graphics = match &self.layout().typeset {
             Some(laid_out) => laid_out.graphics.clone(),
             None => engine::extract_graphics(&self.data).unwrap_or_default(),
         };
-        formula::extract_formulas(&self.geometric, &graphics)
+        formula::extract_formulas(&self.layout().geometric, &graphics)
     }
 
     /// Ruling geometry for each page.
     fn page_graphics(&self) -> Vec<engine::PageGraphics> {
-        match &self.typeset {
+        match &self.layout().typeset {
             Some(laid_out) => laid_out.graphics.clone(),
             None => engine::extract_graphics(&self.data).unwrap_or_default(),
         }
@@ -414,12 +440,12 @@ impl Document {
     pub fn extract_all(&self, chunk_size: usize, chunk_overlap: usize) -> FullExtraction {
         if self.semantic.is_none() {
             return self
-                .geometric
+                .geometric()
                 .extract_all_with_data(&self.data, chunk_size, chunk_overlap);
         }
 
         FullExtraction {
-            metadata: self.metadata.clone(),
+            metadata: self.layout().metadata.clone(),
             pages: Vec::new(),
             annotations: Vec::new(),
             outline: Vec::new(),
@@ -443,7 +469,7 @@ impl Document {
     /// computed by the typesetter otherwise — so this only fails for
     /// capabilities that need the *original PDF bytes* rather than coordinates.
     pub fn require_geometry(&self, _capability: &str) -> Result<&PdfDocument, PdfError> {
-        Ok(&self.geometric)
+        Ok(&self.layout().geometric)
     }
 
     /// Borrow the geometric document, requiring that it came from a real PDF.
@@ -453,13 +479,13 @@ impl Document {
     /// XObjects. Those go through here, so the failure names the format instead
     /// of returning an empty result that looks like a legitimate answer.
     pub fn require_pdf(&self, capability: &str) -> Result<&PdfDocument, PdfError> {
-        if self.typeset.is_some() {
+        if self.layout().typeset.is_some() {
             return Err(PdfError::Unsupported(format!(
                 "{capability} reads PDF-specific structures, which {} documents do not have",
                 self.format.label()
             )));
         }
-        Ok(&self.geometric)
+        Ok(&self.layout().geometric)
     }
 }
 

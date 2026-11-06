@@ -605,38 +605,183 @@ pub(crate) fn digest_of<'a>(
     block_of: impl Fn(NodeId) -> Option<&'a Block>,
     workbook: Option<&crate::sheet::Workbook>,
 ) -> [u8; 32] {
-    let state: Vec<serde_json::Value> = keys
-        .into_iter()
-        .map(|key| match key {
-            Touch::Block(id) => serde_json::json!([key, block_of(id)]),
+    // The digest is SHA-256 over the JSON array of `[key, value]` pairs, the
+    // bytes `serde_json` writes for those pairs. They are written straight into
+    // one buffer. Building a `Value` for the whole workbook, once per sheet key,
+    // cost about a second per digest at 1M cells, and a structural undo or redo
+    // takes three digests.
+    let mut out = Vec::new();
+    let mut canonical: Option<Vec<u8>> = None;
+    out.push(b'[');
+    for (index, key) in keys.into_iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        out.push(b'[');
+        // Keys and blocks go through `Value`, whose objects list their keys in
+        // sorted order; the derives list them in declaration order.
+        write_json(&mut out, &to_value(&key));
+        out.push(b',');
+        match key {
+            Touch::Block(id) => write_json(&mut out, &to_value(&block_of(id))),
             // Conservative: any later edit anywhere in the workbook blocks the
             // undo of a structural edit, because positions have shifted.
-            Touch::Sheet(_) => serde_json::json!([key, canonical_workbook(workbook)]),
-            Touch::Cell(sheet, row, column) => serde_json::json!([
-                key,
-                workbook
-                    .and_then(|book| book.sheets.get(sheet as usize))
-                    .and_then(|sheet| sheet.cell(row, column))
-            ]),
-        })
-        .collect();
-    crate::adf::sha256::sha256(&serde_json::to_vec(&state).expect("modeled state serializes"))
+            Touch::Sheet(_) => out.extend_from_slice(
+                canonical.get_or_insert_with(|| canonical_workbook_json(workbook)),
+            ),
+            Touch::Cell(sheet, row, column) => write_json(
+                &mut out,
+                &to_value(
+                    &workbook
+                        .and_then(|book| book.sheets.get(sheet as usize))
+                        .and_then(|sheet| sheet.cell(row, column)),
+                ),
+            ),
+        }
+        out.push(b']');
+    }
+    out.push(b']');
+    crate::adf::sha256::sha256(&out)
 }
 
-/// The workbook as JSON, with each sheet's merges in a fixed order. The order a
-/// merge is recorded in is not content: an unmerge and its undo append the merge
-/// again, so the list can return in a different order, and a redo of the unmerge
-/// would then be refused as if later work had changed the sheet.
-fn canonical_workbook(workbook: Option<&crate::sheet::Workbook>) -> serde_json::Value {
-    let mut value = serde_json::to_value(workbook).unwrap_or(serde_json::Value::Null);
-    if let Some(sheets) = value.get_mut("sheets").and_then(|s| s.as_array_mut()) {
-        for sheet in sheets {
-            if let Some(merges) = sheet.get_mut("merges").and_then(|m| m.as_array_mut()) {
-                merges.sort_by_key(|merge| merge.to_string());
-            }
-        }
+fn write_json<T: serde::Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) {
+    serde_json::to_writer(out, value).expect("modeled state serializes");
+}
+
+fn to_value<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).expect("modeled state serializes")
+}
+
+/// A JSON object written with its keys in the order `serde_json` lists them
+/// (sorted, because it builds objects as maps). Callers add keys in that order.
+struct SortedObject<'a> {
+    out: &'a mut Vec<u8>,
+    any: bool,
+}
+
+impl<'a> SortedObject<'a> {
+    fn open(out: &'a mut Vec<u8>) -> Self {
+        out.push(b'{');
+        SortedObject { out, any: false }
     }
-    value
+
+    fn key(&mut self, name: &str) {
+        if self.any {
+            self.out.push(b',');
+        }
+        self.any = true;
+        write_json(self.out, name);
+        self.out.push(b':');
+    }
+
+    fn field<T: serde::Serialize + ?Sized>(&mut self, name: &str, value: &T) {
+        self.key(name);
+        write_json(self.out, value);
+    }
+
+    fn close(self) {
+        self.out.push(b'}');
+    }
+}
+
+/// The workbook as the JSON `serde_json` writes for it, with each sheet's merges
+/// in a fixed order. The order a merge is recorded in is not content: an unmerge
+/// and its undo append the merge again, so the list can return in a different
+/// order, and a redo of the unmerge would then be refused as if later work had
+/// changed the sheet. `null` for no workbook.
+fn canonical_workbook_json(workbook: Option<&crate::sheet::Workbook>) -> Vec<u8> {
+    let mut out = Vec::new();
+    let Some(book) = workbook else {
+        out.extend_from_slice(b"null");
+        return out;
+    };
+    let mut object = SortedObject::open(&mut out);
+    if !book.defined_names.is_empty() {
+        object.field("defined_names", &book.defined_names);
+    }
+    if !book.sheets.is_empty() {
+        object.key("sheets");
+        object.out.push(b'[');
+        for (index, sheet) in book.sheets.iter().enumerate() {
+            if index > 0 {
+                object.out.push(b',');
+            }
+            write_sheet(object.out, sheet);
+        }
+        object.out.push(b']');
+    }
+    object.close();
+    out
+}
+
+/// One sheet, with the keys `serde_json` writes for it. Each field is written
+/// only when the model skips it at its default, as the derive does.
+fn write_sheet(out: &mut Vec<u8>, sheet: &crate::sheet::Sheet) {
+    let mut object = SortedObject::open(out);
+    if !sheet.cells.is_empty() {
+        object.key("cells");
+        object.out.push(b'[');
+        for (index, cell) in sheet.cells.iter().enumerate() {
+            if index > 0 {
+                object.out.push(b',');
+            }
+            write_cell(object.out, cell);
+        }
+        object.out.push(b']');
+    }
+    if !sheet.column_widths.is_empty() {
+        object.field("column_widths", &sheet.column_widths);
+    }
+    if let Some(frozen) = &sheet.frozen {
+        object.field("frozen", frozen);
+    }
+    if sheet.hidden {
+        object.field("hidden", &true);
+    }
+    if !sheet.hidden_columns.is_empty() {
+        object.field("hidden_columns", &sheet.hidden_columns);
+    }
+    if !sheet.hidden_rows.is_empty() {
+        object.field("hidden_rows", &sheet.hidden_rows);
+    }
+    if !sheet.merges.is_empty() {
+        // The merges are written in their canonical order: sorted by their JSON
+        // text, which is what the sort has always compared.
+        let mut merges: Vec<(String, serde_json::Value)> = sheet
+            .merges
+            .iter()
+            .map(|merge| {
+                let value = serde_json::to_value(merge).expect("a range serializes");
+                (value.to_string(), value)
+            })
+            .collect();
+        merges.sort_by(|a, b| a.0.cmp(&b.0));
+        let merges: Vec<serde_json::Value> = merges.into_iter().map(|(_, value)| value).collect();
+        object.field("merges", &merges);
+    }
+    object.field("name", &sheet.name);
+    if !sheet.row_heights.is_empty() {
+        object.field("row_heights", &sheet.row_heights);
+    }
+    object.close();
+}
+
+/// One cell, with its keys in sorted order and its skipped optional fields left out.
+fn write_cell(out: &mut Vec<u8>, cell: &crate::sheet::Cell) {
+    let mut object = SortedObject::open(out);
+    object.field("column", &cell.column);
+    if let Some(formula) = &cell.formula {
+        object.field("formula", formula);
+    }
+    if let Some(href) = &cell.href {
+        object.field("href", href);
+    }
+    if let Some(number_format) = &cell.number_format {
+        object.field("number_format", number_format);
+    }
+    object.field("row", &cell.row);
+    object.field("value", &cell.value);
+    object.close();
 }
 
 pub fn next(log: &OpLog, redo: bool) -> Option<NodeId> {
@@ -659,4 +804,166 @@ pub fn next(log: &OpLog, redo: bool) -> Option<NodeId> {
             None
         }
     })
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+    use crate::sheet::{Cell, CellError, DefinedName, Range, Sheet, Value as CellValue, Workbook};
+    use std::collections::HashMap;
+
+    /// The digest as it was computed before the streaming writer: a `Value`
+    /// for each pair, and the sheet's canonical form built as a `Value` too.
+    fn reference_canonical(workbook: Option<&Workbook>) -> serde_json::Value {
+        let mut value = serde_json::to_value(workbook).unwrap_or(serde_json::Value::Null);
+        if let Some(sheets) = value.get_mut("sheets").and_then(|s| s.as_array_mut()) {
+            for sheet in sheets {
+                if let Some(merges) = sheet.get_mut("merges").and_then(|m| m.as_array_mut()) {
+                    merges.sort_by_key(|merge| merge.to_string());
+                }
+            }
+        }
+        value
+    }
+
+    fn reference_digest<'a>(
+        keys: BTreeSet<Touch>,
+        block_of: impl Fn(NodeId) -> Option<&'a Block>,
+        workbook: Option<&Workbook>,
+    ) -> [u8; 32] {
+        let state: Vec<serde_json::Value> = keys
+            .into_iter()
+            .map(|key| match key {
+                Touch::Block(id) => serde_json::json!([key, block_of(id)]),
+                Touch::Sheet(_) => serde_json::json!([key, reference_canonical(workbook)]),
+                Touch::Cell(sheet, row, column) => serde_json::json!([
+                    key,
+                    workbook
+                        .and_then(|book| book.sheets.get(sheet as usize))
+                        .and_then(|sheet| sheet.cell(row, column))
+                ]),
+            })
+            .collect();
+        crate::adf::sha256::sha256(&serde_json::to_vec(&state).unwrap())
+    }
+
+    /// A workbook that uses every field the canonical form can see, with the
+    /// fields in an order that is not sorted and merges that are not sorted.
+    fn varied_workbook() -> Workbook {
+        let mut busy = Sheet::new("Q1 \"quoted\"\n\u{1F600}");
+        busy.cells = vec![
+            Cell::new(0, 0, CellValue::Number(1.5)),
+            Cell::new(0, 2, CellValue::Text("a\"b\\c\u{e9}".into())),
+            Cell::new(1, 0, CellValue::Bool(true)),
+            Cell::new(1, 1, CellValue::Error(CellError::Div0)),
+            Cell::new(1, 2, CellValue::Empty),
+            Cell::new(2, 0, CellValue::Number(f64::NAN)),
+            Cell::new(2, 1, CellValue::Number(f64::INFINITY)),
+            Cell {
+                formula: Some("SUM(A1:A2)*2".into()),
+                number_format: Some("yyyy-mm-dd".into()),
+                href: Some("https://example.test/x?y=1&z=2".into()),
+                ..Cell::computed(3, 3, "A1", CellValue::Number(0.1 + 0.2))
+            },
+        ];
+        busy.merges = vec![
+            Range {
+                first_row: 5,
+                first_column: 1,
+                last_row: 6,
+                last_column: 2,
+            },
+            Range {
+                first_row: 0,
+                first_column: 0,
+                last_row: 1,
+                last_column: 0,
+            },
+            Range {
+                first_row: 0,
+                first_column: 0,
+                last_row: 0,
+                last_column: 1,
+            },
+        ];
+        busy.column_widths = vec![8.43, 12.0, f64::NAN];
+        busy.row_heights = vec![15.0, 0.0, 30.5];
+        busy.frozen = Some((1, 2));
+        busy.hidden = true;
+        busy.hidden_rows = vec![3, 1];
+        busy.hidden_columns = vec![2];
+        let plain = Sheet::new("");
+        let mut second = Sheet::new("Plain");
+        second.cells = vec![Cell::new(0, 0, CellValue::Number(2.0))];
+        Workbook {
+            sheets: vec![busy, plain, second],
+            defined_names: vec![
+                DefinedName {
+                    name: "Tax_Rate".into(),
+                    refers_to: "Rates!$B$2".into(),
+                    sheet: Some(0),
+                },
+                DefinedName {
+                    name: "Total".into(),
+                    refers_to: "Q1!$A$1:$A$9".into(),
+                    sheet: None,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn canonical_digest_matches_the_value_built_digest() {
+        let mut blocks = HashMap::new();
+        let present = NodeId {
+            counter: 7,
+            actor: 1,
+        };
+        blocks.insert(present, Block::paragraph("kept \"text\""));
+        let absent = NodeId {
+            counter: 8,
+            actor: 1,
+        };
+        let book = varied_workbook();
+        let keys: BTreeSet<Touch> = [
+            Touch::Sheet(0),
+            Touch::Sheet(2),
+            Touch::Cell(0, 0, 0),
+            Touch::Cell(0, 1, 2),
+            Touch::Cell(0, 5, 5),
+            Touch::Cell(9, 0, 0),
+            Touch::Cell(2, 0, 0),
+            Touch::Block(present),
+            Touch::Block(absent),
+        ]
+        .into_iter()
+        .collect();
+        let block_of = |id: NodeId| blocks.get(&id);
+        for workbook in [Some(&book), None] {
+            assert_eq!(
+                digest_of(keys.clone(), block_of, workbook),
+                reference_digest(keys.clone(), block_of, workbook),
+                "workbook {}",
+                workbook.is_some()
+            );
+        }
+        let empty: BTreeSet<Touch> = BTreeSet::new();
+        assert_eq!(
+            digest_of(empty.clone(), block_of, Some(&book)),
+            reference_digest(empty, block_of, Some(&book)),
+        );
+    }
+
+    #[test]
+    fn canonical_workbook_bytes_are_the_value_bytes() {
+        let book = varied_workbook();
+        let expected = serde_json::to_vec(&reference_canonical(Some(&book))).unwrap();
+        assert_eq!(canonical_workbook_json(Some(&book)), expected);
+        let empty = Workbook::default();
+        assert_eq!(
+            canonical_workbook_json(Some(&empty)),
+            serde_json::to_vec(&reference_canonical(Some(&empty))).unwrap()
+        );
+        assert_eq!(canonical_workbook_json(None), b"null".to_vec());
+    }
 }

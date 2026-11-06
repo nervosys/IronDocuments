@@ -457,6 +457,58 @@ pub(crate) struct Staged {
     pub(crate) receipt: ChangeSet,
 }
 
+/// Cell writes a transaction has staged but not yet merged into its workbook.
+///
+/// Merging one write into a sorted cell vector moves every cell after it, so a
+/// transaction of N writes into a large sheet cost N moves of the whole vector.
+/// The writes are kept here instead, keyed by address with the last write
+/// winning, and a read of a cell sees the staged value. [`StagedCells::flush`]
+/// merges them in one pass before anything else looks at the workbook.
+#[derive(Default)]
+struct StagedCells {
+    writes: BTreeMap<(u32, u32, u32), Option<crate::sheet::Cell>>,
+}
+
+impl StagedCells {
+    /// The cell at an address as the transaction so far leaves it.
+    fn current(
+        &self,
+        book: &crate::sheet::Workbook,
+        sheet: u32,
+        row: u32,
+        column: u32,
+    ) -> Option<crate::sheet::Cell> {
+        match self.writes.get(&(sheet, row, column)) {
+            Some(staged) => staged.clone(),
+            None => book
+                .sheets
+                .get(sheet as usize)
+                .and_then(|worksheet| worksheet.cell(row, column))
+                .cloned(),
+        }
+    }
+
+    /// Merge every staged write into `book`, in one pass per sheet.
+    fn flush(&mut self, book: &mut crate::sheet::Workbook) {
+        if self.writes.is_empty() {
+            return;
+        }
+        let mut per_sheet: BTreeMap<u32, BTreeMap<(u32, u32), Option<crate::sheet::Cell>>> =
+            BTreeMap::new();
+        for ((sheet, row, column), cell) in std::mem::take(&mut self.writes) {
+            per_sheet
+                .entry(sheet)
+                .or_default()
+                .insert((row, column), cell);
+        }
+        for (sheet, mut edits) in per_sheet {
+            if let Some(worksheet) = book.sheets.get_mut(sheet as usize) {
+                worksheet.apply_batch(&mut edits);
+            }
+        }
+    }
+}
+
 /// Shared staging avoids a second full log/workbook copy for dry runs.
 pub(crate) fn stage(
     log: &OpLog,
@@ -624,6 +676,7 @@ pub(crate) fn stage(
         ));
     }
     let mut staged_workbook = workbook.cloned();
+    let mut pending = StagedCells::default();
     let mut result = ChangeSet {
         replayed: false,
         transaction: None,
@@ -634,6 +687,13 @@ pub(crate) fn stage(
         warnings: Vec::new(),
     };
     for command in transaction.commands {
+        // Only cell writes may stay staged; every other command reads or
+        // changes whole sheets, so the workbook must be current first.
+        if !matches!(command, Command::SetCell { .. } | Command::ClearCell { .. })
+            && let Some(book) = staged_workbook.as_mut()
+        {
+            pending.flush(book);
+        }
         if matches!(command, Command::Recalculate) {
             let Some(book) = staged_workbook.as_mut() else {
                 return Err(refuse("recalculation requires a typed workbook"));
@@ -722,15 +782,16 @@ pub(crate) fn stage(
                 if row >= 1_048_576 || column >= 16_384 {
                     return Err(refuse("the cell is outside supported worksheet bounds"));
                 }
-                let Some(worksheet) = staged_workbook
-                    .as_mut()
-                    .and_then(|book| book.sheets.get_mut(sheet as usize))
+                let Some(book) = staged_workbook
+                    .as_ref()
+                    .filter(|book| (sheet as usize) < book.sheets.len())
                 else {
                     return Err(refuse("the typed worksheet does not exist"));
                 };
-                let Some(old) = worksheet.clear(row, column) else {
+                let Some(old) = pending.current(book, sheet, row, column) else {
                     return Err(refuse("the cell to clear does not exist"));
                 };
+                pending.writes.insert((sheet, row, column), None);
                 inverse = Some(Command::SetCell { sheet, cell: old });
                 let address = (sheet, row, column);
                 if !result.changed_cells.contains(&address) {
@@ -847,12 +908,12 @@ pub(crate) fn stage(
                 (Change::Restore { target }, Some(target))
             }
             Command::SetCell { sheet, cell } => {
-                let Some(book) = staged_workbook.as_mut() else {
+                let Some(book) = staged_workbook.as_ref() else {
                     return Err(refuse("this document has no typed workbook"));
                 };
-                let Some(worksheet) = book.sheets.get_mut(sheet as usize) else {
+                if (sheet as usize) >= book.sheets.len() {
                     return Err(refuse("the worksheet does not exist"));
-                };
+                }
                 if cell.row >= 1_048_576 || cell.column >= 16_384 {
                     return Err(refuse("the cell is outside supported worksheet bounds"));
                 }
@@ -860,18 +921,17 @@ pub(crate) fn stage(
                     return Err(refuse("numeric cells must contain finite values"));
                 }
                 let address = (sheet, cell.row, cell.column);
-                inverse = Some(match worksheet.cell(cell.row, cell.column) {
-                    Some(old) => Command::SetCell {
-                        sheet,
-                        cell: old.clone(),
-                    },
+                inverse = Some(match pending.current(book, sheet, cell.row, cell.column) {
+                    Some(old) => Command::SetCell { sheet, cell: old },
                     None => Command::ClearCell {
                         sheet,
                         row: cell.row,
                         column: cell.column,
                     },
                 });
-                worksheet.set(cell.clone());
+                pending
+                    .writes
+                    .insert((sheet, cell.row, cell.column), Some(cell.clone()));
                 if !result.changed_cells.contains(&address) {
                     result.changed_cells.push(address);
                 }
@@ -955,6 +1015,9 @@ pub(crate) fn stage(
         if !is_cell && !result.changed_nodes.contains(&changed) {
             result.changed_nodes.push(changed);
         }
+    }
+    if let Some(book) = staged_workbook.as_mut() {
+        pending.flush(book);
     }
     if !result.operations.is_empty() {
         history.before = crate::history::fingerprint(log, workbook, &result.operations, &staged);

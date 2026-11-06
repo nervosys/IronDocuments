@@ -92,3 +92,31 @@ What changed to bring the 1M case from 413.5 s to about 67 s, without weakening 
 The prose row was not measured before the bulk builder: the 1000-transaction history went through the executor, which materializes the document for each command and copies and digests the whole log for each transaction, so its build grew with the log. `Editor::append_replacements` writes the same operations, history entries and fingerprints in time proportional to the edits (`tests/compaction_bulk.rs` checks that the saved bytes, state, undo and compaction match a history built through real transactions). The build column above is that builder's time: 0.9 s for 100,000 replacements. The compaction column is the unchanged compaction, which is the cost the target applies to. A 500-paragraph, 200-transaction profiling run gave build 0.2 s and compaction 2.99 s on this machine in the same session; the 1.51 s figure in the row above was recorded earlier. The gap is not explained: compaction code did not change in this work, and this run was not repeated or profiled.
 
 Not measured: memory high-water during compaction, reopen time after compaction. The 1M target is not met: the remaining cost is in the undo/redo executor and in the search index rebuild, which are shared with the editor and are not changed here.
+
+# Edit, reopen and compaction at 1M cells: profiled and fixed (2026-11-06)
+
+Release build, desktop-ref (Windows 11, this machine). Machine timings varied by up to 2x between runs in this session (for example, an identical reopen measured 5.3 s and 8.4 s earlier), so each row lists every run. Golden check: `tests/history_golden.rs` pins the saved bytes, revision tokens, history, refusals and undo/redo results of a multi-edit workbook and prose history; its digest was captured before any change in this round and is unchanged. `history::digest_tests` checks the streamed fingerprint bytes against the old `Value`-built bytes.
+
+Profiling method: timing spans at 100k cells first, then the same breakdown at 1M with a temporary harness (removed after use).
+
+| Workload (1M cells unless marked) | Before this round | After this round | Target | Result |
+|---|---|---|---|---|
+| 10k scattered `SetCell` in 10 transactions, `sheet_bench replay_of_scattered_edits` (includes save/reopen timing, not the edit time) | 46.4 s (one run); 74 s in an older run | 31.0 s, 32.3 s (two runs) | under 60 s | **met** (one run per row, see note) |
+| Reopen + `workbook_of`, same bench, step (b) | 5.3 s, 6.5 s (two runs; 8.4 s in an older run) | 2.45 s (one run) | under 5 s | **met** |
+| Compaction, 70 transactions, keep 10, `compaction_bench` | 66.1 s and 68.7 s (recorded before this round); 86.0 s in the first run of this round | 69.5 s (one run) | under 60 s | **not met** |
+| Compaction, 100k cells (316 x 316, profiling size) | 11.65 s (recorded earlier) | 4.23 s (build plus check); check 3.56 s | n/a | n/a |
+
+What changed, and what the profile showed:
+
+- **Per-command memmove in the executor (the 10k-edit cost).** `stage` merged each `SetCell` into the sorted cell vector with `Sheet::set`, which moves every later cell. At 1M cells the executor's edit time was 24 s of 24 s measured in `execute`. Staged writes are now kept in a map and merged once per transaction, before any command that reads a whole sheet; reads inside the transaction see the staged value. Executor time for the ten transactions: 23.9 s to 3.5 s at 1M.
+- **Structural undo and redo digested the whole workbook three times.** A sheet-level touch serialized the full workbook to a `Value` tree (about 1 s) and then hashed it (about 0.2 s). `history::digest_of` now writes the same bytes straight into one buffer (sorted keys, same skipped fields, same merge order). `digest_tests` compares the bytes with the `Value`-built ones, and the golden digest pins them through saved history.
+- **Reopen spent its time laying out the workbook.** `Document::open` parsed the workbook (about 2.6 s at 1M) and then typeset it (about 9 s at 1M), although the editor and `workbook_of` never read the layout. The layout is now computed on first read (`Document::layout`, a `OnceLock`). Output is unchanged for every caller that reads it; the parse still runs at open, so malformed input is refused exactly as before.
+- **Replay batching.** Checked, not needed: replay already merges cell edits in one pass (`replay_sheet`, `Sheet::apply_batch`). Reopen after this round spends about 0.2 s in the oplog and replay, and the rest in the parse.
+- **Compaction check.** The workbook is replayed once per side and reused for the value comparison and the index rebuild; the semantic view is decoded once per side and reused for the queries and the rebuild. `index_matches_content` and `rebuilt_index_file` are the new seams in `adf/read.rs`. Behaviour is unchanged (the refusal test in `tests/compaction.rs` passes).
+
+Dominant remaining costs (measured):
+
+- 10k-edit row: `Editor::state()` for each batch, which serializes the whole workbook to JSON (about 1.4 s per call at 1M); the harness calls it once per batch to read the revision. The executor itself is about 3.5 s of the 31 s. Clients that only need the token can call `Editor::revision()`, which returns the same value without the JSON (not used by the harness, so the row above keeps the original measurement).
+- Compaction at 100k: workbook value comparison 0.83 s, search index rebuild and search 1.0 s, editor open plus state 0.8 s, undo and redo 0.65 s. No single step dominates; the 1M run did not get a per-step breakdown, so its 69.5 s is not attributed.
+
+Not done: the 1M compaction row still misses its budget by about 10 s on this machine. The per-transaction copy of the workbook (`workbook.cloned()` in `stage`, about 70 ms at 1M) and the two full-log revision digests per transaction (about 30 ms each at 10k operations) were measured and are small compared with the above; they were not changed. Not measured: low-ref, memory high-water during edits and compaction.

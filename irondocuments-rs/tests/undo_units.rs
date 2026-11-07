@@ -544,6 +544,7 @@ fn book() -> Workbook {
     Workbook {
         sheets: vec![data],
         defined_names: vec![],
+        import_notes: Vec::new(),
     }
 }
 

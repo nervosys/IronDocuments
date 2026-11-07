@@ -38,6 +38,12 @@ pub struct Workbook {
     /// `Rates!$B$2`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defined_names: Vec<DefinedName>,
+    /// What an import could not carry across, one line each: a formula kept
+    /// as its cached value, a name or sheet left out. Empty when the reader
+    /// kept everything it read, which is every format but the ones that say
+    /// otherwise here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_notes: Vec<String>,
 }
 
 impl Workbook {

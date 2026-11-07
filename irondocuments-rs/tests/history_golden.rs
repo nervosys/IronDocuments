@@ -132,6 +132,7 @@ fn grid_bytes() -> Vec<u8> {
     let workbook = Workbook {
         sheets: vec![sheet],
         defined_names: Vec::new(),
+        import_notes: Vec::new(),
     };
     irondocuments::writer::xlsx(&workbook).expect("xlsx")
 }

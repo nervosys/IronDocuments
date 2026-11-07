@@ -132,3 +132,15 @@ One run, release build, `cargo test --release --test sheet_structure timing_on_a
 | `remove_sheet` (the empty sheet added above) | 2.51 s |
 
 Each edit clones the workbook for staging and for its inverse, so the times are dominated by that copy, not by the edit itself. No budget is claimed. Removing a sheet with about a million cells is limited by the 64 MiB history record: its undo carries the sheet, so such a removal is refused by that limit rather than timed here.
+
+# Legacy .xls import at 100k cells (measured 2026-11-06)
+
+One run, release build (`cargo build --release --bin irondoc`), `irondoc sheet -f json` on a 100,000-cell `.xls`: one sheet of 10 columns by 10,000 rows of numbers, written by LibreOffice 26.8 from a generated `.xlsx`. Timed with `Start-Process` and the process's peak working set sampled while it ran. The wall time includes writing the 16 MB JSON, which was not timed apart. No budget is claimed.
+
+| Measure | Value |
+| --- | --- |
+| Input size | 911,872 bytes |
+| Cells read | 100,000 |
+| Wall time | 0.38 s |
+| Peak working set | 85.8 MB |
+

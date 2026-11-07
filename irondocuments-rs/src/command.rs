@@ -1454,6 +1454,7 @@ mod tests {
         let mut book = Workbook {
             sheets: vec![sheet],
             defined_names: vec![],
+            import_notes: Vec::new(),
         };
         let mut log = OpLog::new();
         let request = Transaction {
@@ -1523,6 +1524,7 @@ mod tests {
         let mut book = Workbook {
             sheets: vec![sheet],
             defined_names: vec![],
+            import_notes: Vec::new(),
         };
         let mut log = OpLog::new();
         let request = Transaction {

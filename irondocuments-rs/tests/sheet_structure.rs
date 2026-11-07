@@ -33,6 +33,7 @@ fn book() -> Workbook {
             refers_to: "Data!$A$2".into(),
             sheet: None,
         }],
+        import_notes: Vec::new(),
     }
 }
 
@@ -451,6 +452,7 @@ fn timing_on_a_million_cells() {
     let mut wb = Workbook {
         sheets: vec![big, small],
         defined_names: vec![],
+        import_notes: Vec::new(),
     };
     let mut log = OpLog::new();
     let actor = Actor {

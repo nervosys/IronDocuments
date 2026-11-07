@@ -107,7 +107,7 @@ Import refusals (7 files):
 
 | Count | Reason | Files |
 | --- | --- | --- |
-| 2 | Excel 97-2003 (BIFF) has no cell model; the reader refuses it | `office-SOLVSAMP.xls`, `CUDA_Occupancy_Calculator.xls` |
+| 2 | Excel 97-2003 (BIFF): superseded. Both files now import or refuse by name; see "BIFF (.xls) files, 2026-11-06" | `office-SOLVSAMP.xls`, `CUDA_Occupancy_Calculator.xls` |
 | 2 | Unsupported cell content (pivot table, `draw:frame`, `draw:image`, `draw:object`) | `lohelp-pivot.ods`, `lohelp-statistics_data.ods` |
 | 1 | Unsupported worksheet structure (calcext conditional formats) | `lohelp-conditionalformatting.ods` |
 | 1 | Matrix (array) formulas (`number-matrix-*`) | `lohelp-function_fourier.ods` |
@@ -200,7 +200,7 @@ imports with two unparsed formulas. The other six stay refused:
 
 | Count | Reason | Files | Why not lifted |
 | --- | --- | --- | --- |
-| 2 | BIFF (binary .xls) | \`office-SOLVSAMP.xls\`, \`CUDA_Occupancy_Calculator.xls\` | \`formats/legacy/xls.rs\` reads BIFF8 into a text document, not a typed workbook; a cell and formula model would be new work |
+| 2 | BIFF (binary .xls): superseded, see the BIFF section | \`office-SOLVSAMP.xls\`, \`CUDA_Occupancy_Calculator.xls\` | Now typed (`formats/legacy/xls_cells.rs`); the CUDA file is refused for an array formula |
 | 2 | Unsupported cell content (pivot table, drawing frames) | \`lohelp-pivot.ods\`, \`lohelp-statistics_data.ods\` | Dropping the content would change the sheet |
 | 1 | Conditional formats (calcext) | \`lohelp-conditionalformatting.ods\` | Not modelled |
 | 1 | Matrix (array) formulas | \`lohelp-function_fourier.ods\` | Not modelled; refused by name |
@@ -210,7 +210,7 @@ to use it.
 
 ## What remains
 
-- **Import refusals:** BIFF `.xls` (no cell model); array (matrix) formulas; pivot
+- **Import refusals:** array (matrix) formulas, including in BIFF `.xls`; pivot
   tables and drawing frames inside cells; conditional formats; defined names that
   refer to nothing (correct refusal).
 - **Functions:** ERROR.TYPE and LEGACY.NORMSDIST, both only in `lohelp-cl-test.ods`.
@@ -250,3 +250,18 @@ The corpus lives outside the repository. To rebuild the set, copy the files name
 above into one directory and run the command at the top of this file. The two
 generated workbooks come from a flat-ODS generator script kept outside the
 repository, and are converted by LibreOffice; they are not committed.
+
+## BIFF (.xls) files, 2026-11-06
+
+Two Excel 97-2003 files from this machine, both Microsoft-written: `Office16/SAMPLES/SOLVSAMP.XLS` and the NVIDIA CUDA v13.3 `tools/CUDA_Occupancy_Calculator.xls`. Both exist here. They were run through `real_workbooks` in a directory of their own (`IRON_REAL_DIR`). Columns as in the results table above.
+
+```text
+file                                     producer                   shs  cells forms imported disag unsup  unp cyc   xlsx    ods
+nvidia-CUDA_Occupancy_Calculator.xls     BIFF (binary .xls)           0      0     0 REFUSED      0     0    0   0      -      -
+office-SOLVSAMP.xls                      BIFF (binary .xls)           7    880   151 yes          0     0    0   0     61    ERR
+```
+
+- **CUDA_Occupancy_Calculator.xls:** refused, with `Unsupported: the array (matrix) formula over Q89:Q89 in 'Calculator' is not modelled`. This is the array-formula refusal, and the message names the range and sheet.
+- **SOLVSAMP.xls:** imports as 7 sheets, 880 cells and 151 formulas. Recalculation agrees with the cached values on every formula (0 disagreements, 0 unparsed). The structural edit replay is ok.
+  - The xlsx round trip changes 61 text cells. The file stores leading and trailing spaces (for example `   Target cell`). The xls import keeps them as stored, and the xlsx writer writes them with `xml:space="preserve"`, but the xlsx reader trims text values on read. The xlsx reader's trimming is pre-existing and was not changed here, so the two readers now disagree on such text. This is a decision for the owner.
+  - The ODS export fails on the number format `"$"#,##0_);\("$"#,##0\)`, because the ODS writer does not implement the `_` format character. This is an existing ODS writer gap; the BIFF import surfaces it here.

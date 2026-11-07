@@ -19,6 +19,7 @@ fn book(sheets: Vec<Sheet>) -> Workbook {
     Workbook {
         sheets,
         defined_names: Vec::new(),
+        import_notes: Vec::new(),
     }
 }
 
@@ -164,6 +165,7 @@ fn defined_names_resembling_refs_are_left_alone_and_scope_is_respected() {
                 sheet: Some(1),
             },
         ],
+        import_notes: Vec::new(),
     };
 
     wb.insert_rows(0, 0, 1).unwrap();

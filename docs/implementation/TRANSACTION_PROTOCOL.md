@@ -595,3 +595,11 @@ Covered cells with returned model data are listed in a separate literal-text ins
 The cell table exposes one roving Tab stop. Arrow keys traverse visible row/column indices, skip merged interiors and retain logical coordinates when a movement enters and leaves a merged region. Home/End target the first/last visible column on the logical row; Ctrl+Home/End target visible window corners. Edges stop locally and do not query new windows or mutate the document. Tab remains native and leaves the cell table. Shift/Alt/Meta-modified keys, Ctrl+arrows and composing events are not intercepted.
 
 Keyboard selection uses the same callback as pointer selection. Pending drafts refuse movement before focus/selection changes and retain their fields; selections otherwise refresh the typed edit form. Range selection, window extension and editor shortcuts are not implemented. Native table/header/button semantics and visible focus are used; this does not constitute completed screen-reader or device acceptance.
+
+## Legacy .xls import losses
+
+An `.xls` (BIFF8) workbook is read as a typed workbook (`formats/legacy/xls_cells.rs`). What the import could not carry across is recorded in `Workbook::import_notes`, one line each: a formula kept as its cached value, a name left out, a chart sheet left out, the 1904 date system.
+
+KNOWN LOSS: ADF does not persist `import_notes`. The workbook directory and the base workbook written into an ADF file have no field for them, and the reader returns an empty list. An `.xls` opened as ADF therefore shows no notes. This is decided and not changed; the notes exist only on the import itself (the CLI `sheet` command prints them).
+
+The 1904 date system is recorded only in the note. Date serials are kept as written, the same as the xlsx reader, so a date from a 1904 workbook reads as its 1904-counted serial.

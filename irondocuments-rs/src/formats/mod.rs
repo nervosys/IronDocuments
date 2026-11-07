@@ -47,6 +47,12 @@ pub fn parse_workbook(
     match format {
         Format::Xlsx => ooxml::parse_workbook(data, format),
         Format::Ods => odf::workbook::parse(data),
+        // The document view is the text reader's, as for every format; the
+        // cells come from the typed reader.
+        Format::Xls => Ok((
+            legacy::xls_cells::parse_workbook(data)?,
+            legacy::xls::parse(data)?,
+        )),
         other => Err(PdfError::Unsupported(format!(
             "{} has no cell model yet; read it as a document instead",
             other.label()

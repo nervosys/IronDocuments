@@ -449,6 +449,7 @@ fn workbook_scenario() -> (Vec<u8>, Value) {
     let workbook = Workbook {
         sheets: vec![sheet, notes],
         defined_names: Vec::new(),
+        import_notes: Vec::new(),
     };
     let ods = irondocuments::writer::ods(&workbook).unwrap();
     let mut editor = Editor::open(&ods, Some("plan.ods")).unwrap();

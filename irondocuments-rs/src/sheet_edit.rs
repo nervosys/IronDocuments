@@ -1467,6 +1467,7 @@ mod tests {
                 refers_to: "S!$A$3".into(),
                 sheet: None,
             }],
+            import_notes: Vec::new(),
         }
     }
 

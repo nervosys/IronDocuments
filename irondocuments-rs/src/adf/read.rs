@@ -315,6 +315,9 @@ impl<'a> AdfDoc<'a> {
         Ok(Workbook {
             sheets,
             defined_names,
+            // The ADF workbook directory does not carry import notes; see the
+            // note on `Workbook::import_notes`.
+            import_notes: Vec::new(),
         })
     }
 
@@ -663,6 +666,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
     let Workbook {
         sheets: bases,
         mut defined_names,
+        ..
     } = base;
     for operation in log.ops() {
         if let Change::Structure { sheet, edit, .. } = &operation.change {
@@ -696,6 +700,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
     Ok(Workbook {
         sheets,
         defined_names,
+        import_notes: Vec::new(),
     })
 }
 

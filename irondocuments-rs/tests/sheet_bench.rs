@@ -104,6 +104,7 @@ fn sheet_scaling() {
     let mut wb = Workbook {
         sheets: vec![sheet],
         defined_names: Vec::new(),
+        import_notes: Vec::new(),
     };
 
     // (4) Recalculation of every formula.
@@ -184,6 +185,7 @@ fn replay_of_scattered_edits() {
     let wb = Workbook {
         sheets: vec![sheet],
         defined_names: Vec::new(),
+        import_notes: Vec::new(),
     };
     let bytes = xlsx(&wb).expect("xlsx");
     let mut editor = Editor::open(&bytes, Some("b.xlsx")).expect("open");

@@ -36,6 +36,7 @@ fn book() -> Workbook {
                 sheet: Some(0),
             },
         ],
+        import_notes: Vec::new(),
     };
     irondocuments::calc::recalculate(&mut wb);
     wb

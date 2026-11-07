@@ -849,6 +849,7 @@ fn rich_workbook() -> Workbook {
             refers_to: "Rates!$A$1".into(),
             sheet: None,
         }],
+        import_notes: Vec::new(),
     }
 }
 

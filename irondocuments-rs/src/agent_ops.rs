@@ -474,6 +474,7 @@ pub fn sheet(data: &[u8], document: &Document, wanted: Option<&str>) -> Result<V
             crate::sheet::Workbook {
                 sheets: vec![sheet.clone()],
                 defined_names: workbook.defined_names.clone(),
+                import_notes: workbook.import_notes.clone(),
             }
         }
     };

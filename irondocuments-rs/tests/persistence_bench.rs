@@ -92,6 +92,7 @@ fn workbook(cells: u64) -> Workbook {
     Workbook {
         sheets: vec![sheet],
         defined_names: Vec::new(),
+        import_notes: Vec::new(),
     }
 }
 

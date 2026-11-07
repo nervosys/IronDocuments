@@ -149,23 +149,28 @@ pub fn parse(data: &[u8]) -> Result<SemanticDoc, PdfError> {
 // ============================================================================
 
 /// One record, with any `CONTINUE` payloads that follow it.
-struct Record<'a> {
-    kind: u16,
-    data: &'a [u8],
-    continuations: Vec<&'a [u8]>,
+pub(super) struct Record<'a> {
+    pub(super) kind: u16,
+    pub(super) data: &'a [u8],
+    pub(super) continuations: Vec<&'a [u8]>,
 }
 
 /// An iterator over the record stream that folds `CONTINUE` records into the
 /// record they extend.
 #[derive(Clone)]
-struct Records<'a> {
+pub(super) struct Records<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Records<'a> {
-    fn new(bytes: &'a [u8]) -> Records<'a> {
+    pub(super) fn new(bytes: &'a [u8]) -> Records<'a> {
         Records { bytes, pos: 0 }
+    }
+
+    /// The records of `bytes` from byte `pos` on.
+    pub(super) fn starting_at(bytes: &'a [u8], pos: usize) -> Records<'a> {
+        Records { bytes, pos }
     }
 
     /// Read the header and payload at `pos`, without interpreting it.
@@ -225,7 +230,7 @@ fn parse_boundsheet(data: &[u8]) -> Option<SheetRef> {
 }
 
 /// Parse a BIFF8 string with a one-byte length prefix.
-fn parse_short_string(data: &[u8]) -> Option<(String, usize)> {
+pub(super) fn parse_short_string(data: &[u8]) -> Option<(String, usize)> {
     let len = *data.first()? as usize;
     let flags = *data.get(1)?;
     read_string_body(data.get(2..)?, len, flags).map(|(text, used)| (text, 2 + used))
@@ -235,7 +240,7 @@ fn parse_short_string(data: &[u8]) -> Option<(String, usize)> {
 ///
 /// The low bit of `flags` selects the width: clear means one byte per character
 /// (the low half of Latin-1), set means UTF-16.
-fn read_string_body(data: &[u8], len: usize, flags: u8) -> Option<(String, usize)> {
+pub(super) fn read_string_body(data: &[u8], len: usize, flags: u8) -> Option<(String, usize)> {
     if flags & 0x01 == 0 {
         let bytes = data.get(..len)?;
         // Compressed text is Latin-1's low half, one byte per character.
@@ -252,7 +257,7 @@ fn read_string_body(data: &[u8], len: usize, flags: u8) -> Option<(String, usize
 /// compression flag — so the two halves can differ in width. Splicing the
 /// payloads together and parsing once would corrupt exactly those strings, so
 /// this walks the segments explicitly.
-fn parse_sst(first: &[u8], continuations: &[&[u8]]) -> Vec<String> {
+pub(super) fn parse_sst(first: &[u8], continuations: &[&[u8]]) -> Vec<String> {
     let Some(count) = u32_at(first, 4) else {
         return Vec::new();
     };
@@ -633,7 +638,7 @@ fn place(grid: &mut Vec<Vec<SheetCell>>, row: usize, column: usize, value: Strin
 ///
 /// The record opens with the range it applies to, as four 16-bit numbers:
 /// first and last row, then first and last column.
-fn hlink_range(body: &[u8]) -> Vec<(usize, usize)> {
+pub(super) fn hlink_range(body: &[u8]) -> Vec<(usize, usize)> {
     /// A link over more than this is a whole-sheet link, and marking every
     /// cell of it says nothing.
     const MAX_SPAN: usize = 4096;
@@ -663,7 +668,7 @@ fn hlink_range(body: &[u8]) -> Vec<(usize, usize)> {
 /// the flags, this finds the URL moniker by its class identifier, which is the
 /// one piece that is always written the same way: the identifier, then the
 /// length in bytes, then the URL as UTF-16.
-fn hyperlink_target(body: &[u8]) -> Option<String> {
+pub(super) fn hyperlink_target(body: &[u8]) -> Option<String> {
     /// The class identifier of a URL moniker.
     const URL_MONIKER: [u8; 16] = [
         0xE0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9,
@@ -690,7 +695,7 @@ fn hyperlink_target(body: &[u8]) -> Option<String> {
 ///
 /// Two flag bits ride in the low end: bit 0 selects an integer encoding rather
 /// than the top 30 bits of an IEEE double, and bit 1 a division by 100.
-fn decode_rk(raw: u32) -> f64 {
+pub(super) fn decode_rk(raw: u32) -> f64 {
     let integer = raw & 0x02 != 0;
     let scaled = raw & 0x01 != 0;
     let value = if integer {

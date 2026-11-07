@@ -917,6 +917,7 @@ mod digest_tests {
                     sheet: None,
                 },
             ],
+            import_notes: Vec::new(),
         }
     }
 

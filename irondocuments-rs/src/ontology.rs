@@ -541,12 +541,6 @@ fn unmapped() -> Vec<Unmapped> {
                   not implemented.",
         },
         Unmapped {
-            area: "xls cell model",
-            why: "legacy Excel spreadsheets read as text, not as typed cells. `sheet` refuses \
-                  them rather than returning a grid of strings that would look like the real \
-                  thing. ODS and XLSX are typed; ODS presentation formatting is ignored on import.",
-        },
-        Unmapped {
             area: "formula function library",
             why: "the evaluator implements the functions a document pipeline meets; anything \
                   else answers #NAME?. The set is deliberately small and is not enumerated here, \

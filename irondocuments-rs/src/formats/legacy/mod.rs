@@ -15,6 +15,7 @@
 //! separate. What they do share is [`sprm`] and [`stsh`] — Word's property and
 //! style machinery, which PowerPoint borrows nothing of.
 
+pub mod biff_formula;
 pub mod doc;
 pub mod ppt;
 pub mod sprm;
@@ -41,6 +42,7 @@ pub(crate) fn blip_payload(kind: u16, instance: u16, body: &[u8]) -> Option<(&'s
 }
 pub mod stsh;
 pub mod xls;
+pub mod xls_cells;
 
 #[cfg(test)]
 mod tests;

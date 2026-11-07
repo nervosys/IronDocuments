@@ -186,6 +186,7 @@ fn start_workbook() -> irondocuments::sheet::Workbook {
     Workbook {
         sheets: vec![sheet],
         defined_names: vec![],
+        import_notes: Vec::new(),
     }
 }
 

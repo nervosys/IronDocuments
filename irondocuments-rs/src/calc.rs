@@ -4375,6 +4375,7 @@ mod tests {
         Workbook {
             sheets: vec![sheet],
             defined_names: Vec::new(),
+            import_notes: Vec::new(),
         }
     }
 
@@ -4569,6 +4570,7 @@ mod tests {
         let mut workbook = Workbook {
             sheets: vec![sheet],
             defined_names: Vec::new(),
+            import_notes: Vec::new(),
         };
         let report = recalculate(&mut workbook);
 
@@ -4621,6 +4623,7 @@ mod tests {
                 refers_to: "OFFSET(Sheet1!A1,1,0)".into(),
                 sheet: None,
             }],
+            import_notes: Vec::new(),
         };
         let report = recalculate(&mut workbook);
 
@@ -4651,6 +4654,7 @@ mod tests {
         let mut workbook = Workbook {
             sheets: vec![sheet],
             defined_names: Vec::new(),
+            import_notes: Vec::new(),
         };
         let report = recalculate(&mut workbook);
 
@@ -4810,6 +4814,7 @@ mod tests {
         let mut workbook = Workbook {
             sheets: vec![main, rates],
             defined_names: Vec::new(),
+            import_notes: Vec::new(),
         };
         recalculate(&mut workbook);
 
@@ -4843,6 +4848,7 @@ mod tests {
                 refers_to: "Sheet1!$A$1".into(),
                 sheet: None,
             }],
+            import_notes: Vec::new(),
         };
         recalculate(&mut workbook);
 
@@ -4952,6 +4958,7 @@ mod tests {
         let mut workbook = Workbook {
             sheets: vec![sheet],
             defined_names: Vec::new(),
+            import_notes: Vec::new(),
         };
         let report = recalculate(&mut workbook);
         assert!(report.unsupported.is_empty(), "{formula}");
@@ -5234,6 +5241,7 @@ mod tests {
         let mut workbook = Workbook {
             sheets: vec![sheet],
             defined_names: Vec::new(),
+            import_notes: Vec::new(),
         };
         let report = recalculate(&mut workbook);
         assert!(report.unsupported.is_empty() && report.unparsed.is_empty());
@@ -5288,6 +5296,7 @@ mod tests {
         let mut workbook = Workbook {
             sheets: vec![sheet],
             defined_names: Vec::new(),
+            import_notes: Vec::new(),
         };
         let started = std::time::Instant::now();
         let report = recalculate(&mut workbook);
@@ -6092,6 +6101,7 @@ mod tests {
             let mut workbook = Workbook {
                 sheets: vec![sheet],
                 defined_names: Vec::new(),
+                import_notes: Vec::new(),
             };
             let started = std::time::Instant::now();
             let report = recalculate(&mut workbook);

@@ -381,6 +381,7 @@ mod tests {
                 refers_to: "'Revenue & Costs'!$B$2".into(),
                 sheet: None,
             }],
+            import_notes: Vec::new(),
         }
     }
 

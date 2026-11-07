@@ -21,6 +21,7 @@ fn book() -> Workbook {
     Workbook {
         sheets: vec![data, other],
         defined_names: vec![],
+        import_notes: Vec::new(),
     }
 }
 

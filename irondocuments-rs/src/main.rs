@@ -1819,6 +1819,7 @@ fn cmd_sheet(
             let selected = irondocuments::sheet::Workbook {
                 sheets: sheets.into_iter().cloned().collect(),
                 defined_names: workbook.defined_names.clone(),
+                import_notes: workbook.import_notes.clone(),
             };
             serde_json::to_string_pretty(&selected)
                 .map_err(|e| PdfError::ExportError(e.to_string()))?
@@ -1856,6 +1857,9 @@ fn cmd_sheet(
             }
             for name in &workbook.defined_names {
                 out.push_str(&format!("name {} = {}\n", name.name, name.refers_to));
+            }
+            for note in &workbook.import_notes {
+                out.push_str(&format!("note: {note}\n"));
             }
             out
         }

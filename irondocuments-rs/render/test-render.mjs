@@ -2,6 +2,14 @@
 // Serves the repo, renders demos/sample.pdf in a real browser (Firefox, then
 // Chromium/SwiftShader — Brave's engine — as fallback), reads back GL pixels,
 // and asserts content was drawn. Run: node irondocuments-rs/render/test-render.mjs
+//
+// Environment:
+//   IRON_BROWSER_CHANNEL=msedge  launch Chromium through an installed channel
+//                                (e.g. msedge, chrome) instead of Playwright's bundle
+//   SKIP_FF=1                    do not try Firefox
+// A browser whose executable is not installed is reported as SKIPPED, never as
+// a pass. Exit codes: 0 = a browser rendered and every assertion held,
+// 1 = a browser ran and the renderer failed, 2 = no browser could run at all.
 import { firefox, chromium } from "playwright";
 import http from "node:http";
 import fs from "node:fs";
@@ -80,23 +88,56 @@ async function run(launch, name, opts) {
   }
 }
 
+// Each browser is either skipped (with the reason printed) or attempted. A
+// skipped browser contributes nothing to the verdict.
+const chromiumChannel = process.env.IRON_BROWSER_CHANNEL || undefined;
+const targets = [
+  {
+    name: "firefox",
+    launch: firefox,
+    opts: { timeout: 60000, firefoxUserPrefs: { "webgl.force-enabled": true, "webgl.disabled": false } },
+    skip: process.env.SKIP_FF === "1" ? "(SKIP_FF=1)"
+      : fs.existsSync(firefox.executablePath()) ? null : "(executable not installed)",
+  },
+  {
+    name: "chromium",
+    launch: chromium,
+    // `timeout` matters: a chromium that cannot reach a GL backend hangs in
+    // `launch()` rather than failing, which stalls the whole run instead of
+    // falling through to the next browser.
+    opts: {
+      channel: chromiumChannel,
+      timeout: 60000,
+      args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+    },
+    skip: chromiumChannel ? null
+      : fs.existsSync(chromium.executablePath()) ? null
+      : "(executable not installed; set IRON_BROWSER_CHANNEL=msedge to use an installed browser)",
+  },
+];
+
 let out = null;
-for (const [launch, name, opts] of [
-  // `timeout` matters: a chromium that cannot reach a GL backend hangs in
-  // `launch()` rather than failing, which stalls the whole run instead of
-  // falling through to the next browser.
-  [firefox, "firefox", { timeout: 60000, firefoxUserPrefs: { "webgl.force-enabled": true, "webgl.disabled": false } }],
-  [chromium, "chromium", { timeout: 60000, args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] }],
-]) {
+let attempted = 0;
+for (const t of targets) {
+  if (t.skip) {
+    console.log(`SKIPPED: ${t.name} ${t.skip}`);
+    continue;
+  }
+  attempted++;
   try {
-    out = await run(launch.launch.bind(launch), name, opts);
+    out = await run(t.launch.launch.bind(t.launch), t.name, t.opts);
     if (out.res && out.res.nonwhite > 0) break;
-    console.log(`[${name}] rendered nothing / errors:`, out.errors);
+    console.log(`[${t.name}] rendered nothing / errors:`, out.errors);
   } catch (e) {
-    console.log(`[${name}] failed: ${e.message}`);
+    console.log(`[${t.name}] failed: ${e.message}`);
   }
 }
 server.close();
+
+if (attempted === 0) {
+  console.log("NOT RUN: no browser was available, so nothing was verified.");
+  process.exit(2);
+}
 
 // Report the two surfaces separately. They fail independently — text goes to
 // the 2D overlay and vectors/images to WebGL — so a combined total can stay

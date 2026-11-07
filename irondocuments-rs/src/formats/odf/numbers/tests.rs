@@ -65,6 +65,31 @@ fn canonical_codes_parse_and_render_to_themselves() {
         "0.00_-",
         "_)0",
         "0.00_)\"kg\"",
+        "# ?/?",
+        "# ??/??",
+        "?/?",
+        "??/??",
+        "0 ?/?",
+        "# ?/8",
+        "# ?/16",
+        "# ??/8",
+        "0/100",
+        "0/8",
+        "?/10",
+        "??/8",
+        "??0",
+        "??0.00",
+        "???.??",
+        "?0",
+        "0.0??",
+        "0.??",
+        "?0.0?",
+        "0.00?",
+        "*-#,##0",
+        "#,##0* ",
+        "0*x",
+        "_(* #,##0_)",
+        "_(* -??_)",
     ] {
         let pieces = parse_code(code).unwrap_or_else(|why| panic!("{code}: {why}"));
         assert_eq!(render_code(&pieces), code, "{code}");
@@ -106,8 +131,19 @@ fn formats_that_cannot_be_expressed_are_refused_with_a_reason() {
         ("@ dd", "text placeholder cannot"),
         ("General", "'g'"),
         ("_", "needs a character after it"),
-        ("0* ", "repeat-fill"),
+        ("0*", "needs a character after it"),
         ("0?", "digit placeholders"),
+        ("0.?0", "digit placeholders"),
+        ("?0?", "digit placeholders"),
+        ("0/", "needs a denominator"),
+        ("#,##0/8", "numerator"),
+        ("0/0", "denominator"),
+        ("0/1000", "above 999"),
+        ("0/???", "denominator"),
+        ("?/???", "1 or 2 denominator digits"),
+        ("#?/?", "numerator"),
+        ("# ?/?0", "denominator"),
+        ("0.00 ?/?.0", "more than one number"),
         ("0_\"", "quotes and backslashes"),
         ("ddddd", "'ddddd'"),
         ("yyy", "'yyy'"),
@@ -491,8 +527,11 @@ fn excel_padding_is_a_space_marked_with_its_width_character() {
         vec![
             Piece::Number {
                 min_int: 1,
+                blanks: 0,
                 grouping: true,
                 decimals: 0,
+                min_decimals: 0,
+                blank_decimals: false,
             },
             Piece::Blank(')'),
         ]
@@ -514,15 +553,15 @@ fn excel_padding_is_a_space_marked_with_its_width_character() {
     for (style, reason) in [
         (
             "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\")\">x</number:text></number:number-style>",
-            "leading space",
+            "one space",
         ),
         (
-            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\")\">kg </number:text></number:number-style>",
-            "leading space",
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\")\">kg  </number:text></number:number-style>",
+            "one space",
         ),
         (
             "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\")\">  </number:text></number:number-style>",
-            "leading space",
+            "one space",
         ),
         (
             "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\"ab\"> </number:text></number:number-style>",
@@ -536,4 +575,112 @@ fn excel_padding_is_a_space_marked_with_its_width_character() {
         let why = format_of(style).expect_err(style);
         assert!(why.contains(reason), "{style}: {why}");
     }
+}
+
+/// The pieces of a few shapes, read from the code, as the model keeps them.
+#[test]
+fn placeholders_fractions_and_fills_parse_to_their_pieces() {
+    assert_eq!(
+        parse_code("# ?/?").unwrap(),
+        vec![Piece::Fraction {
+            whole: Some(0),
+            numerator: 1,
+            zeros: false,
+            denominator: Denominator::Digits(1),
+        }]
+    );
+    assert_eq!(
+        parse_code("0/100").unwrap(),
+        vec![Piece::Fraction {
+            whole: None,
+            numerator: 1,
+            zeros: true,
+            denominator: Denominator::Fixed(100),
+        }]
+    );
+    assert_eq!(
+        parse_code("??0.0?").unwrap(),
+        vec![Piece::Number {
+            min_int: 3,
+            blanks: 2,
+            grouping: false,
+            decimals: 2,
+            min_decimals: 1,
+            blank_decimals: true,
+        }]
+    );
+    let digit = Piece::Number {
+        min_int: 1,
+        blanks: 0,
+        grouping: false,
+        decimals: 0,
+        min_decimals: 0,
+        blank_decimals: false,
+    };
+    assert_eq!(
+        parse_code("0*-").unwrap(),
+        vec![digit.clone(), Piece::Fill('-')]
+    );
+    assert_eq!(parse_code("*\\.0").unwrap(), vec![Piece::Fill('.'), digit]);
+}
+
+/// LibreOffice's own shapes for fractions, `?` placeholders and fills read to the codes
+/// the model writes for them.
+#[test]
+fn libreoffice_shapes_read_to_their_codes() {
+    for (style, code) in [
+        // `# ?/?` and `?/?`: the whole part is an implied space after `min-integer-digits`.
+        (
+            "<number:number-style style:name=\"N\"><number:fraction number:min-integer-digits=\"0\" number:min-numerator-digits=\"1\" loext:max-numerator-digits=\"1\" number:min-denominator-digits=\"1\" number:max-denominator-value=\"9\"/></number:number-style>",
+            "# ?/?",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:fraction number:min-numerator-digits=\"1\" loext:max-numerator-digits=\"1\" number:min-denominator-digits=\"1\" number:max-denominator-value=\"9\"/></number:number-style>",
+            "?/?",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:fraction number:min-integer-digits=\"0\" number:min-numerator-digits=\"2\" loext:max-numerator-digits=\"2\" number:min-denominator-digits=\"2\" number:max-denominator-value=\"99\"/></number:number-style>",
+            "# ??/??",
+        ),
+        // A fixed denominator; `0/100` is improper, with a zero numerator.
+        (
+            "<number:number-style style:name=\"N\"><number:fraction number:min-integer-digits=\"0\" number:min-numerator-digits=\"1\" loext:max-numerator-digits=\"1\" number:denominator-value=\"8\"/></number:number-style>",
+            "# ?/8",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:fraction number:min-integer-digits=\"1\" number:min-numerator-digits=\"1\" loext:max-numerator-digits=\"1\" loext:zeros-numerator-digits=\"1\" number:denominator-value=\"100\"/></number:number-style>",
+            "0/100",
+        ),
+        // An improper `?/10` that LibreOffice gives a blank integer placeholder.
+        (
+            "<number:number-style style:name=\"N\"><number:fraction number:min-integer-digits=\"1\" loext:max-blank-integer-digits=\"1\" number:min-numerator-digits=\"1\" loext:max-numerator-digits=\"1\" number:denominator-value=\"10\"/></number:number-style>",
+            "?/10",
+        ),
+        // Decimal placeholders: the places past the minimum show a space.
+        (
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"2\" number:min-decimal-places=\"1\" number:decimal-replacement=\" \" number:min-integer-digits=\"1\"/></number:number-style>",
+            "0.0?",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"2\" number:min-decimal-places=\"2\" number:min-integer-digits=\"3\" loext:max-blank-integer-digits=\"2\"/></number:number-style>",
+            "??0.00",
+        ),
+        // The repeat-fill of an accounting format, and the fill-character's own form.
+        (
+            "<number:number-style style:name=\"N\"><number:fill-character>-</number:fill-character><number:number number:decimal-places=\"0\" number:min-decimal-places=\"0\" number:min-integer-digits=\"1\" number:grouping=\"true\"/></number:number-style>",
+            "*-#,##0",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"1\" number:min-decimal-places=\"1\" number:min-integer-digits=\"1\"/><number:fill-character>x</number:fill-character></number:number-style>",
+            "0.0*x",
+        ),
+    ] {
+        assert_eq!(code_of(style), code, "{style}");
+    }
+    // LibreOffice writes the blank of `"-"_)` after the text, with a digit to tell it
+    // from another blank of the same character. The text reads as the literal and blank.
+    let trailing = "<number:number-style style:name=\"N\"><number:text>-</number:text><number:number number:decimal-places=\"0\" number:min-decimal-places=\"0\" number:min-integer-digits=\"2\" loext:max-blank-integer-digits=\"2\"/><number:text loext:blank-width-char=\")1\"> </number:text></number:number-style>";
+    assert_eq!(code_of(trailing), "-??_)");
+    // An improper fraction with a whole part and a space is refused.
+    assert!(format_of("<number:number-style style:name=\"N\"><number:fraction number:min-integer-digits=\"0\" number:min-numerator-digits=\"1\" number:denominator-value=\"8\" number:min-denominator-digits=\"1\"/></number:number-style>").is_err());
 }

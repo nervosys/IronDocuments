@@ -42,7 +42,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use crate::formats::odf::numbers::{
-    Field as FormatField, Piece as FormatPiece, Section as FormatSection,
+    Denominator, Field as FormatField, Piece as FormatPiece, Section as FormatSection,
     Sign as SectionSign, parse_sections, select as select_section,
 };
 use crate::formats::{civil_from_serial, format_number, serial_from_civil};
@@ -2589,8 +2589,10 @@ fn parse_value_text(text: &str) -> Option<f64> {
 /// TEXT(value, format): the value shown in a number format.
 ///
 /// The format is read by [`parse_sections`]. One section is what that reader expresses:
-/// digit placeholders with `,` grouping and decimals, scientific notation, a percent
-/// sign, literal text, the `@` text placeholder, and date and time fields. Up to four
+/// digit placeholders with `,` grouping and decimals, `?` placeholders that show a figure
+/// space, fractions, `*` repeat-fill (which shows nothing, having no width), scientific
+/// notation, a percent sign, literal text, the `@` text placeholder, and date and time
+/// fields. Up to four
 /// sections separated by `;` are read with their conditions and colours. A section is
 /// chosen and its sign shown as LibreOffice shows them (see [`select_section`]), and
 /// colours do not change the text. Text that is not a number comes back unchanged, as
@@ -2721,12 +2723,39 @@ fn render_number(pieces: &[FormatPiece], number: f64) -> String {
         match piece {
             FormatPiece::Literal(text) => out.push_str(text),
             FormatPiece::Blank(_) => out.push(' '),
+            // Repeat-fill has no width here, so it shows nothing.
+            FormatPiece::Fill(_) => {}
             FormatPiece::Percent => out.push('%'),
+            FormatPiece::Fraction {
+                whole,
+                numerator,
+                zeros,
+                denominator,
+            } => out.push_str(&fraction(
+                value.abs(),
+                *whole,
+                *numerator,
+                *zeros,
+                *denominator,
+            )),
             FormatPiece::Number {
                 min_int,
+                blanks,
                 grouping,
                 decimals,
-            } => out.push_str(&digits(value.abs(), *min_int, *grouping, *decimals)),
+                min_decimals,
+                blank_decimals,
+            } => out.push_str(&digits(
+                value.abs(),
+                DigitShape {
+                    min_int: *min_int,
+                    blanks: *blanks,
+                    grouping: *grouping,
+                    decimals: *decimals,
+                    min_decimals: *min_decimals,
+                    blank_decimals: *blank_decimals,
+                },
+            )),
             FormatPiece::Scientific {
                 decimals,
                 exponent_digits,
@@ -2851,35 +2880,179 @@ fn scientific_parts(number: f64, decimals: u32, interval: i32) -> (String, i32) 
     }
 }
 
-/// The digits of a non-negative number at the given precision: at least `min_int`
-/// integer digits, grouped in threes when `grouping`, then exactly `decimals`
-/// places.
-fn digits(number: f64, min_int: u32, grouping: bool, decimals: u32) -> String {
+/// The shape of a number's digits, from a format's number piece.
+struct DigitShape {
+    min_int: u32,
+    blanks: u32,
+    grouping: bool,
+    decimals: u32,
+    min_decimals: u32,
+    blank_decimals: bool,
+}
+
+/// The digits of a non-negative number in a shape: at least `min_int` integer digits,
+/// grouped in threes when `grouping`, then `decimals` places.
+///
+/// Of the integer positions, the first `blanks` are `?` placeholders, which show a figure
+/// space where no digit is needed. Of the decimals, a `?` place (past `min_decimals`)
+/// shows a figure space for a zero digit, and the zeros before it are kept, so the decimal
+/// point stays where the format puts it.
+fn digits(number: f64, shape: DigitShape) -> String {
+    let DigitShape {
+        min_int,
+        blanks,
+        grouping,
+        decimals,
+        min_decimals,
+        blank_decimals,
+    } = shape;
     let rounded = round_digits(number, f64::from(decimals), Rounding::Nearest);
     let text = format!("{rounded:.*}", decimals as usize);
     let (integer, fraction) = match text.split_once('.') {
         Some((integer, fraction)) => (integer, fraction),
         None => (text.as_str(), ""),
     };
-    let integer = integer.trim_start_matches('0');
-    let mut integer = integer.to_string();
-    while (integer.len() as u32) < min_int {
-        integer.insert(0, '0');
+    let significant = integer.trim_start_matches('0');
+    let mut integer = String::new();
+    // The positions with no digit before the first significant one: spaces where `?`
+    // placeholders stand, zeros otherwise.
+    for position in 0..min_int.saturating_sub(significant.len() as u32) {
+        integer.push(if position < blanks { FIGURE_SPACE } else { '0' });
     }
+    integer.push_str(significant);
     if grouping {
         let mut grouped = String::new();
         for (index, c) in integer.chars().enumerate() {
-            if index > 0 && (integer.len() - index) % 3 == 0 {
+            if index > 0 && (integer.len() - index).is_multiple_of(3) {
                 grouped.push(',');
             }
             grouped.push(c);
         }
         integer = grouped;
     }
-    match decimals {
-        0 => integer,
-        _ => format!("{integer}.{fraction}"),
+    if decimals == 0 {
+        return integer;
     }
+    let mut kept = fraction.len();
+    if blank_decimals {
+        while kept > min_decimals as usize && fraction.as_bytes()[kept - 1] == b'0' {
+            kept -= 1;
+        }
+    }
+    let mut shown = fraction[..kept].to_string();
+    shown.extend(std::iter::repeat_n(FIGURE_SPACE, fraction.len() - kept));
+    format!("{integer}.{shown}")
+}
+
+/// The whole part, numerator and denominator of a non-negative number in a fraction
+/// format. With a whole part the fraction is the part past the whole, and the numerator
+/// is the nearest of the denominators to it; the whole part is carried when the
+/// fraction rounds up to one. Without one the value itself is the fraction, which is
+/// improper. The denominator is the one that gives the numerator, and a fixed one is
+/// kept, reduced or not.
+///
+/// The numerator rounds half down (`0.5` of an eighth is 0), which is what LibreOffice
+/// does; the nearest denominator takes the smaller one of two that are as near.
+fn fraction_parts(number: f64, whole: bool, denominator: Denominator) -> (u64, u64, u64) {
+    // The rounding that a numerator takes at `scale`: half down, from the value.
+    let round = |value: f64| -> u64 {
+        let floor = value.floor();
+        (if value - floor > 0.5 { floor + 1.0 } else { floor }) as u64
+    };
+    let (base, part) = match whole {
+        true => (number.floor() as u64, number - number.floor()),
+        false => (0, number),
+    };
+    let (numerator, denominator_value) = match denominator {
+        Denominator::Fixed(value) => (round(part * f64::from(value)), u64::from(value)),
+        Denominator::Digits(digits) => {
+            let largest = 10u32.pow(digits) - 1;
+            let mut best = (0u64, 1u64, f64::INFINITY);
+            for candidate in 1..=largest {
+                let numerator = round(part * f64::from(candidate));
+                let error = (part - numerator as f64 / f64::from(candidate)).abs();
+                if error < best.2 {
+                    best = (numerator, u64::from(candidate), error);
+                }
+            }
+            (best.0, best.1)
+        }
+    };
+    if whole && numerator == denominator_value {
+        return (base + 1, 0, denominator_value);
+    }
+    (base, numerator, denominator_value)
+}
+
+/// The blank a `?` placeholder shows: a figure space, the width of a digit, as LibreOffice
+/// shows it. A literal space and the width blank of `_c` stay ordinary spaces.
+const FIGURE_SPACE: char = '\u{2007}';
+
+/// A fraction shown in its format: the whole part with its minimum digits, a space, the
+/// numerator and a slash, then the denominator. A `?` numerator is padded on the left, and
+/// a `?` denominator on the right, with figure spaces. A fraction whose whole part and
+/// numerator are both zero shows a zero whole part and blanks where the fraction goes: a
+/// space, the numerator's placeholders, a space for the slash, and the denominator's
+/// placeholders when it has any.
+fn fraction(
+    number: f64,
+    whole: Option<u32>,
+    numerator_digits: u32,
+    zeros: bool,
+    denominator: Denominator,
+) -> String {
+    let (whole_part, numerator, denominator_value) =
+        fraction_parts(number, whole.is_some(), denominator);
+    let numerator_text = match zeros {
+        true => numerator.to_string(),
+        false => pad_figures(&numerator.to_string(), numerator_digits as usize, true),
+    };
+    let denominator_text = match denominator {
+        Denominator::Digits(digits) => {
+            pad_figures(&denominator_value.to_string(), digits as usize, false)
+        }
+        Denominator::Fixed(_) => denominator_value.to_string(),
+    };
+    match whole {
+        None => format!("{numerator_text}/{denominator_text}"),
+        Some(min_int) => {
+            if numerator == 0 {
+                // The fraction shows nothing: a whole part, then blanks as wide as the
+                // space, the numerator and the slash and the denominator's digits.
+                let whole_text = match whole_part {
+                    0 => format!("{:0>width$}", 0, width = min_int.max(1) as usize),
+                    _ => digits_text(whole_part, min_int),
+                };
+                let mut blanks = String::from(" ");
+                blanks.extend(std::iter::repeat_n(FIGURE_SPACE, numerator_digits as usize));
+                blanks.push(' ');
+                if let Denominator::Digits(digits) = denominator {
+                    blanks.extend(std::iter::repeat_n(FIGURE_SPACE, digits as usize));
+                }
+                return format!("{whole_text}{blanks}");
+            }
+            let whole_text = match whole_part {
+                0 if min_int == 0 => String::new(),
+                _ => digits_text(whole_part, min_int),
+            };
+            format!("{whole_text} {numerator_text}/{denominator_text}")
+        }
+    }
+}
+
+/// A digit string padded to `width` with figure spaces: on the left for a numerator, which
+/// right-aligns its digits, and on the right for a denominator, which left-aligns them.
+fn pad_figures(digits: &str, width: usize, left: bool) -> String {
+    let padding: String = std::iter::repeat_n(FIGURE_SPACE, width.saturating_sub(digits.len())).collect();
+    match left {
+        true => format!("{padding}{digits}"),
+        false => format!("{digits}{padding}"),
+    }
+}
+
+/// A whole number with at least `min_int` digits, zero-padded.
+fn digits_text(number: u64, min_int: u32) -> String {
+    format!("{number:0width$}", width = min_int as usize)
 }
 
 /// A date or time in a format with date or time fields. The serial's whole days
@@ -2947,6 +3120,8 @@ fn render_date(pieces: &[FormatPiece], serial: f64) -> Result<String, CellError>
             FormatPiece::Blank(_) => out.push(' '),
             FormatPiece::Percent
             | FormatPiece::Number { .. }
+            | FormatPiece::Fraction { .. }
+            | FormatPiece::Fill(_)
             | FormatPiece::Scientific { .. }
             | FormatPiece::Text => {}
             FormatPiece::Field(field) => match *field {
@@ -6157,6 +6332,32 @@ mod tests {
         assert_eq!(eval("TEXT(0,\"0;-0;\"\"zero\"\"\")"), txt("zero"));
         assert_eq!(eval("TEXT(\"hi\",\"0;-0;0;\"\"T:\"\"@\")"), txt("T:hi"));
         assert_eq!(eval("TEXT(0.5,\"#\")"), txt("1"));
+    }
+
+    /// What LibreOffice 26.8 shows for each fraction, digit-placeholder and repeat-fill
+    /// format, against TEXT here. `tests/fixtures/lo/fraction_fill_text.tsv` has one row
+    /// per formula and the text LibreOffice shows for it: its CSV export with "save cell
+    /// contents as shown". The rows cover fractions (variable and fixed denominators,
+    /// whole parts, rounding to a half and to a carry), `?` placeholders in the integer
+    /// and decimal places, `*` fills, and the accounting formats of built-in ids 41-44.
+    /// `tests/fraction_fill_ods.rs` checks the same formats through an ODS export.
+    #[test]
+    fn fraction_and_placeholder_formats_show_what_libreoffice_shows() {
+        let table = include_str!("../tests/fixtures/lo/fraction_fill_text.tsv");
+        let mut failures = Vec::new();
+        for line in table.lines() {
+            let (formula, shown) = line.split_once('\t').expect("a tab between formula and text");
+            let got = eval(formula);
+            if got != txt(shown) {
+                failures.push(format!("{formula}: got {got:?}, LibreOffice shows {shown:?}"));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} rows differ:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
 
     /// The benchmark the lookup functions are held to: a 100,000-row table, with

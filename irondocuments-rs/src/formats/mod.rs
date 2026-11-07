@@ -657,8 +657,8 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// definitions of ECMA-376 Part 1 section 18.8.30. Ids 27-36 and 50-58 are CJK
 /// locale-specific dates that LibreOffice itself renders by locale, so they have no
 /// code: they read as `builtin:N` and a writer refuses them by name. Fractions (12,
-/// 13) and the repeat-fill accounting codes (41-44) have codes that the number model
-/// refuses by name where a cell uses them.
+/// 13) and the repeat-fill accounting codes (41-44) have codes the number model
+/// expresses, with `?` placeholders, fractions and `*` fills.
 pub(crate) fn builtin_format_code(id: u32) -> Option<&'static str> {
     Some(match id {
         1 => "0",
@@ -801,23 +801,21 @@ mod builtin_tests {
         }
     }
 
-    /// Fractions and repeat-fill accounting have a code, which the number model refuses
-    /// by name, so a cell that uses one is refused rather than written as General.
+    /// Fractions and repeat-fill accounting have codes the number model expresses: a
+    /// cell that uses one keeps its code, and the ODS writer writes it.
     #[test]
-    fn the_built_in_ids_the_number_model_refuses_name_their_reason() {
-        for (id, reason) in [
-            (12, "digit placeholders '?'"),
-            (13, "digit placeholders '?'"),
-            (41, "repeat-fill"),
-            (42, "repeat-fill"),
-            (43, "repeat-fill"),
-            (44, "repeat-fill"),
+    fn the_fraction_and_repeat_fill_ids_have_expressible_codes() {
+        for (id, code) in [
+            (12, "# ?/?"),
+            (13, "# ??/??"),
+            (41, r#"_(* #,##0_);_(* \(#,##0\);_(* "-"_);_(@_)"#),
+            (42, r#"_("$"* #,##0_);_("$"* \(#,##0\);_("$"* "-"_);_(@_)"#),
+            (43, r#"_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)"#),
+            (44, r#"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"#),
         ] {
-            let code = builtin_format_code(id).unwrap_or_else(|| panic!("id {id} has a code"));
-            let why = crate::formats::odf::numbers::parse_sections(code)
-                .err()
-                .unwrap_or_else(|| panic!("id {id} '{code}' is expressible"));
-            assert!(why.contains(reason), "id {id}: {why}");
+            assert_eq!(builtin_format_code(id), Some(code), "id {id}");
+            crate::formats::odf::numbers::parse_sections(code)
+                .unwrap_or_else(|why| panic!("id {id} '{code}': {why}"));
         }
     }
 

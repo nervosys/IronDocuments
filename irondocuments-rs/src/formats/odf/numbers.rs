@@ -6,8 +6,9 @@
 //! and how each maps to an ODS data style, in both directions:
 //!
 //! - [`parse_code`] reads a code into [`Piece`]s and refuses anything it cannot
-//!   express exactly: conditions, colours, fractions, scientific notation, elapsed
-//!   time, text formats and the rest.
+//!   express exactly: conditions, colours, scientific notation with other than one
+//!   integer digit, elapsed time, text formats and the rest. Fractions (`# ?/?`,
+//!   `# ??/16`, `0/100`), `?` digit placeholders and `*` repeat-fill are expressed.
 //! - [`render_code`] writes pieces back as the canonical code. Reading an ODS data
 //!   style produces pieces and renders them, so an imported format is always
 //!   canonical and writes back to the same data style.
@@ -26,6 +27,12 @@ const MAX_INTEGER_DIGITS: u32 = 16;
 const MAX_DECIMALS: u32 = 6;
 /// Most exponent digits a scientific format may demand.
 const MAX_EXPONENT_DIGITS: u32 = 3;
+/// Most numerator digits a fraction may show.
+const MAX_NUMERATOR_DIGITS: u32 = 3;
+/// Most digits a variable denominator may have: `?` or `??`, up to 99.
+const MAX_DENOMINATOR_DIGITS: u32 = 2;
+/// Largest fixed denominator a fraction may have.
+const MAX_FIXED_DENOMINATOR: u32 = 999;
 
 /// One part of a format, in display order.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,12 +40,34 @@ pub enum Piece {
     /// Text shown as written.
     Literal(String),
     /// The numeric body: at least `min_int` integer digits (grouped as `#,##0` when
-    /// `grouping`), then exactly `decimals` places.
+    /// `grouping`), then `decimals` places.
+    ///
+    /// `blanks` of the integer digits are `?` placeholders: a position with no digit to
+    /// show is a space, not a zero. The decimals run from `min_decimals` to `decimals`
+    /// places; when `blank_decimals` (a `?` after the zeros), the places past the last
+    /// non-zero digit are spaces, so the decimals stay aligned.
     Number {
         min_int: u32,
+        blanks: u32,
         grouping: bool,
         decimals: u32,
+        min_decimals: u32,
+        blank_decimals: bool,
     },
+    /// A fraction, `# ?/?`, `# ??/16` or `0/100`. `whole` is the minimum digits of the
+    /// whole part (`#` is 0, `0` is 1), or `None` when the fraction is improper and has
+    /// no whole part. `numerator` is the numerator's digit count, and `zeros` writes a
+    /// `0` numerator rather than a `?`.
+    Fraction {
+        whole: Option<u32>,
+        numerator: u32,
+        zeros: bool,
+        denominator: Denominator,
+    },
+    /// Repeat-fill: `*c` repeats the character `c` to fill the cell's width. OpenDocument
+    /// writes it as `number:fill-character`. Without a width it shows nothing, as
+    /// LibreOffice's text of the cell does.
+    Fill(char),
     /// A percent sign, which also multiplies the stored value by 100.
     Percent,
     /// A date or time field.
@@ -60,6 +89,16 @@ pub enum Piece {
         forced_sign: bool,
         engineering: bool,
     },
+}
+
+/// The denominator of a fraction: the digits of a variable one (`?` placeholders, which
+/// find the nearest fraction with that many digits), or a fixed one (`/8`, `/100`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denominator {
+    /// `?` or `??`: one or two digits, the largest denominator being 9 or 99.
+    Digits(u32),
+    /// A fixed denominator, which the fraction keeps even when it reduces.
+    Fixed(u32),
 }
 
 /// A date or time field. `long` is the two-digit or full-name form.
@@ -127,6 +166,14 @@ fn merge(pieces: Vec<Piece>) -> Vec<Piece> {
     out
 }
 
+/// Whether the pieces show only text: literals, blanks and repeat-fills. Such a section
+/// shows no number, so it is not checked as a number format.
+fn text_only(pieces: &[Piece]) -> bool {
+    pieces
+        .iter()
+        .all(|p| matches!(p, Piece::Literal(_) | Piece::Blank(_) | Piece::Fill(_)))
+}
+
 /// Whether the month or minute field at `at` sits beside an hour or a second. Excel
 /// reads an `m` there as minutes, and so does this module.
 fn minute_position(pieces: &[Piece], at: usize) -> bool {
@@ -189,8 +236,10 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
             Piece::Literal(text) => check_text(text)?,
             Piece::Number {
                 min_int,
+                blanks,
                 grouping,
                 decimals,
+                ..
             } => {
                 numbers += 1;
                 if *min_int > MAX_INTEGER_DIGITS {
@@ -201,10 +250,41 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
                         "grouping with more than one integer digit is not implemented".into(),
                     );
                 }
+                if *grouping && *blanks > 0 {
+                    return Err("grouping with digit placeholders '?' is not implemented".into());
+                }
                 if *decimals > MAX_DECIMALS {
                     return Err("more than 6 decimal places are not implemented".into());
                 }
             }
+            Piece::Fraction {
+                whole,
+                numerator,
+                denominator,
+                ..
+            } => {
+                numbers += 1;
+                if whole.is_some_and(|digits| digits > MAX_INTEGER_DIGITS) {
+                    return Err("more than 16 integer digits are not implemented".into());
+                }
+                if *numerator == 0 || *numerator > MAX_NUMERATOR_DIGITS {
+                    return Err("fractions need 1 to 3 numerator digits".into());
+                }
+                match denominator {
+                    Denominator::Digits(digits)
+                        if *digits == 0 || *digits > MAX_DENOMINATOR_DIGITS =>
+                    {
+                        return Err("fractions need 1 or 2 denominator digits".into());
+                    }
+                    Denominator::Fixed(value)
+                        if *value == 0 || *value > MAX_FIXED_DENOMINATOR =>
+                    {
+                        return Err("a fixed denominator above 999 is not implemented".into());
+                    }
+                    _ => {}
+                }
+            }
+            Piece::Fill(_) => {}
             Piece::Scientific {
                 decimals,
                 exponent_digits,
@@ -311,36 +391,135 @@ fn letter_field(letter: char, run: usize) -> Result<Field, String> {
     })
 }
 
-/// The digit placeholder run `#,##0.00`-style, starting at a `#` or `0`.
+/// The digit placeholder run `#,##0.00`-style, starting at a `#`, `0` or `?`.
+///
+/// A `?` is a digit placeholder that shows a space where there is no digit. In the
+/// integer part the `?`s come first (`??0.00`); in the decimals the zeros come first and
+/// the `?`s last (`0.0??`), and a `?` place shows a space when its digit is zero.
 fn parse_number(token: &str) -> Result<Piece, String> {
     let (int, frac) = match token.split_once('.') {
         Some((int, frac)) => (int, Some(frac)),
         None => (token, None),
     };
-    let decimals = match frac {
-        None => 0,
+    let (decimals, min_decimals, blank_decimals) = match frac {
+        None => (0, 0, false),
         Some("") => return Err("a decimal point needs digits after it".into()),
         Some(frac) if frac.contains('.') => {
             return Err("more than one decimal point is not implemented".into());
         }
-        Some(frac) if frac.bytes().all(|b| b == b'0') => frac.len() as u32,
-        Some(_) => return Err("optional decimal places (#) are not implemented".into()),
+        Some(frac) if frac.contains('#') => {
+            return Err("optional decimal places (#) are not implemented".into());
+        }
+        Some(frac) if frac.bytes().all(|b| b == b'0') => {
+            (frac.len() as u32, frac.len() as u32, false)
+        }
+        Some(frac) => {
+            let zeros = frac.bytes().take_while(|&b| b == b'0').count();
+            if frac[zeros..].bytes().all(|b| b == b'?') {
+                (frac.len() as u32, zeros as u32, true)
+            } else {
+                return Err(format!(
+                    "digit placeholders '?' must follow the zeros of the decimals: '{token}'"
+                ));
+            }
+        }
     };
-    let (min_int, grouping) = if int == "#,##0" {
-        (1, true)
+    let (min_int, blanks, grouping) = if int == "#,##0" {
+        (1, 0, true)
     } else if !int.is_empty() && int.bytes().all(|b| b == b'0') {
-        (int.len() as u32, false)
+        (int.len() as u32, 0, false)
     } else if !int.is_empty() && int.bytes().all(|b| b == b'#') {
         // An optional digit: `#` shows nothing for zero, and `#.00` shows `.50` for a half.
-        (0, false)
+        (0, 0, false)
+    } else if !int.is_empty() && int.contains('?') {
+        let marks = int.bytes().take_while(|&b| b == b'?').count();
+        if int[marks..].bytes().all(|b| b == b'0') {
+            ((int.len()) as u32, marks as u32, false)
+        } else {
+            return Err(format!(
+                "digit placeholders '?' must come before the digits of the integer part: '{token}'"
+            ));
+        }
     } else {
         return Err(format!("the digit pattern '{token}' is not implemented"));
     };
     Ok(Piece::Number {
         min_int,
+        blanks,
         grouping,
         decimals,
+        min_decimals,
+        blank_decimals,
     })
+}
+
+/// Reads a fraction from its numerator token, which ends at the `/` at `slash`, and its
+/// denominator, and pushes it. A whole part is the number and the one space before the
+/// numerator (`# ?/?`); otherwise the fraction is improper.
+fn push_fraction(
+    pieces: &mut Vec<Piece>,
+    numerator: &str,
+    chars: &[char],
+    slash: usize,
+) -> Result<usize, String> {
+    let (numerator, zeros) = match numerator {
+        "0" => (1, true),
+        token if !token.is_empty() && token.bytes().all(|b| b == b'?') => {
+            (token.len() as u32, false)
+        }
+        token => {
+            return Err(format!(
+                "the fraction numerator '{token}' is not implemented: use '?' or '0' digits"
+            ));
+        }
+    };
+    let end = chars[slash + 1..]
+        .iter()
+        .position(|c| !matches!(c, '?' | '0'..='9'))
+        .map_or(chars.len(), |p| slash + 1 + p);
+    let token: String = chars[slash + 1..end].iter().collect();
+    let denominator = if token.is_empty() {
+        return Err("a fraction needs a denominator".into());
+    } else if token.bytes().all(|b| b == b'?') {
+        Denominator::Digits(token.len() as u32)
+    } else if token.bytes().all(|b| b.is_ascii_digit()) && !token.starts_with('0') {
+        match token.parse::<u32>() {
+            Ok(value) if value <= MAX_FIXED_DENOMINATOR => Denominator::Fixed(value),
+            _ => return Err("a fixed denominator above 999 is not implemented".into()),
+        }
+    } else {
+        return Err(format!(
+            "the fraction denominator '{token}' is not implemented: use '?' or digits"
+        ));
+    };
+    // The whole part: a number with no decimals or grouping, then one literal space.
+    let whole = match (pieces.len().checked_sub(2).map(|at| &pieces[at]), pieces.last()) {
+        (
+            Some(Piece::Number {
+                min_int,
+                blanks: 0,
+                grouping: false,
+                decimals: 0,
+                ..
+            }),
+            Some(Piece::Literal(space)),
+        ) if space == " " => {
+            let min_int = *min_int;
+            pieces.truncate(pieces.len() - 2);
+            Some(min_int)
+        }
+        _ if matches!(pieces.last(), Some(Piece::Number { .. })) => {
+            return Err("a fraction needs a space after its whole part".into());
+        }
+        _ => None,
+    };
+    pieces.push(Piece::Fraction {
+        whole,
+        numerator,
+        zeros,
+        denominator,
+    });
+    Ok(end)
 }
 
 /// Parses the digits and exponent of a scientific format, from the digit token
@@ -446,13 +625,15 @@ fn parse_pieces(code: &str) -> Result<Vec<Piece>, String> {
             check_text(&symbol)?;
             pieces.push(Piece::Literal(symbol));
             at += close + 1;
-        } else if c == '#' || c == '0' {
+        } else if c == '#' || c == '0' || c == '?' {
             let end = chars[at..]
                 .iter()
-                .position(|x| !matches!(x, '#' | '0' | ',' | '.'))
+                .position(|x| !matches!(x, '#' | '0' | '?' | ',' | '.'))
                 .map_or(chars.len(), |p| at + p);
             let token: String = chars[at..end].iter().collect();
-            if matches!(chars.get(end), Some('E' | 'e'))
+            if chars.get(end) == Some(&'/') {
+                at = push_fraction(&mut pieces, &token, &chars, end)?;
+            } else if matches!(chars.get(end), Some('E' | 'e'))
                 && matches!(chars.get(end + 1), Some('+' | '-'))
             {
                 let exponent_end = chars[end + 2..]
@@ -520,9 +701,14 @@ fn parse_pieces(code: &str) -> Result<Vec<Piece>, String> {
             pieces.push(Piece::Literal(c.to_string()));
             at += 1;
         } else if c == '*' {
-            return Err("repeat-fill with '*' is not implemented".into());
-        } else if c == '?' {
-            return Err("digit placeholders '?' are not implemented".into());
+            // `*c` repeats `c`; `*\c` is the same, with `c` escaped.
+            let escaped = chars.get(at + 1) == Some(&'\\');
+            let fill = *chars
+                .get(at + if escaped { 2 } else { 1 })
+                .ok_or("a repeat-fill '*' needs a character after it")?;
+            check_text(&fill.to_string())?;
+            pieces.push(Piece::Fill(fill));
+            at += if escaped { 3 } else { 2 };
         } else if c == ';' {
             return Err("format sections separated by ';' are not implemented".into());
         } else {
@@ -594,20 +780,60 @@ pub fn render_code(pieces: &[Piece]) -> String {
             }
             Piece::Number {
                 min_int,
+                blanks,
                 grouping,
                 decimals,
+                min_decimals,
+                blank_decimals,
             } => {
                 if *grouping {
                     out.push_str("#,##0");
                 } else if *min_int == 0 {
                     out.push('#');
                 } else {
-                    out.extend(std::iter::repeat_n('0', *min_int as usize));
+                    out.extend(std::iter::repeat_n('?', *blanks as usize));
+                    out.extend(std::iter::repeat_n('0', (*min_int - *blanks) as usize));
                 }
                 if *decimals > 0 {
                     out.push('.');
-                    out.extend(std::iter::repeat_n('0', *decimals as usize));
+                    if *blank_decimals {
+                        out.extend(std::iter::repeat_n('0', *min_decimals as usize));
+                        out.extend(std::iter::repeat_n('?', (*decimals - *min_decimals) as usize));
+                    } else {
+                        out.extend(std::iter::repeat_n('0', *decimals as usize));
+                    }
                 }
+            }
+            Piece::Fraction {
+                whole,
+                numerator,
+                zeros,
+                denominator,
+            } => {
+                match whole {
+                    Some(0) => out.push('#'),
+                    Some(digits) => out.extend(std::iter::repeat_n('0', *digits as usize)),
+                    None => {}
+                }
+                if whole.is_some() {
+                    out.push(' ');
+                }
+                if *zeros {
+                    out.push('0');
+                } else {
+                    out.extend(std::iter::repeat_n('?', *numerator as usize));
+                }
+                out.push('/');
+                match denominator {
+                    Denominator::Digits(digits) => {
+                        out.extend(std::iter::repeat_n('?', *digits as usize));
+                    }
+                    Denominator::Fixed(value) => out.push_str(&value.to_string()),
+                }
+            }
+            Piece::Fill(c) => {
+                out.push('*');
+                out.push(*c);
             }
             Piece::Percent => out.push('%'),
             Piece::Field(Field::Seconds { long, decimals }) => {
@@ -861,6 +1087,13 @@ fn validate_sections(sections: &[Section]) -> Result<(), String> {
         {
             return Err("percent and scientific sections are not implemented".into());
         }
+        if section
+            .pieces
+            .iter()
+            .any(|p| matches!(p, Piece::Fraction { .. }))
+        {
+            return Err("fraction sections are not implemented".into());
+        }
     }
     Ok(())
 }
@@ -884,10 +1117,7 @@ pub fn parse_sections(code: &str) -> Result<Vec<Section>, String> {
             parse_code(body)?
         } else {
             let pieces = parse_pieces(body)?;
-            let text_only = pieces
-                .iter()
-                .all(|p| matches!(p, Piece::Literal(_) | Piece::Blank(_)));
-            if !text_only {
+            if !text_only(&pieces) {
                 validate(&pieces)?;
             }
             pieces
@@ -1136,12 +1366,46 @@ fn piece_xml(piece: &Piece) -> String {
         Piece::Literal(text) => format!("<number:text>{}</number:text>", crate::xml::escape(text)),
         Piece::Number {
             min_int,
+            blanks,
             grouping,
             decimals,
+            min_decimals,
+            blank_decimals,
         } => format!(
-            "<number:number number:decimal-places=\"{decimals}\" number:min-decimal-places=\"{decimals}\" number:min-integer-digits=\"{min_int}\"{}/>",
+            "<number:number number:decimal-places=\"{decimals}\" number:min-decimal-places=\"{min_decimals}\" number:min-integer-digits=\"{min_int}\"{}{}{}/>",
             // LibreOffice writes grouping only when it is on; the default is off.
-            if *grouping { " number:grouping=\"true\"" } else { "" }
+            if *grouping { " number:grouping=\"true\"" } else { "" },
+            // `?` places show a space for a missing digit, as LibreOffice writes them.
+            if *blanks > 0 { format!(" loext:max-blank-integer-digits=\"{blanks}\"") } else { String::new() },
+            if *blank_decimals { " number:decimal-replacement=\" \"" } else { "" }
+        ),
+        Piece::Fraction {
+            whole,
+            numerator,
+            zeros,
+            denominator,
+        } => {
+            // The shape LibreOffice writes: a whole part has `min-integer-digits`, and an
+            // improper fraction has none. The space after the whole part is implied.
+            let whole = match whole {
+                Some(digits) => format!(" number:min-integer-digits=\"{digits}\""),
+                None => String::new(),
+            };
+            let zeros = if *zeros { " loext:zeros-numerator-digits=\"1\"" } else { "" };
+            let denominator = match denominator {
+                Denominator::Digits(digits) => format!(
+                    " number:min-denominator-digits=\"{digits}\" number:max-denominator-value=\"{}\"",
+                    10u32.pow(*digits) - 1
+                ),
+                Denominator::Fixed(value) => format!(" number:denominator-value=\"{value}\""),
+            };
+            format!(
+                "<number:fraction{whole} number:min-numerator-digits=\"{numerator}\" loext:max-numerator-digits=\"{numerator}\"{zeros}{denominator}/>"
+            )
+        }
+        Piece::Fill(c) => format!(
+            "<number:fill-character>{}</number:fill-character>",
+            crate::xml::escape(&c.to_string())
         ),
         Piece::Percent => "<number:text>%</number:text>".into(),
         Piece::Field(field) => field_xml(*field),
@@ -1235,6 +1499,8 @@ struct Open {
     /// The width character of the `number:text` being read, when it carries
     /// `loext:blank-width-char`.
     blank: Option<char>,
+    /// Whether a `number:fill-character` is being read; its text is in `text`.
+    fill: bool,
     /// Whether a `number:boolean` child was seen.
     boolean: bool,
     /// The colour of the style's `style:text-properties`, as its format name.
@@ -1285,6 +1551,7 @@ impl Open {
             reason,
             text: None,
             blank: None,
+            fill: false,
             boolean: false,
             colour: None,
             maps: Vec::new(),
@@ -1311,6 +1578,21 @@ impl Open {
                 ));
             }
             self.pieces.push(number_element(e)?);
+        } else if e.is(NUMBER, "fraction") {
+            if self.kind != Kind::Number {
+                return Err(format!("a fraction in a {} is not implemented", self.local));
+            }
+            self.pieces.push(fraction_element(e)?);
+        } else if e.is(NUMBER, "fill-character") {
+            if !matches!(self.kind, Kind::Number | Kind::Percent | Kind::Currency) {
+                return Err(format!(
+                    "a repeat-fill in a {} is not implemented",
+                    self.local
+                ));
+            }
+            reject_attributes(e, "fill-character")?;
+            self.fill = true;
+            self.text = Some(String::new());
         } else if e.is(NUMBER, "scientific-number") {
             if self.kind != Kind::Number {
                 return Err(format!(
@@ -1341,9 +1623,11 @@ impl Open {
                 }
                 match key.rsplit(':').next() {
                     Some("blank-width-char") => {
+                        // One character, which LibreOffice may follow with digits that
+                        // tell two blanks of the same character apart (`)1`).
                         let mut chars = value.chars();
-                        match (chars.next(), chars.next()) {
-                            (Some(c), None) => width = Some(c),
+                        match chars.next() {
+                            Some(c) if chars.all(|d| d.is_ascii_digit()) => width = Some(c),
                             _ => return Err("a blank width must name one character".into()),
                         }
                     }
@@ -1423,22 +1707,27 @@ impl Open {
     }
 
     /// LibreOffice writes a blank that sits beside literal text as one `number:text`
-    /// whose first character is the blank. Only that shape, a single width character
-    /// with one leading space, is read; any other marked text is refused.
+    /// whose one space is the blank: the first character (`_(` before text) or the last
+    /// (`"-"_)`, written `- `). Only that shape, a single space at either end, is read;
+    /// any other marked text is refused.
     fn finish_text(&mut self) {
         if let Some(text) = self.text.take() {
             match self.blank.take() {
                 None => self.pieces.push(Piece::Literal(text)),
-                Some(width) => match text.strip_prefix(' ') {
-                    Some(rest) if !rest.starts_with(' ') => {
+                Some(width) => match (text.strip_prefix(' '), text.strip_suffix(' ')) {
+                    (Some(rest), _) if !rest.starts_with(' ') => {
                         self.pieces.push(Piece::Blank(width));
                         if !rest.is_empty() {
                             self.pieces.push(Piece::Literal(rest.to_string()));
                         }
                     }
+                    (None, Some(rest)) if !rest.is_empty() && !rest.ends_with(' ') => {
+                        self.pieces.push(Piece::Literal(rest.to_string()));
+                        self.pieces.push(Piece::Blank(width));
+                    }
                     _ => {
                         self.reason.get_or_insert_with(|| {
-                            "a blank width must mark a leading space".into()
+                            "a blank width must mark one space, at the start or the end".into()
                         });
                     }
                 },
@@ -1488,10 +1777,7 @@ impl Open {
         let pieces = merge(self.pieces);
         // A section of literal text alone is a format only inside a conditional style, so
         // it is checked where it is used. Any other style must be a format of its kind now.
-        let literal_only = pieces
-            .iter()
-            .all(|p| matches!(p, Piece::Literal(_) | Piece::Blank(_)));
-        if !literal_only {
+        if !text_only(&pieces) {
             let family = validate(&pieces)?;
             let fits = match self.kind {
                 Kind::Number | Kind::Currency => family == Family::Number,
@@ -1529,6 +1815,11 @@ fn reject_attributes(e: &Element, name: &str) -> Result<(), String> {
 }
 
 /// A `number:number` element: the digits of a format.
+///
+/// A minimum of fewer decimal places than the places shown is the `?` form, and needs
+/// `number:decimal-replacement=" "`: the places past the minimum that are zero show a
+/// space. `loext:max-blank-integer-digits` is the integer `?` count, at most the integer
+/// digits. Any other replacement, or a minimum above the places, is refused.
 fn number_element(e: &Element) -> Result<Piece, String> {
     for (key, _) in &e.attrs {
         if key.starts_with("xmlns") {
@@ -1536,7 +1827,14 @@ fn number_element(e: &Element) -> Result<Piece, String> {
         }
         if !matches!(
             key.rsplit(':').next(),
-            Some("decimal-places" | "min-decimal-places" | "min-integer-digits" | "grouping")
+            Some(
+                "decimal-places"
+                    | "min-decimal-places"
+                    | "min-integer-digits"
+                    | "grouping"
+                    | "max-blank-integer-digits"
+                    | "decimal-replacement"
+            )
         ) {
             return Err(format!("number attribute '{key}' is not implemented"));
         }
@@ -1547,12 +1845,24 @@ fn number_element(e: &Element) -> Result<Piece, String> {
             .map_err(|_| "invalid decimal places".to_string())?,
         None => 0,
     };
-    if let Some(value) = e.attr_local("min-decimal-places")
-        && value.parse::<u32>().ok() != Some(decimals)
-    {
+    let min_decimals = match e.attr_local("min-decimal-places") {
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| "invalid minimum decimal places".to_string())?,
+        None => decimals,
+    };
+    let blank_decimals = match e.attr_local("decimal-replacement") {
+        None => false,
+        Some(" ") => true,
+        Some(_) => return Err("a decimal replacement other than a space is not implemented".into()),
+    };
+    if min_decimals > decimals || (min_decimals < decimals && !blank_decimals) {
         return Err(
             "a minimum decimal count other than the decimal places is not implemented".into(),
         );
+    }
+    if blank_decimals && decimals == 0 {
+        return Err("a decimal replacement needs decimal places".into());
     }
     let min_int = match e.attr_local("min-integer-digits") {
         Some(value) => value
@@ -1560,6 +1870,17 @@ fn number_element(e: &Element) -> Result<Piece, String> {
             .map_err(|_| "invalid integer digits".to_string())?,
         None => 1,
     };
+    let blanks = match e.attr_local("max-blank-integer-digits") {
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| "invalid blank integer digits".to_string())?,
+        None => 0,
+    };
+    if blanks > min_int {
+        return Err(
+            "loext:max-blank-integer-digits above the integer digits is not implemented".into(),
+        );
+    }
     let grouping = match e.attr_local("grouping") {
         None | Some("false") => false,
         Some("true") => true,
@@ -1567,8 +1888,94 @@ fn number_element(e: &Element) -> Result<Piece, String> {
     };
     Ok(Piece::Number {
         min_int,
+        blanks,
         grouping,
         decimals,
+        min_decimals,
+        blank_decimals,
+    })
+}
+
+/// A `number:fraction` element. The whole part is shown when `min-integer-digits` is
+/// given, and the fraction is improper when it is not. LibreOffice also writes
+/// `min-integer-digits` on an improper fraction with a `0` numerator or a `?` integer
+/// placeholder, so a numerator with `zeros-numerator-digits` or
+/// `max-blank-integer-digits` is improper whatever its minimum. The denominator is a
+/// variable one (`max-denominator-value` of 9 or 99, with the same
+/// `min-denominator-digits`) or a fixed one (`denominator-value`).
+fn fraction_element(e: &Element) -> Result<Piece, String> {
+    for (key, _) in &e.attrs {
+        if key.starts_with("xmlns") {
+            continue;
+        }
+        if !matches!(
+            key.rsplit(':').next(),
+            Some(
+                "min-integer-digits"
+                    | "min-numerator-digits"
+                    | "max-numerator-digits"
+                    | "zeros-numerator-digits"
+                    | "min-denominator-digits"
+                    | "max-denominator-value"
+                    | "denominator-value"
+                    | "max-blank-integer-digits"
+            )
+        ) {
+            return Err(format!("fraction attribute '{key}' is not implemented"));
+        }
+    }
+    let number = |name: &str| -> Result<Option<u32>, String> {
+        match e.attr_local(name) {
+            Some(value) => value
+                .parse::<u32>()
+                .map(Some)
+                .map_err(|_| format!("invalid fraction {name}")),
+            None => Ok(None),
+        }
+    };
+    let zeros = match e.attr_local("zeros-numerator-digits") {
+        None => false,
+        Some("1") => true,
+        Some(_) => return Err("invalid fraction zeros-numerator-digits".into()),
+    };
+    let min_int = number("min-integer-digits")?;
+    let blank_integer = number("max-blank-integer-digits")?;
+    let whole = match (min_int, zeros, blank_integer) {
+        (Some(digits), false, None) => Some(digits),
+        _ => None,
+    };
+    let numerator = number("min-numerator-digits")?.unwrap_or(1);
+    if let Some(max) = number("max-numerator-digits")?
+        && max != numerator
+    {
+        return Err("a numerator with a different maximum digit count is not implemented".into());
+    }
+    let denominator = match (
+        number("denominator-value")?,
+        number("max-denominator-value")?,
+    ) {
+        (Some(value), None) => {
+            if number("min-denominator-digits")?.is_some() {
+                return Err("a fixed denominator with minimum digits is not implemented".into());
+            }
+            Denominator::Fixed(value)
+        }
+        (None, Some(max)) => {
+            let digits = (1..=MAX_DENOMINATOR_DIGITS)
+                .find(|digits| 10u32.pow(*digits) - 1 == max)
+                .ok_or("a variable denominator must be 9 or 99 in its digit count")?;
+            if number("min-denominator-digits")? != Some(digits) {
+                return Err("a variable denominator needs its digits as the minimum".into());
+            }
+            Denominator::Digits(digits)
+        }
+        _ => return Err("a fraction needs one denominator, fixed or variable".into()),
+    };
+    Ok(Piece::Fraction {
+        whole,
+        numerator,
+        zeros,
+        denominator,
     })
 }
 
@@ -1805,6 +2212,7 @@ mod presentation {
                 | "style:cell-protect"
                 | "style:print-content"
                 | "style:shadow"
+                | "loext:vertical-justify"
         ) || name.starts_with("fo:padding")
             || name.starts_with("style:diagonal-")
             || name.starts_with("style:border-line-width")
@@ -1846,6 +2254,8 @@ mod presentation {
                 | "fo:text-indent"
                 | "style:justify-single-word"
                 | "style:text-align-source"
+                | "css3t:text-justify"
+                | "style:writing-mode"
         ) || name.starts_with("fo:margin")
     }
 }
@@ -1920,7 +2330,21 @@ impl Catalog {
                     let Some(style) = open.as_mut() else {
                         continue;
                     };
-                    if style.text.is_some() && matches!(local, "text" | "currency-symbol") {
+                    if style.fill && local == "fill-character" {
+                        style.fill = false;
+                        let fill = style.text.take().unwrap_or_default();
+                        let mut chars = fill.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) if c != '"' && c != '\\' && !c.is_control() => {
+                                style.pieces.push(Piece::Fill(c));
+                            }
+                            _ => {
+                                style.reason.get_or_insert_with(|| {
+                                    "a repeat-fill names one character".into()
+                                });
+                            }
+                        }
+                    } else if style.text.is_some() && matches!(local, "text" | "currency-symbol") {
                         // An empty symbol names the locale's currency, which is not read here.
                         if local == "currency-symbol" && style.text.as_deref() == Some("") {
                             style.reason.get_or_insert_with(|| {

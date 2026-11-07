@@ -806,6 +806,22 @@ mod tests {
             "0.00_-",
             "_)0.00",
             "0.00_)\"kg\"",
+            "# ?/?",
+            "# ??/??",
+            "?/?",
+            "??/??",
+            "# ?/8",
+            "# ?/16",
+            "0/100",
+            "0 ?/?",
+            "??0.00",
+            "???.??",
+            "0.0??",
+            "0.??",
+            "*-#,##0",
+            "#,##0* ",
+            "_(* #,##0_)",
+            "_(* -??_)",
         ];
         let mut sheet = Sheet::new("Formats");
         for (row, format) in formats.iter().enumerate() {
@@ -895,7 +911,7 @@ mod tests {
         assert!(ods(&book).is_err());
         let mut book = base();
         let mut cell = Cell::new(0, 0, Value::Number(1.0));
-        cell.number_format = Some("# ?/?".into());
+        cell.number_format = Some("# ???/?????".into());
         book.sheets[0].set(cell);
         assert!(ods(&book).is_err());
         let mut book = base();

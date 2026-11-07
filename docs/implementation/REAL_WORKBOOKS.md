@@ -200,7 +200,7 @@ imports with two unparsed formulas. The other six stay refused:
 
 | Count | Reason | Files | Why not lifted |
 | --- | --- | --- | --- |
-| 2 | BIFF (binary .xls): superseded, see the BIFF section | \`office-SOLVSAMP.xls\`, \`CUDA_Occupancy_Calculator.xls\` | Now typed (`formats/legacy/xls_cells.rs`); the CUDA file is refused for an array formula |
+| 2 | BIFF (binary .xls): superseded, see the BIFF section | \`office-SOLVSAMP.xls\`, \`CUDA_Occupancy_Calculator.xls\` | Now typed (`formats/legacy/xls_cells.rs`); the CUDA file now imports (4 sheets, 4,207 cells) with named import notes for data tables (PtgTbl), `SINGLE` and external-workbook names; array formulas are kept as formulas only where the engine agrees, otherwise as cached values (commit 8f9a2ff) |
 | 2 | Unsupported cell content (pivot table, drawing frames) | \`lohelp-pivot.ods\`, \`lohelp-statistics_data.ods\` | Dropping the content would change the sheet |
 | 1 | Conditional formats (calcext) | \`lohelp-conditionalformatting.ods\` | Not modelled |
 | 1 | Matrix (array) formulas | \`lohelp-function_fourier.ods\` | Not modelled; refused by name |
@@ -261,7 +261,7 @@ nvidia-CUDA_Occupancy_Calculator.xls     BIFF (binary .xls)           0      0  
 office-SOLVSAMP.xls                      BIFF (binary .xls)           7    880   151 yes          0     0    0   0     61    yes
 ```
 
-- **CUDA_Occupancy_Calculator.xls:** refused, with `Unsupported: the array (matrix) formula over Q89:Q89 in 'Calculator' is not modelled`. This is the array-formula refusal, and the message names the range and sheet.
+- **CUDA_Occupancy_Calculator.xls:** now imports (superseded 2026-11-07, 8f9a2ff): 4 sheets, 4,207 cells; 253+ data-table (PtgTbl) formulas keep cached values with notes (cap 256 notes), Q89/R89 single-cell arrays use `SINGLE` (not implemented) and keep values, one external-workbook name is not imported. No LibreOffice comparison run on this file.
 - **SOLVSAMP.xls:** imports as 7 sheets, 880 cells and 151 formulas. Recalculation agrees with the cached values on every formula (0 disagreements, 0 unparsed). The structural edit replay is ok.
   - The xlsx round trip changes 61 text cells. The file stores leading and trailing spaces (for example `   Target cell`). The xls import keeps them as stored, and the xlsx writer writes them with `xml:space="preserve"`, but the xlsx reader trims text values on read. The xlsx reader's trimming is pre-existing and was not changed here, so the two readers now disagree on such text. This is a decision for the owner.
   - The ODS export now succeeds, and the file reopens as 7 sheets and 880 cells. Against LibreOffice's displayed text for the original (every sheet, `csv` with "as shown"), six sheets are identical. `Portfolio of Securities` differs in seven cells (rows 23 to 29): the original shows `1` and the export shows `TRUE`. The xls reader gives those formula results the boolean value, which Excel shows as TRUE; LibreOffice shows the stored number on import. Left as a reader decision. No refusal remains on export or reopen for this file.

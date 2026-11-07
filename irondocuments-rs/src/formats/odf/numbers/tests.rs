@@ -209,6 +209,37 @@ fn currency_styles_map_their_symbol_as_text() {
 }
 
 #[test]
+fn an_empty_currency_symbol_takes_the_symbol_of_its_style_locale() {
+    // LibreOffice writes the locale on the style and an empty symbol; the symbol is the
+    // locale's currency. The locale's case does not matter.
+    let styled = |language: &str, country: &str| {
+        format!(
+            "<number:currency-style style:name=\"N\" number:language=\"{language}\" number:country=\"{country}\"><number:currency-symbol/>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+        )
+    };
+    assert_eq!(code_of(&styled("en", "US")), "$#,##0.00");
+    assert_eq!(code_of(&styled("en", "GB")), "\"£\"#,##0.00");
+    assert_eq!(code_of(&styled("EN", "gb")), "\"£\"#,##0.00");
+    assert_eq!(code_of(&styled("ja", "JP")), "\"¥\"#,##0.00");
+    assert_eq!(code_of(&styled("de", "CH")), "\"CHF\"#,##0.00");
+}
+
+#[test]
+fn an_empty_currency_symbol_is_refused_by_name_when_its_locale_is_not_in_the_table() {
+    let why = format_of(&format!(
+        "<number:currency-style style:name=\"N\" number:language=\"xx\" number:country=\"YY\"><number:currency-symbol/>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    ))
+    .expect_err("an unlisted locale is refused");
+    assert!(why.contains("the locale's currency for xx-YY"), "{why}");
+    // A locale with no country names no currency either.
+    let why = format_of(&format!(
+        "<number:currency-style style:name=\"N\" number:language=\"en\"><number:currency-symbol/>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    ))
+    .expect_err("a language alone is refused");
+    assert!(why.contains("the locale's currency"), "{why}");
+}
+
+#[test]
 fn percentage_styles_map_their_sign_and_multiply() {
     let (code, family) = format_of(&format!(
         "<number:percentage-style style:name=\"N\">{TWO_DECIMALS}/><number:text>%</number:text></number:percentage-style>"

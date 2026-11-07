@@ -1509,6 +1509,46 @@ struct Open {
     maps: Vec<(String, String)>,
     /// The style says `truncate-on-overflow="false"`: its hours are elapsed hours.
     elapsed: bool,
+    /// The `number:language` and `number:country` of the style. An empty currency symbol
+    /// stands for the currency of this locale.
+    locale: Option<(String, String)>,
+}
+
+/// The symbol an empty `number:currency-symbol` stands for, by the locale of its style.
+///
+/// LibreOffice shows an empty symbol as the currency of the style's locale, and reads the
+/// locale from the style's `number:language` and `number:country`, not from the symbol.
+/// This table holds the locales whose symbol LibreOffice shows as the current currency,
+/// with the symbols it shows. The euro countries are here although LibreOffice 26.8 shows
+/// their former currencies for an empty symbol (DM, F, ₤, ₧, fl, öS); the file means the
+/// euro in the sense of the table, so the difference is noted rather than copied.
+/// A locale not listed is refused by name.
+fn locale_currency(language: &str, country: &str) -> Option<&'static str> {
+    const TABLE: [(&str, &str, &str); 19] = [
+        ("en", "US", "$"),
+        ("en", "CA", "$"),
+        ("en", "AU", "$"),
+        ("en", "GB", "£"),
+        ("en", "IN", "₹"),
+        ("de", "DE", "€"),
+        ("de", "AT", "€"),
+        ("de", "CH", "CHF"),
+        ("fr", "FR", "€"),
+        ("it", "IT", "€"),
+        ("es", "ES", "€"),
+        ("nl", "NL", "€"),
+        ("ja", "JP", "¥"),
+        ("zh", "CN", "¥"),
+        ("ko", "KR", "₩"),
+        ("pt", "BR", "R$"),
+        ("ru", "RU", "₽"),
+        ("sv", "SE", "kr"),
+        ("pl", "PL", "zł"),
+    ];
+    TABLE
+        .iter()
+        .find(|(l, c, _)| l.eq_ignore_ascii_case(language) && c.eq_ignore_ascii_case(country))
+        .map(|(_, _, symbol)| *symbol)
 }
 
 /// A data-style attribute this reader expresses, or the reason it does not.
@@ -1556,6 +1596,10 @@ impl Open {
             colour: None,
             maps: Vec::new(),
             elapsed: e.attr_local("truncate-on-overflow") == Some("false"),
+            locale: match (e.attr_local("language"), e.attr_local("country")) {
+                (Some(language), Some(country)) => Some((language.into(), country.into())),
+                _ => None,
+            },
         }
     }
 
@@ -2345,11 +2389,24 @@ impl Catalog {
                             }
                         }
                     } else if style.text.is_some() && matches!(local, "text" | "currency-symbol") {
-                        // An empty symbol names the locale's currency, which is not read here.
                         if local == "currency-symbol" && style.text.as_deref() == Some("") {
-                            style.reason.get_or_insert_with(|| {
-                                "a currency symbol with no text, the locale's currency, is not implemented".into()
-                            });
+                            // An empty symbol is the currency of the style's locale. A
+                            // file that names no locale, or one the table lacks, is refused.
+                            match style.locale.as_ref() {
+                                None => {
+                                    style.reason.get_or_insert_with(|| {
+                                        "a currency symbol with no text, the locale's currency, is not implemented".into()
+                                    });
+                                }
+                                Some((language, country)) => match locale_currency(language, country) {
+                                    Some(symbol) => style.text = Some(symbol.into()),
+                                    None => {
+                                        style.reason.get_or_insert_with(|| {
+                                            format!("the locale's currency for {language}-{country} is not implemented")
+                                        });
+                                    }
+                                },
+                            }
                         }
                         style.finish_text();
                     } else if is_style_close(local) && style.local == local {

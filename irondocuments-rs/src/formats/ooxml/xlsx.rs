@@ -464,21 +464,7 @@ impl CellStyles {
     /// majority of cells in every workbook.
     fn format_code(&self, style_index: Option<usize>) -> Option<String> {
         let id = style_index.and_then(|at| self.formats.get(at).copied())?;
-        if let Some(code) = self.codes.get(&id) {
-            return match code.trim().is_empty() || code == "General" {
-                true => None,
-                false => Some(code.clone()),
-            };
-        }
-        if let Some(code) = crate::formats::builtin_format_code(id) {
-            return Some(code.to_string());
-        }
-        // A built-in id with no code of its own is only worth carrying when it
-        // changes how the number reads; the date formats are that case.
-        match crate::formats::is_date_format(id, None) {
-            true => Some(format!("builtin:{id}")),
-            false => None,
-        }
+        crate::formats::stored_builtin_format(id, self.codes.get(&id).map(String::as_str))
     }
 
     fn shows_a_date(&self, style_index: Option<usize>) -> bool {

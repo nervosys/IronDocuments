@@ -2890,8 +2890,25 @@ fn render_date(pieces: &[FormatPiece], serial: f64) -> Result<String, CellError>
     }
     let (year, month, day) = date_parts(serial)?;
     let weekday = sunday_first(serial)?;
-    let seconds = ((serial - serial.trunc()) * 86_400.0).round() as i64 % 86_400;
-    let (hour, minute, second) = (seconds / 3600, (seconds / 60) % 60, seconds % 60);
+    // The time of day in units of the finest fraction of a second the format shows, so
+    // that `ss.0` rounds to tenths and carries into the minutes.
+    let places = pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            FormatPiece::Field(FormatField::Seconds { decimals, .. }) => Some(*decimals),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let units = 10_i64.pow(places);
+    let total = ((serial - serial.trunc()) * 86_400.0 * units as f64).round() as i64;
+    let within = total % (86_400 * units);
+    let hour = within / (3600 * units);
+    let minute = (within / (60 * units)) % 60;
+    let second = (within / units) % 60;
+    let fraction = within % units;
+    // Elapsed hours count the whole days as well, and do not wrap at 24.
+    let elapsed_hours = serial.trunc() as i64 * 24 + total / (3600 * units);
     let twelve_hour = pieces
         .iter()
         .any(|piece| matches!(piece, FormatPiece::Field(FormatField::AmPm)));
@@ -2952,8 +2969,15 @@ fn render_date(pieces: &[FormatPiece], serial: f64) -> Result<String, CellError>
                 FormatField::Year { long: true } => out.push_str(&format!("{year:04}")),
                 FormatField::Year { long: false } => out.push_str(&format!("{:02}", year % 100)),
                 FormatField::Hours { long } => out.push_str(&pad(shown_hour, long)),
+                FormatField::Elapsed { long } => out.push_str(&pad(elapsed_hours, long)),
                 FormatField::Minutes { long } => out.push_str(&pad(minute, long)),
-                FormatField::Seconds { long } => out.push_str(&pad(second, long)),
+                FormatField::Seconds { long, decimals } => {
+                    out.push_str(&pad(second, long));
+                    if decimals > 0 {
+                        let shown = fraction / 10_i64.pow(places - decimals);
+                        out.push_str(&format!(".{shown:0width$}", width = decimals as usize));
+                    }
+                }
                 FormatField::AmPm => out.push_str(if hour < 12 { "AM" } else { "PM" }),
             },
         }
@@ -5855,6 +5879,11 @@ mod tests {
             ("TEXT(45000,\"ddd\")", txt("Wed")),
             ("TEXT(0.75,\"h AM/PM\")", txt("6 PM")),
             ("TEXT(0.25,\"h:mm AM/PM\")", txt("6:00 AM")),
+            ("TEXT(1.25,\"[h]:mm:ss\")", txt("30:00:00")),
+            ("TEXT(45000.75,\"[h]:mm\")", txt("1080018:00")),
+            ("TEXT(0.7625,\"mm:ss.0\")", txt("18:00.0")),
+            ("TEXT(0.00001,\"ss.0\")", txt("00.9")),
+            ("TEXT(45000,\"m/d/yyyy\")", txt("3/15/2023")),
             ("TEXT(-1.5,\"0.0\")", txt("-1.5")),
             ("TEXT(12,\"0.0000\")", txt("12.0000")),
             ("TEXT(1234.5,\"#,##0\")", txt("1,235")),

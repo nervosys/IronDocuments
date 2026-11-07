@@ -116,7 +116,7 @@ fn formats_that_cannot_be_expressed_are_refused_with_a_reason() {
         ("0.00%%", "more than one percent"),
         ("%", "percent sign needs a number"),
         ("[$€-407]", "no number"),
-        ("ss.00", "cannot also show a number"),
+        ("ss.0000000", "more than 6 decimal places"),
         ("hh mmm", "ambiguous"),
         ("a", "only supported as AM/PM"),
         ("\"unclosed", "not closed"),
@@ -290,8 +290,12 @@ fn ods_data_styles_that_cannot_be_expressed_are_refused_with_a_reason() {
             "calendars",
         ),
         (
-            "<number:time-style style:name=\"N\"><number:seconds number:style=\"long\" number:decimal-places=\"1\"/></number:time-style>",
-            "fractional seconds",
+            "<number:time-style style:name=\"N\"><number:seconds number:style=\"long\" number:decimal-places=\"1\" number:min-decimal-places=\"2\"/></number:time-style>",
+            "same shown and minimum places",
+        ),
+        (
+            "<number:currency-style style:name=\"N\"><number:currency-symbol/><number:number number:decimal-places=\"0\" number:min-integer-digits=\"1\"/></number:currency-style>",
+            "locale's currency",
         ),
         (
             "<number:date-style style:name=\"N\"><number:era/></number:date-style>",

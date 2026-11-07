@@ -70,8 +70,11 @@ pub enum Field {
     Month { long: bool, textual: bool },
     Year { long: bool },
     Hours { long: bool },
+    /// Elapsed hours, `[h]` or `[hh]`: the whole hours past 24 that a time totals.
+    Elapsed { long: bool },
     Minutes { long: bool },
-    Seconds { long: bool },
+    /// Seconds, with `decimals` places after the point (`ss.0`).
+    Seconds { long: bool, decimals: u32 },
     AmPm,
 }
 
@@ -134,7 +137,10 @@ fn minute_position(pieces: &[Piece], at: usize) -> bool {
     let after = pieces[at + 1..]
         .iter()
         .find(|piece| !matches!(piece, Piece::Literal(_) | Piece::Blank(_)));
-    matches!(before, Some(Piece::Field(Field::Hours { .. })))
+    matches!(
+        before,
+        Some(Piece::Field(Field::Hours { .. } | Field::Elapsed { .. }))
+    )
         || matches!(after, Some(Piece::Field(Field::Seconds { .. })))
 }
 
@@ -177,6 +183,7 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
     let mut date = false;
     let mut time = false;
     let mut placeholder = false;
+    let mut elapsed = false;
     for piece in pieces {
         match piece {
             Piece::Literal(text) => check_text(text)?,
@@ -221,6 +228,10 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
                 | Field::Month { .. }
                 | Field::Year { .. },
             ) => date = true,
+            Piece::Field(Field::Elapsed { .. }) => {
+                elapsed = true;
+                time = true;
+            }
             Piece::Field(_) => time = true,
         }
     }
@@ -240,6 +251,9 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
     if date || time {
         if numbers + percents > 0 {
             return Err("a date or time cannot also show a number".into());
+        }
+        if elapsed && date {
+            return Err("elapsed hours cannot be shown with a date".into());
         }
         return Ok(if date { Family::Date } else { Family::Time });
     }
@@ -280,8 +294,14 @@ fn letter_field(letter: char, run: usize) -> Result<Field, String> {
         },
         ('h', 1) => Field::Hours { long: false },
         ('h', 2) => Field::Hours { long: true },
-        ('s', 1) => Field::Seconds { long: false },
-        ('s', 2) => Field::Seconds { long: true },
+        ('s', 1) => Field::Seconds {
+            long: false,
+            decimals: 0,
+        },
+        ('s', 2) => Field::Seconds {
+            long: true,
+            decimals: 0,
+        },
         _ => {
             return Err(format!(
                 "the format field '{}' is not implemented",
@@ -359,6 +379,28 @@ fn scientific_piece(token: &str, exponent_digits: u32, forced_sign: bool) -> Res
     })
 }
 
+/// `[h]` or `[hh]` at `at`: whether the field is two digits, and how many characters
+/// the bracket takes. Elapsed hours are the only bracketed time field read.
+fn elapsed_hours_at(chars: &[char], at: usize) -> Option<(bool, usize)> {
+    if chars.get(at) != Some(&'[') {
+        return None;
+    }
+    let run = chars[at + 1..]
+        .iter()
+        .take_while(|c| c.eq_ignore_ascii_case(&'h'))
+        .count();
+    (matches!(run, 1 | 2) && chars.get(at + 1 + run) == Some(&']')).then_some((run == 2, run + 2))
+}
+
+/// Whether the text after a `[` is an elapsed-hours bracket, `h]` or `hh]`.
+fn elapsed_bracket(after: &str) -> bool {
+    let run = after
+        .bytes()
+        .take_while(|b| b.eq_ignore_ascii_case(&b'h'))
+        .count();
+    matches!(run, 1 | 2) && after.as_bytes().get(run) == Some(&b']')
+}
+
 /// Parses an Excel-style format code into pieces, refusing what it cannot express.
 fn parse_pieces(code: &str) -> Result<Vec<Piece>, String> {
     let chars: Vec<char> = code.chars().collect();
@@ -380,6 +422,9 @@ fn parse_pieces(code: &str) -> Result<Vec<Piece>, String> {
             check_text(&next.to_string())?;
             pieces.push(Piece::Literal(next.to_string()));
             at += 2;
+        } else if let Some((long, width)) = elapsed_hours_at(&chars, at) {
+            pieces.push(Piece::Field(Field::Elapsed { long }));
+            at += width;
         } else if c == '[' {
             if chars.get(at + 1) != Some(&'$') {
                 return Err("bracketed format codes are not implemented".into());
@@ -457,6 +502,19 @@ fn parse_pieces(code: &str) -> Result<Vec<Piece>, String> {
             check_text(&width.to_string())?;
             pieces.push(Piece::Blank(width));
             at += 2;
+        } else if c == '.'
+            && chars.get(at + 1) == Some(&'0')
+            && matches!(pieces.last(), Some(Piece::Field(Field::Seconds { decimals: 0, .. })))
+        {
+            // `ss.0`: the zeros after a seconds field are its decimal places.
+            let run = chars[at + 1..].iter().take_while(|&&x| x == '0').count();
+            if run > MAX_DECIMALS as usize {
+                return Err("more than 6 decimal places are not implemented".into());
+            }
+            if let Some(Piece::Field(Field::Seconds { decimals, .. })) = pieces.last_mut() {
+                *decimals = run as u32;
+            }
+            at += 1 + run;
         } else if c == '.' || c == ',' || bare(c) {
             // Outside a digit run, a dot or comma is ordinary text.
             pieces.push(Piece::Literal(c.to_string()));
@@ -510,10 +568,12 @@ fn field_code(field: Field) -> &'static str {
         Field::Year { long: true } => "yyyy",
         Field::Hours { long: false } => "h",
         Field::Hours { long: true } => "hh",
+        Field::Elapsed { long: false } => "[h]",
+        Field::Elapsed { long: true } => "[hh]",
         Field::Minutes { long: false } => "m",
         Field::Minutes { long: true } => "mm",
-        Field::Seconds { long: false } => "s",
-        Field::Seconds { long: true } => "ss",
+        Field::Seconds { long: false, .. } => "s",
+        Field::Seconds { long: true, .. } => "ss",
         Field::AmPm => "AM/PM",
     }
 }
@@ -550,6 +610,13 @@ pub fn render_code(pieces: &[Piece]) -> String {
                 }
             }
             Piece::Percent => out.push('%'),
+            Piece::Field(Field::Seconds { long, decimals }) => {
+                out.push_str(if *long { "ss" } else { "s" });
+                if *decimals > 0 {
+                    out.push('.');
+                    out.extend(std::iter::repeat_n('0', *decimals as usize));
+                }
+            }
             Piece::Field(field) => out.push_str(field_code(*field)),
             Piece::Text => out.push('@'),
             Piece::Blank(width) => {
@@ -698,7 +765,7 @@ fn section_head(part: &str) -> Result<(Option<Condition>, Option<&'static str>, 
     let mut condition = None;
     let mut colour = None;
     while let Some(after) = rest.strip_prefix('[') {
-        if after.starts_with('$') {
+        if after.starts_with('$') || elapsed_bracket(after) {
             break;
         }
         let close = after.find(']').ok_or("a bracket is not closed")?;
@@ -1047,7 +1114,15 @@ pub fn ods_style_xml(name: &str, pieces: &[Piece]) -> Result<String, String> {
         Family::Time => "number:time-style",
         Family::Text => "number:text-style",
     };
-    let mut xml = format!("<{element} style:name=\"{name}\">");
+    // Elapsed hours do not wrap at 24: the style says so, as LibreOffice writes it.
+    let elapsed = pieces
+        .iter()
+        .any(|piece| matches!(piece, Piece::Field(Field::Elapsed { .. })));
+    let truncate = match elapsed {
+        true => " number:truncate-on-overflow=\"false\"",
+        false => "",
+    };
+    let mut xml = format!("<{element} style:name=\"{name}\"{truncate}>");
     for piece in pieces {
         xml.push_str(&piece_xml(piece));
     }
@@ -1102,9 +1177,18 @@ fn field_xml(field: Field) -> String {
             }
         ),
         Field::Year { long } => format!("<number:year{}/>", style(long)),
-        Field::Hours { long } => format!("<number:hours{}/>", style(long)),
+        Field::Hours { long } | Field::Elapsed { long } => {
+            format!("<number:hours{}/>", style(long))
+        }
         Field::Minutes { long } => format!("<number:minutes{}/>", style(long)),
-        Field::Seconds { long } => format!("<number:seconds{}/>", style(long)),
+        Field::Seconds { long, decimals } => format!(
+            "<number:seconds{}{}/>",
+            style(long),
+            match decimals {
+                0 => String::new(),
+                _ => format!(" number:decimal-places=\"{decimals}\""),
+            }
+        ),
         Field::AmPm => "<number:am-pm/>".into(),
     }
 }
@@ -1157,6 +1241,8 @@ struct Open {
     colour: Option<&'static str>,
     /// The `style:map` children: each condition and the style it applies.
     maps: Vec<(String, String)>,
+    /// The style says `truncate-on-overflow="false"`: its hours are elapsed hours.
+    elapsed: bool,
 }
 
 /// A data-style attribute this reader expresses, or the reason it does not.
@@ -1202,6 +1288,7 @@ impl Open {
             boolean: false,
             colour: None,
             maps: Vec::new(),
+            elapsed: e.attr_local("truncate-on-overflow") == Some("false"),
         }
     }
 
@@ -1369,6 +1456,21 @@ impl Open {
         if let Some(reason) = self.reason.take() {
             return Err(reason);
         }
+        if self.elapsed {
+            if self.kind != Kind::Time {
+                return Err("elapsed hours are only read in a time style".into());
+            }
+            let mut hours = false;
+            for piece in &mut self.pieces {
+                if let Piece::Field(Field::Hours { long }) = *piece {
+                    *piece = Piece::Field(Field::Elapsed { long });
+                    hours = true;
+                }
+            }
+            if !hours {
+                return Err("elapsed time needs an hours field".into());
+            }
+        }
         if self.kind == Kind::Boolean {
             return match self.boolean && self.pieces.is_empty() {
                 true => Ok(None),
@@ -1405,7 +1507,7 @@ impl Open {
                 });
             }
         }
-        if !self.maps.is_empty() && !matches!(self.kind, Kind::Number | Kind::Text) {
+        if !self.maps.is_empty() && !matches!(self.kind, Kind::Number | Kind::Currency | Kind::Text) {
             return Err(
                 "conditional formats other than numbers and text are not implemented".into(),
             );
@@ -1544,6 +1646,8 @@ fn field_element(e: &Element, name: &str) -> Result<Field, String> {
     }
     let mut long = false;
     let mut textual = false;
+    let mut decimals = None;
+    let mut min_decimals = None;
     for (key, value) in &e.attrs {
         if key.starts_with("xmlns") {
             continue;
@@ -1553,11 +1657,18 @@ fn field_element(e: &Element, name: &str) -> Result<Field, String> {
             (Some("style"), "short") => {}
             (Some("textual"), "true") if name == "month" => textual = true,
             (Some("textual"), "false") if name == "month" => {}
-            (Some("decimal-places"), _) if name == "seconds" => {
-                return Err("fractional seconds are not implemented".into());
+            (Some("decimal-places"), value) if name == "seconds" => {
+                decimals = Some(seconds_places(value)?);
+            }
+            (Some("min-decimal-places"), value) if name == "seconds" => {
+                min_decimals = Some(seconds_places(value)?);
             }
             _ => return Err(format!("{name} attribute '{key}' is not implemented")),
         }
+    }
+    let decimals = decimals.unwrap_or(0);
+    if min_decimals.unwrap_or(decimals) != decimals {
+        return Err("fractional seconds need the same shown and minimum places".into());
     }
     Ok(match name {
         "day" => Field::Day { long },
@@ -1566,8 +1677,17 @@ fn field_element(e: &Element, name: &str) -> Result<Field, String> {
         "year" => Field::Year { long },
         "hours" => Field::Hours { long },
         "minutes" => Field::Minutes { long },
-        _ => Field::Seconds { long },
+        _ => Field::Seconds { long, decimals },
     })
+}
+
+/// The decimal places of a seconds field, at most six.
+fn seconds_places(value: &str) -> Result<u32, String> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|places| *places <= MAX_DECIMALS)
+        .ok_or_else(|| "fractional seconds need 0 to 6 decimal places".to_string())
 }
 
 /// The data-style element names that close a style.
@@ -1801,6 +1921,12 @@ impl Catalog {
                         continue;
                     };
                     if style.text.is_some() && matches!(local, "text" | "currency-symbol") {
+                        // An empty symbol names the locale's currency, which is not read here.
+                        if local == "currency-symbol" && style.text.as_deref() == Some("") {
+                            style.reason.get_or_insert_with(|| {
+                                "a currency symbol with no text, the locale's currency, is not implemented".into()
+                            });
+                        }
                         style.finish_text();
                     } else if is_style_close(local) && style.local == local {
                         let finished = open.take().expect("the style is open");
@@ -1873,7 +1999,8 @@ impl Catalog {
         for (condition, apply) in &style.maps {
             let section = match self.formats.get(apply) {
                 Some(Ok(Some(section)))
-                    if section.maps.is_empty() && section.kind == Kind::Number =>
+                    if section.maps.is_empty()
+                        && matches!(section.kind, Kind::Number | Kind::Currency) =>
                 {
                     section
                 }
@@ -1932,3 +2059,118 @@ struct Stored {
 
 #[cfg(test)]
 mod tests;
+
+/// The built-in date and time codes: elapsed hours, fractional seconds and the 12-hour
+/// clock, read, written back as the same code, and emitted as the data style LibreOffice
+/// writes for them.
+#[cfg(test)]
+mod built_in_time_tests {
+    use super::{Field, Piece, ods_style_xml, parse_code, render_code};
+
+    #[test]
+    fn elapsed_hours_and_fractional_seconds_read_and_write_back_as_their_code() {
+        for code in [
+            "[h]:mm:ss",
+            "[hh]:mm",
+            "mm:ss.0",
+            "mm:ss.00",
+            "h:mm AM/PM",
+            "h:mm:ss AM/PM",
+            "m/d/yyyy h:mm",
+            "d-mmm-yy",
+            "mmm-yy",
+        ] {
+            let pieces = parse_code(code).unwrap_or_else(|why| panic!("{code}: {why}"));
+            assert_eq!(render_code(&pieces), code, "{code}");
+        }
+    }
+
+    #[test]
+    fn elapsed_hours_are_their_own_field_and_seconds_carry_their_places() {
+        assert_eq!(
+            parse_code("[h]:mm:ss").unwrap(),
+            vec![
+                Piece::Field(Field::Elapsed { long: false }),
+                Piece::Literal(":".into()),
+                Piece::Field(Field::Minutes { long: true }),
+                Piece::Literal(":".into()),
+                Piece::Field(Field::Seconds {
+                    long: true,
+                    decimals: 0,
+                }),
+            ]
+        );
+        assert_eq!(
+            parse_code("mm:ss.0").unwrap().last(),
+            Some(&Piece::Field(Field::Seconds {
+                long: true,
+                decimals: 1,
+            }))
+        );
+    }
+
+    #[test]
+    fn a_format_with_a_bracketed_time_is_refused_only_where_it_is_not_elapsed_hours() {
+        // Minutes or seconds in brackets, and elapsed hours beside a date, are not read.
+        assert!(parse_code("[m]:ss").is_err());
+        assert!(parse_code("[s]").is_err());
+        let why = parse_code("[h]/d").unwrap_err();
+        assert!(why.contains("elapsed hours cannot be shown with a date"), "{why}");
+    }
+
+    #[test]
+    fn elapsed_hours_write_a_time_style_that_does_not_wrap() {
+        let pieces = parse_code("[h]:mm:ss").unwrap();
+        let xml = ods_style_xml("N9", &pieces).unwrap();
+        assert!(
+            xml.starts_with(
+                r#"<number:time-style style:name="N9" number:truncate-on-overflow="false">"#
+            ),
+            "{xml}"
+        );
+        assert!(xml.contains("<number:hours/>"), "{xml}");
+        // A time without elapsed hours keeps the plain style.
+        let plain = ods_style_xml("N1", &parse_code("h:mm:ss").unwrap()).unwrap();
+        assert!(plain.starts_with(r#"<number:time-style style:name="N1">"#), "{plain}");
+    }
+
+    #[test]
+    fn fractional_seconds_write_their_decimal_places() {
+        let xml = ods_style_xml("N2", &parse_code("mm:ss.0").unwrap()).unwrap();
+        assert!(
+            xml.contains(
+                r#"<number:seconds number:style="long" number:decimal-places="1"/>"#
+            ),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn the_date_and_time_built_ins_write_their_date_or_time_style() {
+        let date = ods_style_xml("N3", &parse_code("m/d/yyyy").unwrap()).unwrap();
+        assert!(date.starts_with(r#"<number:date-style style:name="N3">"#), "{date}");
+        assert!(
+            date.contains(
+                r#"<number:month/><number:text>/</number:text><number:day/><number:text>/</number:text><number:year number:style="long"/>"#
+            ),
+            "{date}"
+        );
+        let meridiem = ods_style_xml("N4", &parse_code("h:mm AM/PM").unwrap()).unwrap();
+        assert!(meridiem.starts_with("<number:time-style"), "{meridiem}");
+        assert!(meridiem.contains("<number:am-pm/>"), "{meridiem}");
+    }
+
+    #[test]
+    fn scientific_engineering_built_in_reads_as_it_did() {
+        let pieces = parse_code("##0.0E+0").unwrap();
+        assert_eq!(
+            pieces,
+            vec![Piece::Scientific {
+                decimals: 1,
+                exponent_digits: 1,
+                forced_sign: true,
+                engineering: true,
+            }]
+        );
+    }
+}

@@ -39,6 +39,23 @@ fn paragraph(text: &str) -> Result<String, PdfError> {
     }
     Ok(result)
 }
+
+/// The Excel-style code a cell's number format is written from. A `builtin:N` id is
+/// the code of its built-in format; an id with no code here is refused by name, since
+/// its meaning depends on the locale the workbook was written in.
+fn ods_format_code(format: &str) -> Result<String, String> {
+    let Some(id) = format.strip_prefix("builtin:") else {
+        return Ok(format.to_string());
+    };
+    id.parse::<u32>()
+        .ok()
+        .and_then(crate::formats::builtin_format_code)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!("ODS number format '{format}' is refused: built-in format {id} is locale-specific and has no code here")
+        })
+}
+
 /// The OpenDocument length for a column width in character units, as `X.XXXcm`.
 fn column_length(width: f64) -> String {
     format!("{:.3}cm", width * CM_PER_CHAR_UNIT)
@@ -244,12 +261,8 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             if let Some(format) = &cell.number_format
                 && !format_index.contains_key(format)
             {
-                if format.starts_with("builtin:") {
-                    return Err(fail(
-                        "ODS number format refused: built-in xlsx format ids are not mapped",
-                    ));
-                }
-                let sections = crate::formats::odf::numbers::parse_sections(format).map_err(
+                let code = ods_format_code(format).map_err(|why| fail(&why))?;
+                let sections = crate::formats::odf::numbers::parse_sections(&code).map_err(
                     |why| fail(&format!("ODS number format '{format}' is refused: {why}")),
                 )?;
                 format_index.insert(format.clone(), formats.len());
@@ -882,7 +895,7 @@ mod tests {
         assert!(ods(&book).is_err());
         let mut book = base();
         let mut cell = Cell::new(0, 0, Value::Number(1.0));
-        cell.number_format = Some("[h]:mm".into());
+        cell.number_format = Some("# ?/?".into());
         book.sheets[0].set(cell);
         assert!(ods(&book).is_err());
         let mut book = base();

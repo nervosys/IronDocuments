@@ -1147,19 +1147,7 @@ fn push_cell(
 /// The number-format code of an `XF`, with the rules of the `.xlsx` reader.
 fn format_for(xf: u16, globals: &Globals) -> Option<String> {
     let &id = globals.xf_formats.get(xf as usize)?;
-    if let Some(code) = globals.format_codes.get(&id) {
-        return match code.trim().is_empty() || code == "General" {
-            true => None,
-            false => Some(code.clone()),
-        };
-    }
-    if let Some(code) = crate::formats::builtin_format_code(id as u32) {
-        return Some(code.to_string());
-    }
-    match crate::formats::is_date_format(id as u32, None) {
-        true => Some(format!("builtin:{id}")),
-        false => None,
-    }
+    crate::formats::stored_builtin_format(id as u32, globals.format_codes.get(&id).map(String::as_str))
 }
 
 /// Attach each hyperlink to the cell it covers, where that cell holds content.

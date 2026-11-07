@@ -648,28 +648,73 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (y, m as u32, d as u32)
 }
 
-/// The code of an ECMA-376 built-in number format that has no code of its own in
-/// the workbook, for the ids Excel and LibreOffice write with a fixed meaning.
+/// The code of an ECMA-376 built-in number format, for the ids Excel and LibreOffice
+/// write with a meaning this module can name.
 ///
-/// The date ids are not here: they are read through `is_date_format`, which keeps
-/// the `builtin:` spelling the writers already handle. Fractions (12, 13), the
-/// locale-dependent currency and time ids (5-8, 27-36, 41-44, 50-58) and the
-/// scientific ids other than 11 have no code here and still read as General.
+/// Dates and times (14-22, 45-48) have their code here, and LibreOffice shows each
+/// one as its code reads (see the ODS tests). Ids 5-8 and 41-44 are the currency and
+/// accounting formats, which depend on the locale in Excel; the codes are the en-US
+/// definitions of ECMA-376 Part 1 section 18.8.30. Ids 27-36 and 50-58 are CJK
+/// locale-specific dates that LibreOffice itself renders by locale, so they have no
+/// code: they read as `builtin:N` and a writer refuses them by name. Fractions (12,
+/// 13) and the repeat-fill accounting codes (41-44) have codes that the number model
+/// refuses by name where a cell uses them.
 pub(crate) fn builtin_format_code(id: u32) -> Option<&'static str> {
     Some(match id {
         1 => "0",
         2 => "0.00",
         3 => "#,##0",
         4 => "#,##0.00",
+        5 => r##""$"#,##0_);("$"#,##0)"##,
+        6 => r##""$"#,##0_);[Red]("$"#,##0)"##,
+        7 => r##""$"#,##0.00_);("$"#,##0.00)"##,
+        8 => r##""$"#,##0.00_);[Red]("$"#,##0.00)"##,
         9 => "0%",
         10 => "0.00%",
+        11 => "0.00E+00",
+        12 => "# ?/?",
+        13 => "# ??/??",
+        14 => "m/d/yyyy",
+        15 => "d-mmm-yy",
+        16 => "d-mmm",
+        17 => "mmm-yy",
+        18 => "h:mm AM/PM",
+        19 => "h:mm:ss AM/PM",
+        20 => "h:mm",
+        21 => "h:mm:ss",
+        22 => "m/d/yyyy h:mm",
         37 => "#,##0 ;(#,##0)",
         38 => "#,##0 ;[Red](#,##0)",
         39 => "#,##0.00;(#,##0.00)",
         40 => "#,##0.00;[Red](#,##0.00)",
+        41 => r#"_(* #,##0_);_(* \(#,##0\);_(* "-"_);_(@_)"#,
+        42 => r#"_("$"* #,##0_);_("$"* \(#,##0\);_("$"* "-"_);_(@_)"#,
+        43 => r#"_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)"#,
+        44 => r#"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"#,
+        45 => "mm:ss",
+        46 => "[h]:mm:ss",
+        47 => "mm:ss.0",
+        48 => "##0.0E+0",
         49 => "@",
         _ => return None,
     })
+}
+
+/// The format a cell keeps for an xls or xlsx style: the custom code the file names for
+/// its id, else the built-in id's code. A date id keeps its `builtin:N` spelling, since
+/// the file's locale decides what that date shows, and the writers resolve it through
+/// [`builtin_format_code`]. A blank or `General` code is no format.
+pub(crate) fn stored_builtin_format(id: u32, custom: Option<&str>) -> Option<String> {
+    if let Some(code) = custom {
+        return match code.trim().is_empty() || code == "General" {
+            true => None,
+            false => Some(code.to_string()),
+        };
+    }
+    if is_date_format(id, None) {
+        return Some(format!("builtin:{id}"));
+    }
+    builtin_format_code(id).map(str::to_string)
 }
 
 /// Whether a spreadsheet number format shows a date or a time.
@@ -679,7 +724,11 @@ pub(crate) fn builtin_format_code(id: u32) -> Option<&'static str> {
 /// colour or condition brackets are skipped so that a currency format spelling
 /// out "[Red]" or a month name in quotes is not mistaken for a date.
 pub(crate) fn is_date_format(id: u32, code: Option<&str>) -> bool {
-    if (14..=22).contains(&id) || (45..=47).contains(&id) || (27..=36).contains(&id) {
+    if (14..=22).contains(&id)
+        || (27..=36).contains(&id)
+        || (45..=47).contains(&id)
+        || (50..=58).contains(&id)
+    {
         return true;
     }
     let Some(code) = code else {
@@ -709,22 +758,40 @@ pub(crate) fn is_date_format(id: u32, code: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod builtin_tests {
-    use super::builtin_format_code;
+    use super::{builtin_format_code, stored_builtin_format};
 
-    /// Each id with a fixed code reads as that code, and the code parses as a format.
+    /// Each id with an expressible code reads as that code, and the code parses as a format.
     #[test]
-    fn the_built_in_ids_with_a_fixed_code_parse_as_that_code() {
+    fn the_built_in_ids_with_an_expressible_code_parse_as_that_code() {
         let codes = [
             (1, "0"),
             (2, "0.00"),
             (3, "#,##0"),
             (4, "#,##0.00"),
+            (5, r##""$"#,##0_);("$"#,##0)"##),
+            (6, r##""$"#,##0_);[Red]("$"#,##0)"##),
+            (7, r##""$"#,##0.00_);("$"#,##0.00)"##),
+            (8, r##""$"#,##0.00_);[Red]("$"#,##0.00)"##),
             (9, "0%"),
             (10, "0.00%"),
+            (11, "0.00E+00"),
+            (14, "m/d/yyyy"),
+            (15, "d-mmm-yy"),
+            (16, "d-mmm"),
+            (17, "mmm-yy"),
+            (18, "h:mm AM/PM"),
+            (19, "h:mm:ss AM/PM"),
+            (20, "h:mm"),
+            (21, "h:mm:ss"),
+            (22, "m/d/yyyy h:mm"),
             (37, "#,##0 ;(#,##0)"),
             (38, "#,##0 ;[Red](#,##0)"),
             (39, "#,##0.00;(#,##0.00)"),
             (40, "#,##0.00;[Red](#,##0.00)"),
+            (45, "mm:ss"),
+            (46, "[h]:mm:ss"),
+            (47, "mm:ss.0"),
+            (48, "##0.0E+0"),
             (49, "@"),
         ];
         for (id, code) in codes {
@@ -732,10 +799,51 @@ mod builtin_tests {
             crate::formats::odf::numbers::parse_sections(code)
                 .unwrap_or_else(|why| panic!("id {id} '{code}': {why}"));
         }
-        // Fractions, locale-dependent ids and dates have no code here.
-        for id in [5, 12, 13, 14, 22, 27, 41, 45, 50] {
-            assert_eq!(builtin_format_code(id), None, "id {id}");
+    }
+
+    /// Fractions and repeat-fill accounting have a code, which the number model refuses
+    /// by name, so a cell that uses one is refused rather than written as General.
+    #[test]
+    fn the_built_in_ids_the_number_model_refuses_name_their_reason() {
+        for (id, reason) in [
+            (12, "digit placeholders '?'"),
+            (13, "digit placeholders '?'"),
+            (41, "repeat-fill"),
+            (42, "repeat-fill"),
+            (43, "repeat-fill"),
+            (44, "repeat-fill"),
+        ] {
+            let code = builtin_format_code(id).unwrap_or_else(|| panic!("id {id} has a code"));
+            let why = crate::formats::odf::numbers::parse_sections(code)
+                .err()
+                .unwrap_or_else(|| panic!("id {id} '{code}' is expressible"));
+            assert!(why.contains(reason), "id {id}: {why}");
         }
+    }
+
+    /// Locale-specific CJK dates, and ids the spec leaves undefined, have no code, and read
+    /// as `builtin:N` (dates) or General (the rest).
+    #[test]
+    fn locale_specific_dates_have_no_code_and_keep_their_id() {
+        for id in [27, 31, 36, 50, 58] {
+            assert_eq!(builtin_format_code(id), None, "id {id}");
+            assert_eq!(stored_builtin_format(id, None), Some(format!("builtin:{id}")), "id {id}");
+        }
+        for id in [0, 23, 24, 26, 59] {
+            assert_eq!(builtin_format_code(id), None, "id {id}");
+            assert_eq!(stored_builtin_format(id, None), None, "id {id}");
+        }
+    }
+
+    /// A date id keeps its spelling, a custom code wins over the built-in, and blank or
+    /// General codes are no format.
+    #[test]
+    fn stored_formats_keep_dates_and_let_a_custom_code_win() {
+        assert_eq!(stored_builtin_format(14, None), Some("builtin:14".into()));
+        assert_eq!(stored_builtin_format(4, None), Some("#,##0.00".into()));
+        assert_eq!(stored_builtin_format(14, Some("yyyy-mm-dd")), Some("yyyy-mm-dd".into()));
+        assert_eq!(stored_builtin_format(4, Some("General")), None);
+        assert_eq!(stored_builtin_format(4, Some("  ")), None);
     }
 }
 

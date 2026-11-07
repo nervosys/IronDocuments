@@ -120,3 +120,15 @@ Dominant remaining costs (measured):
 - Compaction at 100k: workbook value comparison 0.83 s, search index rebuild and search 1.0 s, editor open plus state 0.8 s, undo and redo 0.65 s. No single step dominates; the 1M run did not get a per-step breakdown, so its 69.5 s is not attributed.
 
 Not done: the 1M compaction row still misses its budget by about 10 s on this machine. The per-transaction copy of the workbook (`workbook.cloned()` in `stage`, about 70 ms at 1M) and the two full-log revision digests per transaction (about 30 ms each at 10k operations) were measured and are small compared with the above; they were not changed. Not measured: low-ref, memory high-water during edits and compaction.
+
+## Worksheet add, remove and rename on a million cells
+
+One run, release build, `cargo test --release --test sheet_structure timing_on_a_million_cells -- --ignored --nocapture`, timed through `execute_with_workbook` on a 1000 x 1000 numeric sheet plus a small sheet, one transaction each:
+
+| Command | Time |
+| --- | --- |
+| `add_sheet` (empty sheet at the end) | 2.09 s |
+| `rename_sheet` (small sheet, one formula that refers to it) | 2.41 s |
+| `remove_sheet` (the empty sheet added above) | 2.51 s |
+
+Each edit clones the workbook for staging and for its inverse, so the times are dominated by that copy, not by the edit itself. No budget is claimed. Removing a sheet with about a million cells is limited by the 64 MiB history record: its undo carries the sheet, so such a removal is refused by that limit rather than timed here.

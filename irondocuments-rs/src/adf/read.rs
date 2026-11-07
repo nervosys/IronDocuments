@@ -224,9 +224,16 @@ impl<'a> AdfDoc<'a> {
         self.header.profile
     }
 
-    /// Number of worksheets, without decoding any of them.
+    /// Number of worksheets. Without decoding any sheet, unless the log adds or
+    /// removes one: then the count is the replayed workbook's.
     pub fn sheet_count(&self) -> usize {
-        self.count_of(ChunkKind::Sheet)
+        match self.oplog() {
+            Ok(log) if log.has_sheet_structure() => match self.workbook() {
+                Ok(book) => book.sheets.len(),
+                Err(_) => self.count_of(ChunkKind::Sheet),
+            },
+            _ => self.count_of(ChunkKind::Sheet),
+        }
     }
 
     /// The sheet names and defined names, without decoding any sheet.
@@ -245,8 +252,18 @@ impl<'a> AdfDoc<'a> {
     /// the sheet's own chunk and the log.
     pub fn sheet(&self, index: u32) -> Result<Sheet, AdfError> {
         let heap = self.strings()?;
-        let base = self.base_sheet(index, &heap)?;
         let log = self.oplog()?;
+        if log.has_sheet_structure() {
+            // A sheet edit moves the positions of later sheets, so the sheet at
+            // `index` is found in the replayed workbook.
+            return self
+                .workbook()?
+                .sheets
+                .into_iter()
+                .nth(index as usize)
+                .ok_or(AdfError::MissingChunk(ChunkKind::Sheet));
+        }
+        let base = self.base_sheet(index, &heap)?;
         let mut names: Option<Vec<String>> = None;
         replay_sheet(
             base,
@@ -290,8 +307,9 @@ impl<'a> AdfDoc<'a> {
     pub fn base_workbook(&self) -> Result<Workbook, AdfError> {
         let (_, defined_names) = self.workbook_directory()?;
         let heap = self.strings()?;
-        let mut sheets = Vec::with_capacity(self.sheet_count());
-        for index in 0..self.sheet_count() as u32 {
+        let stored = self.count_of(ChunkKind::Sheet);
+        let mut sheets = Vec::with_capacity(stored);
+        for index in 0..stored as u32 {
             sheets.push(self.base_sheet(index, &heap)?);
         }
         Ok(Workbook {
@@ -616,6 +634,31 @@ impl<'a> AdfDoc<'a> {
 /// An error means the log is malformed: out of bounds, or naming a missing
 /// sheet. Two edits that conflicted are not an error; see [`replay_sheet`].
 pub fn replay_workbook(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
+    if !log.has_sheet_structure() {
+        return replay_sheets(base, log);
+    }
+    // A sheet edit changes which sheet each position names, so the log is replayed
+    // in runs between sheet edits. Each run is replayed as above, on the workbook
+    // the earlier runs produced, and each sheet edit is applied at its place in
+    // id order. An edit that cannot apply is skipped: every replica skips the same
+    // one, as it skips a merge that overlaps another, so the replay still converges.
+    let mut book = base;
+    let mut run = OpLog::new();
+    for operation in log.ops() {
+        match &operation.change {
+            Change::SheetStructure { edit, restore } => {
+                book = replay_sheets(book, &run)?;
+                run = OpLog::new();
+                let _ = book.apply_sheet_edit(edit, restore);
+            }
+            _ => run.apply(operation.clone()),
+        }
+    }
+    replay_sheets(book, &run)
+}
+
+/// The replay of a log that holds no sheet edit, onto the sheets of `base`.
+fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
     let names: Vec<String> = base.sheets.iter().map(|sheet| sheet.name.clone()).collect();
     let Workbook {
         sheets: bases,

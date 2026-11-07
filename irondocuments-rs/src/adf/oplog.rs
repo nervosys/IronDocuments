@@ -146,6 +146,13 @@ pub enum Change {
     /// is a content operation, so the revision token moves past it. Added in ADF
     /// 1.13 as tag 16; a 1.12 reader refuses the tag. See `crate::compaction`.
     Compaction { record: Box<CompactionRecord> },
+    /// Add, remove or rename a worksheet. `restore` is set by an undo, and is
+    /// applied after the structure, as for [`Change::Structure`]. Added in ADF
+    /// 1.14 as tag 17, stored as deflated JSON; a 1.13 reader refuses the tag.
+    SheetStructure {
+        edit: crate::sheet_edit::SheetEdit,
+        restore: crate::sheet_edit::SheetRestore,
+    },
 }
 
 /// What a compaction recorded. Stored as deflated JSON under tag 16.
@@ -259,6 +266,8 @@ const TAG_PROPOSAL_RESOLUTION: u8 = 14;
 const TAG_GROUPED_TRANSACTION: u8 = 15;
 /// The record a compaction leaves behind. Added in ADF 1.13; a 1.12 reader refuses it.
 const TAG_COMPACTION: u8 = 16;
+/// A worksheet added, removed or renamed. Added in ADF 1.14; a 1.13 reader refuses it.
+const TAG_SHEET_STRUCTURE: u8 = 17;
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -671,6 +680,14 @@ impl OpLog {
         content.encode()
     }
 
+    /// Whether the log adds, removes or renames a worksheet. Such a log needs ADF
+    /// minor 14, which older readers refuse by tag.
+    pub fn has_sheet_structure(&self) -> bool {
+        self.ops
+            .values()
+            .any(|op| matches!(op.change, Change::SheetStructure { .. }))
+    }
+
     /// Whether the log holds a compaction record. Such a log needs ADF minor 13,
     /// which older readers refuse by tag.
     pub fn has_compaction(&self) -> bool {
@@ -1067,6 +1084,11 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             let json = serde_json::to_vec(record.as_ref()).expect("compaction records serialize");
             out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&json, 6));
         }
+        Change::SheetStructure { edit, restore } => {
+            out.u8(TAG_SHEET_STRUCTURE);
+            let json = serde_json::to_vec(&(edit, restore)).expect("sheet edits serialize");
+            out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&json, 6));
+        }
     }
 }
 
@@ -1314,6 +1336,17 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
             Change::Compaction {
                 record: Box::new(record),
             }
+        }
+        TAG_SHEET_STRUCTURE => {
+            let json = miniz_oxide::inflate::decompress_to_vec_with_limit(
+                reader.bytes_with_len()?,
+                64 * 1024 * 1024,
+            )
+            .map_err(|_| AdfError::Malformed("invalid or oversized sheet operation"))?;
+            let (edit, restore): (crate::sheet_edit::SheetEdit, crate::sheet_edit::SheetRestore) =
+                serde_json::from_slice(&json)
+                    .map_err(|_| AdfError::Malformed("invalid sheet operation"))?;
+            Change::SheetStructure { edit, restore }
         }
         _ => return Err(AdfError::Malformed("unknown operation tag")),
     };

@@ -138,7 +138,14 @@ pub const VERSION_MAJOR: u16 = 1;
 // which a compacted file holds so that the revision a client held before the
 // compaction is refused by name. A minor 12 reader refuses tag 16. Only a file
 // holding a compaction record is stamped 13; every other file keeps its minor.
-pub const VERSION_MINOR: u16 = 13;
+// Minor 14 adds worksheet add, remove and rename as one operation under tag 17
+// (`oplog::Change::SheetStructure`, JSON). A minor 13 reader refuses tag 17, so it
+// refuses the file rather than replay a sheet list it cannot see. Only a file
+// holding such an operation is stamped 14; every other file keeps its minor.
+pub const VERSION_MINOR: u16 = 14;
+
+/// The minor a log adding, removing or renaming a worksheet is written under.
+pub const MINOR_WITH_SHEET_STRUCTURE: u16 = 14;
 
 /// The minor a log holding a compaction record is written under.
 pub const MINOR_WITH_COMPACTION: u16 = 13;

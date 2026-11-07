@@ -38,7 +38,21 @@
       {"name": "refused_no_such_sheet", "request": {"base_revision": "$chain", "commands": [
         {"command": "set_cell", "sheet": 9,
          "cell": {"row": 1, "column": 1, "value": {"type": "number", "value": 1.0}}}]}},
-      {"name": "idempotent_retry_set_cell", "replay_of": "set_cell"}
+      {"name": "idempotent_retry_set_cell", "replay_of": "set_cell"},
+      {"name": "add_sheet", "request": {"base_revision": "$chain", "commands": [
+        {"command": "add_sheet", "name": "Notes"}]}},
+      {"name": "rename_sheet", "request": {"base_revision": "$chain", "commands": [
+        {"command": "rename_sheet", "sheet": 0, "name": "Main Data"}]}},
+      {"name": "undo_rename_sheet", "request": {"base_revision": "$chain", "commands": [
+        {"command": "undo", "transaction": "$tx:rename_sheet"}]}},
+      {"name": "refused_duplicate_sheet_name", "request": {"base_revision": "$chain", "commands": [
+        {"command": "add_sheet", "name": "NOTES"}]}},
+      {"name": "add_sheet_front", "request": {"base_revision": "$chain", "commands": [
+        {"command": "add_sheet", "name": "Front", "index": 0}]}},
+      {"name": "remove_sheet_front", "request": {"base_revision": "$chain", "commands": [
+        {"command": "remove_sheet", "sheet": 0}]}},
+      {"name": "undo_remove_sheet_front", "request": {"base_revision": "$chain", "commands": [
+        {"command": "undo", "transaction": "$tx:remove_sheet_front"}]}}
     ]
   }
 }

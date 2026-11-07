@@ -21,12 +21,14 @@ use super::{
     MINOR_WITH_SECTIONS, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR, chunk_flags,
 };
 
-/// The minor a file needs for `log`: 12 when the log holds an undo unit, 11 when
-/// it holds review-queue operations, 10 when it holds a schema-3 retry record, 9
-/// when it holds blocks under a section parent (which a minor 8 reader would
-/// replay wrongly), and 8 otherwise, so most files keep their bytes.
+/// The minor a file needs for `log`: 14 when the log adds, removes or renames a
+/// worksheet, 13 when it holds a compaction record, 12 when it holds an undo
+/// unit, 11 when it holds review-queue operations, 10 when it holds a schema-3
+/// retry record, 9 when it holds blocks under a section parent (which a minor 8
+/// reader would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_sheet_structure() => super::MINOR_WITH_SHEET_STRUCTURE,
         Some(log) if log.has_compaction() => super::MINOR_WITH_COMPACTION,
         Some(log) if log.has_coalescing() => MINOR_WITH_COALESCING,
         Some(log) if log.has_proposals() => MINOR_WITH_PROPOSALS,

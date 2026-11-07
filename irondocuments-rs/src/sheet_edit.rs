@@ -17,10 +17,16 @@
 //! [`Workbook::unmerge_cells`]. A merge keeps its top-left cell; the cells it
 //! covers are removed when it is made, and given back when it is undone.
 //!
+//! Worksheets are added, removed and renamed by [`Workbook::add_sheet`],
+//! [`Workbook::remove_sheet`] and [`Workbook::rename_sheet`], and logged as a
+//! [`SheetEdit`]. Renaming rewrites references by name; removing turns them into
+//! `#REF!`. Each edit has an inverse with the restore that undo needs, from
+//! [`sheet_inverse`].
+//!
 //! Not handled, and left untouched rather than guessed at: whole-column and
 //! whole-row references (`A:A`, `1:1`), and 3-D references across sheets.
 
-use crate::sheet::{column_name, Cell, Range, Sheet, Workbook};
+use crate::sheet::{column_name, Cell, DefinedName, Range, Sheet, Workbook};
 use serde::{Deserialize, Serialize};
 
 /// Spreadsheet bounds shared with the cell commands.
@@ -966,6 +972,368 @@ impl Workbook {
         }
         Ok(())
     }
+}
+
+// -- worksheets: add, remove, rename -------------------------------------------
+
+/// The longest sheet name Excel allows, in UTF-16 units.
+pub const MAX_SHEET_NAME: usize = 31;
+
+/// Checks a worksheet name against Excel's rules, so a workbook saved by this
+/// build opens under the same names in Excel and LibreOffice. `others` are the
+/// names already in use; they are compared without regard to case, as Excel does.
+pub fn check_sheet_name<'a>(name: &str, others: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("a sheet name cannot be empty".into());
+    }
+    if name.encode_utf16().count() > MAX_SHEET_NAME {
+        return Err(format!("sheet name {name:?} is longer than {MAX_SHEET_NAME} characters"));
+    }
+    if let Some(bad) = name
+        .chars()
+        .find(|c| matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\') || c.is_control())
+    {
+        return Err(format!("sheet name {name:?} contains {bad:?}, which a sheet name cannot hold"));
+    }
+    // Excel allows an apostrophe inside a name, but a formula quotes such a name by
+    // doubling the apostrophe, and the formula reader does not take that form yet.
+    // Refusing the name keeps every formula on it evaluable, rather than unparsed.
+    if name.contains('\'') {
+        return Err(format!("sheet name {name:?} cannot contain an apostrophe"));
+    }
+    if name.eq_ignore_ascii_case("history") {
+        return Err("History is reserved by Excel and cannot name a sheet".into());
+    }
+    let mut others = others;
+    if others.any(|other| other.eq_ignore_ascii_case(name)) {
+        return Err(format!("another sheet is already named {name:?}"));
+    }
+    Ok(())
+}
+
+/// A sheet name as it is written before `!` in a formula: bare when every
+/// character is one a bare reference may hold and it does not read as a cell,
+/// quoted (with apostrophes doubled) otherwise.
+pub fn sheet_qualifier(name: &str) -> String {
+    let bare = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && parse_ref(name).is_none();
+    if bare {
+        name.to_string()
+    } else {
+        format!("'{}'", name.replace('\'', "''"))
+    }
+}
+
+/// Rewrites every reference in `formula` that is qualified with the sheet named
+/// `sheet` (case-insensitively). `replace` receives the reference after the `!`,
+/// such as `A1:B2`, and returns the text that replaces the whole qualified
+/// reference. Strings, unqualified references and other sheets are copied as
+/// they are, and a word followed by `(` is a function name, never a reference.
+fn retarget(formula: &str, sheet: &str, replace: &mut dyn FnMut(&str) -> String) -> String {
+    let chars: Vec<char> = formula.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(formula.len());
+    let mut i = 0;
+    while i < len {
+        let c = chars[i];
+        if c == '"' {
+            out.push(c);
+            i += 1;
+            while i < len {
+                out.push(chars[i]);
+                i += 1;
+                if chars[i - 1] == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if !(is_word(c) || c == '\'') {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let qualifier: String;
+        let mut j;
+        if c == '\'' {
+            let mut name = String::new();
+            j = i + 1;
+            while j < len {
+                if chars[j] == '\'' {
+                    if chars.get(j + 1) == Some(&'\'') {
+                        name.push('\'');
+                        j += 2;
+                        continue;
+                    }
+                    break;
+                }
+                name.push(chars[j]);
+                j += 1;
+            }
+            if chars.get(j) == Some(&'\'') && chars.get(j + 1) == Some(&'!') {
+                qualifier = name;
+                j += 2;
+            } else {
+                // A quoted word that is not a qualifier: copy it through its closing quote.
+                let end = (j + 1).min(len);
+                out.extend(&chars[start..end]);
+                i = end;
+                continue;
+            }
+        } else {
+            let mut k = i;
+            while k < len && is_word(chars[k]) {
+                k += 1;
+            }
+            if chars.get(k) != Some(&'!') {
+                out.extend(&chars[start..k]);
+                i = k;
+                continue;
+            }
+            qualifier = chars[i..k].iter().collect();
+            j = k + 1;
+        }
+        let mut end = j;
+        while end < len && is_word(chars[end]) {
+            end += 1;
+        }
+        if chars.get(end) == Some(&':') {
+            let mut more = end + 1;
+            while more < len && is_word(chars[more]) {
+                more += 1;
+            }
+            if more > end + 1 {
+                end = more;
+            }
+        }
+        if qualifier.eq_ignore_ascii_case(sheet) && chars.get(end) != Some(&'(') {
+            let reference: String = chars[j..end].iter().collect();
+            out.push_str(&replace(&reference));
+        } else {
+            out.extend(&chars[start..end]);
+        }
+        i = end;
+    }
+    out
+}
+
+/// Whether two defined-name lists hold the same names, targets and scopes.
+fn same_names(a: &[DefinedName], b: &[DefinedName]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.name == y.name && x.refers_to == y.refers_to && x.sheet == y.sheet
+        })
+}
+
+/// One change to the set of worksheets, as the operation log records it.
+/// Positions are the index the sheet has when the edit is applied.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "edit", rename_all = "snake_case")]
+pub enum SheetEdit {
+    /// Insert `sheet` at `index`; the sheets from there on move up one.
+    Add { index: u32, sheet: Box<Sheet> },
+    /// Remove the sheet at `index`.
+    Remove { index: u32 },
+    /// Give the sheet at `index` a new name.
+    Rename { index: u32, name: String },
+}
+
+/// What an undo puts back once a sheet edit's structure is restored. Set only
+/// by undo: an edit a caller types carries none of it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SheetRestore {
+    /// The sheet a removal took away, with its cells, merges and layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<Sheet>,
+    /// Cells, on any sheet, whose formula the edit rewrote, in their prior state.
+    /// The index is the sheet's position once the structure is restored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<(u32, Cell)>,
+    /// The defined names before the edit, when the edit changed any of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defined_names: Option<Vec<DefinedName>>,
+}
+
+impl SheetRestore {
+    /// Whether this restores nothing.
+    pub fn is_empty(&self) -> bool {
+        self.sheet.is_none() && self.cells.is_empty() && self.defined_names.is_none()
+    }
+}
+
+impl Workbook {
+    /// Insert `sheet` at `index`. Defined names scoped to later sheets follow
+    /// their sheets. Refused, with nothing changed, for a bad position or name.
+    pub fn add_sheet(&mut self, index: usize, sheet: Sheet) -> Result<(), String> {
+        if index > self.sheets.len() {
+            return Err(format!(
+                "a sheet cannot be added at position {index} of {}",
+                self.sheets.len()
+            ));
+        }
+        check_sheet_name(&sheet.name, self.sheets.iter().map(|s| s.name.as_str()))?;
+        for name in &mut self.defined_names {
+            if name.sheet.is_some_and(|s| s as usize >= index) {
+                name.sheet = name.sheet.map(|s| s + 1);
+            }
+        }
+        self.sheets.insert(index, sheet);
+        Ok(())
+    }
+
+    /// Remove the sheet at `index` and return it. Every formula that refers to
+    /// it becomes `#REF!` (the whole qualified reference), and defined names
+    /// scoped to it are removed; a name whose target was it refers to `#REF!`.
+    /// The last sheet of a workbook cannot be removed.
+    pub fn remove_sheet(&mut self, index: usize) -> Result<Sheet, String> {
+        if index >= self.sheets.len() {
+            return Err(format!("no sheet at index {index}"));
+        }
+        if self.sheets.len() == 1 {
+            return Err("a workbook keeps at least one sheet".into());
+        }
+        let name = self.sheets[index].name.clone();
+        let removed = self.sheets.remove(index);
+        for sheet in &mut self.sheets {
+            for cell in &mut sheet.cells {
+                if let Some(formula) = &cell.formula {
+                    let new = retarget(formula, &name, &mut |_| "#REF!".to_string());
+                    if &new != formula {
+                        cell.formula = Some(new);
+                    }
+                }
+            }
+        }
+        self.defined_names.retain(|dn| dn.sheet != Some(index as u32));
+        for dn in &mut self.defined_names {
+            dn.refers_to = retarget(&dn.refers_to, &name, &mut |_| "#REF!".to_string());
+            if dn.sheet.is_some_and(|s| s as usize > index) {
+                dn.sheet = dn.sheet.map(|s| s - 1);
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Rename the sheet at `index`. Formulas and defined names that qualify a
+    /// reference with the old name are rewritten to the new one. Names are
+    /// checked as [`check_sheet_name`] checks them, and a sheet already carrying
+    /// `name` is refused.
+    pub fn rename_sheet(&mut self, index: usize, name: &str) -> Result<(), String> {
+        let Some(current) = self.sheets.get(index) else {
+            return Err(format!("no sheet at index {index}"));
+        };
+        if current.name == name {
+            return Err(format!("the sheet is already named {name:?}"));
+        }
+        let old = current.name.clone();
+        check_sheet_name(
+            name,
+            self.sheets
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != index)
+                .map(|(_, s)| s.name.as_str()),
+        )?;
+        let qualifier = sheet_qualifier(name);
+        let mut to_new = |reference: &str| format!("{qualifier}!{reference}");
+        for sheet in &mut self.sheets {
+            for cell in &mut sheet.cells {
+                if let Some(formula) = &cell.formula {
+                    let new = retarget(formula, &old, &mut to_new);
+                    if &new != formula {
+                        cell.formula = Some(new);
+                    }
+                }
+            }
+        }
+        for dn in &mut self.defined_names {
+            dn.refers_to = retarget(&dn.refers_to, &old, &mut to_new);
+        }
+        self.sheets[index].name = name.to_string();
+        Ok(())
+    }
+
+    /// Apply one logged sheet edit, then put back what `restore` holds. Refusals
+    /// leave the workbook unchanged: every check runs before the first change.
+    pub fn apply_sheet_edit(&mut self, edit: &SheetEdit, restore: &SheetRestore) -> Result<(), String> {
+        let count_after = match edit {
+            SheetEdit::Add { .. } => self.sheets.len() + 1,
+            SheetEdit::Remove { .. } => self.sheets.len().saturating_sub(1),
+            SheetEdit::Rename { .. } => self.sheets.len(),
+        };
+        for (target, cell) in &restore.cells {
+            if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
+                return Err("a restored cell is outside worksheet bounds".into());
+            }
+            if *target as usize >= count_after {
+                return Err("a restored cell names a missing sheet".into());
+            }
+        }
+        match edit {
+            SheetEdit::Add { index, sheet } => self.add_sheet(*index as usize, sheet.as_ref().clone())?,
+            SheetEdit::Remove { index } => {
+                self.remove_sheet(*index as usize)?;
+            }
+            SheetEdit::Rename { index, name } => self.rename_sheet(*index as usize, name)?,
+        }
+        for (target, cell) in &restore.cells {
+            self.sheets[*target as usize].set(cell.clone());
+        }
+        if let Some(names) = &restore.defined_names {
+            self.defined_names = names.clone();
+        }
+        Ok(())
+    }
+}
+
+/// The edit that undoes `edit`, with `restore`, on `before`, and what the undo
+/// must put back. Found by applying the edit and then its inverse to a copy, so
+/// the restore lists exactly the cells and names the round trip did not return.
+pub fn sheet_inverse(
+    before: &Workbook,
+    edit: &SheetEdit,
+    restore: &SheetRestore,
+) -> Result<(SheetEdit, SheetRestore), String> {
+    let inverse = match edit {
+        SheetEdit::Add { index, .. } => SheetEdit::Remove { index: *index },
+        SheetEdit::Remove { index } => SheetEdit::Add {
+            index: *index,
+            sheet: Box::new(
+                before
+                    .sheets
+                    .get(*index as usize)
+                    .ok_or_else(|| format!("no sheet at index {index}"))?
+                    .clone(),
+            ),
+        },
+        SheetEdit::Rename { index, .. } => SheetEdit::Rename {
+            index: *index,
+            name: before
+                .sheets
+                .get(*index as usize)
+                .ok_or_else(|| format!("no sheet at index {index}"))?
+                .name
+                .clone(),
+        },
+    };
+    let mut after = before.clone();
+    after.apply_sheet_edit(edit, restore)?;
+    after.apply_sheet_edit(&inverse, &SheetRestore::default())?;
+    let mut out = SheetRestore::default();
+    for (index, (old, new)) in before.sheets.iter().zip(&after.sheets).enumerate() {
+        for cell in &old.cells {
+            if new.cell(cell.row, cell.column) != Some(cell) {
+                out.cells.push((index as u32, cell.clone()));
+            }
+        }
+    }
+    if !same_names(&before.defined_names, &after.defined_names) {
+        out.defined_names = Some(before.defined_names.clone());
+    }
+    Ok((inverse, out))
 }
 
 #[cfg(test)]

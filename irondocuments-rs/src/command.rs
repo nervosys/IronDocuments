@@ -5,6 +5,7 @@
 use crate::adf::oplog::{Actor, Change, OpLog, section_of_parent, section_parent};
 use crate::doc::Block;
 use crate::id::NodeId;
+use crate::sheet_edit::{SheetEdit, SheetRestore};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -79,6 +80,34 @@ pub enum Command {
         range: crate::sheet::Range,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         restore: Vec<(u32, crate::sheet::Cell)>,
+    },
+    /// Add a worksheet, empty, named `name`, at position `index` (the end when
+    /// omitted). The name follows Excel's rules and is unique without regard to
+    /// case. `restore` is set only by undo: it carries the sheet a removal took
+    /// away, and the formulas and defined names the removal changed.
+    AddSheet {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore: Option<Box<crate::sheet_edit::SheetRestore>>,
+    },
+    /// Remove a worksheet with its cells, merges and layout. Every formula that
+    /// refers to it becomes `#REF!`, and defined names scoped to it are removed.
+    /// The last sheet of a workbook cannot be removed. `restore` is set only by
+    /// undo.
+    RemoveSheet {
+        sheet: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore: Option<Box<crate::sheet_edit::SheetRestore>>,
+    },
+    /// Rename a worksheet. Formulas and defined names that qualify references with
+    /// the old name follow the new one. `restore` is set only by undo.
+    RenameSheet {
+        sheet: u32,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore: Option<Box<crate::sheet_edit::SheetRestore>>,
     },
     Undo {
         transaction: NodeId,
@@ -516,6 +545,71 @@ impl StagedCells {
     }
 }
 
+/// Splits a sheet command's undo payload into the sheet it carries (only a
+/// restored removal has one) and the restore the change applies after it.
+fn split_restore(restore: Option<Box<SheetRestore>>) -> (Option<crate::sheet::Sheet>, SheetRestore) {
+    match restore {
+        None => (None, SheetRestore::default()),
+        Some(restore) => {
+            let SheetRestore {
+                sheet,
+                cells,
+                defined_names,
+            } = *restore;
+            (
+                sheet,
+                SheetRestore {
+                    sheet: None,
+                    cells,
+                    defined_names,
+                },
+            )
+        }
+    }
+}
+
+/// Stages one sheet edit on `book`, and returns the edit that undoes it with
+/// what that undo must put back. Refused, with `book` unchanged, when the edit
+/// does not apply.
+fn stage_sheet_edit(
+    book: &mut crate::sheet::Workbook,
+    edit: &SheetEdit,
+    restore: &SheetRestore,
+) -> Result<(SheetEdit, SheetRestore), Refusal> {
+    let refuse = |because: String| Refusal { because };
+    let undo = crate::sheet_edit::sheet_inverse(book, edit, restore).map_err(refuse)?;
+    book.apply_sheet_edit(edit, restore).map_err(refuse)?;
+    Ok(undo)
+}
+
+/// The command that undoes a staged sheet edit. An undo of a removal carries the
+/// sheet back; every other undo carries only what it must restore.
+fn sheet_undo_command(edit: SheetEdit, restore: SheetRestore) -> Command {
+    let optional = |restore: SheetRestore| (!restore.is_empty()).then(|| Box::new(restore));
+    match edit {
+        SheetEdit::Add { index, sheet } => {
+            let name = sheet.name.clone();
+            Command::AddSheet {
+                name,
+                index: Some(index),
+                restore: Some(Box::new(SheetRestore {
+                    sheet: Some(*sheet),
+                    ..restore
+                })),
+            }
+        }
+        SheetEdit::Remove { index } => Command::RemoveSheet {
+            sheet: index,
+            restore: optional(restore),
+        },
+        SheetEdit::Rename { index, name } => Command::RenameSheet {
+            sheet: index,
+            name,
+            restore: optional(restore),
+        },
+    }
+}
+
 /// Shared staging avoids a second full log/workbook copy for dry runs.
 pub(crate) fn stage(
     log: &OpLog,
@@ -674,6 +768,9 @@ pub(crate) fn stage(
                     | Command::StructuralEdit { .. }
                     | Command::MergeCells { .. }
                     | Command::UnmergeCells { .. }
+                    | Command::AddSheet { .. }
+                    | Command::RemoveSheet { .. }
+                    | Command::RenameSheet { .. }
                     | Command::Recalculate
             )
         })
@@ -903,6 +1000,72 @@ pub(crate) fn stage(
                     None,
                 )
             }
+            Command::AddSheet {
+                name,
+                index,
+                restore,
+            } => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                let (sheet, change_restore) = split_restore(restore);
+                let sheet = match sheet {
+                    Some(sheet) if sheet.name != name => {
+                        return Err(refuse("the restored sheet does not have the name the command gives"));
+                    }
+                    Some(sheet) => sheet,
+                    None => crate::sheet::Sheet::new(name),
+                };
+                let edit = SheetEdit::Add {
+                    index: index.unwrap_or(book.sheets.len() as u32),
+                    sheet: Box::new(sheet),
+                };
+                let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &change_restore)?;
+                inverse = Some(sheet_undo_command(undo_edit, undo_restore));
+                (
+                    Change::SheetStructure {
+                        edit,
+                        restore: change_restore,
+                    },
+                    None,
+                )
+            }
+            Command::RemoveSheet { sheet, restore } => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                let (_, change_restore) = split_restore(restore);
+                let edit = SheetEdit::Remove { index: sheet };
+                let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &change_restore)?;
+                inverse = Some(sheet_undo_command(undo_edit, undo_restore));
+                (
+                    Change::SheetStructure {
+                        edit,
+                        restore: change_restore,
+                    },
+                    None,
+                )
+            }
+            Command::RenameSheet {
+                sheet,
+                name,
+                restore,
+            } => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                let (_, change_restore) = split_restore(restore);
+                let edit = SheetEdit::Rename { index: sheet, name };
+                let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &change_restore)?;
+                inverse = Some(sheet_undo_command(undo_edit, undo_restore));
+                (
+                    Change::SheetStructure {
+                        edit,
+                        restore: change_restore,
+                    },
+                    None,
+                )
+            }
             Command::RestoreBlock { target } => {
                 if !staged.deleted().contains(&target)
                     || !staged.parent_of(target).is_some_and(|parent| {
@@ -1006,6 +1169,7 @@ pub(crate) fn stage(
                 | Change::ClearCell { .. }
                 | Change::Structure { .. }
                 | Change::MergeCells { .. }
+                | Change::SheetStructure { .. }
         );
         let is_insert = matches!(change, Change::Insert { .. });
         let operation = staged.push(transaction.actor, transaction.timestamp, change);

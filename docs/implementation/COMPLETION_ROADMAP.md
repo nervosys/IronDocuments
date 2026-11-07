@@ -282,8 +282,23 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
 - [ ] Typed XLS import (ODS and XLSX already typed); remove the "sheet refuses" paths.
 - [ ] Structural edits: insert/delete rows and columns (engine API done in
       `sheet_edit.rs`; `structural_edit` Command, durable in the op log as ADF 1.5,
-      undoable, replayed on open; CLI/MCP flags still to do), sheet add/remove/rename;
-      formula references rewritten; merges, names and panes follow.
+      undoable, replayed on open; CLI/MCP flags still to do); formula references
+      rewritten; merges, names and panes follow. Sheet add/remove/rename is split out
+      below and is done.
+- [x] Worksheet add, remove and rename as commands (`add_sheet`, `remove_sheet`,
+      `rename_sheet`). Durable in the op log as ADF 1.14 (tag 17, `Change::SheetStructure`,
+      deflated JSON; a file without a sheet edit keeps its minor). Undoable and redoable
+      with exact restore, receipts and revision tokens as for every command. Renaming
+      rewrites every formula and defined name that qualifies a reference with the old
+      name; removing turns those references into `#REF!` and drops names scoped to the
+      sheet. Excel's name rules apply (1 to 31 characters, none of `[]:*?/\`, no
+      apostrophe, not `History`, unique without regard to case); the last sheet cannot
+      be removed. Saved xlsx and ods carry the names and rewritten formulas, checked by
+      opening them in LibreOffice 26.8 (`tests/sheet_structure.rs`,
+      `writes_sheet_edits_for_libreoffice`). Also in the cross-surface scenario (library,
+      CLI and MCP agree; golden regenerated). Not done: sheet-scoped names are not edited
+      by any command; concurrent replicas address sheets by position (see
+      TRANSACTION_PROTOCOL.md, "Worksheet add, remove and rename").
 - [x] Merge creation and editing: `merge_cells` and `unmerge_cells` are undoable
       executor commands (ADF 1.8, tags 11 and 12). A merge keeps its top-left
       cell and refuses covered cells that hold a value, formula or link unless

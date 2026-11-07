@@ -192,6 +192,11 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         Change::Structure { sheet, .. } | Change::MergeCells { sheet, .. } => {
             Some(Touch::Sheet(*sheet))
         }
+        Change::SheetStructure { edit, .. } => Some(Touch::Sheet(match edit {
+            crate::sheet_edit::SheetEdit::Add { index, .. }
+            | crate::sheet_edit::SheetEdit::Remove { index }
+            | crate::sheet_edit::SheetEdit::Rename { index, .. } => *index,
+        })),
         Change::Transaction { .. }
         | Change::Proposal { .. }
         | Change::ProposalResolution { .. }
@@ -208,7 +213,10 @@ fn command_touch(command: &Command) -> Option<Touch> {
         Command::ClearCell { sheet, row, column } => Some(Touch::Cell(*sheet, *row, *column)),
         Command::StructuralEdit { sheet, .. }
         | Command::MergeCells { sheet, .. }
-        | Command::UnmergeCells { sheet, .. } => Some(Touch::Sheet(*sheet)),
+        | Command::UnmergeCells { sheet, .. }
+        | Command::RemoveSheet { sheet, .. }
+        | Command::RenameSheet { sheet, .. } => Some(Touch::Sheet(*sheet)),
+        Command::AddSheet { index, .. } => Some(Touch::Sheet(index.unwrap_or(0))),
         _ => None,
     }
 }

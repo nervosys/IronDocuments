@@ -338,6 +338,71 @@ A file holding a compaction record is stamped ADF minor 13. A minor 12 reader re
 
 The reader action and the web "Compact history…" control, the browser test, and the desktop shell are not built. Compaction is available through the library, the CLI and the MCP server.
 
+## Worksheet add, remove and rename
+
+Three commands change the set of worksheets: `add_sheet` (`name`, optional `index`,
+the end by default), `remove_sheet` (`sheet`) and `rename_sheet` (`sheet`, `name`).
+They go through the commit executor like every other command, so they have receipts,
+revision tokens, idempotency keys, previews and undo. Surfaces: the library, the CLI
+and MCP `transaction` (JSON commands), and the reader's `execute_transaction`.
+
+Rules, as implemented:
+
+- **Names** follow Excel: 1 to 31 UTF-16 units; none of `[ ] : * ? / \` or a control
+  character; no apostrophe anywhere (a formula would quote it by doubling, and the
+  formula reader does not take that form yet, so the name is refused rather than left
+  unevaluable); not `History`; unique without regard to case. A rename to the sheet's
+  own name is refused as already named.
+- **Positions**: `add_sheet` inserts at `index` (0 to the sheet count); later sheets move
+  up one, and defined names scoped to them move with their sheets.
+- **Rename** rewrites every formula, on every sheet, and every defined name, whose
+  qualifier is the old name (`Data!A1`, `'Data'!A1`, a range `Data!A1:B2`) to the new
+  one, quoted when the new name needs it. Unqualified references and string literals are
+  not touched. Unlike Excel, a formula that already names a sheet which does not exist
+  is not rewritten, so a later rename or add to that name would make it resolve.
+- **Remove** turns every reference qualified with the removed name, including a whole
+  range, into `#REF!`. Excel keeps the cell part (`#REF!A1`); both evaluate to `#REF!`,
+  and this build writes the shorter form because the formula reader takes it. Defined
+  names scoped to the sheet are removed; a name whose target was the sheet refers to
+  `#REF!`. The last sheet of a workbook cannot be removed.
+- **Undo** of a removal puts the whole sheet back: cells, merges, column widths, row
+  heights, hidden rows and columns, frozen pane, and the formulas and names the removal
+  rewrote. Each undo restores exactly what the round trip did not return, found by
+  applying the edit and its inverse to a copy (`sheet_edit::sheet_inverse`). Undo and
+  redo of a rename restore the original formula text, including dangling references.
+  Conflicts: a later edit to any sheet or cell blocks an earlier sheet edit's undo, because a sheet edit touches the whole workbook.
+- **Log**: one `Change::SheetStructure` per command (ADF tag 17, deflated JSON of the
+  edit and its restore). A file holding one is stamped ADF minor 14; a minor 13 reader
+  refuses tag 17. Every other file keeps its minor and its bytes.
+- **Replay**: a log holding sheet edits is replayed in runs between them, each run by
+  the ordinary replay on the workbook the earlier runs produced (`read::replay_workbook`).
+  A sheet edit that names a sheet which is not there, or a name that is taken, is skipped
+  on every replica, as an overlapping merge is. A log without sheet edits takes the
+  old path unchanged.
+- **Size**: the undo of a removal carries the sheet, so removing a sheet whose undo record
+  would exceed the 64 MiB history limit is refused by that limit.
+
+Not yet:
+
+- **Concurrent replicas address sheets by position.** Cell edits, structural edits and
+  merges name a sheet by its index as authored, and a sheet edit moves those indices.
+  Two replicas that add or remove a sheet while the other writes to a sheet can apply
+  the write to a different sheet than its author meant. Fixing it needs stable sheet
+  identities, which would change the wire form of every sheet reference; it is an owner
+  decision, not made here.
+- Editing sheet-scoped defined names (no command yet; they are read and written).
+- The CLI and MCP have no dedicated flags for these; they take the JSON commands.
+- Excel's `#REF!A1` form, and rewriting dangling references on rename (see Rename above).
+
+Checked: `tests/sheet_structure.rs` (names and refusals, reference rewriting, `#REF!`,
+scoped names, undo and redo of each edit, a saved file's reopen, compaction, replay of
+interleaved cell and sheet edits, a replica skipping an edit that no longer applies,
+exports to xlsx and ods); `tests/cross_surface` (the same commands through the library,
+CLI and MCP). LibreOffice 26.8 opened the xlsx and ods exports of a rename and of a
+removal (`IRON_LO_OUT=<dir> cargo test --test sheet_structure writes_sheet_edits_for_libreoffice -- --ignored`,
+then `soffice --headless --convert-to 'csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,-1'`):
+every sheet appeared under its name, and the removed sheet's formulas showed `#REF!`.
+
 ## Workbook merge replay
 
 A typed workbook is rebuilt from the file's base sheets and its operation log by `replay_workbook` in `irondocuments::adf::read`. Opening a saved file, `AdfDoc::workbook`, and merging another replica's log into an open reader session all call that one function. A merged workbook is therefore the workbook a reopen of the merged file gives, and this is tested in both directions and from a third replica that merges the same logs in the opposite order.

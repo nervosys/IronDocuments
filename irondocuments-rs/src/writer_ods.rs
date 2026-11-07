@@ -94,14 +94,44 @@ fn view_settings(workbook: &Workbook) -> Result<Option<String>, PdfError> {
     )))
 }
 
+/// One `table:named-expressions` element holding `names`, as expressions in ODF
+/// formula syntax. The base address anchors relative references: it is the A1 of
+/// `base_sheet`, the scope of the names or, for workbook names, the first sheet.
+fn named_expressions(
+    body: &mut String,
+    names: &[&crate::sheet::DefinedName],
+    base_sheet: &str,
+) -> Result<(), PdfError> {
+    let base = if base_sheet.chars().all(|c| c.is_alphanumeric() || c == '_') && !base_sheet.is_empty() {
+        format!("${base_sheet}.$A$1")
+    } else {
+        format!("$'{}'.$A$1", base_sheet.replace('\'', "''"))
+    };
+    body.push_str("<table:named-expressions>");
+    for name in names {
+        body.push_str(&format!(
+            "<table:named-expression table:name=\"{}\" table:expression=\"{}\" table:base-cell-address=\"{}\"/>",
+            escaped(&name.name)?,
+            escaped(&crate::odf_formula::to_odf(&name.refers_to))?,
+            escaped(&base)?
+        ));
+    }
+    body.push_str("</table:named-expressions>");
+    Ok(())
+}
+
 /// Writes literals, visibility, column widths, row heights and frozen panes. Unsupported fields are refused before packaging.
 pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     let fail = |why: &str| PdfError::ExportError(why.into());
     if workbook.sheets.is_empty() || workbook.sheets.iter().all(|s| s.hidden) {
         return Err(fail("ODS requires a visible worksheet"));
     }
-    if workbook.defined_names.iter().any(|n| n.sheet.is_some()) {
-        return Err(fail("ODS sheet-scoped names are not implemented"));
+    if workbook
+        .defined_names
+        .iter()
+        .any(|n| n.sheet.is_some_and(|s| s as usize >= workbook.sheets.len()))
+    {
+        return Err(fail("a defined name is scoped to a missing sheet"));
     }
     if workbook.defined_names.iter().any(|n| n.name.trim().is_empty()) {
         return Err(fail("a defined name is empty"));
@@ -267,7 +297,8 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         "</office:automatic-styles>",
         &format!("{number_styles}</office:automatic-styles>"),
     );
-    for ((sheet, (rows, columns)), merge_map) in workbook.sheets.iter().zip(extents).zip(merge_maps)
+    for (index, ((sheet, (rows, columns)), merge_map)) in
+        workbook.sheets.iter().zip(extents).zip(merge_maps).enumerate()
     {
         body.push_str(&format!(
             "<table:table table:name=\"{}\"{}>",
@@ -417,27 +448,26 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                 return Err(fail("ODS content exceeds 64 MiB"));
             }
         }
+        // Names scoped to this sheet sit inside its table, as LibreOffice writes them.
+        let scoped: Vec<&crate::sheet::DefinedName> = workbook
+            .defined_names
+            .iter()
+            .filter(|n| n.sheet == Some(index as u32))
+            .collect();
+        if !scoped.is_empty() {
+            named_expressions(&mut body, &scoped, &sheet.name)?;
+        }
         body.push_str("</table:table>");
     }
-    if !workbook.defined_names.is_empty() {
-        // Workbook-scoped names, as expressions in ODF formula syntax. The base
-        // address anchors relative references and is the first sheet's A1.
+    // Workbook-scoped names. Their base is the first sheet's A1.
+    let global: Vec<&crate::sheet::DefinedName> = workbook
+        .defined_names
+        .iter()
+        .filter(|n| n.sheet.is_none())
+        .collect();
+    if !global.is_empty() {
         let first = workbook.sheets.first().map_or("", |s| s.name.as_str());
-        let base = if first.chars().all(|c| c.is_alphanumeric() || c == '_') && !first.is_empty() {
-            format!("${first}.$A$1")
-        } else {
-            format!("$'{}'.$A$1", first.replace('\'', "''"))
-        };
-        body.push_str("<table:named-expressions>");
-        for name in &workbook.defined_names {
-            body.push_str(&format!(
-                "<table:named-expression table:name=\"{}\" table:expression=\"{}\" table:base-cell-address=\"{}\"/>",
-                escaped(&name.name)?,
-                escaped(&crate::odf_formula::to_odf(&name.refers_to))?,
-                escaped(&base)?
-            ));
-        }
-        body.push_str("</table:named-expressions>");
+        named_expressions(&mut body, &global, first)?;
     }
     body.push_str("</office:spreadsheet></office:body></office:document-content>");
     let settings = view_settings(workbook)?;

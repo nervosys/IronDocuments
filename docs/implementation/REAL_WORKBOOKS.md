@@ -188,6 +188,26 @@ Added in the text, scientific-format and function pass:
     `#N/A` when the cell has no formula. `lohelp-functions_ifs.ods` now agrees with
     LibreOffice on all 12 of its FORMULA cells. (`src/calc.rs`, `formula_text`)
 
+## Re-check of the refusals (after sheet-scoped names and dangling references)
+
+Re-checked against the code, not re-run on the corpus (it is not in this checkout).
+Of the seven import refusals, one is lifted: \`gen-lo-errors.ods\`, refused as "unsupported
+defined-name expression". LibreOffice writes a name whose sheet was deleted as \`#ref!\`
+with no formula prefix; the import now reads that as \`#REF!\`, which is what the name
+evaluates to. Reproduced with a LibreOffice 26.8.1.1 file (\`tests/lo_deleted_names.rs\`).
+The file itself was not re-imported, so its other content is unverified; its xlsx twin
+imports with two unparsed formulas. The other six stay refused:
+
+| Count | Reason | Files | Why not lifted |
+| --- | --- | --- | --- |
+| 2 | BIFF (binary .xls) | \`office-SOLVSAMP.xls\`, \`CUDA_Occupancy_Calculator.xls\` | \`formats/legacy/xls.rs\` reads BIFF8 into a text document, not a typed workbook; a cell and formula model would be new work |
+| 2 | Unsupported cell content (pivot table, drawing frames) | \`lohelp-pivot.ods\`, \`lohelp-statistics_data.ods\` | Dropping the content would change the sheet |
+| 1 | Conditional formats (calcext) | \`lohelp-conditionalformatting.ods\` | Not modelled |
+| 1 | Matrix (array) formulas | \`lohelp-function_fourier.ods\` | Not modelled; refused by name |
+
+Also not lifted: a name written as \`#ref!A1\` (the cell form); no file in the corpus is known
+to use it.
+
 ## What remains
 
 - **Import refusals:** BIFF `.xls` (no cell model); array (matrix) formulas; pivot

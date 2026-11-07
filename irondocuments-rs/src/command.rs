@@ -1008,6 +1008,15 @@ pub(crate) fn stage(
                 let Some(book) = staged_workbook.as_mut() else {
                     return Err(refuse("this document has no typed workbook"));
                 };
+                // The redo names the position the add took. An add with no index
+                // would otherwise touch sheet 0 when undone or redone, not the
+                // sheet it added, and the history check would refuse it.
+                let position = index.unwrap_or(book.sheets.len() as u32);
+                redo = Command::AddSheet {
+                    name: name.clone(),
+                    index: Some(position),
+                    restore: restore.clone(),
+                };
                 let (sheet, change_restore) = split_restore(restore);
                 let sheet = match sheet {
                     Some(sheet) if sheet.name != name => {
@@ -1017,7 +1026,7 @@ pub(crate) fn stage(
                     None => crate::sheet::Sheet::new(name),
                 };
                 let edit = SheetEdit::Add {
-                    index: index.unwrap_or(book.sheets.len() as u32),
+                    index: position,
                     sheet: Box::new(sheet),
                 };
                 let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &change_restore)?;

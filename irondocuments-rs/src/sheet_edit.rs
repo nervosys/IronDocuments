@@ -1120,6 +1120,13 @@ fn retarget(formula: &str, sheet: &str, replace: &mut dyn FnMut(&str) -> String)
     out
 }
 
+/// Whether `formula` contains `name` as a case-insensitive substring. A cheap
+/// filter before [`retarget`], which is the exact test.
+fn mentions(formula: &str, name: &str) -> bool {
+    let (text, name) = (formula.as_bytes(), name.as_bytes());
+    !name.is_empty() && text.windows(name.len()).any(|w| w.eq_ignore_ascii_case(name))
+}
+
 /// Whether two defined-name lists hold the same names, targets and scopes.
 fn same_names(a: &[DefinedName], b: &[DefinedName]) -> bool {
     a.len() == b.len()
@@ -1166,7 +1173,9 @@ impl SheetRestore {
 
 impl Workbook {
     /// Insert `sheet` at `index`. Defined names scoped to later sheets follow
-    /// their sheets. Refused, with nothing changed, for a bad position or name.
+    /// their sheets. A reference that already names `sheet.name` but was written
+    /// while no such sheet existed becomes `#REF!` (see [`Self::dangling_to_ref`]).
+    /// Refused, with nothing changed, for a bad position or name.
     pub fn add_sheet(&mut self, index: usize, sheet: Sheet) -> Result<(), String> {
         if index > self.sheets.len() {
             return Err(format!(
@@ -1175,6 +1184,7 @@ impl Workbook {
             ));
         }
         check_sheet_name(&sheet.name, self.sheets.iter().map(|s| s.name.as_str()))?;
+        self.dangling_to_ref(&sheet.name);
         for name in &mut self.defined_names {
             if name.sheet.is_some_and(|s| s as usize >= index) {
                 name.sheet = name.sheet.map(|s| s + 1);
@@ -1218,7 +1228,9 @@ impl Workbook {
     }
 
     /// Rename the sheet at `index`. Formulas and defined names that qualify a
-    /// reference with the old name are rewritten to the new one. Names are
+    /// reference with the old name are rewritten to the new one. A reference
+    /// that already names the new name, written while no such sheet existed,
+    /// becomes `#REF!` first (see [`Self::dangling_to_ref`]). Names are
     /// checked as [`check_sheet_name`] checks them, and a sheet already carrying
     /// `name` is refused.
     pub fn rename_sheet(&mut self, index: usize, name: &str) -> Result<(), String> {
@@ -1237,6 +1249,11 @@ impl Workbook {
                 .filter(|(i, _)| *i != index)
                 .map(|(_, s)| s.name.as_str()),
         )?;
+        // Only a case change keeps the old name's references live under the new
+        // one, so only then is `name` already in use by the sheet being renamed.
+        if !old.eq_ignore_ascii_case(name) {
+            self.dangling_to_ref(name);
+        }
         let qualifier = sheet_qualifier(name);
         let mut to_new = |reference: &str| format!("{qualifier}!{reference}");
         for sheet in &mut self.sheets {
@@ -1254,6 +1271,36 @@ impl Workbook {
         }
         self.sheets[index].name = name.to_string();
         Ok(())
+    }
+
+    /// Rewrites every formula and defined name that qualifies a reference with
+    /// `name` (case-insensitively) to `#REF!`. Called before a sheet takes `name`,
+    /// so a reference that was written against a sheet which did not exist stays
+    /// `#REF!` and does not start to resolve, as in Excel. A reference to a sheet
+    /// that existed is never found here: removing that sheet already turned it
+    /// into `#REF!`. The incoming sheet of an add is not scanned, because its own
+    /// references to its name were valid when it was last part of the workbook.
+    /// The cost is one case-insensitive scan of each formula's text, and a rewrite
+    /// only where a formula mentions `name`.
+    fn dangling_to_ref(&mut self, name: &str) {
+        for sheet in &mut self.sheets {
+            for cell in &mut sheet.cells {
+                if let Some(formula) = &cell.formula {
+                    if !mentions(formula, name) {
+                        continue;
+                    }
+                    let new = retarget(formula, name, &mut |_| "#REF!".to_string());
+                    if &new != formula {
+                        cell.formula = Some(new);
+                    }
+                }
+            }
+        }
+        for dn in &mut self.defined_names {
+            if mentions(&dn.refers_to, name) {
+                dn.refers_to = retarget(&dn.refers_to, name, &mut |_| "#REF!".to_string());
+            }
+        }
     }
 
     /// Apply one logged sheet edit, then put back what `restore` holds. Refusals

@@ -43,7 +43,7 @@ use std::collections::HashMap;
 
 use crate::formats::odf::numbers::{Field as FormatField, Piece as FormatPiece, parse_code};
 use crate::formats::{civil_from_serial, format_number, serial_from_civil};
-use crate::sheet::{Cell, CellError, Sheet, Value, Workbook, parse_a1};
+use crate::sheet::{Cell, CellError, DefinedName, Sheet, Value, Workbook, parse_a1};
 
 /// How a formula failed to parse. Distinct from [`CellError`]: this is the
 /// expression being malformed, not the computation producing an error value.
@@ -911,6 +911,29 @@ impl<'a> Engine<'a> {
         self.sheet(address.0)?.cell(address.1, address.2)
     }
 
+    /// The defined name `name` as a formula on `sheet` sees it. A name scoped to
+    /// `sheet` wins over a workbook name with the same spelling, as in Excel.
+    /// Otherwise the workbook name is used. A name scoped to another sheet is
+    /// found only when neither of those exists: that is how scoped names have
+    /// always resolved here, and it is kept so that no workbook which evaluates
+    /// today stops evaluating. The expression is evaluated on `sheet`, as before.
+    fn defined_name(&self, name: &str, sheet: usize) -> Option<&'a DefinedName> {
+        let mut workbook = None;
+        let mut elsewhere = None;
+        for defined in self.workbook.defined_names.iter() {
+            if !defined.name.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            match defined.sheet {
+                Some(scope) if scope as usize == sheet => return Some(defined),
+                None if workbook.is_none() => workbook = Some(defined),
+                Some(_) if elsewhere.is_none() => elsewhere = Some(defined),
+                _ => {}
+            }
+        }
+        workbook.or(elsewhere)
+    }
+
     fn outcome(&self, address: Address) -> Outcome {
         match self.state.get(&address) {
             Some(State::Cycle) => Outcome::Cycle,
@@ -928,33 +951,29 @@ impl<'a> Engine<'a> {
     /// whether the formula uses the function, not whether this evaluation
     /// reached it. Cell references are not followed, because a referenced cell
     /// answers for itself.
-    fn unsupported_call(&self, expr: &Expr, looked_up: &mut Vec<String>) -> Option<String> {
+    fn unsupported_call(&self, expr: &Expr, sheet: usize, looked_up: &mut Vec<String>) -> Option<String> {
         match expr {
             Expr::Call { name, args } => {
                 if !implements(name) {
                     return Some(name.clone());
                 }
                 args.iter()
-                    .find_map(|arg| self.unsupported_call(arg, looked_up))
+                    .find_map(|arg| self.unsupported_call(arg, sheet, looked_up))
             }
             Expr::Name(name) => {
                 let key = name.to_ascii_lowercase();
                 if looked_up.contains(&key) {
                     return None;
                 }
-                let defined = self
-                    .workbook
-                    .defined_names
-                    .iter()
-                    .find(|defined| defined.name.eq_ignore_ascii_case(name))?;
+                let defined = self.defined_name(name, sheet)?;
                 looked_up.push(key);
                 let expr = parse(&defined.refers_to).ok()?;
-                self.unsupported_call(&expr, looked_up)
+                self.unsupported_call(&expr, sheet, looked_up)
             }
-            Expr::Unary { operand, .. } => self.unsupported_call(operand, looked_up),
+            Expr::Unary { operand, .. } => self.unsupported_call(operand, sheet, looked_up),
             Expr::Binary { left, right, .. } => self
-                .unsupported_call(left, looked_up)
-                .or_else(|| self.unsupported_call(right, looked_up)),
+                .unsupported_call(left, sheet, looked_up)
+                .or_else(|| self.unsupported_call(right, sheet, looked_up)),
             Expr::Number(_)
             | Expr::Text(_)
             | Expr::Bool(_)
@@ -991,7 +1010,7 @@ impl<'a> Engine<'a> {
 
         self.state.insert(address, State::InProgress);
         let value = match parse(&formula) {
-            Ok(expr) => match self.unsupported_call(&expr, &mut Vec::new()) {
+            Ok(expr) => match self.unsupported_call(&expr, address.0, &mut Vec::new()) {
                 // Nothing can be computed, so nothing is written over the stored
                 // result. Dependents read that result, as they would any other.
                 // With no stored result there is nothing to keep: #NAME?.
@@ -1092,12 +1111,7 @@ impl<'a> Engine<'a> {
 
     /// A defined name expands to the formula it stands for.
     fn resolve_name(&mut self, name: &str, sheet: usize) -> Value {
-        let target = self
-            .workbook
-            .defined_names
-            .iter()
-            .find(|defined| defined.name.eq_ignore_ascii_case(name));
-        let Some(target) = target else {
+        let Some(target) = self.defined_name(name, sheet) else {
             return Value::Error(CellError::Name);
         };
         match parse(&target.refers_to) {
@@ -3388,12 +3402,7 @@ impl<'a> Engine<'a> {
         let parsed;
         let expr = match expr {
             Expr::Name(name) => {
-                let defined = self
-                    .workbook
-                    .defined_names
-                    .iter()
-                    .find(|defined| defined.name.eq_ignore_ascii_case(name))
-                    .ok_or(CellError::Name)?;
+                let defined = self.defined_name(name, sheet).ok_or(CellError::Name)?;
                 parsed = parse(&defined.refers_to).map_err(|_| CellError::Name)?;
                 &parsed
             }

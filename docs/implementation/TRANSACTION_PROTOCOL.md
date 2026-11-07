@@ -358,8 +358,19 @@ Rules, as implemented:
 - **Rename** rewrites every formula, on every sheet, and every defined name, whose
   qualifier is the old name (`Data!A1`, `'Data'!A1`, a range `Data!A1:B2`) to the new
   one, quoted when the new name needs it. Unqualified references and string literals are
-  not touched. Unlike Excel, a formula that already names a sheet which does not exist
-  is not rewritten, so a later rename or add to that name would make it resolve.
+  not touched. A formula that already names a sheet which does not exist is left as
+  written, and it must not start to resolve when a sheet of that name appears. So add
+  and rename first rewrite every reference, in a formula or a defined name on any sheet,
+  that qualifies a reference with the new name (case-insensitively) to `#REF!`
+  (`Workbook::dangling_to_ref`). The incoming sheet of an add is not scanned, because
+  its own references to its name were valid when it was last in the workbook. A rename
+  that changes only the case of a name rewrites nothing dangling. Undo restores the
+  text, as for a removal. Cost: one pass over the formula text of the workbook per add
+  or rename, plus a byte scan per formula that stops at the first match; a rewrite
+  happens only where a formula names the new sheet. Measured in release on the
+  1,000,000-cell workbook of `timing_on_a_million_cells` (values, plus one formula):
+  the scan alone takes 10 ms for an add and 22 ms for a rename. Each sheet edit takes
+  about 1.3 s end to end, most of it the workbook copy that undo staging makes.
 - **Remove** turns every reference qualified with the removed name, including a whole
   range, into `#REF!`. Excel keeps the cell part (`#REF!A1`); both evaluate to `#REF!`,
   and this build writes the shorter form because the formula reader takes it. Defined
@@ -371,6 +382,14 @@ Rules, as implemented:
   applying the edit and its inverse to a copy (`sheet_edit::sheet_inverse`). Undo and
   redo of a rename restore the original formula text, including dangling references.
   Conflicts: a later edit to any sheet or cell blocks an earlier sheet edit's undo, because a sheet edit touches the whole workbook.
+- **Position in the redo of an append**: an `add_sheet` with no `index` now records the
+  position it took in its redo command. Before, the redo said "no index", the history
+  check read it as sheet 0, and the undo of an appended add was refused as "inverse
+  history changes content outside the original transaction". Files written before this
+  keep their stored form; their appended adds stay refused on undo, and nothing else
+  changes. The cross-surface golden (`tests/cross_surface/golden.json`) was regenerated
+  for this: the revision fingerprints of the workbook steps from the add onward changed,
+  and no other field did.
 - **Log**: one `Change::SheetStructure` per command (ADF tag 17, deflated JSON of the
   edit and its restore). A file holding one is stamped ADF minor 14; a minor 13 reader
   refuses tag 17. Every other file keeps its minor and its bytes.
@@ -390,9 +409,48 @@ Not yet:
   the write to a different sheet than its author meant. Fixing it needs stable sheet
   identities, which would change the wire form of every sheet reference; it is an owner
   decision, not made here.
-- Editing sheet-scoped defined names (no command yet; they are read and written).
+- Editing sheet-scoped defined names (no command yet; they are read and written, see
+  "Sheet-scoped defined names").
 - The CLI and MCP have no dedicated flags for these; they take the JSON commands.
-- Excel's `#REF!A1` form, and rewriting dangling references on rename (see Rename above).
+- Excel's `#REF!A1` form. A name or reference written as `#REF!A1` is still refused on
+  import.
+
+## Sheet-scoped defined names
+
+A `DefinedName` with `sheet: Some(index)` is scoped to that worksheet.
+
+- **xlsx**: the `localSheetId` attribute of `definedName`, read and written as before.
+- **ods**: a `table:named-expressions` element inside the `table:table` of the scoping
+  sheet, after its rows. This is where LibreOffice 26.8 writes a sheet-local name
+  (it uses `table:named-range` with `table:cell-range-address`; both forms are read).
+  Before this pass the reader refused such a table ("unsupported worksheet structure")
+  and the writer refused a scoped name. Workbook names stay in the spreadsheet-level
+  element. On import, the workbook names come first, then each sheet's names in sheet
+  order, so an ods round trip can change the order of the list but not its contents.
+- **Resolution**: a formula on sheet S sees, in order, the name scoped to S, the workbook
+  name of that spelling, and then a name scoped to another sheet. The last step is
+  the old behaviour, kept so that no workbook which evaluated before stops evaluating.
+  The expression is evaluated on the sheet of the formula, as before.
+- **Checked**: `tests/scoped_names.rs` (precedence, xlsx and ods round trips, and
+  fixtures `tests/fixtures/lo/scoped_names.xlsx` and `.ods` written by LibreOffice
+  26.8.1.1). LibreOffice 26.8.1.1 opened our ods and showed `Summary!A1` = 30 (its own
+  scoped name) and 1, 2, 3 on `Data`.
+
+**Decision needed**: LibreOffice recalculates our ods on load and gives `#NAME?` for
+`Summary!A2` (`Local*10`, where `Local` is scoped to `Data`). Excel and LibreOffice do
+not see a sheet-scoped name from another sheet; this build does, through the last step
+above. Changing it to match them would change the value of any formula in an existing
+workbook that uses a sheet-scoped name from another sheet. None of the repository's
+fixtures does, and the real-workbook corpus is not in this checkout, so it could not be
+checked. Options: keep the fallback (current); or remove it and accept the change.
+
+## Name whose target was deleted
+
+LibreOffice writes a name whose target no longer exists as the error itself, with no
+formula prefix: `table:expression="#ref!"`. The import of that expression now gives
+`#REF!`, which is what the name evaluates to in LibreOffice (`tests/lo_deleted_names.rs`,
+fixture `tests/fixtures/lo/deleted_names.ods`). The same form with a cell part,
+`#ref!a1`, is still refused.
 
 Checked: `tests/sheet_structure.rs` (names and refusals, reference rewriting, `#REF!`,
 scoped names, undo and redo of each edit, a saved file's reopen, compaction, replay of

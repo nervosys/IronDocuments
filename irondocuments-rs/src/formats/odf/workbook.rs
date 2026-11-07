@@ -680,6 +680,40 @@ fn cell(
     cell.number_format = number_format;
     Ok(Some(cell))
 }
+/// A defined name from a `named-expression` or `named-range` element, workbook
+/// scope until the caller says otherwise.
+fn defined_name(e: &Element) -> Result<crate::sheet::DefinedName, PdfError> {
+    let name = e
+        .attr_local("name")
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| refuse("defined name has no name"))?;
+    let refers_to = if let Some(expression) = e.attr_local("expression") {
+        // LibreOffice writes a name whose target was deleted as the error itself,
+        // `#ref!`, without the formula prefix. It is `#REF!` here too.
+        if expression.eq_ignore_ascii_case("#REF!") {
+            Some("#REF!".to_string())
+        } else {
+            crate::odf_formula::from_odf(expression)
+        }
+    } else if let Some(address) = e.attr_local("cell-range-address") {
+        let address = if address.starts_with(['$', '.', '\'']) {
+            address.to_string()
+        } else {
+            format!("${address}")
+        };
+        crate::odf_formula::from_odf(&format!("of:=[{address}]"))
+    } else {
+        None
+    }
+    .ok_or_else(|| refuse("unsupported defined-name expression"))?;
+    Ok(crate::sheet::DefinedName {
+        name: name.to_string(),
+        refers_to,
+        sheet: None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn worksheet(
     reader: &mut Reader<'_>,
     e: &Element,
@@ -688,6 +722,7 @@ fn worksheet(
     text_budget: &mut usize,
     height_slots: &mut usize,
     formats: &super::numbers::Catalog,
+    scoped: &mut Vec<crate::sheet::DefinedName>,
 ) -> Result<Sheet, PdfError> {
     allowed(e, &["name", "style-name"])?;
     let name = e
@@ -702,11 +737,29 @@ fn worksheet(
     // The default cell style of each column, by column index, where one is set.
     let mut column_defaults: Vec<Option<String>> = Vec::new();
     let mut closed = false;
+    let mut in_names = false;
     while let Some(event) = reader.read_event() {
         match event {
             Event::End(name) if name == e.qname => {
                 closed = true;
                 break;
+            }
+            // Names scoped to this sheet, which LibreOffice writes inside the table.
+            Event::Start(names) if names.is(ns::ODF_TABLE, "named-expressions") => {
+                in_names = !names.self_closing;
+            }
+            Event::End(name) if in_names && name.rsplit(':').next() == Some("named-expressions") => {
+                in_names = false;
+            }
+            Event::Start(named)
+                if in_names
+                    && (named.is(ns::ODF_TABLE, "named-expression")
+                        || named.is(ns::ODF_TABLE, "named-range")) =>
+            {
+                if scoped.len() >= 4096 {
+                    return Err(refuse("defined name count exceeds 4096"));
+                }
+                scoped.push(defined_name(&named)?);
             }
             Event::Start(column) if column.is(ns::ODF_TABLE, "table-column") => {
                 allowed(
@@ -1199,34 +1252,14 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                 if book.defined_names.len() >= 4096 {
                     return Err(refuse("defined name count exceeds 4096"));
                 }
-                let name = e
-                    .attr_local("name")
-                    .filter(|n| !n.trim().is_empty())
-                    .ok_or_else(|| refuse("defined name has no name"))?;
-                let refers_to = if let Some(expression) = e.attr_local("expression") {
-                    crate::odf_formula::from_odf(expression)
-                } else if let Some(address) = e.attr_local("cell-range-address") {
-                    let address = if address.starts_with(['$', '.', '\'']) {
-                        address.to_string()
-                    } else {
-                        format!("${address}")
-                    };
-                    crate::odf_formula::from_odf(&format!("of:=[{address}]"))
-                } else {
-                    None
-                }
-                .ok_or_else(|| refuse("unsupported defined-name expression"))?;
-                book.defined_names.push(crate::sheet::DefinedName {
-                    name: name.to_string(),
-                    refers_to,
-                    sheet: None,
-                });
+                book.defined_names.push(defined_name(&e)?);
                 continue;
             }
             if e.is(ns::ODF_TABLE, "table") && spreadsheet {
                 if book.sheets.len() >= 128 {
                     return Err(refuse("worksheet count exceeds 128"));
                 }
+                let mut scoped = Vec::new();
                 let sheet = worksheet(
                     &mut reader,
                     &e,
@@ -1235,10 +1268,21 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                     &mut text_budget,
                     &mut height_slots,
                     &formats,
+                    &mut scoped,
                 )?;
                 if !names.insert(sheet.name.to_lowercase()) {
                     return Err(refuse("duplicate worksheet name"));
                 }
+                // Names a sheet holds are scoped to it, as `localSheetId` scopes an xlsx name.
+                if book.defined_names.len() + scoped.len() > 4096 {
+                    return Err(refuse("defined name count exceeds 4096"));
+                }
+                let index = book.sheets.len() as u32;
+                book.defined_names
+                    .extend(scoped.into_iter().map(|name| crate::sheet::DefinedName {
+                        sheet: Some(index),
+                        ..name
+                    }));
                 book.sheets.push(sheet);
             } else if in_spreadsheet {
                 return Err(refuse("unsupported spreadsheet-level content"));

@@ -470,6 +470,9 @@ impl CellStyles {
                 false => Some(code.clone()),
             };
         }
+        if let Some(code) = crate::formats::builtin_format_code(id) {
+            return Some(code.to_string());
+        }
         // A built-in id with no code of its own is only worth carrying when it
         // changes how the number reads; the date formats are that case.
         match crate::formats::is_date_format(id, None) {

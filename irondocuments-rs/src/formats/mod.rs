@@ -648,6 +648,30 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (y, m as u32, d as u32)
 }
 
+/// The code of an ECMA-376 built-in number format that has no code of its own in
+/// the workbook, for the ids Excel and LibreOffice write with a fixed meaning.
+///
+/// The date ids are not here: they are read through `is_date_format`, which keeps
+/// the `builtin:` spelling the writers already handle. Fractions (12, 13), the
+/// locale-dependent currency and time ids (5-8, 27-36, 41-44, 50-58) and the
+/// scientific ids other than 11 have no code here and still read as General.
+pub(crate) fn builtin_format_code(id: u32) -> Option<&'static str> {
+    Some(match id {
+        1 => "0",
+        2 => "0.00",
+        3 => "#,##0",
+        4 => "#,##0.00",
+        9 => "0%",
+        10 => "0.00%",
+        37 => "#,##0 ;(#,##0)",
+        38 => "#,##0 ;[Red](#,##0)",
+        39 => "#,##0.00;(#,##0.00)",
+        40 => "#,##0.00;[Red](#,##0.00)",
+        49 => "@",
+        _ => return None,
+    })
+}
+
 /// Whether a spreadsheet number format shows a date or a time.
 ///
 /// The built-in identifiers are fixed by the format; anything at 164 or above
@@ -681,6 +705,38 @@ pub(crate) fn is_date_format(id: u32, code: Option<&str>) -> bool {
         previous = ch;
     }
     false
+}
+
+#[cfg(test)]
+mod builtin_tests {
+    use super::builtin_format_code;
+
+    /// Each id with a fixed code reads as that code, and the code parses as a format.
+    #[test]
+    fn the_built_in_ids_with_a_fixed_code_parse_as_that_code() {
+        let codes = [
+            (1, "0"),
+            (2, "0.00"),
+            (3, "#,##0"),
+            (4, "#,##0.00"),
+            (9, "0%"),
+            (10, "0.00%"),
+            (37, "#,##0 ;(#,##0)"),
+            (38, "#,##0 ;[Red](#,##0)"),
+            (39, "#,##0.00;(#,##0.00)"),
+            (40, "#,##0.00;[Red](#,##0.00)"),
+            (49, "@"),
+        ];
+        for (id, code) in codes {
+            assert_eq!(builtin_format_code(id), Some(code), "id {id}");
+            crate::formats::odf::numbers::parse_sections(code)
+                .unwrap_or_else(|why| panic!("id {id} '{code}': {why}"));
+        }
+        // Fractions, locale-dependent ids and dates have no code here.
+        for id in [5, 12, 13, 14, 22, 27, 41, 45, 50] {
+            assert_eq!(builtin_format_code(id), None, "id {id}");
+        }
+    }
 }
 
 #[cfg(test)]

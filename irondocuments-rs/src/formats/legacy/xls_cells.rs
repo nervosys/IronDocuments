@@ -1153,6 +1153,9 @@ fn format_for(xf: u16, globals: &Globals) -> Option<String> {
             false => Some(code.clone()),
         };
     }
+    if let Some(code) = crate::formats::builtin_format_code(id as u32) {
+        return Some(code.to_string());
+    }
     match crate::formats::is_date_format(id as u32, None) {
         true => Some(format!("builtin:{id}")),
         false => None,

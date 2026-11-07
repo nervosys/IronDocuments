@@ -266,7 +266,7 @@ fn ods_data_styles_that_cannot_be_expressed_are_refused_with_a_reason() {
             "conditional",
         ),
         (
-            "<number:number-style style:name=\"N\"><style:text-properties fo:color=\"#ff0000\"/><number:number number:decimal-places=\"0\"/></number:number-style>",
+            "<number:number-style style:name=\"N\"><style:text-properties fo:font-size=\"12pt\"/><number:number number:decimal-places=\"0\"/></number:number-style>",
             "colour",
         ),
         (
@@ -411,6 +411,70 @@ fn scientific_notation_reads_from_number_styles() {
     // Scientific notation is a number, not a percentage or a date.
     let percentage = "<number:percentage-style style:name=\"N\"><number:scientific-number number:decimal-places=\"2\"/><number:text>%</number:text></number:percentage-style>";
     assert!(format_of(percentage).is_err());
+}
+
+#[test]
+fn sections_and_colours_read_as_one_code_and_round_trip() {
+    for code in [
+        "[Red]0.00",
+        "[Blue]#,##0;[Red]-#,##0",
+        "\"$\"#,##0_);\\(\"$\"#,##0\\)",
+        "0;[Red]-0",
+        "[>100]\"big \"0;0.00",
+        "[<0]\"neg \"0;[>100]\"big \"0;0",
+        "#,##0.00;(#,##0.00);\"-\"",
+        "0;-0;0;\"T:\"@",
+        "[Cyan]0;[Magenta]-0;[Yellow]0;[White]@",
+    ] {
+        let sections = parse_sections(code).unwrap_or_else(|why| panic!("{code}: {why}"));
+        let canonical = render_sections(&sections);
+        assert_eq!(parse_sections(&canonical).unwrap(), sections, "{code}");
+    }
+}
+
+#[test]
+fn section_shapes_that_cannot_be_expressed_are_refused_with_a_reason() {
+    for (code, reason) in [
+        ("0;0;0;0;0", "at most four"),
+        ("[>100]0", "single conditional"),
+        ("[>100]0;[<0]0;[>5]0;0", "four sections"),
+        ("[>100]0;0;0", "three sections"),
+        ("0;[>5]0", "only the first"),
+        ("[>100]0;[<0]0;0;\"T\"@", "conditions with four"),
+        ("0;0;0;0", "text placeholder"),
+        ("0;;0", "empty format section"),
+        ("[Red][Blue]0", "two colours"),
+        ("[<>5]0;0", "not-equal"),
+        ("[h]:mm;0", "not implemented"),
+        ("0;0;0;@0", "cannot also show"),
+        ("0%;0", "percent and scientific sections"),
+        ("[>100]0;0;\"x\"", "three sections"),
+        ("0;0.0\"", "not closed"),
+    ] {
+        let why = parse_sections(code).expect_err(code);
+        assert!(why.contains(reason), "{code}: {why}");
+    }
+}
+
+#[test]
+fn the_section_that_holds_a_value_and_its_sign_follow_libreoffice() {
+    let shown = |code: &str, value: f64| {
+        let sections = parse_sections(code).unwrap();
+        let (index, sign) = select(&sections, value);
+        (index, sign)
+    };
+    // Two sections: the first takes zero and positives, the second takes negatives unsigned.
+    assert_eq!(shown("0;[Red]-0", 0.0), (0, Sign::Absolute));
+    assert_eq!(shown("0;[Red]-0", -7.0), (1, Sign::Absolute));
+    // Three sections: the third takes zero.
+    assert_eq!(shown("0;-0;\"z\"", 0.0), (2, Sign::Absolute));
+    assert_eq!(shown("0;-0;\"z\"", -5.0), (1, Sign::Absolute));
+    // Conditions: a matching first section takes its value with a minus sign if negative.
+    assert_eq!(shown("[<-5]0;0.0", -10.0), (0, Sign::Minus));
+    assert_eq!(shown("[<-5]0;0.0", -5.0), (1, Sign::Absolute));
+    assert_eq!(shown("[>100]\"big \"0;0.00", -1234.5), (1, Sign::Absolute));
+    assert_eq!(shown("[<0]\"neg \"0;[>100]\"big \"0;0", 150.0), (1, Sign::Absolute));
+    assert_eq!(shown("[<0]\"neg \"0;[>100]\"big \"0;0", -5.0), (0, Sign::Minus));
 }
 
 #[test]

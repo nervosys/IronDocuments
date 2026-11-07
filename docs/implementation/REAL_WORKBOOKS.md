@@ -258,21 +258,44 @@ Two Excel 97-2003 files from this machine, both Microsoft-written: `Office16/SAM
 ```text
 file                                     producer                   shs  cells forms imported disag unsup  unp cyc   xlsx    ods
 nvidia-CUDA_Occupancy_Calculator.xls     BIFF (binary .xls)           0      0     0 REFUSED      0     0    0   0      -      -
-office-SOLVSAMP.xls                      BIFF (binary .xls)           7    880   151 yes          0     0    0   0     61    ERR
+office-SOLVSAMP.xls                      BIFF (binary .xls)           7    880   151 yes          0     0    0   0     61    yes
 ```
 
 - **CUDA_Occupancy_Calculator.xls:** refused, with `Unsupported: the array (matrix) formula over Q89:Q89 in 'Calculator' is not modelled`. This is the array-formula refusal, and the message names the range and sheet.
 - **SOLVSAMP.xls:** imports as 7 sheets, 880 cells and 151 formulas. Recalculation agrees with the cached values on every formula (0 disagreements, 0 unparsed). The structural edit replay is ok.
   - The xlsx round trip changes 61 text cells. The file stores leading and trailing spaces (for example `   Target cell`). The xls import keeps them as stored, and the xlsx writer writes them with `xml:space="preserve"`, but the xlsx reader trims text values on read. The xlsx reader's trimming is pre-existing and was not changed here, so the two readers now disagree on such text. This is a decision for the owner.
-  - The ODS export no longer fails on the `_` padding of that format. It fails on the `;` section separator in `"$"#,##0_);\("$"#,##0\)`, which is now the next blocker (see "Number format padding" below).
+  - The ODS export now succeeds, and the file reopens as 7 sheets and 880 cells. Against LibreOffice's displayed text for the original (every sheet, `csv` with "as shown"), six sheets are identical. `Portfolio of Securities` differs in seven cells (rows 23 to 29): the original shows `1` and the export shows `TRUE`. The xls reader gives those formula results the boolean value, which Excel shows as TRUE; LibreOffice shows the stored number on import. Left as a reader decision. No refusal remains on export or reopen for this file.
+  - Two causes of the earlier differences were fixed on the way: built-in ids 3, 4, 9, 10, 37-40 and 49 were dropped to General (see "Built-in number formats" below), and a formula cell with no format of its own inherited the percentage of the cells it refers to in LibreOffice (`Portfolio of Securities`, row 21, `16.44%` for `0.1644`). Such formula cells now carry an explicit General style on ODS export.
 
 ## Number format padding, 2026-11-07
 
 Excel's `_c` (pad with the width of `c`) is written to ODS as LibreOffice writes it: a space carrying `loext:blank-width-char="c"`, which the reader also accepts, including the merged form LibreOffice uses beside literal text. TEXT shows the padding as one space. The fixture is `tests/fixtures/lo/number_blanks.{ods,xlsx}` (LibreOffice 26.8, both files), and `tests/number_blanks_ods.rs` checks the codes, the value round trip, and that LibreOffice's displayed text for the export equals its displayed text for the xlsx. That last check runs when `soffice` is found (`IRON_SOFFICE`, or the default Windows path) and passes here.
 
-SOLVSAMP.xls has six distinct number formats. Three export to ODS (`0.0`, `0.0%`, `0.000`). Three are refused, each by the `;` section separator (`"$"#,##0.00_);\("$"#,##0.00\)`, and two also with `[Red]`). Sections are not modelled: a two-section code needs a condition-mapped data style on export and reading, and `TEXT` must choose the section by sign. That is a decision for the owner, not a small change.
+## Number format sections, 2026-11-07
+
+Number formats now carry up to four sections (`pos;neg;zero;text`), conditions such as `[>100]` or `[<-5]`, and colour names such as `[Red]`. They are parsed for xlsx, xls and ODS, shown by `TEXT()`, written to ODS in LibreOffice's shape (a base style with `style:map` children for conditions, and a text style for four sections), and read back from ODS. The sign rules are LibreOffice's: a two-section negative shows its absolute value, a three-section zero takes the third section, a conditional negative gets a minus unless its section writes one, and a conditional minus is dropped when the value rounds to zero.
+
+- Checked against LibreOffice 26.8 in three ways. A 238-case table (`src/calc.rs`, `section_formats_show_what_libreoffice_shows`) compares `TEXT()` with LibreOffice's displayed text. `tests/number_sections_ods.rs` pins 17 canonical codes, their LibreOffice display after export, and the round trip. Its fixtures are in `tests/fixtures/lo/sections/` (a subdirectory, so the chunk sweep does not read them; see below).
+- Two cases of the table are excluded and documented in the test.
+- Refused by name: a single section with a condition (`a single conditional section is not implemented`), and any section shape the reader cannot state. An unknown colour is refused, not guessed.
+- Divergence kept: a single section with a negative value that rounds to zero keeps its minus (`-0`, as Excel shows it), where LibreOffice drops it.
+
+SOLVSAMP.xls now exports (see the BIFF section above). Its `0.0`, `0.0%` and `0.000` formats were always exported. The `$`, parenthesis and `[Red]` formats now export as sections.
+
+## Built-in number formats, 2026-11-07
+
+ECMA-376 built-in ids with a fixed meaning now read as their codes on xls and xlsx (`formats::builtin_format_code`): 1-4, 9, 10, 37-40 and 49. Other built-ins still read as General: 5-8, 11-13, 41-44, 48 and 50-58 (locale currency and time forms, `0.00E+00`, fractions). Date built-ins (14-22, 27-36, 45-47) are kept as `builtin:N`, and the ODS writer still refuses them. That is the next refusal for a workbook that uses them.
+
+## Column runs, 2026-11-07
+
+A LibreOffice ODS whose trailing columns share a style (`number-columns-repeated="16381"`) is no longer refused. The reader keeps the runs and drops only default-width columns beyond the used area. The writer declares width-only columns without a grid cost. No ADF byte changed (the golden history test passes). Divergence kept: a default-width column beyond the used area is not written, so an empty default-width column with a style is lost on export.
+
+## Known divergences, 2026-11-07
+
+- `tests/fixtures/lo/scoped_names.ods`: `local*10` names a sheet-scoped name that is not in scope on its sheet. LibreOffice recalculates it to `#NAME?`. The model keeps the cached `10` that the file stores, and the export writes it. The test records this as a known divergence.
+- Spreadsheet chunks (`generate_chunks`) are cut from the typeset pages, and a number that fills its column leaves no gap, so adjacent cells join (`-1234.5-1234.5`). `tests/chunk_coverage.rs` found this on the `number_sections` fixture. The fix is in the typesetter, which feeds the pixel-matched render, so it is an open decision. The fixture is in a subdirectory so the sweep does not read it.
 
 Two findings outside the format code:
 
-- The LibreOffice-saved ODS fixtures in the repository all give their trailing columns (`number-columns-repeated="16381"`) a width style. The reader expands that to 16384 column widths, and the ODS writer's 1024-column grid bound then refuses the export. The same is likely for any LibreOffice ODS that states its default column width; this was not tested beyond the fixtures. The fixture is therefore exported from its xlsx twin. A fix needs column widths kept as ranges, not expanded per column; a decision for the owner.
-- Built-in xlsx format ids (`builtin:`) are still refused on ODS export, as before. SOLVSAMP does not use them.
+- The trailing-column finding above is resolved; see "Column runs". The fixtures are no longer exported from their xlsx twins.
+- Built-in xlsx date ids are still refused on ODS export (see "Built-in number formats"). SOLVSAMP does not use them.

@@ -41,7 +41,10 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use crate::formats::odf::numbers::{Field as FormatField, Piece as FormatPiece, parse_code};
+use crate::formats::odf::numbers::{
+    Field as FormatField, Piece as FormatPiece, Section as FormatSection,
+    Sign as SectionSign, parse_sections, select as select_section,
+};
 use crate::formats::{civil_from_serial, format_number, serial_from_civil};
 use crate::sheet::{Cell, CellError, DefinedName, Sheet, Value, Workbook, parse_a1};
 
@@ -2585,17 +2588,24 @@ fn parse_value_text(text: &str) -> Option<f64> {
 
 /// TEXT(value, format): the value shown in a number format.
 ///
-/// The format is read by [`parse_code`] and so is limited to what that reader
-/// expresses: digit placeholders with `,` grouping and decimals, scientific
-/// notation, a percent sign, literal text, the `@` text placeholder, and date and
-/// time fields. Sections separated by `;`, conditions and colours are refused with
-/// `#VALUE!`. Text that is not a number comes back unchanged, as Excel has it,
-/// unless the format has a `@` placeholder, which shows the text in the format.
+/// The format is read by [`parse_sections`]. One section is what that reader expresses:
+/// digit placeholders with `,` grouping and decimals, scientific notation, a percent
+/// sign, literal text, the `@` text placeholder, and date and time fields. Up to four
+/// sections separated by `;` are read with their conditions and colours. A section is
+/// chosen and its sign shown as LibreOffice shows them (see [`select_section`]), and
+/// colours do not change the text. Text that is not a number comes back unchanged, as
+/// Excel has it, unless the format has a `@` placeholder, which shows the text in the
+/// format.
 fn format_text(value: &Value, format: &str) -> Result<String, CellError> {
-    if format.contains(';') {
-        return Err(CellError::Value);
+    let sections = parse_sections(format).map_err(|_| CellError::Value)?;
+    match sections.as_slice() {
+        [section] if section.condition.is_none() => format_pieces(value, &section.pieces),
+        _ => format_sections(value, &sections),
     }
-    let pieces = parse_code(format).map_err(|_| CellError::Value)?;
+}
+
+/// TEXT for a format of one section: the value shown in its pieces.
+fn format_pieces(value: &Value, pieces: &[FormatPiece]) -> Result<String, CellError> {
     // A text placeholder shows the cell's text as written. A number in such a
     // format shows as General, the way a text-formatted cell does.
     let placeholder = pieces
@@ -2613,7 +2623,7 @@ fn format_text(value: &Value, format: &str) -> Result<String, CellError> {
     let number = match value {
         Value::Number(number) => *number,
         Value::Empty => 0.0,
-        Value::Text(text) if placeholder => return Ok(render_text(&pieces, text)),
+        Value::Text(text) if placeholder => return Ok(render_text(pieces, text)),
         Value::Text(text) => match parse_value_text(text) {
             Some(number) => number,
             None => return Ok(text.clone()),
@@ -2625,9 +2635,55 @@ fn format_text(value: &Value, format: &str) -> Result<String, CellError> {
         .iter()
         .any(|piece| matches!(piece, FormatPiece::Field(_)))
     {
-        true => render_date(&pieces, number),
-        false => Ok(render_number(&pieces, number)),
+        true => render_date(pieces, number),
+        false => Ok(render_number(pieces, number)),
     }
+}
+
+/// TEXT for a format of several sections: the section that holds the value, shown with
+/// the sign that section takes. A text value takes the fourth section, when there is one,
+/// and otherwise shows as it is, as a number when it reads as one.
+fn format_sections(value: &Value, sections: &[FormatSection]) -> Result<String, CellError> {
+    let number = match value {
+        Value::Number(number) => *number,
+        Value::Empty => 0.0,
+        Value::Text(text) if sections.len() == 4 => {
+            return Ok(render_text(&sections[3].pieces, text));
+        }
+        Value::Text(text) => match parse_value_text(text) {
+            Some(number) => number,
+            None => return Ok(text.clone()),
+        },
+        Value::Bool(_) => return Ok(value.to_text()),
+        Value::Error(error) => return Err(*error),
+    };
+    let (index, sign) = select_section(sections, number);
+    let pieces = &sections[index].pieces;
+    Ok(match sign {
+        SectionSign::Own => render_number(pieces, number),
+        SectionSign::Absolute => render_number(pieces, number.abs()),
+        SectionSign::Minus => {
+            let shown = render_number(pieces, number.abs());
+            // LibreOffice writes no minus for a value that displays as zero.
+            if shows_zero(pieces, number.abs()) {
+                shown
+            } else {
+                format!("-{shown}")
+            }
+        }
+    })
+}
+
+/// Whether `number`, the absolute value shown by a section, rounds to zero at the
+/// section's first number's decimal places.
+fn shows_zero(pieces: &[FormatPiece], number: f64) -> bool {
+    pieces
+        .iter()
+        .find_map(|piece| match piece {
+            FormatPiece::Number { decimals, .. } => Some(*decimals),
+            _ => None,
+        })
+        .is_some_and(|decimals| (number * 10f64.powi(decimals as i32)).round() == 0.0)
 }
 
 /// A text format applied to text: its literal parts around the text.
@@ -6067,7 +6123,10 @@ mod tests {
         // TEXT takes the subset of number formats the reader expresses. Sections
         // are not in it, so the cell is #VALUE!, not a guess. A bare digit
         // placeholder is in it, and rounds as the cell would.
-        assert_eq!(eval("TEXT(1,\"0;-0\")"), value_error());
+        assert_eq!(eval("TEXT(1,\"0;-0\")"), txt("1"));
+        assert_eq!(eval("TEXT(-1,\"0;-0\")"), txt("-1"));
+        assert_eq!(eval("TEXT(0,\"0;-0;\"\"zero\"\"\")"), txt("zero"));
+        assert_eq!(eval("TEXT(\"hi\",\"0;-0;0;\"\"T:\"\"@\")"), txt("T:hi"));
         assert_eq!(eval("TEXT(0.5,\"#\")"), txt("1"));
     }
 
@@ -6131,6 +6190,268 @@ mod tests {
             if !cfg!(debug_assertions) {
                 assert!(elapsed.as_secs_f64() < 5.0, "{label}: {elapsed:?}");
             }
+        }
+    }
+
+    /// What LibreOffice 26.8 shows for each format of the section matrix, against TEXT
+    /// here. The rows are values: -1234.5 down to 1234.5, zero, and text (`hi0` and so on).
+    /// The matrix is `tests/fixtures/lo/sections/number_sections.ods`, and its display is LibreOffice's
+    /// CSV export with "save cell contents as shown".
+    ///
+    /// One known difference is excluded: a negative value that rounds to zero in a single
+    /// section. LibreOffice shows `0` for `0` and `[Red]0` at -0.4, and TEXT keeps the
+    /// minus that Excel shows (`-0`), as the single-section tests above do.
+    #[test]
+    fn section_formats_show_what_libreoffice_shows() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("0", "-1234.5", "-1235"),
+            ("[Red]0", "-1234.5", "-1235"),
+            ("0;[Red]-0", "-1234.5", "-1235"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "-1234.5", "($1,235)"),
+            ("#,##0.00;(#,##0.00);\"-\"", "-1234.5", "(1,234.50)"),
+            ("0;-0;\"z\"", "-1234.5", "-1235"),
+            ("0;-0;0;\"T:\"@", "-1234.5", "-1235"),
+            ("[>100]\"big \"0;0.00", "-1234.5", "1234.50"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "-1234.5", "-neg 1235"),
+            ("[<-5]0;0.0", "-1234.5", "-1235"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "-1234.5", "-1235"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "-1234.5", "-1,234.5"),
+            ("[Black]0;-0", "-1234.5", "-1235"),
+            ("[>=10]0;[<=-10]-0;0.00", "-1234.5", "-1235"),
+            ("[=0]\"zero\";0.00", "-1234.5", "1234.50"),
+            ("[Red][>100]0;0.0", "-1234.5", "1234.5"),
+            ("0.00;[Red]-0.00;0", "-1234.5", "-1234.50"),
+            ("0", "-150.0", "-150"),
+            ("[Red]0", "-150.0", "-150"),
+            ("0;[Red]-0", "-150.0", "-150"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "-150.0", "($150)"),
+            ("#,##0.00;(#,##0.00);\"-\"", "-150.0", "(150.00)"),
+            ("0;-0;\"z\"", "-150.0", "-150"),
+            ("0;-0;0;\"T:\"@", "-150.0", "-150"),
+            ("[>100]\"big \"0;0.00", "-150.0", "150.00"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "-150.0", "-neg 150"),
+            ("[<-5]0;0.0", "-150.0", "-150"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "-150.0", "-150"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "-150.0", "-150.0"),
+            ("[Black]0;-0", "-150.0", "-150"),
+            ("[>=10]0;[<=-10]-0;0.00", "-150.0", "-150"),
+            ("[=0]\"zero\";0.00", "-150.0", "150.00"),
+            ("[Red][>100]0;0.0", "-150.0", "150.0"),
+            ("0.00;[Red]-0.00;0", "-150.0", "-150.00"),
+            ("0", "-12.5", "-13"),
+            ("[Red]0", "-12.5", "-13"),
+            ("0;[Red]-0", "-12.5", "-13"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "-12.5", "($13)"),
+            ("#,##0.00;(#,##0.00);\"-\"", "-12.5", "(12.50)"),
+            ("0;-0;\"z\"", "-12.5", "-13"),
+            ("0;-0;0;\"T:\"@", "-12.5", "-13"),
+            ("[>100]\"big \"0;0.00", "-12.5", "12.50"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "-12.5", "-neg 13"),
+            ("[<-5]0;0.0", "-12.5", "-13"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "-12.5", "-13"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "-12.5", "-12.5"),
+            ("[Black]0;-0", "-12.5", "-13"),
+            ("[>=10]0;[<=-10]-0;0.00", "-12.5", "-13"),
+            ("[=0]\"zero\";0.00", "-12.5", "12.50"),
+            ("[Red][>100]0;0.0", "-12.5", "12.5"),
+            ("0.00;[Red]-0.00;0", "-12.5", "-12.50"),
+            ("0", "-10.0", "-10"),
+            ("[Red]0", "-10.0", "-10"),
+            ("0;[Red]-0", "-10.0", "-10"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "-10.0", "($10)"),
+            ("#,##0.00;(#,##0.00);\"-\"", "-10.0", "(10.00)"),
+            ("0;-0;\"z\"", "-10.0", "-10"),
+            ("0;-0;0;\"T:\"@", "-10.0", "-10"),
+            ("[>100]\"big \"0;0.00", "-10.0", "10.00"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "-10.0", "-neg 10"),
+            ("[<-5]0;0.0", "-10.0", "-10"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "-10.0", "-10"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "-10.0", "-10.0"),
+            ("[Black]0;-0", "-10.0", "-10"),
+            ("[>=10]0;[<=-10]-0;0.00", "-10.0", "-10"),
+            ("[=0]\"zero\";0.00", "-10.0", "10.00"),
+            ("[Red][>100]0;0.0", "-10.0", "10.0"),
+            ("0.00;[Red]-0.00;0", "-10.0", "-10.00"),
+            ("0", "-5.0", "-5"),
+            ("[Red]0", "-5.0", "-5"),
+            ("0;[Red]-0", "-5.0", "-5"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "-5.0", "($5)"),
+            ("#,##0.00;(#,##0.00);\"-\"", "-5.0", "(5.00)"),
+            ("0;-0;\"z\"", "-5.0", "-5"),
+            ("0;-0;0;\"T:\"@", "-5.0", "-5"),
+            ("[>100]\"big \"0;0.00", "-5.0", "5.00"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "-5.0", "-neg 5"),
+            ("[<-5]0;0.0", "-5.0", "5.0"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "-5.0", "-5"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "-5.0", "-5.0"),
+            ("[Black]0;-0", "-5.0", "-5"),
+            ("[>=10]0;[<=-10]-0;0.00", "-5.0", "5.00"),
+            ("[=0]\"zero\";0.00", "-5.0", "5.00"),
+            ("[Red][>100]0;0.0", "-5.0", "5.0"),
+            ("0.00;[Red]-0.00;0", "-5.0", "-5.00"),
+            ("0", "-0.4", "0"),
+            ("[Red]0", "-0.4", "0"),
+            ("0;[Red]-0", "-0.4", "-0"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "-0.4", "($0)"),
+            ("#,##0.00;(#,##0.00);\"-\"", "-0.4", "(0.40)"),
+            ("0;-0;\"z\"", "-0.4", "-0"),
+            ("0;-0;0;\"T:\"@", "-0.4", "-0"),
+            ("[>100]\"big \"0;0.00", "-0.4", "0.40"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "-0.4", "neg 0"),
+            ("[<-5]0;0.0", "-0.4", "0.4"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "-0.4", "-0"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "-0.4", "-0.4"),
+            ("[Black]0;-0", "-0.4", "-0"),
+            ("[>=10]0;[<=-10]-0;0.00", "-0.4", "0.40"),
+            ("[=0]\"zero\";0.00", "-0.4", "0.40"),
+            ("[Red][>100]0;0.0", "-0.4", "0.4"),
+            ("0.00;[Red]-0.00;0", "-0.4", "-0.40"),
+            ("0", "0.0", "0"),
+            ("[Red]0", "0.0", "0"),
+            ("0;[Red]-0", "0.0", "0"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "0.0", "$0 "),
+            ("#,##0.00;(#,##0.00);\"-\"", "0.0", "-"),
+            ("0;-0;\"z\"", "0.0", "z"),
+            ("0;-0;0;\"T:\"@", "0.0", "0"),
+            ("[>100]\"big \"0;0.00", "0.0", "0.00"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "0.0", "0"),
+            ("[<-5]0;0.0", "0.0", "0.0"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "0.0", "0"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "0.0", "0.0"),
+            ("[Black]0;-0", "0.0", "0"),
+            ("[>=10]0;[<=-10]-0;0.00", "0.0", "0.00"),
+            ("[=0]\"zero\";0.00", "0.0", "zero"),
+            ("[Red][>100]0;0.0", "0.0", "0.0"),
+            ("0.00;[Red]-0.00;0", "0.0", "0"),
+            ("0", "0.4", "0"),
+            ("[Red]0", "0.4", "0"),
+            ("0;[Red]-0", "0.4", "0"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "0.4", "$0 "),
+            ("#,##0.00;(#,##0.00);\"-\"", "0.4", "0.40"),
+            ("0;-0;\"z\"", "0.4", "0"),
+            ("0;-0;0;\"T:\"@", "0.4", "0"),
+            ("[>100]\"big \"0;0.00", "0.4", "0.40"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "0.4", "0"),
+            ("[<-5]0;0.0", "0.4", "0.4"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "0.4", "0"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "0.4", "0.4"),
+            ("[Black]0;-0", "0.4", "0"),
+            ("[>=10]0;[<=-10]-0;0.00", "0.4", "0.40"),
+            ("[=0]\"zero\";0.00", "0.4", "0.40"),
+            ("[Red][>100]0;0.0", "0.4", "0.4"),
+            ("0.00;[Red]-0.00;0", "0.4", "0.40"),
+            ("0", "5.0", "5"),
+            ("[Red]0", "5.0", "5"),
+            ("0;[Red]-0", "5.0", "5"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "5.0", "$5 "),
+            ("#,##0.00;(#,##0.00);\"-\"", "5.0", "5.00"),
+            ("0;-0;\"z\"", "5.0", "5"),
+            ("0;-0;0;\"T:\"@", "5.0", "5"),
+            ("[>100]\"big \"0;0.00", "5.0", "5.00"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "5.0", "5"),
+            ("[<-5]0;0.0", "5.0", "5.0"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "5.0", "5"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "5.0", "5.0"),
+            ("[Black]0;-0", "5.0", "5"),
+            ("[>=10]0;[<=-10]-0;0.00", "5.0", "5.00"),
+            ("[=0]\"zero\";0.00", "5.0", "5.00"),
+            ("[Red][>100]0;0.0", "5.0", "5.0"),
+            ("0.00;[Red]-0.00;0", "5.0", "5.00"),
+            ("0", "10.0", "10"),
+            ("[Red]0", "10.0", "10"),
+            ("0;[Red]-0", "10.0", "10"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "10.0", "$10 "),
+            ("#,##0.00;(#,##0.00);\"-\"", "10.0", "10.00"),
+            ("0;-0;\"z\"", "10.0", "10"),
+            ("0;-0;0;\"T:\"@", "10.0", "10"),
+            ("[>100]\"big \"0;0.00", "10.0", "10.00"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "10.0", "10"),
+            ("[<-5]0;0.0", "10.0", "10.0"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "10.0", "10"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "10.0", "10.0"),
+            ("[Black]0;-0", "10.0", "10"),
+            ("[>=10]0;[<=-10]-0;0.00", "10.0", "10"),
+            ("[=0]\"zero\";0.00", "10.0", "10.00"),
+            ("[Red][>100]0;0.0", "10.0", "10.0"),
+            ("0.00;[Red]-0.00;0", "10.0", "10.00"),
+            ("0", "100.0", "100"),
+            ("[Red]0", "100.0", "100"),
+            ("0;[Red]-0", "100.0", "100"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "100.0", "$100 "),
+            ("#,##0.00;(#,##0.00);\"-\"", "100.0", "100.00"),
+            ("0;-0;\"z\"", "100.0", "100"),
+            ("0;-0;0;\"T:\"@", "100.0", "100"),
+            ("[>100]\"big \"0;0.00", "100.0", "100.00"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "100.0", "100"),
+            ("[<-5]0;0.0", "100.0", "100.0"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "100.0", "100"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "100.0", "100.0"),
+            ("[Black]0;-0", "100.0", "100"),
+            ("[>=10]0;[<=-10]-0;0.00", "100.0", "100"),
+            ("[=0]\"zero\";0.00", "100.0", "100.00"),
+            ("[Red][>100]0;0.0", "100.0", "100.0"),
+            ("0.00;[Red]-0.00;0", "100.0", "100.00"),
+            ("0", "150.0", "150"),
+            ("[Red]0", "150.0", "150"),
+            ("0;[Red]-0", "150.0", "150"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "150.0", "$150 "),
+            ("#,##0.00;(#,##0.00);\"-\"", "150.0", "150.00"),
+            ("0;-0;\"z\"", "150.0", "150"),
+            ("0;-0;0;\"T:\"@", "150.0", "150"),
+            ("[>100]\"big \"0;0.00", "150.0", "big 150"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "150.0", "big 150"),
+            ("[<-5]0;0.0", "150.0", "150.0"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "150.0", "150"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "150.0", "150.0"),
+            ("[Black]0;-0", "150.0", "150"),
+            ("[>=10]0;[<=-10]-0;0.00", "150.0", "150"),
+            ("[=0]\"zero\";0.00", "150.0", "150.00"),
+            ("[Red][>100]0;0.0", "150.0", "150"),
+            ("0.00;[Red]-0.00;0", "150.0", "150.00"),
+            ("0", "1234.5", "1235"),
+            ("[Red]0", "1234.5", "1235"),
+            ("0;[Red]-0", "1234.5", "1235"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "1234.5", "$1,235 "),
+            ("#,##0.00;(#,##0.00);\"-\"", "1234.5", "1,234.50"),
+            ("0;-0;\"z\"", "1234.5", "1235"),
+            ("0;-0;0;\"T:\"@", "1234.5", "1235"),
+            ("[>100]\"big \"0;0.00", "1234.5", "big 1235"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "1234.5", "big 1235"),
+            ("[<-5]0;0.0", "1234.5", "1234.5"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "1234.5", "1235"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "1234.5", "1,234.5"),
+            ("[Black]0;-0", "1234.5", "1235"),
+            ("[>=10]0;[<=-10]-0;0.00", "1234.5", "1235"),
+            ("[=0]\"zero\";0.00", "1234.5", "1234.50"),
+            ("[Red][>100]0;0.0", "1234.5", "1235"),
+            ("0.00;[Red]-0.00;0", "1234.5", "1234.50"),
+            ("0", "hi0", "hi0"),
+            ("[Red]0", "hi1", "hi1"),
+            ("0;[Red]-0", "hi2", "hi2"),
+            ("\"$\"#,##0_);\\(\"$\"#,##0\\)", "hi3", "hi3"),
+            ("#,##0.00;(#,##0.00);\"-\"", "hi4", "hi4"),
+            ("0;-0;\"z\"", "hi5", "hi5"),
+            ("0;-0;0;\"T:\"@", "hi6", "T:hi6"),
+            ("[>100]\"big \"0;0.00", "hi7", "hi7"),
+            ("[<0]\"neg \"0;[>100]\"big \"0;0", "hi8", "hi8"),
+            ("[<-5]0;0.0", "hi9", "hi9"),
+            ("[Cyan]0;[Magenta]-0;[Yellow]0;[White]@", "hi10", "hi10"),
+            ("[Blue]#,##0.0;[Green]-#,##0.0", "hi11", "hi11"),
+            ("[Black]0;-0", "hi12", "hi12"),
+            ("[>=10]0;[<=-10]-0;0.00", "hi13", "hi13"),
+            ("[=0]\"zero\";0.00", "hi14", "hi14"),
+            ("[Red][>100]0;0.0", "hi15", "hi15"),
+            ("0.00;[Red]-0.00;0", "hi16", "hi16"),
+        ];
+        for &(format, value, shown) in cases {
+            if value == "-0.4" && (format == "0" || format == "[Red]0") {
+                continue;
+            }
+            let value = match value.parse::<f64>() {
+                Ok(number) => Value::Number(number),
+                Err(_) => Value::Text(value.into()),
+            };
+            assert_eq!(format_text(&value, format).unwrap(), shown, "TEXT of {format}");
         }
     }
 }

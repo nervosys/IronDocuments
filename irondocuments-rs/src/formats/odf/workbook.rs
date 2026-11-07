@@ -713,6 +713,62 @@ fn defined_name(e: &Element) -> Result<crate::sheet::DefinedName, PdfError> {
     })
 }
 
+/// One `table:table-column` declaration: columns `start..end` with one width and visibility.
+struct ColumnRun {
+    start: u32,
+    end: u32,
+    width: Option<f64>,
+    hidden: bool,
+}
+
+/// The default cell style of column `column`, from the sorted runs of `column_defaults`.
+fn column_default_at(runs: &[(u32, u32, String)], column: u32) -> Option<&str> {
+    let index = runs.partition_point(|(_, end, _)| *end <= column);
+    runs.get(index)
+        .filter(|(start, _, _)| *start <= column)
+        .map(|(_, _, style)| style.as_str())
+}
+
+/// Expands the column declarations into the sheet's column widths and hidden columns.
+///
+/// LibreOffice styles every column it does not otherwise style, so the run that reaches
+/// the last column carries the file's default width. That width is not stored past the
+/// last used column (a cell or a merge); there a column reads as unstated, which the
+/// model takes as the default. Every other width is stored, so a width the author set is
+/// never dropped, and widths in the used area are stored whatever their value. Hidden
+/// columns are stored as declared. A sheet whose trailing columns all share the default
+/// therefore stores only its used columns.
+fn materialize_columns(sheet: &mut Sheet, runs: &[ColumnRun]) {
+    let used = sheet
+        .cells
+        .iter()
+        .map(|cell| cell.column + 1)
+        .chain(sheet.merges.iter().map(|m| m.last_column + 1))
+        .max()
+        .unwrap_or(0);
+    let default = runs
+        .last()
+        .filter(|run| run.end == 16384)
+        .and_then(|run| run.width);
+    for run in runs {
+        if run.hidden {
+            sheet.hidden_columns.extend(run.start..run.end);
+        }
+        let Some(width) = run.width else { continue };
+        let end = if Some(width) == default {
+            run.end.min(used.max(run.start))
+        } else {
+            run.end
+        };
+        if end > run.start {
+            if sheet.column_widths.len() < end as usize {
+                sheet.column_widths.resize(end as usize, 0.0);
+            }
+            sheet.column_widths[run.start as usize..end as usize].fill(width);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worksheet(
     reader: &mut Reader<'_>,
@@ -734,8 +790,11 @@ fn worksheet(
     let mut covered = HashSet::new();
     let mut row = 0u32;
     let mut column_definition = 0u32;
-    // The default cell style of each column, by column index, where one is set.
-    let mut column_defaults: Vec<Option<String>> = Vec::new();
+    // The column declarations as runs, so a sheet that styles every column costs no
+    // per-column storage; `materialize_columns` expands the ones it keeps.
+    let mut column_runs: Vec<ColumnRun> = Vec::new();
+    // The default cell style of each column run, as `(start, end, style)`, sorted.
+    let mut column_defaults: Vec<(u32, u32, String)> = Vec::new();
     let mut closed = false;
     let mut in_names = false;
     while let Some(event) = reader.read_event() {
@@ -779,25 +838,23 @@ fn worksheet(
                 if let Some(style) = column.attr_local("default-cell-style-name") {
                     default_cell(style, &styles.cells)?;
                     formats.resolve(style).map_err(|why| refuse(&why))?;
-                    if column_defaults.len() < end as usize {
-                        column_defaults.resize(end as usize, None);
-                    }
-                    column_defaults[column_definition as usize..end as usize]
-                        .fill(Some(style.to_string()));
+                    column_defaults.push((column_definition, end, style.to_string()));
                 }
-                if hidden(&column)? {
-                    sheet.hidden_columns.extend(column_definition..end);
-                }
-                if let Some(style) = column.attr_local("style-name") {
-                    let width = *styles
-                        .columns
-                        .get(style)
-                        .ok_or_else(|| refuse("unresolved column style"))?;
-                    if sheet.column_widths.len() < end as usize {
-                        sheet.column_widths.resize(end as usize, 0.0);
-                    }
-                    sheet.column_widths[column_definition as usize..end as usize].fill(width);
-                }
+                let width = match column.attr_local("style-name") {
+                    Some(style) => Some(
+                        *styles
+                            .columns
+                            .get(style)
+                            .ok_or_else(|| refuse("unresolved column style"))?,
+                    ),
+                    None => None,
+                };
+                column_runs.push(ColumnRun {
+                    start: column_definition,
+                    end,
+                    width,
+                    hidden: hidden(&column)?,
+                });
                 column_definition = end;
             }
             Event::Start(start) if start.is(ns::ODF_TABLE, "table-row") => {
@@ -889,9 +946,7 @@ fn worksheet(
                             }
                             let fallback = match &row_default {
                                 Some(style) => Some(style.as_str()),
-                                None => column_defaults
-                                    .get(column as usize)
-                                    .and_then(|s| s.as_deref()),
+                                None => column_default_at(&column_defaults, column),
                             };
                             let value = cell(reader, &start_cell, formats, fallback)?
                                 .or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
@@ -905,8 +960,7 @@ fn worksheet(
                                 && row_default.is_none()
                                 && start_cell.attr_local("style-name").is_none()
                                 && (column + 1..next).any(|c| {
-                                    column_defaults.get(c as usize).and_then(|s| s.as_deref())
-                                        != fallback
+                                    column_default_at(&column_defaults, c) != fallback
                                 })
                             {
                                 return Err(refuse(
@@ -997,6 +1051,7 @@ fn worksheet(
     if !closed {
         return Err(refuse("truncated worksheet"));
     }
+    materialize_columns(&mut sheet, &column_runs);
     let positions = crate::ods_merges::positions(&sheet)?;
     let expected: HashSet<_> = positions
         .iter()
@@ -1384,6 +1439,46 @@ mod tests {
         );
         assert!(parse(&cyclic).is_err());
     }
+    #[test]
+    fn trailing_columns_at_the_default_width_are_not_stored() {
+        // LibreOffice styles every column to the end with its default width; only the used
+        // area (column A here) keeps a width.
+        let data = package(
+            r#"<style:style style:name="co1" style:family="table-column"><style:table-column-properties style:column-width="1.905cm"/></style:style>"#,
+            r#"<table:table table:name="D"><table:table-column table:style-name="co1" table:number-columns-repeated="3"/><table:table-column table:style-name="co1" table:number-columns-repeated="16381"/><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let widths = &book.sheets[0].column_widths;
+        assert_eq!(widths.len(), 1, "only the used column is stored");
+        assert!((widths[0] - 1.905 / CM_PER_CHAR_UNIT).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_trailing_width_that_differs_from_the_default_is_kept() {
+        // Columns 1 to 16382 take the default (2.54 cm, the run that reaches the end);
+        // columns 16000 to 16382 were set to 1.905 cm, so they are kept.
+        let data = package(
+            r#"<style:style style:name="co1" style:family="table-column"><style:table-column-properties style:column-width="1.905cm"/></style:style><style:style style:name="co2" style:family="table-column"><style:table-column-properties style:column-width="2.54cm"/></style:style>"#,
+            r#"<table:table table:name="K"><table:table-column table:style-name="co2" table:number-columns-repeated="16000"/><table:table-column table:style-name="co1" table:number-columns-repeated="383"/><table:table-column table:style-name="co2" table:number-columns-repeated="1"/><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let widths = &book.sheets[0].column_widths;
+        assert_eq!(widths.len(), 16383, "the non-default run is stored up to its end");
+        assert!((widths[16382] - 1.905 / CM_PER_CHAR_UNIT).abs() < 1e-9);
+        assert!((widths[16000] - 1.905 / CM_PER_CHAR_UNIT).abs() < 1e-9);
+        assert_eq!(widths[5], 0.0, "a default-width column before the used area is unstated");
+    }
+
+    #[test]
+    fn a_hidden_trailing_column_is_kept_at_the_default_width() {
+        let data = package(
+            r#"<style:style style:name="co1" style:family="table-column"><style:table-column-properties style:column-width="1.905cm"/></style:style>"#,
+            r#"<table:table table:name="H"><table:table-column table:style-name="co1" table:number-columns-repeated="16383"/><table:table-column table:style-name="co1" table:visibility="collapse"/><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        assert_eq!(book.sheets[0].hidden_columns, vec![16383]);
+    }
+
     #[test]
     fn column_styles_read_as_widths_in_character_units() {
         let data = package(

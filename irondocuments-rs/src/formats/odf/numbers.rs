@@ -360,7 +360,7 @@ fn scientific_piece(token: &str, exponent_digits: u32, forced_sign: bool) -> Res
 }
 
 /// Parses an Excel-style format code into pieces, refusing what it cannot express.
-pub fn parse_code(code: &str) -> Result<Vec<Piece>, String> {
+fn parse_pieces(code: &str) -> Result<Vec<Piece>, String> {
     let chars: Vec<char> = code.chars().collect();
     let mut pieces: Vec<Piece> = Vec::new();
     let mut at = 0;
@@ -473,6 +473,13 @@ pub fn parse_code(code: &str) -> Result<Vec<Piece>, String> {
     }
     let mut pieces = merge(pieces);
     read_minutes(&mut pieces);
+    Ok(pieces)
+}
+
+/// Reads one format code of a single section into [`Piece`]s, refusing what it cannot
+/// express. A code with `;` sections is read by [`parse_sections`].
+pub fn parse_code(code: &str) -> Result<Vec<Piece>, String> {
+    let pieces = parse_pieces(code)?;
     validate(&pieces)?;
     Ok(pieces)
 }
@@ -569,6 +576,467 @@ pub fn render_code(pieces: &[Piece]) -> String {
     out
 }
 
+/// A comparison that selects a conditional section, as in `[>100]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Op {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+}
+
+impl Op {
+    /// The spelling in a format code, and after `value()` in an OpenDocument condition.
+    fn code(self) -> &'static str {
+        match self {
+            Op::Lt => "<",
+            Op::Le => "<=",
+            Op::Gt => ">",
+            Op::Ge => ">=",
+            Op::Eq => "=",
+        }
+    }
+}
+
+/// A section's condition: the value compared with `bound`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Condition {
+    pub op: Op,
+    pub bound: f64,
+}
+
+impl Condition {
+    fn holds(self, value: f64) -> bool {
+        match self.op {
+            Op::Lt => value < self.bound,
+            Op::Le => value <= self.bound,
+            Op::Gt => value > self.bound,
+            Op::Ge => value >= self.bound,
+            Op::Eq => value == self.bound,
+        }
+    }
+}
+
+/// One section of a format: the condition that selects it (if any), its colour name
+/// (`Red` for `[Red]`), and what it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub condition: Option<Condition>,
+    pub colour: Option<&'static str>,
+    pub pieces: Vec<Piece>,
+}
+
+/// The colours a format code may name, with the value OpenDocument stores for each.
+const COLOURS: [(&str, &str); 8] = [
+    ("Black", "#000000"),
+    ("Blue", "#0000ff"),
+    ("Cyan", "#00ffff"),
+    ("Green", "#00ff00"),
+    ("Magenta", "#ff00ff"),
+    ("Red", "#ff0000"),
+    ("White", "#ffffff"),
+    ("Yellow", "#ffff00"),
+];
+
+fn colour_named(name: &str) -> Option<&'static str> {
+    COLOURS
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(known, _)| *known)
+}
+
+fn colour_hex(name: &str) -> &'static str {
+    COLOURS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map_or("#000000", |(_, hex)| *hex)
+}
+
+fn colour_for_hex(hex: &str) -> Option<&'static str> {
+    COLOURS
+        .iter()
+        .find(|(_, known)| known.eq_ignore_ascii_case(hex))
+        .map(|(name, _)| *name)
+}
+
+/// Splits a code at its `;` section separators, outside quotes, escapes and brackets.
+fn split_sections(code: &str) -> Result<Vec<&str>, String> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let (mut quoted, mut bracketed, mut escaped) = (false, false, false);
+    for (at, c) in code.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quoted {
+            quoted = c != '"';
+        } else {
+            match c {
+                '\\' => escaped = true,
+                '"' => quoted = true,
+                '[' => bracketed = true,
+                ']' => bracketed = false,
+                ';' if !bracketed => {
+                    parts.push(&code[start..at]);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    if quoted {
+        return Err("a quoted text is not closed".into());
+    }
+    parts.push(&code[start..]);
+    Ok(parts)
+}
+
+/// Reads the colour and condition brackets at the start of one section, and returns
+/// the rest. A currency bracket (`[$...]`) is left for the body.
+fn section_head(part: &str) -> Result<(Option<Condition>, Option<&'static str>, &str), String> {
+    let mut rest = part;
+    let mut condition = None;
+    let mut colour = None;
+    while let Some(after) = rest.strip_prefix('[') {
+        if after.starts_with('$') {
+            break;
+        }
+        let close = after.find(']').ok_or("a bracket is not closed")?;
+        let inner = after[..close].trim();
+        rest = &after[close + 1..];
+        if let Some(name) = colour_named(inner) {
+            if colour.replace(name).is_some() {
+                return Err("a section names two colours".into());
+            }
+        } else if inner.starts_with("<>") {
+            return Err("a not-equal condition is not implemented".into());
+        } else if let Some((op, digits)) = [
+            ("<=", Op::Le),
+            (">=", Op::Ge),
+            (">", Op::Gt),
+            ("<", Op::Lt),
+            ("=", Op::Eq),
+        ]
+        .into_iter()
+        .find_map(|(prefix, op)| inner.strip_prefix(prefix).map(|digits| (op, digits)))
+        {
+            if condition.is_some() {
+                return Err("a section has two conditions".into());
+            }
+            let bound = digits
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|b| b.is_finite())
+                .ok_or("a condition needs a finite number")?;
+            condition = Some(Condition { op, bound });
+        } else {
+            return Err(format!("the format code '[{inner}]' is not implemented"));
+        }
+    }
+    Ok((condition, colour, rest))
+}
+
+/// Refuses section shapes the model does not express. Two sections: none, or a
+/// condition on the first. Three: none, or conditions on the first two. Four: none,
+/// with the text placeholder in the fourth section and only there.
+fn validate_sections(sections: &[Section]) -> Result<(), String> {
+    if sections.len() > 4 {
+        return Err("a format has at most four sections".into());
+    }
+    if sections.len() == 1 {
+        if sections[0].condition.is_some() {
+            return Err(
+                "a single conditional section is not implemented: values outside it have no section"
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+    let conditions: Vec<bool> = sections.iter().map(|s| s.condition.is_some()).collect();
+    let texts: Vec<bool> = sections
+        .iter()
+        .map(|s| s.pieces.iter().any(|p| matches!(p, Piece::Text)))
+        .collect();
+    match sections.len() {
+        2 if conditions != [false, false] && conditions != [true, false] => {
+            return Err("with two sections, only the first may have a condition".into());
+        }
+        3 if conditions != [false, false, false] && conditions != [true, true, false] => {
+            return Err(
+                "with three sections, the conditions must be on the first two, or on none".into(),
+            );
+        }
+        4 => {
+            if conditions.iter().any(|c| *c) {
+                return Err("conditions with four sections are not implemented".into());
+            }
+            if !texts[3] || texts[..3].iter().any(|t| *t) {
+                return Err(
+                    "a four-section format needs its text placeholder in the fourth section only"
+                        .into(),
+                );
+            }
+        }
+        _ => {}
+    }
+    if sections.len() < 4 && texts.iter().any(|t| *t) {
+        return Err("a text placeholder in a section is only supported in a fourth section".into());
+    }
+    for section in sections {
+        if section.pieces.iter().any(|p| matches!(p, Piece::Field(_))) {
+            return Err("date and time sections are not implemented".into());
+        }
+        if section
+            .pieces
+            .iter()
+            .any(|p| matches!(p, Piece::Percent | Piece::Scientific { .. }))
+        {
+            return Err("percent and scientific sections are not implemented".into());
+        }
+    }
+    Ok(())
+}
+
+/// Reads a format code into its sections. One section is a code as [`parse_code`]
+/// reads it, with an optional colour or condition. Two to four sections are separated
+/// by `;`; each shows a number, except that a section of literal text alone is allowed
+/// (LibreOffice writes a zero section as its literal, such as `"-"`).
+pub fn parse_sections(code: &str) -> Result<Vec<Section>, String> {
+    let parts = split_sections(code)?;
+    if parts.len() > 4 {
+        return Err("a format has at most four sections".into());
+    }
+    let mut sections = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let (condition, colour, body) = section_head(part)?;
+        if body.is_empty() && parts.len() > 1 {
+            return Err("an empty format section is not implemented".into());
+        }
+        let pieces = if parts.len() == 1 {
+            parse_code(body)?
+        } else {
+            let pieces = parse_pieces(body)?;
+            let text_only = pieces
+                .iter()
+                .all(|p| matches!(p, Piece::Literal(_) | Piece::Blank(_)));
+            if !text_only {
+                validate(&pieces)?;
+            }
+            pieces
+        };
+        sections.push(Section {
+            condition,
+            colour,
+            pieces,
+        });
+    }
+    validate_sections(&sections)?;
+    Ok(sections)
+}
+
+/// The canonical code of a format with sections. A single section without a colour or
+/// condition is exactly [`render_code`] of its pieces.
+pub fn render_sections(sections: &[Section]) -> String {
+    sections
+        .iter()
+        .map(|section| {
+            let mut out = String::new();
+            if let Some(colour) = section.colour {
+                out.push('[');
+                out.push_str(colour);
+                out.push(']');
+            }
+            if let Some(condition) = section.condition {
+                out.push_str(&format!("[{}{}]", condition.op.code(), condition.bound));
+            }
+            out.push_str(&render_code(&section.pieces));
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// How the section that shows a value shows its sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    /// The value with its own sign. A single section does this.
+    Own,
+    /// The absolute value, unsigned. The section writes its own sign, if it has one.
+    Absolute,
+    /// A minus sign, then the absolute value. A conditional section does this for a
+    /// negative value, unless the section writes its own minus sign.
+    Minus,
+}
+
+/// Whether a section writes a minus sign itself, as its literal text.
+fn writes_minus(section: &Section) -> bool {
+    section
+        .pieces
+        .iter()
+        .any(|p| matches!(p, Piece::Literal(text) if text.contains('-')))
+}
+
+/// The section that shows `value`, and how it shows the sign. These are the rules
+/// LibreOffice applies, and the model keeps them:
+/// - One section shows every value with its own sign.
+/// - Two sections without conditions: `>= 0` takes the first, the rest the second.
+/// - Three sections without conditions: `> 0`, `< 0`, and the third takes zero.
+/// - Conditions on the first (and second) section: the first whose condition holds
+///   takes the value, with a minus sign when it is negative; the last section takes
+///   the rest, unsigned.
+pub fn select(sections: &[Section], value: f64) -> (usize, Sign) {
+    if sections.len() == 1 {
+        return (0, Sign::Own);
+    }
+    if sections[0].condition.is_some() {
+        for (index, section) in sections.iter().enumerate().take(sections.len() - 1) {
+            if let Some(condition) = section.condition
+                && condition.holds(value)
+            {
+                // A section that writes its own minus sign, as `-0` does, is not given one.
+                let sign = if value < 0.0 && !writes_minus(section) {
+                    Sign::Minus
+                } else {
+                    Sign::Absolute
+                };
+                return (index, sign);
+            }
+        }
+        return (sections.len() - 1, Sign::Absolute);
+    }
+    let index = match sections.len() {
+        2 => usize::from(value < 0.0),
+        _ if value > 0.0 => 0,
+        _ if value < 0.0 => 1,
+        _ => 2,
+    };
+    (index, Sign::Absolute)
+}
+
+/// The OpenDocument data styles for a format with sections: the base style `name`, and
+/// `{name}P{n}` for each section it selects. The shape is the one LibreOffice writes for
+/// the same format: the base's `style:map` children name the section styles, with
+/// `value()>=0` for two sections, `value()>0` and `value()<0` for three, and a text style
+/// with three maps for four. A single section without a colour or condition is the plain
+/// style from [`ods_style_xml`].
+pub fn ods_sections_xml(name: &str, sections: &[Section]) -> Result<String, String> {
+    if let [section] = sections {
+        if section.condition.is_some() {
+            return Err("a single conditional section is not implemented".into());
+        }
+        let xml = ods_style_xml(name, &section.pieces)?;
+        return Ok(match section.colour {
+            None => xml,
+            Some(colour) => {
+                let at = xml.find('>').map_or(0, |i| i + 1);
+                format!(
+                    "{}<style:text-properties fo:color=\"{}\"/>{}",
+                    &xml[..at],
+                    colour_hex(colour),
+                    &xml[at..]
+                )
+            }
+        });
+    }
+    let zero = |op| Condition { op, bound: 0.0 };
+    let (base, maps): (&Section, Vec<(Condition, &Section)>) = match sections {
+        [a, b] => (b, vec![(a.condition.unwrap_or(zero(Op::Ge)), a)]),
+        [a, b, c] => (
+            c,
+            vec![
+                (a.condition.unwrap_or(zero(Op::Gt)), a),
+                (b.condition.unwrap_or(zero(Op::Lt)), b),
+            ],
+        ),
+        [a, b, c, d] => (
+            d,
+            vec![(zero(Op::Gt), a), (zero(Op::Lt), b), (zero(Op::Eq), c)],
+        ),
+        _ => return Err("a format has at most four sections".into()),
+    };
+    let element = if sections.len() == 4 {
+        "number:text-style"
+    } else {
+        "number:number-style"
+    };
+    let mut names = Vec::new();
+    let mut styles = String::new();
+    for (index, (condition, section)) in maps.iter().enumerate() {
+        let apply = format!("{name}P{index}");
+        let test = format!("value(){}{}", condition.op.code(), condition.bound);
+        names.push((test, apply.clone()));
+        styles.push_str(&section_xml(
+            "number:number-style",
+            &apply,
+            section,
+            &[],
+            true,
+        ));
+    }
+    let mut xml = section_xml(element, name, base, &names, false);
+    xml.push_str(&styles);
+    Ok(xml)
+}
+
+/// One data style of a section: its colour, its pieces, and its conditional maps.
+fn section_xml(
+    element: &str,
+    name: &str,
+    section: &Section,
+    maps: &[(String, String)],
+    volatile: bool,
+) -> String {
+    let volatile = if volatile {
+        " style:volatile=\"true\""
+    } else {
+        ""
+    };
+    let mut xml = format!("<{element} style:name=\"{name}\"{volatile}>");
+    if let Some(colour) = section.colour {
+        xml.push_str(&format!(
+            "<style:text-properties fo:color=\"{}\"/>",
+            colour_hex(colour)
+        ));
+    }
+    for piece in &section.pieces {
+        xml.push_str(&piece_xml(piece));
+    }
+    for (condition, apply) in maps {
+        xml.push_str(&format!(
+            "<style:map style:condition=\"{}\" style:apply-style-name=\"{apply}\"/>",
+            crate::xml::escape(condition)
+        ));
+    }
+    xml.push_str(&format!("</{element}>"));
+    xml
+}
+
+/// A condition as OpenDocument writes it, `value()>100`, read back as a [`Condition`].
+fn odf_condition(text: &str) -> Result<Condition, String> {
+    let rest = text
+        .strip_prefix("value()")
+        .ok_or_else(|| format!("condition '{text}' does not test the value"))?;
+    for (prefix, op) in [
+        ("<=", Op::Le),
+        (">=", Op::Ge),
+        (">", Op::Gt),
+        ("<", Op::Lt),
+        ("=", Op::Eq),
+    ] {
+        if let Some(digits) = rest.strip_prefix(prefix) {
+            let bound = digits
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|b| b.is_finite())
+                .ok_or_else(|| format!("condition '{text}' needs a finite number"))?;
+            return Ok(Condition { op, bound });
+        }
+    }
+    Err(format!("the conditional style '{text}' is not implemented"))
+}
+
 /// The OpenDocument data style for pieces, named `name`. Pieces that do not form one
 /// display are refused with the reason.
 pub fn ods_style_xml(name: &str, pieces: &[Piece]) -> Result<String, String> {
@@ -581,40 +1049,42 @@ pub fn ods_style_xml(name: &str, pieces: &[Piece]) -> Result<String, String> {
     };
     let mut xml = format!("<{element} style:name=\"{name}\">");
     for piece in pieces {
-        match piece {
-            Piece::Literal(text) => {
-                xml.push_str(&format!(
-                    "<number:text>{}</number:text>",
-                    crate::xml::escape(text)
-                ));
-            }
-            Piece::Number {
-                min_int,
-                grouping,
-                decimals,
-            } => xml.push_str(&format!(
-                "<number:number number:decimal-places=\"{decimals}\" number:min-decimal-places=\"{decimals}\" number:min-integer-digits=\"{min_int}\" number:grouping=\"{grouping}\"/>"
-            )),
-            Piece::Percent => xml.push_str("<number:text>%</number:text>"),
-            Piece::Field(field) => xml.push_str(&field_xml(*field)),
-            Piece::Text => xml.push_str("<number:text-content/>"),
-            Piece::Blank(width) => xml.push_str(&format!(
-                "<number:text loext:blank-width-char=\"{}\"> </number:text>",
-                crate::xml::escape(&width.to_string())
-            )),
-            Piece::Scientific {
-                decimals,
-                exponent_digits,
-                forced_sign,
-                engineering,
-            } => xml.push_str(&format!(
-                "<number:scientific-number number:decimal-places=\"{decimals}\" loext:min-decimal-places=\"{decimals}\" number:min-integer-digits=\"1\" number:min-exponent-digits=\"{exponent_digits}\" loext:exponent-interval=\"{}\" loext:forced-exponent-sign=\"{forced_sign}\"/>",
-                if *engineering { 3 } else { 1 }
-            )),
-        }
+        xml.push_str(&piece_xml(piece));
     }
     xml.push_str(&format!("</{element}>"));
     Ok(xml)
+}
+
+/// One piece as OpenDocument writes it inside a data style.
+fn piece_xml(piece: &Piece) -> String {
+    match piece {
+        Piece::Literal(text) => format!("<number:text>{}</number:text>", crate::xml::escape(text)),
+        Piece::Number {
+            min_int,
+            grouping,
+            decimals,
+        } => format!(
+            "<number:number number:decimal-places=\"{decimals}\" number:min-decimal-places=\"{decimals}\" number:min-integer-digits=\"{min_int}\"{}/>",
+            // LibreOffice writes grouping only when it is on; the default is off.
+            if *grouping { " number:grouping=\"true\"" } else { "" }
+        ),
+        Piece::Percent => "<number:text>%</number:text>".into(),
+        Piece::Field(field) => field_xml(*field),
+        Piece::Text => "<number:text-content/>".into(),
+        Piece::Blank(width) => format!(
+            "<number:text loext:blank-width-char=\"{}\"> </number:text>",
+            crate::xml::escape(&width.to_string())
+        ),
+        Piece::Scientific {
+            decimals,
+            exponent_digits,
+            forced_sign,
+            engineering,
+        } => format!(
+            "<number:scientific-number number:decimal-places=\"{decimals}\" loext:min-decimal-places=\"{decimals}\" number:min-integer-digits=\"1\" number:min-exponent-digits=\"{exponent_digits}\" loext:exponent-interval=\"{}\" loext:forced-exponent-sign=\"{forced_sign}\"/>",
+            if *engineering { 3 } else { 1 }
+        ),
+    }
 }
 
 fn field_xml(field: Field) -> String {
@@ -683,6 +1153,10 @@ struct Open {
     blank: Option<char>,
     /// Whether a `number:boolean` child was seen.
     boolean: bool,
+    /// The colour of the style's `style:text-properties`, as its format name.
+    colour: Option<&'static str>,
+    /// The `style:map` children: each condition and the style it applies.
+    maps: Vec<(String, String)>,
 }
 
 /// A data-style attribute this reader expresses, or the reason it does not.
@@ -726,6 +1200,8 @@ impl Open {
             text: None,
             blank: None,
             boolean: false,
+            colour: None,
+            maps: Vec::new(),
         }
     }
 
@@ -820,13 +1296,36 @@ impl Open {
             reject_attributes(e, "boolean")?;
             self.boolean = true;
         } else if e.is(ns::ODF_STYLE, "text-properties") {
-            if e.attrs.iter().any(|(key, _)| !key.starts_with("xmlns")) {
-                return Err(
-                    "number format colour, font or other text formatting is not implemented".into(),
-                );
+            // The only property read is the colour of a section, which the code keeps.
+            for (key, value) in &e.attrs {
+                if key.starts_with("xmlns") {
+                    continue;
+                }
+                match colour_for_hex(value).filter(|_| key == "fo:color" && self.colour.is_none()) {
+                    Some(name) => self.colour = Some(name),
+                    None => {
+                        return Err(
+                            "number format colour, font or other text formatting is not implemented"
+                                .into(),
+                        );
+                    }
+                }
             }
         } else if e.is(ns::ODF_STYLE, "map") {
-            return Err("conditional number formats are not implemented".into());
+            for (key, _) in &e.attrs {
+                if !key.starts_with("xmlns")
+                    && !matches!(key.as_str(), "style:condition" | "style:apply-style-name")
+                {
+                    return Err(format!("conditional style attribute '{key}' is not implemented"));
+                }
+            }
+            let condition = e
+                .attr_local("condition")
+                .ok_or("a conditional style has no condition")?;
+            let apply = e
+                .attr_local("apply-style-name")
+                .ok_or("a conditional style names no style")?;
+            self.maps.push((condition.to_string(), apply.to_string()));
         } else {
             return Err(format!(
                 "number format element '{}' is not implemented",
@@ -862,7 +1361,7 @@ impl Open {
 
     /// The canonical code and family of this style, or `None` for a boolean style,
     /// which changes nothing about the stored value.
-    fn finish(mut self) -> Result<Option<(String, Family)>, String> {
+    fn finish(mut self) -> Result<Option<Stored>, String> {
         if let Some(reason) = self.reason.take() {
             return Err(reason);
         }
@@ -885,21 +1384,38 @@ impl Open {
             }
         }
         let pieces = merge(self.pieces);
-        let family = validate(&pieces)?;
-        let fits = match self.kind {
-            Kind::Number | Kind::Currency => family == Family::Number,
-            Kind::Percent => family == Family::Percent,
-            Kind::Date | Kind::Time => matches!(family, Family::Date | Family::Time),
-            Kind::Text => family == Family::Text,
-            Kind::Boolean => false,
-        };
-        if !fits {
-            return Err(match self.kind {
-                Kind::Percent => "a percentage style needs exactly one percent sign".into(),
-                _ => format!("the {} does not describe its display", self.local),
-            });
+        // A section of literal text alone is a format only inside a conditional style, so
+        // it is checked where it is used. Any other style must be a format of its kind now.
+        let literal_only = pieces
+            .iter()
+            .all(|p| matches!(p, Piece::Literal(_) | Piece::Blank(_)));
+        if !literal_only {
+            let family = validate(&pieces)?;
+            let fits = match self.kind {
+                Kind::Number | Kind::Currency => family == Family::Number,
+                Kind::Percent => family == Family::Percent,
+                Kind::Date | Kind::Time => matches!(family, Family::Date | Family::Time),
+                Kind::Text => family == Family::Text,
+                Kind::Boolean => false,
+            };
+            if !fits {
+                return Err(match self.kind {
+                    Kind::Percent => "a percentage style needs exactly one percent sign".into(),
+                    _ => format!("the {} does not describe its display", self.local),
+                });
+            }
         }
-        Ok(Some((render_code(&pieces), family)))
+        if !self.maps.is_empty() && !matches!(self.kind, Kind::Number | Kind::Text) {
+            return Err(
+                "conditional formats other than numbers and text are not implemented".into(),
+            );
+        }
+        Ok(Some(Stored {
+            kind: self.kind,
+            pieces,
+            colour: self.colour,
+            maps: self.maps,
+        }))
     }
 }
 
@@ -1222,7 +1738,7 @@ mod presentation {
 #[derive(Default)]
 pub struct Catalog {
     overflow: bool,
-    formats: HashMap<String, Result<Option<(String, Family)>, String>>,
+    formats: HashMap<String, Result<Option<Stored>, String>>,
     styles: HashMap<String, CellStyle>,
 }
 
@@ -1332,11 +1848,86 @@ impl Catalog {
         match data {
             None => Ok(None),
             Some(data) => match self.formats.get(data) {
-                Some(result) => result.clone(),
+                Some(Ok(Some(style))) => self.assemble(style),
+                Some(Ok(None)) => Ok(None),
+                Some(Err(why)) => Err(why.clone()),
                 None => Err(format!("number format '{data}' is not defined")),
             },
         }
     }
+
+    /// The canonical code and family of a stored style. A style with conditional maps
+    /// is assembled from its sections, in the shape LibreOffice writes them.
+    fn assemble(&self, style: &Stored) -> Result<Option<(String, Family)>, String> {
+        if style.maps.is_empty() {
+            let family = validate(&style.pieces)?;
+            let section = Section {
+                condition: None,
+                colour: style.colour,
+                pieces: style.pieces.clone(),
+            };
+            return Ok(Some((render_sections(&[section]), family)));
+        }
+        let mut conditions = Vec::new();
+        let mut sections = Vec::new();
+        for (condition, apply) in &style.maps {
+            let section = match self.formats.get(apply) {
+                Some(Ok(Some(section)))
+                    if section.maps.is_empty() && section.kind == Kind::Number =>
+                {
+                    section
+                }
+                _ => {
+                    return Err(format!(
+                        "conditional style '{apply}' is not a plain number section"
+                    ));
+                }
+            };
+            conditions.push(odf_condition(condition)?);
+            sections.push(Section {
+                condition: None,
+                colour: section.colour,
+                pieces: section.pieces.clone(),
+            });
+        }
+        let zero = |op: Op| Condition { op, bound: 0.0 };
+        if style.kind == Kind::Text {
+            if conditions != [zero(Op::Gt), zero(Op::Lt), zero(Op::Eq)] {
+                return Err(
+                    "a conditional text format must test above zero, below zero and zero, in that order"
+                        .into(),
+                );
+            }
+        } else if conditions != [zero(Op::Ge)] && conditions != [zero(Op::Gt), zero(Op::Lt)] {
+            // The two shapes above are the implied signs of two or three sections, and
+            // any other conditions are the sections' own.
+            for (section, condition) in sections.iter_mut().zip(conditions) {
+                section.condition = Some(condition);
+            }
+        }
+        sections.push(Section {
+            condition: None,
+            colour: style.colour,
+            pieces: style.pieces.clone(),
+        });
+        validate_sections(&sections)?;
+        let family = if sections.len() == 4 {
+            Family::Text
+        } else {
+            Family::Number
+        };
+        Ok(Some((render_sections(&sections), family)))
+    }
+}
+
+/// A data style as read, before its conditional maps are assembled.
+#[derive(Debug, Clone)]
+struct Stored {
+    kind: Kind,
+    pieces: Vec<Piece>,
+    colour: Option<&'static str>,
+    /// `(condition, style name)` for each `style:map` child.
+    maps: Vec<(String, String)>,
 }
 
 #[cfg(test)]

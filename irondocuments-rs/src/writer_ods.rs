@@ -140,8 +140,12 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         return Err(fail("ODS writer supports at most 128 sheets"));
     }
     // Each distinct format code, parsed into the pieces its data style is made of.
-    let mut formats = Vec::<Vec<crate::formats::odf::numbers::Piece>>::new();
+    let mut formats = Vec::<Vec<crate::formats::odf::numbers::Section>>::new();
     let mut format_index = std::collections::HashMap::<String, usize>::new();
+    // A formula with no number format of its own gets an explicit General style when
+    // the workbook needs one. Without it LibreOffice gives the formula the format of the
+    // cells it refers to (a percentage of a percentage), which the original never showed.
+    let mut uses_general = false;
     let mut column_styles = Vec::<String>::new();
     let mut row_styles = Vec::<String>::new();
     let mut text_bytes = 0usize;
@@ -170,6 +174,9 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             .any(|w| !w.is_finite() || *w < 0.0)
         {
             return Err(fail("invalid ODS column width"));
+        }
+        if sheet.column_widths.len() > 16_384 {
+            return Err(fail("ODS column widths exceed 16384 columns"));
         }
         // A width of zero means no width was stated, so it gets no style.
         for width in sheet.column_widths.iter().copied().filter(|w| *w > 0.0) {
@@ -204,7 +211,6 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         for &column in &sheet.hidden_columns {
             columns = columns.max(column.saturating_add(1));
         }
-        columns = columns.max(u32::try_from(sheet.column_widths.len()).unwrap_or(u32::MAX));
         if sheet.row_heights.iter().any(|h| !h.is_finite() || *h < 0.0) {
             return Err(fail("invalid ODS row height"));
         }
@@ -232,6 +238,9 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             return Err(fail("ODS writer exceeds one million total grid positions"));
         }
         for cell in &sheet.cells {
+            if cell.number_format.is_none() && cell.formula.is_some() {
+                uses_general = true;
+            }
             if let Some(format) = &cell.number_format
                 && !format_index.contains_key(format)
             {
@@ -240,11 +249,11 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                         "ODS number format refused: built-in xlsx format ids are not mapped",
                     ));
                 }
-                let pieces = crate::formats::odf::numbers::parse_code(format).map_err(|why| {
-                    fail(&format!("ODS number format '{format}' is refused: {why}"))
-                })?;
+                let sections = crate::formats::odf::numbers::parse_sections(format).map_err(
+                    |why| fail(&format!("ODS number format '{format}' is refused: {why}")),
+                )?;
                 format_index.insert(format.clone(), formats.len());
-                formats.push(pieces);
+                formats.push(sections);
             }
             if matches!(cell.value,Value::Number(n) if !n.is_finite()) {
                 return Err(fail("ODS literal writer requires finite numbers"));
@@ -277,14 +286,19 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     // defaults (case-sensitive, regular expressions), where the same formulas
     // give different answers.
     let mut body = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet><table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\" table:search-criteria-must-apply-to-whole-cell=\"true\" table:null-year=\"1950\"/>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet><table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\" table:search-criteria-must-apply-to-whole-cell=\"true\" table:null-year=\"1950\"/>",
     );
     let mut number_styles = String::new();
-    for (index, pieces) in formats.iter().enumerate() {
-        let data_style = crate::formats::odf::numbers::ods_style_xml(&format!("N{index}"), pieces)
-            .map_err(|why| fail(&why))?;
+    for (index, sections) in formats.iter().enumerate() {
+        let data_style =
+            crate::formats::odf::numbers::ods_sections_xml(&format!("N{index}"), sections)
+                .map_err(|why| fail(&why))?;
         number_styles.push_str(&data_style);
         number_styles.push_str(&format!("<style:style style:name=\"C{index}\" style:family=\"table-cell\" style:data-style-name=\"N{index}\"/>"));
+    }
+    if uses_general {
+        number_styles.push_str("");
+        number_styles.push_str("<style:style style:name=\"CG\" style:family=\"table-cell\"/>");
     }
     for (index, length) in column_styles.iter().enumerate() {
         number_styles.push_str(&format!("<style:style style:name=\"co{index}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{length}\"/></style:style>"));
@@ -319,11 +333,14 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                 .map(column_length);
             (width, sheet.hidden_columns.contains(&column))
         };
+        // Widths past the grid are declared without cells, so they cost no grid positions.
+        let table_columns =
+            columns.max(u32::try_from(sheet.column_widths.len()).unwrap_or(u32::MAX));
         let mut column = 0;
-        while column < columns {
+        while column < table_columns {
             let key = column_key(column);
             let mut end = column + 1;
-            while end < columns && column_key(end) == key {
+            while end < table_columns && column_key(end) == key {
                 end += 1;
             }
             let style = key
@@ -423,12 +440,14 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                     ),
                     None => attrs,
                 };
-                let style = cell
-                    .number_format
-                    .as_ref()
-                    .and_then(|f| format_index.get(f))
-                    .map(|i| format!(" table:style-name=\"C{i}\""))
-                    .unwrap_or_default();
+                let style = match (&cell.number_format, &cell.formula) {
+                    (Some(format), _) => format_index
+                        .get(format)
+                        .map(|i| format!(" table:style-name=\"C{i}\""))
+                        .unwrap_or_default(),
+                    (None, Some(_)) if uses_general => " table:style-name=\"CG\"".to_string(),
+                    _ => String::new(),
+                };
                 body.push_str(&format!("<table:table-cell{attrs}{style}{span}><text:p>"));
                 if let Some(href) = &cell.href {
                     body.push_str(&format!(
@@ -709,6 +728,36 @@ mod tests {
         }
     }
 
+    /// A formula with no format of its own is written with an explicit General style.
+    /// LibreOffice otherwise gives it the format of the cells it refers to, so a formula
+    /// over a percentage shows as a percentage although the original cell showed a number.
+    #[test]
+    fn a_formula_with_no_format_is_written_general() {
+        let mut sheet = Sheet::new("Formula");
+        let mut percent = Cell::new(0, 0, Value::Number(0.5));
+        percent.number_format = Some("0%".into());
+        sheet.set(percent);
+        let mut plain = Cell::new(0, 1, Value::Number(0.5));
+        plain.formula = Some("A1".into());
+        sheet.set(plain);
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let bytes = ods(&book).unwrap();
+        let archive = crate::container::zip::ZipArchive::open(&bytes).unwrap();
+        let content = String::from_utf8(archive.read("content.xml").unwrap()).unwrap();
+        assert!(content.contains("table:formula=\"of:=[.A1]\""), "{content}");
+        assert!(content.contains("table:style-name=\"CG\""), "{content}");
+        assert!(content.contains(
+            "<style:style style:name=\"CG\" style:family=\"table-cell\"/>"
+        ));
+        let doc = crate::document::Document::open(&bytes).unwrap();
+        let restored = crate::agent_ops::workbook_of(&bytes, &doc).unwrap();
+        assert_eq!(restored.sheets[0].cell(0, 1).unwrap().number_format, None);
+        assert_eq!(restored.sheets[0].cell(0, 0).unwrap().number_format.as_deref(), Some("0%"));
+    }
+
     #[test]
     fn number_formats_round_trip_through_ods() {
         let formats = [
@@ -833,7 +882,7 @@ mod tests {
         assert!(ods(&book).is_err());
         let mut book = base();
         let mut cell = Cell::new(0, 0, Value::Number(1.0));
-        cell.number_format = Some("[Red]#,##0.00".into());
+        cell.number_format = Some("[h]:mm".into());
         book.sheets[0].set(cell);
         assert!(ods(&book).is_err());
         let mut book = base();
@@ -849,7 +898,10 @@ mod tests {
         book.sheets[0].column_widths = vec![-1.0];
         assert!(ods(&book).is_err());
         let mut book = base();
+        // Widths past the 1024-column grid are declared without cells, up to 16384.
         book.sheets[0].column_widths = vec![1.0; 1025];
+        assert!(ods(&book).is_ok());
+        book.sheets[0].column_widths = vec![1.0; 16385];
         assert!(ods(&book).is_err());
         let mut book = base();
         book.sheets[0].row_heights = vec![f64::NAN];

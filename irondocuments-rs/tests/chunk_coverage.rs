@@ -118,3 +118,31 @@ fn every_word_of_a_document_lands_in_a_chunk() {
     );
     eprintln!("{checked} documents chunk without losing a word");
 }
+
+/// Two spreadsheet cells that were welded into one word in the chunks: a time
+/// too wide for its column, and a number too wide for its column. Each runs
+/// past its own cell into the next, and the next cell's text must still come
+/// out as a word of its own.
+#[test]
+fn overflowing_spreadsheet_cells_stay_apart() {
+    let cases = [
+        (
+            "tests/fixtures/lo/builtin_formats.ods",
+            "PT1106294H23M59.999999665S PT1106298H17M59.999999329S",
+        ),
+        ("tests/fixtures/lo/number_sections.ods", "-1234.5 -1234.5"),
+    ];
+
+    for (path, adjacent) in cases {
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("{path} absent; skipping");
+            continue;
+        };
+        let document = Document::open(&bytes).expect("the fixture opens");
+        let chunks = document.generate_chunks(4096, 0);
+        assert!(
+            chunks.iter().any(|chunk| chunk.content.contains(adjacent)),
+            "{path}: no chunk holds {adjacent:?} as two words"
+        );
+    }
+}

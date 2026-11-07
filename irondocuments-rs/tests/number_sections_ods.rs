@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Number formats with sections, conditions and colours, through ODS.
 //!
-//! The fixtures `tests/fixtures/lo/sections/number_sections.{ods,xlsx}` were written by LibreOffice
+//! The fixtures `tests/fixtures/lo/number_sections.{ods,xlsx}` were written by LibreOffice
 //! 26.8: the `.ods` from a generated xlsx of the section matrix, the `.xlsx` from that `.ods`.
 //! Column `c` of row 0 holds the format `CODES[c]`, and each row holds one value. The
 //! LibreOffice part runs only where `soffice` is found: set `IRON_SOFFICE` to its path, or
@@ -36,7 +36,7 @@ const CODES: [&str; 17] = [
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!(
-        "{}/tests/fixtures/lo/sections/{name}",
+        "{}/tests/fixtures/lo/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()

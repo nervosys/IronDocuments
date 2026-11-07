@@ -293,7 +293,17 @@ impl Document {
     /// citation that says "page 4" is then something a reader can act on —
     /// which is the point of carrying provenance at all.
     pub fn generate_chunks(&self, max_chunk_size: usize, overlap: usize) -> Vec<SemanticChunk> {
-        self.layout().geometric.generate_chunks(max_chunk_size, overlap)
+        // Laid-out documents say where their table cells are, so text in
+        // neighbouring cells is not run together into one word.
+        let layout = self.layout();
+        let columns = layout
+            .typeset
+            .as_ref()
+            .map(|laid_out| crate::column_edges(&laid_out.graphics))
+            .unwrap_or_default();
+        layout
+            .geometric
+            .generate_chunks_with_columns(max_chunk_size, overlap, &columns)
     }
 
     /// Scan for hidden text that an agent would read but a human would not see.

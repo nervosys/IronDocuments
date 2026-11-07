@@ -267,6 +267,17 @@ impl PdfDocument {
 
     /// Generate semantic chunks for RAG processing.
     pub fn generate_chunks(&self, max_chunk_size: usize, overlap: usize) -> Vec<SemanticChunk> {
+        self.generate_chunks_with_columns(max_chunk_size, overlap, &[])
+    }
+
+    /// [`generate_chunks`](Self::generate_chunks), told where the table columns
+    /// of each page are (see [`column_edges`]).
+    pub(crate) fn generate_chunks_with_columns(
+        &self,
+        max_chunk_size: usize,
+        overlap: usize,
+        columns: &[Vec<f64>],
+    ) -> Vec<SemanticChunk> {
         // A reference marker points at content rather than being it, and a
         // chunk holding `[1]` retrieves nothing while gluing the marker to the
         // word before it costs that word instead.
@@ -276,7 +287,7 @@ impl PdfDocument {
             .flat_map(|page| page.text_content.iter())
             .filter(|block| !block.reference)
             .collect();
-        chunk_fragments(&fragments, max_chunk_size, overlap)
+        chunk_fragments(&fragments, columns, max_chunk_size, overlap)
     }
 
     /// Get document metadata.
@@ -369,8 +380,46 @@ fn touching(previous: &TextBlock, next: &TextBlock) -> bool {
     same_line && gap < previous.font_size.max(1.0) * 0.25
 }
 
+/// The x of every table column edge on each page, ascending, indexed by page.
+///
+/// The typesetter draws a ruling at each column edge of a table and nowhere
+/// else, so these say where the cells are. Pages without tables have none.
+pub(crate) fn column_edges(graphics: &[engine::PageGraphics]) -> Vec<Vec<f64>> {
+    graphics
+        .iter()
+        .map(|page| {
+            let mut edges: Vec<f64> = page.v_lines.iter().map(|seg| seg.x0).collect();
+            edges.sort_by(f64::total_cmp);
+            edges.dedup();
+            edges
+        })
+        .collect()
+}
+
+/// Whether a table column edge lies between two fragments on one line.
+///
+/// A word wider than its cell is placed at the cell's left edge all the same,
+/// so it runs past the cell's right edge into the next cell: a number in a
+/// narrow spreadsheet column ends up overlapping its neighbour. Geometry then
+/// reads the two as touching, and welds them into one word. The ruling between
+/// them is what says they are in different cells, so they stay apart.
+fn crosses_column(previous: &TextBlock, next: &TextBlock, columns: &[Vec<f64>]) -> bool {
+    let Some(edges) = next
+        .page_number
+        .checked_sub(1)
+        .and_then(|index| columns.get(index))
+    else {
+        return false;
+    };
+    let first_after = edges.partition_point(|edge| *edge <= previous.x);
+    edges
+        .get(first_after)
+        .is_some_and(|edge| *edge < next.x)
+}
+
 pub(crate) fn chunk_fragments(
     fragments: &[&TextBlock],
+    columns: &[Vec<f64>],
     max_chunk_size: usize,
     overlap: usize,
 ) -> Vec<SemanticChunk> {
@@ -420,8 +469,9 @@ pub(crate) fn chunk_fragments(
         // A fragment that continues the one before it joins onto it; the
         // word count is then whatever the joined text comes to, since two
         // halves of one word are one word.
-        let joins =
-            previous.is_some_and(|previous| touching(previous, block)) && !current_text.is_empty();
+        let joins = previous.is_some_and(|previous| {
+            touching(previous, block) && !crosses_column(previous, block, columns)
+        }) && !current_text.is_empty();
         match joins {
             true => {
                 // The count is adjusted rather than recomputed: walking the

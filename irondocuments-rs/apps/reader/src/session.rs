@@ -466,6 +466,21 @@ impl Session {
             .collect()
     }
 
+    /// Check a quotation against a node, as `irondoc verify --node` and MCP
+    /// `verify` do. It answers for the document as it stands, unsaved edits
+    /// included, by verifying the bytes a save would write. Only ADF carries
+    /// provenance, so any other format is refused with the text the other
+    /// surfaces give.
+    pub fn verify_node(&self, text: &str, node: OpId) -> Result<serde_json::Value, PdfError> {
+        if self.document.format() != Format::Adf {
+            return Err(PdfError::Unsupported(
+                "only ADF documents carry provenance; convert to adf first".into(),
+            ));
+        }
+        let bytes = self.save_bytes()?;
+        irondocuments::agent_ops::verify_node(&bytes, text, node)
+    }
+
     /// Linear fallback: every block whose text contains all the query's terms.
     fn scan(&self, query: &str) -> Vec<Hit> {
         let semantic = self.materialized();

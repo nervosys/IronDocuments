@@ -30,6 +30,7 @@ pub const ACTIONS: &[&str] = &[
     "open_bytes",
     "search",
     "search_similar",
+    "verify",
     "get_blocks",
     "get_revision",
     "get_workbook",
@@ -355,6 +356,22 @@ pub(crate) fn execute_as(
             Some(query) => json!({ "hits": hits_to_json(&session.search(query)) }),
             None => error("search requires a 'query' parameter"),
         },
+
+        // The same question as `irondoc verify --node` and MCP `verify`, asked
+        // of the open document, unsaved edits included. A node is the object a
+        // search hit carries, so a citation is checked as search returned it.
+        "verify" => {
+            let Some(text) = params.get("text").and_then(Value::as_str) else {
+                return error("verify requires a 'text' parameter");
+            };
+            let Some(node) = params.get("node").and_then(op_id_from_json) else {
+                return error("verify requires a 'node' object, {\"counter\": n, \"actor\": n}, as search returns it");
+            };
+            match session.verify_node(text, node) {
+                Ok(verdict) => verdict,
+                Err(why) => error(&why.to_string()),
+            }
+        }
 
         "search_similar" => {
             let Some(vector) = params.get("vector").and_then(Value::as_array) else {
@@ -1946,6 +1963,109 @@ Body text.
             "second recovery must not overwrite"
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// The id of the first block in section 0 whose text is `text`.
+    fn block_id_with_text(session: &mut Option<Session>, text: &str) -> Value {
+        let state = execute(session, "get_blocks", &json!({}));
+        state["sections"][0]["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["text"].as_str().is_some_and(|t| t.contains(text)))
+            .map(|block| block["id"].clone())
+            .unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn verify_answers_for_a_search_hit_node_and_refuses_what_has_no_provenance() {
+        // Markdown carries no provenance, so it gets the refusal every surface gives.
+        let mut markdown = opened();
+        let refused = execute(
+            &mut markdown,
+            "verify",
+            &json!({"text": "x", "node": {"counter": 1, "actor": 1}}),
+        );
+        assert!(
+            refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("only ADF documents carry provenance"),
+            "{refused}"
+        );
+
+        // A saved ADF: the node a hit returns verifies as matched.
+        let mut created = Session::create("document").unwrap();
+        for text in ["Alpha paragraph.", "Bravo paragraph."] {
+            created
+                .insert_block(
+                    crate::session::ACTOR_USER,
+                    None,
+                    irondocuments::doc::Block::paragraph(text),
+                )
+                .unwrap();
+        }
+        let saved = created.prepare_save().unwrap().bytes;
+        let mut session = Some(Session::open(saved).unwrap());
+        let hit = execute(&mut session, "search", &json!({"query": "Bravo"}))["hits"][0].clone();
+        let node = hit["node"].clone();
+        assert!(node.is_object(), "a saved ADF hit must name its node: {hit}");
+
+        let matched = execute(
+            &mut session,
+            "verify",
+            &json!({"text": "Bravo paragraph.", "node": node}),
+        );
+        assert_eq!(matched["status"], "matched", "{matched}");
+        assert_eq!(matched["node"], node, "{matched}");
+
+        // Text that is not what the node says is drifted, never matched.
+        let drifted = execute(
+            &mut session,
+            "verify",
+            &json!({"text": "Bravo was changed.", "node": node}),
+        );
+        assert_eq!(drifted["status"], "drifted", "{drifted}");
+
+        // An unsaved edit is what the document says now, so it verifies.
+        execute(
+            &mut session,
+            "insert_block",
+            &json!({"section": 0, "markdown": "Unsaved edit."}),
+        );
+        let unsaved_node = block_id_with_text(&mut session, "Unsaved edit.");
+        let unsaved = execute(
+            &mut session,
+            "verify",
+            &json!({"text": "Unsaved edit.", "node": unsaved_node}),
+        );
+        assert_eq!(unsaved["status"], "matched", "{unsaved}");
+
+        // A node the history never had is unknown, and a deleted one is deleted:
+        // both are answers, not refusals.
+        let absent = execute(
+            &mut session,
+            "verify",
+            &json!({"text": "x", "node": {"counter": 999, "actor": 1}}),
+        );
+        assert_eq!(absent["status"], "unknown_node", "{absent}");
+        execute(&mut session, "delete_block", &json!({"target": node}));
+        let deleted = execute(
+            &mut session,
+            "verify",
+            &json!({"text": "Bravo paragraph.", "node": node}),
+        );
+        assert_eq!(deleted["status"], "deleted", "{deleted}");
+
+        // Missing or malformed arguments are refused, and say what is missing.
+        for params in [
+            json!({"node": {"counter": 1, "actor": 1}}),
+            json!({"text": "x"}),
+            json!({"text": "x", "node": {"counter": "one"}}),
+        ] {
+            let result = execute(&mut session, "verify", &params);
+            assert!(result["error"].is_string(), "{params} should be refused: {result}");
+        }
     }
 
     #[test]

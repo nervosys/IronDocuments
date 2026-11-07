@@ -92,6 +92,62 @@ impl Driver for Reader {
     }
 }
 
+fn open_fixture(reader: &mut Reader, fixtures: &Path, name: &str) {
+    let bytes: Vec<u8> = std::fs::read(fixtures.join(name)).expect("read verify fixture");
+    let opened = reader.act("open_bytes", &json!({ "bytes": bytes, "name": name }));
+    assert!(opened.get("error").is_none(), "open_bytes failed: {opened}");
+}
+
+/// The reader's `verify` action, held to `verify_golden.json`: the same verdict
+/// the library gives, or a refusal containing the case's phrase. The search hit
+/// the reader returns must name the same node as the other surfaces.
+#[test]
+fn reader_verify_reproduces_the_golden_verdicts() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
+    let golden: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("verify_golden.json"))
+            .expect("read verify_golden.json"),
+    )
+    .expect("verify_golden.json is JSON");
+    let file_name = golden["file"].as_str().unwrap();
+    let query = golden["search"]["query"].as_str().unwrap();
+    let cases = golden["cases"].as_array().unwrap();
+
+    let mut reader = Reader { session: None };
+    open_fixture(&mut reader, &fixtures, file_name);
+    let hits = reader.act("search", &json!({ "query": query }));
+    assert_eq!(
+        hits["hits"][0]["node"], golden["search"]["node"],
+        "reader search names a different node: {hits}"
+    );
+
+    let mut current = file_name.to_string();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let file = case["file"].as_str().unwrap();
+        if file != current {
+            open_fixture(&mut reader, &fixtures, file);
+            current = file.to_string();
+        }
+        let response = reader.act(
+            "verify",
+            &json!({ "text": case["text"], "node": case["node"] }),
+        );
+        match case.get("refused").and_then(Value::as_str) {
+            Some(reason) => {
+                let message = response["error"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("reader answered {name} instead of refusing: {response}"));
+                assert!(message.contains(reason), "reader refused {name} with `{message}`");
+            }
+            None => {
+                assert!(response.get("error").is_none(), "reader refused {name}: {response}");
+                assert_eq!(response, case["verdict"], "reader disagrees with the golden verdict for {name}");
+            }
+        }
+    }
+}
+
 #[test]
 fn reader_actions_reproduce_the_golden_cross_surface_result() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");

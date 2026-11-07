@@ -103,8 +103,17 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       *Partial (2026-11-06):* a section empty at import takes its first block
       (see 2b). Search hits from the reader now carry `node` as the library, CLI
       and MCP already did, and CLI `verify --node` accepts the hit's node object
-      as JSON. The reader has no verify action; its citations are checked by the
-      library, CLI and MCP only.
+      as JSON. *Partial (2026-11-06, reader verify):* the reader has a `verify`
+      action (`{text, node}`, the node a search hit returns) that answers as
+      `verify --node` and MCP do, over the document as it stands including unsaved
+      edits. It refuses a non-ADF document with the same text. Equality is held by
+      `tests/cross_surface.rs` (`verify_by_node_agrees_across_library_cli_and_mcp`,
+      library, CLI and MCP), `apps/reader/tests/cross_surface.rs`
+      (`reader_verify_reproduces_the_golden_verdicts`) and
+      `apps/reader/web/test-cross-surface.mjs` (browser), all against
+      `tests/cross_surface/verify_golden.json` and `verify.adf`. Not done: positional
+      verify (section and block) in the reader, and verify of a non-ADF document's
+      node, which the reader can name but no surface verifies.
       *Partial (2026-11-04, reader):* the reader's `get_blocks` lists every
       section (`sections`: `section`, `editable`, `reason`, `blocks`); the web
       edit panel lists them in order, with "Beginning of section N" insert

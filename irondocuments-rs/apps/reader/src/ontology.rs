@@ -104,7 +104,13 @@ pub fn capabilities() -> serde_json::Value {
                 "name": "search",
                 "summary": "Find blocks matching every term in a query.",
                 "arguments": { "query": "string" },
-                "returns": "hits with section, block, page and text"
+                "returns": "hits with section, block, node (the stable id to verify; null where the document has none), page and text"
+            },
+            {
+                "name": "verify",
+                "summary": "Check a quotation against a node: matched, drifted, deleted or unknown_node, with where the node sits now and whether it moved. Answers for the document as it stands, unsaved edits included, and matches `irondoc verify --node` and MCP verify on the saved file. Verifies only ADF documents; other formats are refused.",
+                "arguments": { "text": "required, the quotation", "node": "required {counter, actor}, as search returns it" },
+                "returns": "the verdict (status, node, section, current_block, moved, provenance), or an error for a missing argument or a non-ADF document"
             },
             {
                 "name": "search_similar",

@@ -21,7 +21,7 @@ use irondocuments::adf::AdfDoc;
 use irondocuments::command::EditAuthority;
 use irondocuments::editing::{self, Editor};
 use scenario::{Driver, LaneRun, View, load_scenario, log_shape, run_lane, view_from_state};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use support::{Cli, Mcp, Scratch, Surface};
 
@@ -226,6 +226,186 @@ fn run_on(kind: Kind, scenario: &Value, lane: &str) -> LaneRun {
     let run = run_lane(driver.as_mut(), scenario, lane, scratch.root());
     drop(driver);
     run
+}
+
+/// The file the verification cases are asked about. The sectioned fixture is
+/// converted to ADF, then edited: an insertion above, a replacement and a
+/// deletion. The nodes that history fixes are returned by name.
+fn verify_fixture() -> (Vec<u8>, Value) {
+    let html = std::fs::read(fixtures().join("sectioned.html")).expect("read sectioned.html");
+    let document = irondocuments::document::Document::open_with_hint(&html, Some("sectioned.html"))
+        .expect("open sectioned.html");
+    let converted = irondocuments::agent_ops::convert(&document, "sectioned.html", "adf")
+        .expect("convert sectioned.html to ADF");
+    let mut editor = Editor::open(&converted, Some("verify.adf")).expect("open converted ADF");
+    let before = editor.state();
+    let id = |section: usize, block: usize| before["sections"][section]["blocks"][block][0].clone();
+    let nodes = json!({
+        "alpha_one": id(0, 0),
+        "alpha_two": id(0, 1),
+        "beta_one": id(1, 0),
+        "gamma_one": id(2, 0),
+    });
+    let commands = [
+        json!({"command": "insert_block", "after": null, "section": 0,
+               "block": irondocuments::doc::Block::paragraph("Inserted first.")}),
+        json!({"command": "replace_block", "target": nodes["alpha_two"],
+               "block": irondocuments::doc::Block::paragraph("Alpha two, revised.")}),
+        json!({"command": "delete_block", "target": nodes["beta_one"]}),
+    ];
+    for command in commands {
+        let actor = editor.agent_actor();
+        let authority = EditAuthority {
+            actor: actor.id,
+            can_edit: true,
+        };
+        let value = json!({"base_revision": editor.state()["revision"], "commands": [command]});
+        let transaction = editing::request(&value, actor.id, 1).expect("verify fixture request");
+        editor
+            .execute(actor, authority, transaction)
+            .expect("verify fixture edit applies");
+    }
+    (editor.save("verify.adf").expect("save verify.adf"), nodes)
+}
+
+/// Each verification case: the file, the quotation, the node, and either the
+/// verdict every surface must give or the refusal every surface must give.
+fn verify_cases(nodes: &Value) -> Vec<Value> {
+    vec![
+        json!({"name": "matched_after_an_insertion_above", "file": "verify.adf",
+               "text": "Alpha one.", "node": nodes["alpha_one"]}),
+        json!({"name": "matched_after_an_edit", "file": "verify.adf",
+               "text": "Alpha two, revised.", "node": nodes["alpha_two"]}),
+        json!({"name": "drifted_from_the_import_text", "file": "verify.adf",
+               "text": "Alpha two.", "node": nodes["alpha_two"]}),
+        json!({"name": "deleted", "file": "verify.adf",
+               "text": "Beta one.", "node": nodes["beta_one"]}),
+        json!({"name": "unknown_node", "file": "verify.adf",
+               "text": "Alpha one.", "node": {"counter": 999, "actor": 1}}),
+        json!({"name": "search_hit_verifies", "file": "verify.adf",
+               "text": "Gamma one.", "node": nodes["gamma_one"]}),
+        json!({"name": "refused_not_adf", "file": "sectioned.html",
+               "text": "Alpha one.", "node": nodes["alpha_one"],
+               "refused": "only ADF documents carry provenance"}),
+        json!({"name": "refused_malformed_node", "file": "verify.adf",
+               "text": "Alpha one.", "node": {"counter": "one", "actor": 1},
+               "refused": "node"}),
+    ]
+}
+
+/// One surface's answer to a verification: the verdict, or its refusal text.
+type Answer = Result<Value, String>;
+
+/// The library's answer, through the same function the CLI and MCP call.
+fn library_answer(bytes: &[u8], text: &str, node: &Value) -> Answer {
+    let id = serde_json::from_value::<irondocuments::id::NodeId>(node.clone())
+        .map_err(|e| format!("node must be {{\"counter\": n, \"actor\": n}}: {e}"))?;
+    irondocuments::agent_ops::verify_node(bytes, text, id).map_err(|e| e.to_string())
+}
+
+/// Hold one surface's answer to a case: the golden verdict exactly, or a refusal
+/// whose text contains the case's refusal phrase. Wording may differ between
+/// surfaces around that phrase, so the phrase is what must match.
+fn expect_answer(surface: &str, case: &Value, answer: Answer) {
+    let name = case["name"].as_str().unwrap();
+    match case.get("refused").and_then(Value::as_str) {
+        Some(reason) => {
+            let message = answer.expect_err(&format!("{surface} answered {name} instead of refusing"));
+            assert!(
+                message.contains(reason),
+                "{surface} refused {name} with `{message}`, not with `{reason}`"
+            );
+        }
+        None => {
+            let verdict = answer.unwrap_or_else(|e| panic!("{surface} refused {name}: {e}"));
+            assert_eq!(
+                verdict, case["verdict"],
+                "{surface} disagrees with the golden verdict for {name}"
+            );
+        }
+    }
+}
+
+/// Verify by node on the library, the CLI and MCP, and hold each to
+/// `verify_golden.json`. A search hit's node is also checked on every surface,
+/// because a citation is only as good as the identity search hands back.
+/// Regenerate with `IRON_UPDATE_GOLDEN=1`, which writes `verify.adf` too.
+#[test]
+fn verify_by_node_agrees_across_library_cli_and_mcp() {
+    if std::env::var("IRON_UPDATE_GOLDEN").as_deref() == Ok("1") {
+        let (bytes, nodes) = verify_fixture();
+        std::fs::write(fixtures().join("verify.adf"), &bytes).expect("write verify.adf");
+        let html = std::fs::read(fixtures().join("sectioned.html")).expect("read sectioned.html");
+        let mut cases = verify_cases(&nodes);
+        for case in &mut cases {
+            let file = if case["file"] == "verify.adf" { &bytes } else { &html };
+            let answer = library_answer(file, case["text"].as_str().unwrap(), &case["node"]);
+            match case.get("refused").and_then(Value::as_str).map(str::to_string) {
+                Some(reason) => {
+                    let message = answer.expect_err("the library must refuse this case");
+                    assert!(message.contains(&reason), "library refused with `{message}`");
+                }
+                None => case["verdict"] = answer.expect("the library verifies this case"),
+            }
+        }
+        let golden = json!({
+            "file": "verify.adf",
+            "search": { "query": "Gamma", "node": nodes["gamma_one"] },
+            "cases": cases,
+        });
+        let golden_path = fixtures().join("verify_golden.json");
+        std::fs::write(&golden_path, format!("{}\n", show(&golden))).expect("write verify golden");
+        println!("wrote {}", golden_path.display());
+    }
+
+    let golden: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures().join("verify_golden.json"))
+            .expect("verify_golden.json is missing; run with IRON_UPDATE_GOLDEN=1"),
+    )
+    .expect("verify_golden.json is JSON");
+    let file_name = golden["file"].as_str().unwrap();
+    let query = golden["search"]["query"].as_str().unwrap();
+    let cases = golden["cases"].as_array().unwrap();
+
+    let scratch = Scratch::new("verify-node");
+    for name in [file_name, "sectioned.html"] {
+        std::fs::copy(fixtures().join(name), scratch.root().join(name)).expect("stage verify file");
+    }
+    let root = scratch.root().to_path_buf();
+
+    // The library first: it is the reference the golden file records.
+    let adf = std::fs::read(root.join(file_name)).expect("read verify.adf");
+    let document = irondocuments::document::Document::open_with_hint(&adf, Some(file_name))
+        .expect("open verify.adf");
+    let hits = irondocuments::agent_ops::search(&adf, &document, query).expect("library search");
+    assert_eq!(hits["hits"][0]["node"], golden["search"]["node"], "library search");
+    for case in cases {
+        let bytes = std::fs::read(root.join(case["file"].as_str().unwrap())).expect("read case file");
+        let answer = library_answer(&bytes, case["text"].as_str().unwrap(), &case["node"]);
+        expect_answer("library", case, answer);
+    }
+
+    let mut surfaces: Vec<Box<dyn Surface>> =
+        vec![Box::new(Cli::new(&scratch)), Box::new(Mcp::spawn(&root))];
+    for surface in surfaces.iter_mut() {
+        let label = surface.label();
+        let hits = surface
+            .search(&root.join(file_name), query)
+            .unwrap_or_else(|e| panic!("{label} search: {e}"));
+        assert_eq!(
+            hits["hits"][0]["node"], golden["search"]["node"],
+            "{label} search names a different node"
+        );
+        for case in cases {
+            let file = root.join(case["file"].as_str().unwrap());
+            let answer = surface.verify_node(
+                &file,
+                case["text"].as_str().unwrap(),
+                &case["node"],
+            );
+            expect_answer(label, case, answer);
+        }
+    }
 }
 
 fn show(value: &Value) -> String {

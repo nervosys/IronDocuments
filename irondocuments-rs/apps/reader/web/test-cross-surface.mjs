@@ -7,7 +7,8 @@
 // The browser cannot read the operation log, so the per-step `log_after` field
 // is not compared here; the Rust reader test compares it. Everything else in the
 // golden file is compared. Placeholders are resolved here the same way
-// tests/support/scenario.rs resolves them.
+// tests/support/scenario.rs resolves them. The same file also checks verify by
+// node against tests/cross_surface/verify_golden.json.
 import { chromium } from "playwright";
 import http from "node:http";
 import fs from "node:fs";
@@ -147,6 +148,37 @@ try {
     assert.deepEqual(final, expected.final, `${lane}: final content differs from golden.json`);
     await page.close();
     console.log(`OK: ${lane} lane matches golden.json (${steps.length} steps).`);
+  }
+
+  // Verification by node: the same file and cases the Rust tests hold to
+  // tests/cross_surface/verify_golden.json. A case that names another file
+  // opens it first; verify changes nothing, so a session can answer them all.
+  const verifyGolden = JSON.parse(fs.readFileSync(path.join(fixtures, "verify_golden.json"), "utf8"));
+  {
+    const page = await freshPage();
+    let current = null;
+    const openFile = async (name) => {
+      const bytes = [...fs.readFileSync(path.join(fixtures, name))];
+      const opened = await page.evaluate(({ bytes, name }) => window.apdf.act("open_bytes", { bytes, name }), { bytes, name });
+      assert.equal(opened.error, undefined, `${name}: open_bytes refused: ${opened.error}`);
+      current = name;
+    };
+    await openFile(verifyGolden.file);
+    const hits = await page.evaluate((query) => window.apdf.act("search", { query }), verifyGolden.search.query);
+    assert.deepEqual(hits.hits[0].node, verifyGolden.search.node, `search names a different node: ${JSON.stringify(hits)}`);
+    for (const c of verifyGolden.cases) {
+      if (c.file !== current) await openFile(c.file);
+      const answer = await page.evaluate(({ text, node }) => window.apdf.act("verify", { text, node }), { text: c.text, node: c.node });
+      if (c.refused !== undefined) {
+        assert.notEqual(answer.error, undefined, `${c.name}: browser answered instead of refusing`);
+        assert.ok(answer.error.includes(c.refused), `${c.name}: refused with ${answer.error}`);
+      } else {
+        assert.equal(answer.error, undefined, `${c.name}: browser refused: ${answer.error}`);
+        assert.deepEqual(answer, c.verdict, `${c.name}: browser verdict differs from verify_golden.json`);
+      }
+    }
+    await page.close();
+    console.log(`OK: browser verify matches verify_golden.json (${verifyGolden.cases.length} cases).`);
   }
 
   assert.deepEqual(errors, []);

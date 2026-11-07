@@ -295,6 +295,10 @@ cargo install wasm-pack
 wasm-pack build --target web --features wasm --no-default-features
 ```
 
+Run that from `irondocuments-rs/`. It writes `pkg/`, which the browser demos
+and `render/harness.html` import. `pkg/` is gitignored build output, so build it
+locally before opening those pages.
+
 ## CLI Usage
 
 ```bash

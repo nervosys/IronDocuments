@@ -98,8 +98,13 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       under the root, so one-section files are byte-identical). `verify --node`
       and search hits name a node in any section. Still positional: chunks and
       their stored index positions, reader selections, sheets, slides' titles and
-      notes, and the search `block` field (an index, not the node).
-      Sections empty at import have no ids and cannot take edits yet.
+      notes. The search `block` field stays as an index for compatibility; `node`
+      is the citation identity (see 2026-11-06 below).
+      *Partial (2026-11-06):* a section empty at import takes its first block
+      (see 2b). Search hits from the reader now carry `node` as the library, CLI
+      and MCP already did, and CLI `verify --node` accepts the hit's node object
+      as JSON. The reader has no verify action; its citations are checked by the
+      library, CLI and MCP only.
       *Partial (2026-11-04, reader):* the reader's `get_blocks` lists every
       section (`sections`: `section`, `editable`, `reason`, `blocks`); the web
       edit panel lists them in order, with "Beginning of section N" insert
@@ -117,9 +122,29 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       when the log holds later-section blocks; minor 10 only when it holds a
       schema-3 keyed-retry record. Remaining: nested blocks inside
       tables and lists (a table is replaced whole), runs, styles, comments,
-      assets, metadata; sections empty at import are not addressable; a
-      pre-section-parent log keeps later sections read-only until re-import.
-      The reader's agent actions and web UI reach every section (2026-11-04).
+      assets, metadata; a pre-section-parent log keeps later sections read-only
+      until re-import. The reader's agent actions and web UI reach every section
+      (2026-11-04).
+      *Met (2026-11-06), empty sections:* a section the imported snapshot holds
+      empty takes its first insert by number, on the library, CLI, MCP and reader
+      alike. Nothing is written for it at import: the loader that holds the snapshot
+      records it in memory (`OpLog::mark_empty_at_import`, not serialised), so the
+      file bytes, the revision token and the ADF minor are unchanged; the first
+      insert stamps minor 9 as any later-section block does. Non-empty sections the
+      log does not address stay refused, with `UNLOGGED_SECTION_REFUSAL`. Tests:
+      `tests/empty_section_surfaces.rs` (receipts, revisions and states agree across
+      library, CLI and MCP; a section that does not exist is refused alike),
+      `tests/multi_section_edit.rs`, the reader unit test
+      `a_section_empty_at_import_takes_its_first_block_by_number`, and
+      `apps/reader/web/test-sections.mjs`. Side effect: `state` and the preview list
+      an empty-at-import section (with no blocks) in `sections`, as the reader
+      already did; files with no such section are unchanged.
+      *Met (2026-11-06), section index:* `sections_with_ids` indexes the log once per
+      call (one pass for the inserts, the latest replaces and the tombstones) instead
+      of materializing each section with its own pass. `materialize_with_ids` and
+      `order` share the same RGA routine. The equivalence is checked against a
+      per-section reference over random multi-section logs, and across an encode and
+      parse (`src/adf/oplog.rs`, `section_index_tests`). No timing is recorded.
 - [ ] Idempotency keys, cancellation, transaction cause/rationale.
 - [ ] Changed ids, invalidated layout/index regions and recalc effects in receipts.
 - [x] Prove CLI, MCP, reader and web produce equivalent semantic results for the

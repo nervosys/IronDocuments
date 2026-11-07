@@ -381,7 +381,8 @@ enum Commands {
         /// Block index within that section
         #[arg(long, default_value_t = 0)]
         block: u32,
-        /// Check by stable node identity (`counter:actor`) instead of position.
+        /// Check by stable node identity (`counter:actor`, or a search hit's
+        /// `node` object as JSON) instead of position.
         /// Survives edits that move the block; takes precedence over --block.
         #[arg(long)]
         node: Option<String>,
@@ -1324,17 +1325,24 @@ fn cmd_verify(
     }
     let verdict = match node {
         Some(spec) => {
-            let id = spec
-                .split_once(':')
-                .and_then(|(counter, actor)| {
+            // `counter:actor`, or the `node` object a search hit carries, pasted as
+            // JSON, so a citation can be checked exactly as search returned it.
+            let id = if spec.trim_start().starts_with('{') {
+                serde_json::from_str::<irondocuments::id::NodeId>(spec).ok()
+            } else {
+                spec.split_once(':').and_then(|(counter, actor)| {
                     Some(irondocuments::id::NodeId {
                         counter: counter.parse().ok()?,
                         actor: actor.parse().ok()?,
                     })
                 })
-                .ok_or_else(|| {
-                    PdfError::Unsupported("--node must be `counter:actor`, e.g. 4:1".into())
-                })?;
+            }
+            .ok_or_else(|| {
+                PdfError::Unsupported(
+                    "--node must be `counter:actor`, e.g. 4:1, or a node object such as {\"counter\":4,\"actor\":1}"
+                        .into(),
+                )
+            })?;
             irondocuments::agent_ops::verify_node(&data, text, id)?
         }
         None => irondocuments::agent_ops::verify(&data, text, section, block)?,

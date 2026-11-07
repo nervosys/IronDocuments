@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Every prose section, not only the first, is listed, edited, undone, saved
-// and reopened through the same edit panel. A section empty at import is read
-// only, and says why.
+// and reopened through the same edit panel. A section empty at import takes its
+// first block like any other.
 import { chromium } from "playwright";
 import http from "node:http";
 import fs from "node:fs";
@@ -32,7 +32,6 @@ const emptyMiddle = "<!doctype html><html><body>" +
   "<section></section>" +
   "<section><p>Charlie paragraph.</p></section>" +
   "</body></html>";
-const READ_ONLY_REASON = "that section has no blocks in this document's history and cannot take edits";
 
 let browser;
 try {
@@ -135,28 +134,29 @@ try {
   assert.match(await exported(), /Opening of two\./);
   assert.equal(await page.evaluate(() => window.apdf.act("get_blocks").sections.every((section) => section.editable)), true);
 
-  // A section that was empty at import is shown read only, with the core's reason.
+  // A section that was empty at import is editable, and takes its first block.
   await page.setInputFiles("#file", { name: "gap.html", mimeType: "text/html", buffer: Buffer.from(emptyMiddle) });
   await page.waitForFunction(() => window.apdf.act("get_blocks").sections?.length === 3);
   await openPanel();
   assert.equal(await regions.count(), 3);
-  assert.match(await regions.nth(1).locator("h3").textContent(), /read-only/);
-  assert.equal(await regions.nth(1).locator("p").textContent(), `Read-only: ${READ_ONLY_REASON}`);
-  assert.equal(await regions.nth(1).locator("button").count(), 0);
-  assert.equal(await page.locator("#editTarget option", { hasText: "Beginning of section 2" }).count(), 0);
-  assert.equal(await page.locator("#editTarget option", { hasText: "Beginning of section 3" }).count(), 1);
-  // Its neighbours still take edits.
+  assert.equal(await page.evaluate(() => window.apdf.act("get_blocks").sections[1].editable), true);
+  assert.doesNotMatch(await regions.nth(1).textContent(), /read-only/);
+  assert.equal(await page.locator("#editTarget option", { hasText: "Beginning of section 2" }).count(), 1);
   await page.selectOption("#editOperation", "insert");
+  await page.selectOption("#editTarget", await page.locator("#editTarget option", { hasText: "Beginning of section 2" }).getAttribute("value"));
+  await page.fill("#editMarkdown", "Bravo opens.");
+  await previewAndApply();
+  // Its neighbour still takes edits too.
   await page.selectOption("#editTarget", await page.locator("#editTarget option", { hasText: "Beginning of section 3" }).getAttribute("value"));
   await page.fill("#editMarkdown", "Opening of three.");
   await previewAndApply();
-  assert.deepEqual(await sectionTexts(), [["Alpha paragraph."], [], ["Opening of three.", "Charlie paragraph."]]);
+  assert.deepEqual(await sectionTexts(), [["Alpha paragraph."], ["Bravo opens."], ["Opening of three.", "Charlie paragraph."]]);
 
   fs.mkdirSync(path.join(root, "web/.qa"), { recursive: true });
   await regions.nth(1).scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(root, "web/.qa/sections-phone.png") });
   assert.deepEqual(errors, []);
-  console.log("OK: every prose section lists, edits, undoes, saves and reopens; empty-at-import sections are read only.");
+  console.log("OK: every prose section lists, edits, undoes, saves and reopens; a section empty at import takes its first block.");
 } finally {
   if (browser) await browser.close();
   await new Promise((resolve) => server.close(resolve));

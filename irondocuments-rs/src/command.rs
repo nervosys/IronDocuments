@@ -274,7 +274,14 @@ pub struct SectionBlocks {
 
 /// Every prose section's live blocks, in section order. Section 0 is always first.
 pub fn section_views(log: &OpLog) -> Vec<SectionBlocks> {
-    log.sections_with_ids()
+    let mut views: BTreeMap<u32, Vec<(NodeId, Block)>> =
+        log.sections_with_ids().into_iter().collect();
+    // A section empty at import can take its first block, so it is listed
+    // (with no blocks) as soon as it can be addressed.
+    for section in log.empty_at_import() {
+        views.entry(section).or_default();
+    }
+    views
         .into_iter()
         .map(|(section, blocks)| SectionBlocks { section, blocks })
         .collect()

@@ -102,7 +102,7 @@ fn read(name: &'static str, subcommand: &'static str, purpose: &'static str) -> 
 fn capabilities() -> Vec<Capability> {
     vec![
         // -- reading a document ------------------------------------------
-        read("document.edit_state","state","Read editable blocks, typed cells and a complete revision token (schema 3, clock-free; a schema-2 token is accepted only while it names the current history). `blocks` is the first prose section, as before; `sections` lists every prose section as [node id, block] pairs under its section index, so a block in a later section can be addressed. insert_block takes an optional `section` (default 0; with an `after` anchor, the anchor's section).")
+        read("document.edit_state","state","Read editable blocks, typed cells and a complete revision token (schema 3, clock-free; a schema-2 token is accepted only while it names the current history). `blocks` is the first prose section, as before; `sections` lists every prose section as [node id, block] pairs under its section index, so a block in a later section can be addressed. insert_block takes an optional `section` (default 0; with an `after` anchor, the anchor's section). A section that was empty at import is listed with no blocks and takes its first block by number.")
             .reachable(Invocation::machine("edit_state")),
         Capability::cli_read("document.transaction_preview","preview_transaction","Preview typed prose, cell, structural_edit (insert/delete rows or columns) and merge_cells/unmerge_cells commands and full before/after modeled block/cell diffs without writing; validates authority and revisions using the commit executor.")
             .on_surface(SurfaceKind::Machine).requiring(local()),
@@ -224,9 +224,11 @@ fn capabilities() -> Vec<Capability> {
         )
         .returning(&["RetrievalChunk"])
         .with_evidence(Evidence {
-            records: "the section and block of every hit, so a quotation can be checked rather \
-                      than trusted",
-            verify_command: Some("irondoc verify <file> \"<hit text>\" --section <n> --block <n>"),
+            records: "the section and block of every hit, and its stable node id where the \
+                      document has one, so a quotation can be checked rather than trusted",
+            verify_command: Some(
+                "irondoc verify <file> \"<hit text>\" --node '<hit node as JSON>' (or --section <n> --block <n> when the hit has no node)",
+            ),
         })
         .reachable(Invocation::machine("search")),
         read(

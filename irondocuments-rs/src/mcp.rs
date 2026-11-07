@@ -137,7 +137,7 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "search",
-            "description": "Find blocks matching every term in a query. An ADF document answers from the retrieval index stored inside the file; every other format is scanned. Returns each hit's section and block, so results can be cited and verified.",
+            "description": "Find blocks matching every term in a query. An ADF document answers from the retrieval index stored inside the file; every other format is scanned. Returns each hit's section and block, so results can be cited and verified. An ADF hit also carries `node`, a stable identity that survives later edits; pass it to verify as `node` rather than trusting the position.",
             "inputSchema": path_schema(json!({
                 "query": { "type": "string", "description": "Terms to find; every term must match" }
             }), &["query"])

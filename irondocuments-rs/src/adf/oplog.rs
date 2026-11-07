@@ -265,6 +265,11 @@ const TAG_COMPACTION: u8 = 16;
 pub struct OpLog {
     ops: BTreeMap<OpId, Op>,
     actors: BTreeMap<u64, Actor>,
+    /// Later sections that the imported snapshot holds empty. The log has no
+    /// block under them until the first insert, so nothing in it says they
+    /// exist; the loader that holds the snapshot records them here. Not
+    /// serialised: the file bytes and the revision do not depend on it.
+    empty_at_import: BTreeSet<u32>,
 }
 
 impl OpLog {
@@ -378,18 +383,36 @@ impl OpLog {
     /// Every section the log addresses, in section order, each with its live
     /// blocks. Section 0 is always present; a later section appears only when
     /// the log holds blocks under its section parent.
+    ///
+    /// The log is indexed once: one pass groups the inserts by parent, and the
+    /// latest replaces and the tombstones are computed once for all sections.
+    /// The result is what materializing each section with
+    /// [`OpLog::materialize_with_ids`] gives, which the tests check.
     pub fn sections_with_ids(&self) -> Vec<(u32, Vec<(OpId, Block)>)> {
         let mut sections: BTreeSet<u32> = BTreeSet::from([0]);
+        let mut inserts: HashMap<OpId, Vec<(&OpId, Option<OpId>)>> = HashMap::new();
         for op in self.ops.values() {
-            if let Change::Insert { parent, .. } = op.change
-                && let Some(section) = section_of_parent(parent)
-            {
-                sections.insert(section);
+            if let Change::Insert { parent, left, .. } = op.change {
+                if let Some(section) = section_of_parent(parent) {
+                    sections.insert(section);
+                }
+                inserts.entry(parent).or_default().push((&op.id, left));
             }
         }
+        let latest = self.latest_replaces();
+        let deleted = self.deleted();
         sections
             .into_iter()
-            .map(|section| (section, self.materialize_with_ids(section_parent(section))))
+            .map(|section| {
+                let under = inserts
+                    .get(&section_parent(section))
+                    .map_or(&[][..], Vec::as_slice);
+                let blocks = sequence(under, &deleted)
+                    .into_iter()
+                    .filter_map(|id| self.resolve(id, &latest).map(|block| (id, block)))
+                    .collect();
+                (section, blocks)
+            })
             .collect()
     }
 
@@ -412,13 +435,32 @@ impl OpLog {
 
     /// Whether section `section` can take edits through this log. Section 0
     /// always can. A later section can once the log holds its blocks, deleted
-    /// ones included; a section that was empty at import has none, and is
-    /// refused until a later format gives it an anchor.
+    /// ones included. A section the snapshot holds empty can too, from the
+    /// first insert on; see [`OpLog::mark_empty_at_import`]. Any other section
+    /// has blocks the log does not address, and is refused.
     pub fn section_is_logged(&self, section: u32) -> bool {
         section == 0
+            || self.empty_at_import.contains(&section)
             || self.ops.values().any(|op| {
                 matches!(op.change, Change::Insert { parent, .. } if parent == section_parent(section))
             })
+    }
+
+    /// Record that section `section` is empty in the imported snapshot, so its
+    /// first insert is allowed. The caller must hold that snapshot: a section
+    /// that is not empty there, and has no blocks in the log, would lose its
+    /// snapshot content on the first insert, so it must not be recorded. Section 0
+    /// is always addressable and is ignored.
+    pub fn mark_empty_at_import(&mut self, section: u32) {
+        if section != 0 {
+            self.empty_at_import.insert(section);
+        }
+    }
+
+    /// The later sections recorded by [`OpLog::mark_empty_at_import`], in
+    /// section order.
+    pub fn empty_at_import(&self) -> impl Iterator<Item = u32> + '_ {
+        self.empty_at_import.iter().copied()
     }
 
     /// Whether any block sits under a section other than the first. Only such
@@ -528,31 +570,7 @@ impl OpLog {
                 _ => None,
             })
             .collect();
-
-        let mut sequence: Vec<OpId> = Vec::with_capacity(inserts.len());
-        for (id, left) in inserts {
-            // Position just after the anchor. An anchor that is not present —
-            // a node deleted and garbage-collected, or an op that arrived
-            // before the one it references — degrades to the front rather than
-            // dropping the insert.
-            let mut at = match left {
-                None => 0,
-                Some(anchor) => sequence
-                    .iter()
-                    .position(|node| *node == anchor)
-                    .map_or(0, |index| index + 1),
-            };
-            // Concurrent inserts at the same anchor: higher id goes first, and
-            // every replica agrees because ids are totally ordered.
-            while at < sequence.len() && sequence[at] > *id {
-                at += 1;
-            }
-            sequence.insert(at, *id);
-        }
-
-        let deleted = self.deleted();
-        sequence.retain(|node| !deleted.contains(node));
-        sequence
+        sequence(&inserts, &self.deleted())
     }
 
     // ------------------------------------------------------------------
@@ -1329,6 +1347,36 @@ pub fn section_of_parent(parent: OpId) -> Option<u32> {
     u32::try_from(parent.actor).ok()
 }
 
+/// RGA order of one parent's inserts, without the tombstoned nodes.
+///
+/// `inserts` are the parent's inserts as `(id, left anchor)`, oldest id first.
+/// Shared by [`OpLog::order`] and [`OpLog::sections_with_ids`], so the two
+/// cannot disagree about the order.
+fn sequence(inserts: &[(&OpId, Option<OpId>)], deleted: &HashSet<OpId>) -> Vec<OpId> {
+    let mut order: Vec<OpId> = Vec::with_capacity(inserts.len());
+    for &(id, left) in inserts {
+        // Position just after the anchor. An anchor that is not present —
+        // a node deleted and garbage-collected, or an op that arrived
+        // before the one it references — degrades to the front rather than
+        // dropping the insert.
+        let mut at = match left {
+            None => 0,
+            Some(anchor) => order
+                .iter()
+                .position(|node| *node == anchor)
+                .map_or(0, |index| index + 1),
+        };
+        // Concurrent inserts at the same anchor: higher id goes first, and
+        // every replica agrees because ids are totally ordered.
+        while at < order.len() && order[at] > *id {
+            at += 1;
+        }
+        order.insert(at, *id);
+    }
+    order.retain(|node| !deleted.contains(node));
+    order
+}
+
 /// Build a log that reproduces an existing document, so an imported file can be
 /// edited collaboratively from the moment it is opened.
 pub fn from_blocks(blocks: &[Block], author: u64, timestamp: u64) -> OpLog {
@@ -1597,5 +1645,173 @@ mod tests {
         let mut log = OpLog::new();
         log.apply(structural(Some(plain)));
         assert!(log.encode().contains(&TAG_STRUCTURE_LAYOUT_FROZEN));
+    }
+}
+
+#[cfg(test)]
+mod section_index_tests {
+    //! The one-pass section index against the per-section reference: the
+    //! reference materializes each section by its own RGA pass, as the index
+    //! did before it was built once per log.
+    use super::*;
+
+    /// Blocks have no `PartialEq`; their serialized form is the comparison.
+    fn as_json<T: Serialize>(value: &T) -> serde_json::Value {
+        serde_json::to_value(value).expect("serializable")
+    }
+
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % bound
+        }
+    }
+
+    /// A log of inserts, replaces, deletes and restores over four sections,
+    /// with anchors that are sometimes deleted, sometimes absent.
+    fn random_log(seed: u64, steps: usize) -> OpLog {
+        let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut log = OpLog::new();
+        let mut inserted: Vec<(OpId, u32)> = Vec::new();
+        for step in 0..steps {
+            let author = 1 + rng.below(3);
+            let timestamp = step as u64;
+            match rng.below(10) {
+                0..=4 => {
+                    let section = rng.below(4) as u32;
+                    let under: Vec<OpId> = inserted
+                        .iter()
+                        .filter(|(_, s)| *s == section)
+                        .map(|(id, _)| *id)
+                        .collect();
+                    let left = if under.is_empty() || rng.below(4) == 0 {
+                        None
+                    } else {
+                        Some(under[rng.below(under.len() as u64) as usize])
+                    };
+                    let block = Block::paragraph(format!("p{step}"));
+                    let id = log.push(
+                        author,
+                        timestamp,
+                        Change::Insert {
+                            parent: section_parent(section),
+                            left,
+                            block,
+                        },
+                    );
+                    inserted.push((id, section));
+                }
+                5..=6 if !inserted.is_empty() => {
+                    let target = inserted[rng.below(inserted.len() as u64) as usize].0;
+                    log.push(
+                        author,
+                        timestamp,
+                        Change::Replace {
+                            target,
+                            block: Block::paragraph(format!("r{step}")),
+                        },
+                    );
+                }
+                7..=8 if !inserted.is_empty() => {
+                    let target = inserted[rng.below(inserted.len() as u64) as usize].0;
+                    log.push(author, timestamp, Change::Delete { target });
+                }
+                _ if !inserted.is_empty() => {
+                    let target = inserted[rng.below(inserted.len() as u64) as usize].0;
+                    log.push(author, timestamp, Change::Restore { target });
+                }
+                _ => {}
+            }
+        }
+        log
+    }
+
+    /// The per-section reference: RGA order of one parent by its own pass,
+    /// tombstones removed at the end, content from the winning operation.
+    fn reference_section(log: &OpLog, section: u32) -> Vec<(OpId, Block)> {
+        let parent = section_parent(section);
+        let winners = log.winning_blocks();
+        let deleted = log.deleted();
+        let inserts: Vec<(&Op, OpId)> = log
+            .ops()
+            .filter_map(|op| match &op.change {
+                Change::Insert { parent: p, .. } if *p == parent => Some((op, op.id)),
+                _ => None,
+            })
+            .collect();
+        let mut order: Vec<OpId> = Vec::new();
+        for (op, id) in inserts {
+            let Change::Insert { left, .. } = &op.change else {
+                unreachable!()
+            };
+            let mut at = match left {
+                None => 0,
+                Some(anchor) => order
+                    .iter()
+                    .position(|node| node == anchor)
+                    .map_or(0, |index| index + 1),
+            };
+            while at < order.len() && order[at] > id {
+                at += 1;
+            }
+            order.insert(at, id);
+        }
+        order.retain(|node| !deleted.contains(node));
+        order
+            .into_iter()
+            .filter_map(|id| winners.get(&id).map(|block| (id, block.clone())))
+            .collect()
+    }
+
+    #[test]
+    fn the_one_pass_index_matches_the_per_section_reference() {
+        for seed in 1..=60u64 {
+            let log = random_log(seed, 250);
+            let indexed = log.sections_with_ids();
+
+            let mut expected_sections: BTreeSet<u32> = BTreeSet::from([0]);
+            for op in log.ops() {
+                if let Change::Insert { parent, .. } = op.change
+                    && let Some(section) = section_of_parent(parent)
+                {
+                    expected_sections.insert(section);
+                }
+            }
+            let sections: Vec<u32> = indexed.iter().map(|(section, _)| *section).collect();
+            assert_eq!(
+                sections,
+                expected_sections.into_iter().collect::<Vec<_>>(),
+                "seed {seed}: sections"
+            );
+            for (section, blocks) in &indexed {
+                assert_eq!(
+                    as_json(blocks),
+                    as_json(&reference_section(&log, *section)),
+                    "seed {seed}: section {section}"
+                );
+                assert_eq!(
+                    as_json(blocks),
+                    as_json(&log.materialize_with_ids(section_parent(*section))),
+                    "seed {seed}: section {section} against materialize_with_ids"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_index_is_identical_after_a_round_trip_through_the_file_format() {
+        for seed in [3u64, 17, 42] {
+            let log = random_log(seed, 200);
+            let reloaded = OpLog::parse(&log.encode()).unwrap();
+            assert_eq!(
+                as_json(&log.sections_with_ids()),
+                as_json(&reloaded.sections_with_ids()),
+                "seed {seed}"
+            );
+        }
     }
 }

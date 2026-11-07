@@ -31,20 +31,34 @@ pub fn agent() -> Actor {
 /// Deterministic import history makes node IDs and revision tokens agree
 /// across clients. Corrupt native history must be reported, not discarded.
 pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
-    let mut log = if AdfDoc::sniff(bytes) {
-        AdfDoc::open(bytes)?.oplog()?
+    let adf = if AdfDoc::sniff(bytes) {
+        Some(AdfDoc::open(bytes)?)
     } else {
-        OpLog::new()
+        None
     };
+    let mut log = match &adf {
+        Some(adf) => adf.oplog()?,
+        None => OpLog::new(),
+    };
+    // Only a prose document has sections of blocks; a workbook's sections are
+    // its sheets, and its edits are typed cells.
+    let prose = adf
+        .as_ref()
+        .is_none_or(|adf| adf.profile() == crate::adf::Profile::Document);
     // A workbook is edited through typed cells, never through its rendered
     // table, so seeding the log with that table only costs memory: it is cloned
     // and re-encoded on every edit (20 ms per cell edit at 10k cells).
     let is_workbook =
         log.is_empty() && crate::agent_ops::workbook_of(document.data(), document).is_ok();
-    if log.is_empty() && !is_workbook {
+    // Read once, and only when something needs it: a reopened workbook never
+    // does, and for a format without a parsed model this is a typesetting pass.
+    let needs_semantic = !is_workbook && (log.is_empty() || prose);
+    let semantic = needs_semantic.then(|| document.semantic_view());
+    if log.is_empty()
+        && let Some(semantic) = &semantic
+    {
         // Every prose section is seeded, each under its own parent. A single
         // section seeds exactly as it always did.
-        let semantic = document.semantic_view();
         log = crate::adf::oplog::from_sections(
             semantic
                 .sections
@@ -65,6 +79,16 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
             name: "user".into(),
             is_agent: false,
         });
+    }
+    // A later section that the snapshot holds empty has no block in the log, so
+    // nothing else records that it can take its first one. Each such section is
+    // recorded here, from the snapshot this load holds.
+    if prose && let Some(semantic) = &semantic {
+        for (index, section) in semantic.sections.iter().enumerate() {
+            if section.blocks.is_empty() {
+                log.mark_empty_at_import(index as u32);
+            }
+        }
     }
     Ok(log)
 }

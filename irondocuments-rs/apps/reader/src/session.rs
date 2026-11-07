@@ -54,7 +54,13 @@ pub const MAX_RECOVERY_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
     pub section: u32,
+    /// Position of the block in its section, as it stands now. Positional, so it
+    /// moves when blocks are inserted above it.
     pub block: u32,
+    /// The block's stable node id, when the live block at `block` is one the log
+    /// addresses. `None` for a workbook, for a file-index hit (which has no log
+    /// behind it), and for a block in a section the log does not address.
+    pub node: Option<OpId>,
     pub page: usize,
     pub text: String,
     /// Similarity for a semantic hit; `None` for an exact term match.
@@ -427,6 +433,7 @@ impl Session {
                 .map(|(chunk, text)| Hit {
                     section: chunk.section,
                     block: chunk.blocks[0],
+                    node: None,
                     page: chunk.page.max(1) as usize,
                     text,
                     score: None,
@@ -451,6 +458,7 @@ impl Session {
             .map(|(chunk, text, score)| Hit {
                 section: chunk.section,
                 block: chunk.blocks[0],
+                node: None,
                 page: chunk.page.max(1) as usize,
                 text,
                 score: Some(score),
@@ -462,6 +470,19 @@ impl Session {
     fn scan(&self, query: &str) -> Vec<Hit> {
         let semantic = self.materialized();
         let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        // The node of every live block, by section, read once. A workbook's
+        // sections are sheets and carry no nodes.
+        let live: Vec<(usize, Vec<OpId>)> = if self.workbook.is_some() {
+            Vec::new()
+        } else {
+            self.log
+                .sections_with_ids()
+                .into_iter()
+                .map(|(section, blocks)| {
+                    (section as usize, blocks.into_iter().map(|(id, _)| id).collect())
+                })
+                .collect()
+        };
 
         let mut hits = Vec::new();
         for (section_index, section) in semantic.sections.iter().enumerate() {
@@ -470,9 +491,14 @@ impl Session {
                 irondocuments::doc::block_text_into(block, &mut text);
                 let haystack = text.to_lowercase();
                 if terms.iter().all(|term| haystack.contains(term.as_str())) {
+                    let node = live
+                        .iter()
+                        .find(|(section, _)| *section == section_index)
+                        .and_then(|(_, ids)| ids.get(block_index).copied());
                     hits.push(Hit {
                         section: section_index as u32,
                         block: block_index as u32,
+                        node,
                         page: 1,
                         text: text.trim().to_string(),
                         score: None,

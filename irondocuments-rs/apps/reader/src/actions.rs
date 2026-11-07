@@ -866,6 +866,7 @@ fn hits_to_json(hits: &[Hit]) -> Vec<Value> {
             json!({
                 "section": hit.section,
                 "block": hit.block,
+                "node": hit.node.map(|id| json!({ "counter": id.counter, "actor": id.actor })),
                 "page": hit.page,
                 "text": hit.text,
                 "score": hit.score,
@@ -1709,24 +1710,51 @@ Body text.
     }
 
     #[test]
-    fn a_section_empty_at_import_is_listed_read_only_with_the_core_reason() {
+    fn a_search_hit_names_the_node_get_blocks_lists_for_that_block() {
+        let mut session = sectioned("<section><p>Alpha</p></section><section><p>Bravo</p></section>");
+        let hits = execute(&mut session, "search", &json!({"query": "Bravo"}));
+        let hit = hits["hits"][0].clone();
+        assert_eq!((hit["section"].as_u64(), hit["block"].as_u64()), (Some(1), Some(0)), "{hit}");
+        let node = hit["node"].clone();
+        assert!(node["counter"].is_u64() && node["actor"].is_u64(), "{hit}");
+
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        assert_eq!(state["sections"][1]["blocks"][0]["id"], node);
+
+        // An insertion above the block moves its position, not its node.
+        let inserted = execute(
+            &mut session,
+            "insert_block",
+            &json!({"section": 1, "markdown": "Inserted first"}),
+        );
+        assert!(inserted["inserted"].is_array(), "{inserted}");
+        let moved = execute(&mut session, "search", &json!({"query": "Bravo"}));
+        assert_eq!(moved["hits"][0]["block"], 1, "{moved}");
+        assert_eq!(moved["hits"][0]["node"], node);
+    }
+
+    #[test]
+    fn a_section_empty_at_import_takes_its_first_block_by_number() {
         let mut session = sectioned(
             "<section><p>Alpha</p></section><section></section><section><p>Charlie</p></section>",
         );
         let state = execute(&mut session, "get_blocks", &json!({}));
         let sections = state["sections"].as_array().unwrap().clone();
         assert_eq!(sections.len(), 3);
-        assert_eq!(sections[1]["editable"], false);
-        assert_eq!(
-            sections[1]["reason"],
-            irondocuments::command::UNLOGGED_SECTION_REFUSAL
-        );
+        assert_eq!(sections[1]["editable"], true);
+        assert!(sections[1]["reason"].is_null());
         assert!(sections[1]["blocks"].as_array().unwrap().is_empty());
 
+        let inserted = execute(
+            &mut session,
+            "insert_block",
+            &json!({"section": 1, "markdown": "Delta opens two"}),
+        );
+        assert_eq!(inserted["inserted"].as_array().map(Vec::len), Some(1), "{inserted}");
         let refused = execute(
             &mut session,
             "insert_block",
-            &json!({"section": 1, "markdown": "Nope"}),
+            &json!({"section": 7, "markdown": "Nope"}),
         );
         assert_eq!(
             refused["error"],

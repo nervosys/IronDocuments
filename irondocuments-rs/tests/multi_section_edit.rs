@@ -570,3 +570,114 @@ fn a_log_written_before_section_parents_keeps_its_snapshot_for_later_sections() 
     assert_eq!(snapshot.sections.len(), 3);
     assert_eq!(snapshot.sections[2].blocks.len(), 3);
 }
+
+/// Section 1 is empty at import. Sections 0 and 2 have one block each.
+const WITH_EMPTY_SECTION: &[u8] = b"<html><body>\
+<section><p>Alpha one.</p></section>\
+<section></section>\
+<section><p>Alpha three.</p></section>\
+</body></html>";
+
+fn section_one_texts(state: &Value) -> Vec<String> {
+    section_text(state, 1)
+}
+
+#[test]
+fn a_section_empty_at_import_takes_its_first_block_and_keeps_it() {
+    let mut editor = Editor::open(WITH_EMPTY_SECTION, Some("gap.html")).unwrap();
+    let state = editor.state();
+    assert_eq!(state["sections"].as_array().unwrap().len(), 3);
+    assert!(section_one_texts(&state).is_empty());
+    let base = state["revision"].clone();
+
+    // A preview names section 1, and changes neither the revision nor the text.
+    let value = json!({
+        "base_revision": base,
+        "commands": [{"command":"insert_block","after":null,"section":1,"block":Block::paragraph("Beta opens two.")}]
+    });
+    let request = editing::request(&value, editing::AGENT_ACTOR, 1).unwrap();
+    let preview = editor
+        .preview(editing::agent(), authority(), request.clone())
+        .unwrap();
+    let previewed = preview
+        .sections
+        .iter()
+        .find(|section| section.section == 1)
+        .expect("the empty section is previewed");
+    assert_eq!(previewed.blocks.len(), 1);
+    assert_eq!(editor.state()["revision"], base);
+
+    // The commit inserts it, and the block carries a node id like any other.
+    let receipt = editor
+        .execute(editing::agent(), authority(), request)
+        .unwrap();
+    let receipt = serde_json::to_value(receipt).unwrap();
+    let state = editor.state();
+    assert_eq!(section_one_texts(&state), words(&["Beta opens two."]));
+    assert_eq!(node(&state, 1, "Beta opens two.")["counter"], 3);
+
+    // Undo empties the section again. It stays addressable, so a second insert
+    // into it works.
+    apply(
+        &mut editor,
+        json!([{"command":"undo","transaction":receipt["transaction"]}]),
+        2,
+    );
+    assert!(section_one_texts(&editor.state()).is_empty());
+    apply(
+        &mut editor,
+        json!([{"command":"insert_block","after":null,"section":1,"block":Block::paragraph("Beta again.")}]),
+        3,
+    );
+
+    // Saved, the section's block is stamped with the later-section minor, and
+    // reopening keeps it, with its id.
+    let bytes = editor.save("gap.html").unwrap();
+    assert_eq!(Header::read(&bytes).unwrap().version_minor, 9);
+    let reopened = Editor::open(&bytes, Some("gap.html")).unwrap();
+    let state = reopened.state();
+    assert_eq!(section_one_texts(&state), words(&["Beta again."]));
+    assert_eq!(state["sections"][2]["blocks"], editor.state()["sections"][2]["blocks"]);
+}
+
+#[test]
+fn an_untouched_empty_section_stays_addressable_after_reopen() {
+    // Edit section 2 only, save, and reopen: section 1 is still empty in the
+    // snapshot and in the log, and must still take its first block.
+    let mut editor = Editor::open(WITH_EMPTY_SECTION, Some("gap.html")).unwrap();
+    let state = editor.state();
+    let alpha_three = node(&state, 2, "Alpha three.");
+    apply(
+        &mut editor,
+        json!([{"command":"replace_block","target":alpha_three,"block":Block::paragraph("Alpha three, revised.")}]),
+        1,
+    );
+    let bytes = editor.save("gap.html").unwrap();
+
+    let mut reopened = Editor::open(&bytes, Some("gap.html")).unwrap();
+    let state = reopened.state();
+    assert_eq!(state["sections"].as_array().unwrap().len(), 3);
+    assert!(section_one_texts(&state).is_empty());
+    apply(
+        &mut reopened,
+        json!([{"command":"insert_block","after":null,"section":1,"block":Block::paragraph("Late.")}]),
+        2,
+    );
+    assert_eq!(section_one_texts(&reopened.state()), words(&["Late."]));
+    assert_eq!(section_text(&reopened.state(), 2), words(&["Alpha three, revised."]));
+}
+
+#[test]
+fn the_first_block_of_an_empty_document_is_accepted() {
+    let mut editor = Editor::open(b"<html><body></body></html>", Some("empty.html")).unwrap();
+    assert!(editor.state()["sections"][0]["blocks"].as_array().unwrap().is_empty());
+    apply(
+        &mut editor,
+        json!([{"command":"insert_block","after":null,"block":Block::paragraph("First.")}]),
+        1,
+    );
+    let bytes = editor.save("empty.html").unwrap();
+    assert_eq!(Header::read(&bytes).unwrap().version_minor, 8);
+    let reopened = Editor::open(&bytes, Some("empty.html")).unwrap();
+    assert_eq!(section_text(&reopened.state(), 0), words(&["First."]));
+}

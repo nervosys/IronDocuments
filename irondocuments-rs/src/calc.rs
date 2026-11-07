@@ -2636,6 +2636,7 @@ fn render_text(pieces: &[FormatPiece], text: &str) -> String {
         .iter()
         .map(|piece| match piece {
             FormatPiece::Literal(literal) => literal.as_str(),
+            FormatPiece::Blank(_) => " ",
             FormatPiece::Text => text,
             _ => "",
         })
@@ -2663,6 +2664,7 @@ fn render_number(pieces: &[FormatPiece], number: f64) -> String {
     for piece in pieces {
         match piece {
             FormatPiece::Literal(text) => out.push_str(text),
+            FormatPiece::Blank(_) => out.push(' '),
             FormatPiece::Percent => out.push('%'),
             FormatPiece::Number {
                 min_int,
@@ -2869,6 +2871,7 @@ fn render_date(pieces: &[FormatPiece], serial: f64) -> Result<String, CellError>
     for piece in pieces {
         match piece {
             FormatPiece::Literal(text) => out.push_str(text),
+            FormatPiece::Blank(_) => out.push(' '),
             FormatPiece::Percent
             | FormatPiece::Number { .. }
             | FormatPiece::Scientific { .. }
@@ -5770,6 +5773,10 @@ mod tests {
             ("TEXT(1234.5678,\"0.00\")", txt("1234.57")),
             ("TEXT(1234.5678,\"#,##0\")", txt("1,235")),
             ("TEXT(1234.5678,\"#,##0.00\")", txt("1,234.57")),
+            ("TEXT(1234.5678,\"#,##0_)\")", txt("1,235 ")),
+            ("TEXT(42,\"$#,##0_)\")", txt("$42 ")),
+            ("TEXT(42,\"0.00_-\")", txt("42.00 ")),
+            ("TEXT(42,\"_(0_)\")", txt(" 42 ")),
             ("TEXT(0.256,\"0%\")", txt("26%")),
             ("TEXT(0.256,\"0.0%\")", txt("25.6%")),
             ("TEXT(-5,\"0.00\")", txt("-5.00")),

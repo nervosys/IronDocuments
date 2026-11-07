@@ -264,4 +264,15 @@ office-SOLVSAMP.xls                      BIFF (binary .xls)           7    880  
 - **CUDA_Occupancy_Calculator.xls:** refused, with `Unsupported: the array (matrix) formula over Q89:Q89 in 'Calculator' is not modelled`. This is the array-formula refusal, and the message names the range and sheet.
 - **SOLVSAMP.xls:** imports as 7 sheets, 880 cells and 151 formulas. Recalculation agrees with the cached values on every formula (0 disagreements, 0 unparsed). The structural edit replay is ok.
   - The xlsx round trip changes 61 text cells. The file stores leading and trailing spaces (for example `   Target cell`). The xls import keeps them as stored, and the xlsx writer writes them with `xml:space="preserve"`, but the xlsx reader trims text values on read. The xlsx reader's trimming is pre-existing and was not changed here, so the two readers now disagree on such text. This is a decision for the owner.
-  - The ODS export fails on the number format `"$"#,##0_);\("$"#,##0\)`, because the ODS writer does not implement the `_` format character. This is an existing ODS writer gap; the BIFF import surfaces it here.
+  - The ODS export no longer fails on the `_` padding of that format. It fails on the `;` section separator in `"$"#,##0_);\("$"#,##0\)`, which is now the next blocker (see "Number format padding" below).
+
+## Number format padding, 2026-11-07
+
+Excel's `_c` (pad with the width of `c`) is written to ODS as LibreOffice writes it: a space carrying `loext:blank-width-char="c"`, which the reader also accepts, including the merged form LibreOffice uses beside literal text. TEXT shows the padding as one space. The fixture is `tests/fixtures/lo/number_blanks.{ods,xlsx}` (LibreOffice 26.8, both files), and `tests/number_blanks_ods.rs` checks the codes, the value round trip, and that LibreOffice's displayed text for the export equals its displayed text for the xlsx. That last check runs when `soffice` is found (`IRON_SOFFICE`, or the default Windows path) and passes here.
+
+SOLVSAMP.xls has six distinct number formats. Three export to ODS (`0.0`, `0.0%`, `0.000`). Three are refused, each by the `;` section separator (`"$"#,##0.00_);\("$"#,##0.00\)`, and two also with `[Red]`). Sections are not modelled: a two-section code needs a condition-mapped data style on export and reading, and `TEXT` must choose the section by sign. That is a decision for the owner, not a small change.
+
+Two findings outside the format code:
+
+- The LibreOffice-saved ODS fixtures in the repository all give their trailing columns (`number-columns-repeated="16381"`) a width style. The reader expands that to 16384 column widths, and the ODS writer's 1024-column grid bound then refuses the export. The same is likely for any LibreOffice ODS that states its default column width; this was not tested beyond the fixtures. The fixture is therefore exported from its xlsx twin. A fix needs column widths kept as ranges, not expanded per column; a decision for the owner.
+- Built-in xlsx format ids (`builtin:`) are still refused on ODS export, as before. SOLVSAMP does not use them.

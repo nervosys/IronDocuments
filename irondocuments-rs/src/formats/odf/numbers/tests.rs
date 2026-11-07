@@ -60,6 +60,11 @@ fn canonical_codes_parse_and_render_to_themselves() {
         "0E-00",
         "##0.0E+0",
         "##0.000E+000",
+        "#,##0_)",
+        "$#,##0_)",
+        "0.00_-",
+        "_)0",
+        "0.00_)\"kg\"",
     ] {
         let pieces = parse_code(code).unwrap_or_else(|why| panic!("{code}: {why}"));
         assert_eq!(render_code(&pieces), code, "{code}");
@@ -100,7 +105,10 @@ fn formats_that_cannot_be_expressed_are_refused_with_a_reason() {
         ("@0", "text placeholder cannot"),
         ("@ dd", "text placeholder cannot"),
         ("General", "'g'"),
-        ("_(0.00", "'_'"),
+        ("_", "needs a character after it"),
+        ("0* ", "repeat-fill"),
+        ("0?", "digit placeholders"),
+        ("0_\"", "quotes and backslashes"),
         ("ddddd", "'ddddd'"),
         ("yyy", "'yyy'"),
         ("0 0", "more than one number"),
@@ -403,4 +411,61 @@ fn scientific_notation_reads_from_number_styles() {
     // Scientific notation is a number, not a percentage or a date.
     let percentage = "<number:percentage-style style:name=\"N\"><number:scientific-number number:decimal-places=\"2\"/><number:text>%</number:text></number:percentage-style>";
     assert!(format_of(percentage).is_err());
+}
+
+#[test]
+fn excel_padding_is_a_space_marked_with_its_width_character() {
+    // Excel's `_c` pads with the width of `c`. The ODS form is the space that
+    // LibreOffice writes, marked with the character it stands for.
+    let pieces = parse_code("#,##0_)").unwrap();
+    assert_eq!(
+        pieces,
+        vec![
+            Piece::Number {
+                min_int: 1,
+                grouping: true,
+                decimals: 0,
+            },
+            Piece::Blank(')'),
+        ]
+    );
+    let xml = ods_style_xml("N", &pieces).unwrap();
+    assert_eq!(
+        xml,
+        "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\" number:min-decimal-places=\"0\" number:min-integer-digits=\"1\" number:grouping=\"true\"/><number:text loext:blank-width-char=\")\"> </number:text></number:number-style>"
+    );
+    // LibreOffice's own form reads back to the same code.
+    let libreoffice = "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\" number:min-decimal-places=\"0\" number:min-integer-digits=\"1\" number:grouping=\"true\"/><number:text loext:blank-width-char=\")\"> </number:text></number:number-style>";
+    assert_eq!(code_of(libreoffice), "#,##0_)");
+    // Beside literal text LibreOffice merges the blank into the text, which then
+    // starts with the blank's space.
+    let merged = "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"2\" number:min-decimal-places=\"2\" number:min-integer-digits=\"1\"/><number:text loext:blank-width-char=\")\"> kg</number:text></number:number-style>";
+    assert_eq!(code_of(merged), "0.00_)\"kg\"");
+    // A marked text that is not a single space, or a width that is not one
+    // character, is refused rather than guessed at.
+    for (style, reason) in [
+        (
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\")\">x</number:text></number:number-style>",
+            "leading space",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\")\">kg </number:text></number:number-style>",
+            "leading space",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\")\">  </number:text></number:number-style>",
+            "leading space",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:blank-width-char=\"ab\"> </number:text></number:number-style>",
+            "one character",
+        ),
+        (
+            "<number:number-style style:name=\"N\"><number:number number:decimal-places=\"0\"/><number:text loext:fill=\"x\"> </number:text></number:number-style>",
+            "text attribute",
+        ),
+    ] {
+        let why = format_of(style).expect_err(style);
+        assert!(why.contains(reason), "{style}: {why}");
+    }
 }

@@ -739,6 +739,11 @@ mod tests {
             "0.0E-00",
             "#",
             "#.00",
+            "#,##0_)",
+            "$#,##0_)",
+            "0.00_-",
+            "_)0.00",
+            "0.00_)\"kg\"",
         ];
         let mut sheet = Sheet::new("Formats");
         for (row, format) in formats.iter().enumerate() {

@@ -45,6 +45,10 @@ pub enum Piece {
     Field(Field),
     /// The `@` placeholder of a text format: the text the cell holds, as written.
     Text,
+    /// A space as wide as the character `c`, written `_c` in a code. Excel pads with
+    /// that character's width. OpenDocument has no width here, so the space is written
+    /// as LibreOffice writes it: a space marked with `loext:blank-width-char`.
+    Blank(char),
     /// Scientific notation: a mantissa with `decimals` places, and an exponent of
     /// `exponent_digits` digits or more. Without `engineering` the mantissa is one
     /// digit before the point (`0.00E+00`); with it the exponent is a multiple of
@@ -126,10 +130,10 @@ fn minute_position(pieces: &[Piece], at: usize) -> bool {
     let before = pieces[..at]
         .iter()
         .rev()
-        .find(|piece| !matches!(piece, Piece::Literal(_)));
+        .find(|piece| !matches!(piece, Piece::Literal(_) | Piece::Blank(_)));
     let after = pieces[at + 1..]
         .iter()
-        .find(|piece| !matches!(piece, Piece::Literal(_)));
+        .find(|piece| !matches!(piece, Piece::Literal(_) | Piece::Blank(_)));
     matches!(before, Some(Piece::Field(Field::Hours { .. })))
         || matches!(after, Some(Piece::Field(Field::Seconds { .. })))
 }
@@ -210,6 +214,7 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
             }
             Piece::Percent => percents += 1,
             Piece::Text => placeholder = true,
+            Piece::Blank(_) => {}
             Piece::Field(
                 Field::Day { .. }
                 | Field::Weekday { .. }
@@ -445,10 +450,23 @@ pub fn parse_code(code: &str) -> Result<Vec<Piece>, String> {
                 .map_or(chars.len(), |p| at + p);
             pieces.push(Piece::Field(letter_field(lower, end - at)?));
             at = end;
+        } else if c == '_' {
+            let width = *chars
+                .get(at + 1)
+                .ok_or("an underscore needs a character after it")?;
+            check_text(&width.to_string())?;
+            pieces.push(Piece::Blank(width));
+            at += 2;
         } else if c == '.' || c == ',' || bare(c) {
             // Outside a digit run, a dot or comma is ordinary text.
             pieces.push(Piece::Literal(c.to_string()));
             at += 1;
+        } else if c == '*' {
+            return Err("repeat-fill with '*' is not implemented".into());
+        } else if c == '?' {
+            return Err("digit placeholders '?' are not implemented".into());
+        } else if c == ';' {
+            return Err("format sections separated by ';' are not implemented".into());
         } else {
             return Err(format!("the format character '{c}' is not implemented"));
         }
@@ -527,6 +545,10 @@ pub fn render_code(pieces: &[Piece]) -> String {
             Piece::Percent => out.push('%'),
             Piece::Field(field) => out.push_str(field_code(*field)),
             Piece::Text => out.push('@'),
+            Piece::Blank(width) => {
+                out.push('_');
+                out.push(*width);
+            }
             Piece::Scientific {
                 decimals,
                 exponent_digits,
@@ -576,6 +598,10 @@ pub fn ods_style_xml(name: &str, pieces: &[Piece]) -> Result<String, String> {
             Piece::Percent => xml.push_str("<number:text>%</number:text>"),
             Piece::Field(field) => xml.push_str(&field_xml(*field)),
             Piece::Text => xml.push_str("<number:text-content/>"),
+            Piece::Blank(width) => xml.push_str(&format!(
+                "<number:text loext:blank-width-char=\"{}\"> </number:text>",
+                crate::xml::escape(&width.to_string())
+            )),
             Piece::Scientific {
                 decimals,
                 exponent_digits,
@@ -652,6 +678,9 @@ struct Open {
     reason: Option<String>,
     /// The text of the `number:text` or `number:currency-symbol` being read.
     text: Option<String>,
+    /// The width character of the `number:text` being read, when it carries
+    /// `loext:blank-width-char`.
+    blank: Option<char>,
     /// Whether a `number:boolean` child was seen.
     boolean: bool,
 }
@@ -695,6 +724,7 @@ impl Open {
             pieces: Vec::new(),
             reason,
             text: None,
+            blank: None,
             boolean: false,
         }
     }
@@ -739,7 +769,25 @@ impl Open {
             if self.kind == Kind::Boolean {
                 return Err("boolean formats with text are not implemented".into());
             }
-            reject_attributes(e, "text")?;
+            // LibreOffice writes Excel's `_c` padding as a space that names its
+            // width character. Any other attribute is refused.
+            let mut width = None;
+            for (key, value) in &e.attrs {
+                if key.starts_with("xmlns") {
+                    continue;
+                }
+                match key.rsplit(':').next() {
+                    Some("blank-width-char") => {
+                        let mut chars = value.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) => width = Some(c),
+                            _ => return Err("a blank width must name one character".into()),
+                        }
+                    }
+                    _ => return Err(format!("text attribute '{key}' is not implemented")),
+                }
+            }
+            self.blank = width;
             self.text = Some(String::new());
         } else if e.is(NUMBER, "currency-symbol") {
             if self.kind != Kind::Currency {
@@ -788,9 +836,27 @@ impl Open {
         Ok(())
     }
 
+    /// LibreOffice writes a blank that sits beside literal text as one `number:text`
+    /// whose first character is the blank. Only that shape, a single width character
+    /// with one leading space, is read; any other marked text is refused.
     fn finish_text(&mut self) {
         if let Some(text) = self.text.take() {
-            self.pieces.push(Piece::Literal(text));
+            match self.blank.take() {
+                None => self.pieces.push(Piece::Literal(text)),
+                Some(width) => match text.strip_prefix(' ') {
+                    Some(rest) if !rest.starts_with(' ') => {
+                        self.pieces.push(Piece::Blank(width));
+                        if !rest.is_empty() {
+                            self.pieces.push(Piece::Literal(rest.to_string()));
+                        }
+                    }
+                    _ => {
+                        self.reason.get_or_insert_with(|| {
+                            "a blank width must mark a leading space".into()
+                        });
+                    }
+                },
+            }
         }
     }
 
@@ -801,6 +867,9 @@ impl Open {
             return Err(reason);
         }
         self.finish_text();
+        if let Some(reason) = self.reason.take() {
+            return Err(reason);
+        }
         if self.kind == Kind::Boolean {
             return match self.boolean && self.pieces.is_empty() {
                 true => Ok(None),

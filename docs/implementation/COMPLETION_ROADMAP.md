@@ -407,6 +407,7 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       against LibreOffice on 51 number-format cases: 48 agree, and the 3 that differ follow Excel
       (`TEXT(TRUE,"@")` is "TRUE", not 1; `TEXT("3.0","@")` keeps the text "3.0"; the
       `Err:502` of an invalid format is `#VALUE!`).
+- [ ] Number format padding on ODS export: `_c` (Excel's width padding, as in `"$"#,##0_)`) is exported and read as LibreOffice writes it (a space with `loext:blank-width-char`), and TEXT shows it as a space. Checked against LibreOffice 26.8 by `tests/number_blanks_ods.rs` (the shown text of the export equals that of the xlsx source). Still refused, each with its reason: `;` sections (the next blocker for SOLVSAMP.xls), colours, conditions, `*` repeat-fill and `?` digits. KNOWN LIMIT: the ODS writer's 1024-column bound refuses LibreOffice-saved ODS whose trailing columns carry a width, because the reader expands them per column; see REAL_WORKBOOKS.md, "Number format padding".
 - [x] Trigonometric and hyperbolic functions (SIN to CSCH, ATAN2, ACOT, ACOTH, DEGREES,
       RADIANS), the complex-number family (COMPLEX, IM* including IMSQRT and IMPOWER), and
       FORMULA, with Excel's domain errors. Checked against LibreOffice on 125 cases: 102

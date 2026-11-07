@@ -1519,6 +1519,8 @@ fn page_image(
     };
     Some(PageImage {
         name: asset_id.to_string(),
+        // A typeset image's op carries the asset id as its name, so that is its key.
+        key: asset_id.to_string(),
         x,
         y,
         w,

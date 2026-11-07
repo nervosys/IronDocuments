@@ -4859,7 +4859,13 @@ pub fn extract_image_blobs(data: &[u8]) -> Result<Vec<ImageBlob>, PdfError> {
 /// RGBA (`format == "rgba"`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageImage {
+    /// The resource name the page's content stream calls the image by.
     pub name: String,
+    /// The key a [`RenderOp::Image`] carries for this image. A renderer looks a
+    /// texture up by that key, which is not the resource name once the image is
+    /// an object reference (`"216 0 R"`). Absent in output from before this field.
+    #[serde(default)]
+    pub key: String,
     /// On-page placement [x, y, w, h] in device (PDF point) space.
     pub x: f64,
     pub y: f64,
@@ -5388,10 +5394,11 @@ pub fn extract_page_images(data: &[u8], page_number: usize) -> Result<Vec<PageIm
     let content = extract_page_content(&doc, pd, page_number);
     let mut out = Vec::new();
     for (name, bbox) in content.placed {
-        let xobj = match xobjects.get(&name) {
-            Some(o) => doc.resolve(o),
+        let entry = match xobjects.get(&name) {
+            Some(o) => o,
             None => continue,
         };
+        let xobj = doc.resolve(entry);
         if let Object::Stream(d, raw) = &xobj
             && doc
                 .get(d, "Subtype")
@@ -5400,8 +5407,12 @@ pub fn extract_page_images(data: &[u8], page_number: usize) -> Result<Vec<PageIm
                 == Some("Image")
             && let Some((format, width, height, bytes)) = image_to_rgba(&doc, d, raw)
         {
+            // The same key the display list gives this op (see `image_key_in`),
+            // so the texture a renderer builds can be found by the op's name.
+            let key = image_key(entry, &name);
             out.push(PageImage {
                 name,
+                key,
                 x: bbox[0],
                 y: bbox[1],
                 w: bbox[2] - bbox[0],

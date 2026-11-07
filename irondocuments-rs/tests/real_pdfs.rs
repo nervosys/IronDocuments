@@ -86,3 +86,45 @@ fn shannon_classic_xref() {
     let md = doc.to_markdown();
     assert!(md.len() > 1000, "substantial markdown");
 }
+
+#[test]
+fn sample_page6_image_ops_are_keyed_the_same_as_their_page_images() {
+    use irondocuments::document::Document;
+    use irondocuments::engine::RenderOp;
+
+    let Some(data) = read(SAMPLE) else { return };
+    let document = Document::open(&data).expect("open sample.pdf");
+
+    // What the display list asks for: the key each image op carries.
+    let list = document.display_list(6).expect("display list for page 6");
+    let op_keys: Vec<String> = list
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Image { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(!op_keys.is_empty(), "page 6 draws at least one image");
+
+    // What the renderer is handed. It sees the JSON, so the key is read there.
+    let images = document.page_images(6).expect("page images for page 6");
+    assert!(!images.is_empty(), "page 6 yields decoded page images");
+    let keys: Vec<String> = images
+        .iter()
+        .map(|image| {
+            serde_json::to_value(image)
+                .expect("serialise page image")
+                .get("key")
+                .and_then(|k| k.as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    for key in &op_keys {
+        assert!(
+            keys.contains(key),
+            "op draws image {key:?} but page images carry keys {keys:?}"
+        );
+    }
+}

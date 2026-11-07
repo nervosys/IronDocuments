@@ -146,8 +146,12 @@ const surfaces = (r) => `${r?.vector ?? 0} vector + ${r?.glyphs ?? 0} glyph px`;
 
 if (out && out.res && out.res.nonwhite > 0) {
   console.log(`OK [${out.name}] pdf page1: ${out.res.ops} ops -> ${out.res.width}x${out.res.height}, ${surfaces(out.res)}`);
-  const imgOk = out.img && out.img.vector > 1000;
-  console.log(`   pdf page6 (image): ${out.img?.ops} ops, ${surfaces(out.img)} -> image texture ${imgOk ? "DREW" : "not detected"}`);
+  // The image texture, measured where the picture is: the GL surface must draw
+  // something inside the image rectangles, and about as much as Canvas2D does.
+  const img = out.img ?? {};
+  const imgOk = img.vector > 1000 && img.imageRects > 0 && img.imageGl > 0
+    && Math.abs(img.imageGl - img.imageRef) <= 0.05 * img.imageRef;
+  console.log(`   pdf page6 (image): ${img.ops} ops, ${surfaces(img)}; ${img.imageRects} image rect(s): GL ${img.imageGl} px vs Canvas2D ${img.imageRef} px -> image texture ${imgOk ? "DREW" : "NOT DRAWN"}`);
 
   // A typeset page is text, so glyphs are the thing that must be non-zero;
   // checking the total would let it pass on vector rulings alone.
@@ -157,6 +161,10 @@ if (out && out.res && out.res.nonwhite > 0) {
 
   if (!typesetOk) {
     console.log("FAIL: a typeset document rendered nothing.");
+    process.exit(1);
+  }
+  if (!imgOk) {
+    console.log("FAIL: a page image was not drawn within 5% of the Canvas2D reference.");
     process.exit(1);
   }
   process.exit(0);

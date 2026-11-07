@@ -4,6 +4,8 @@
 <body>
   <canvas id="gl"></canvas>
   <canvas id="text" style="position:absolute;left:0;top:0;pointer-events:none"></canvas>
+  <!-- The Canvas2D reference, for measuring images against it. -->
+  <script src="/irondocuments-browser.js"></script>
   <script type="module">
     import init, { displayList, pageImages } from "/irondocuments-rs/pkg/irondocuments.js";
     import { renderPage } from "/irondocuments-rs/render/dist/webgl-renderer.js";
@@ -43,7 +45,43 @@
         if (overlay[i] > 8) glyphs++;
       }
 
-      return { ops: dl.ops.length, width: w, height: h, vector, glyphs, nonwhite: vector + glyphs };
+      // The image check measures inside each image op's rectangle, so a picture
+      // drawn in the wrong place, or not at all, cannot hide behind the rest of
+      // the page. Device space runs up from the bottom edge; canvas rows run down
+      // and readPixels rows run up, hence the flips.
+      const rects = dl.ops.filter((o) => o.op === "image").map((o) => [
+        Math.floor(o.x * scale), Math.floor((dl.height - (o.y + o.h)) * scale),
+        Math.ceil((o.x + o.w) * scale), Math.ceil((dl.height - o.y) * scale),
+      ]);
+      const inImage = (x, y) => rects.some(([x0, y0, x1, y1]) => x >= x0 && x < x1 && y >= y0 && y < y1);
+      let imageGl = 0;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const top = h - 1 - y;
+          const i = (y * w + x) * 4;
+          if (inImage(x, top) && (px[i] < 250 || px[i + 1] < 250 || px[i + 2] < 250)) imageGl++;
+          if (inImage(x, top) && overlay[(top * text.width + x) * 4 + 3] > 8) imageGl++;
+        }
+      }
+      // The same rectangles on the Canvas2D reference, at the same resolution.
+      let imageRef = 0;
+      if (rects.length) {
+        window.__c2d ??= await window.IronDocuments.fromBuffer(bytes.slice(0).buffer);
+        const c = document.createElement("canvas");
+        await window.__c2d.renderPage(page, c, { scale, renderScale: 1 });
+        const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        for (let y = 0; y < c.height; y++) {
+          for (let x = 0; x < c.width; x++) {
+            const i = (y * c.width + x) * 4;
+            if (inImage(x, y) && d[i + 3] > 0 && (d[i] < 250 || d[i + 1] < 250 || d[i + 2] < 250)) imageRef++;
+          }
+        }
+      }
+
+      return {
+        ops: dl.ops.length, width: w, height: h, vector, glyphs, nonwhite: vector + glyphs,
+        imageRects: rects.length, imageGl, imageRef,
+      };
     };
     window.__ready = true;
   </script>

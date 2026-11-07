@@ -36,6 +36,8 @@ export interface DisplayList {
 
 export interface PageImage {
   name: string;
+  /** The key the image op carries; textures are found by it. Falls back to `name` when absent. */
+  key?: string;
   x: number;
   y: number;
   w: number;
@@ -136,7 +138,7 @@ async function loadTextures(
         gl.RGBA, gl.UNSIGNED_BYTE, b64ToBytes(im.data),
       );
     }
-    map.set(im.name, tex);
+    map.set(im.key ?? im.name, tex);
   }
   return map;
 }

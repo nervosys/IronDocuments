@@ -23,7 +23,9 @@ use crate::container::zip::ZipArchive;
 use crate::doc::{Block, Section, SemanticDoc, Table};
 use crate::formats::SheetCell;
 use crate::formats::ooxml::{Package, Rels, attr_i64, resolve_path};
-use crate::sheet::{Cell, CellError, DefinedName, Range, Sheet, Value, Workbook};
+use crate::sheet::{
+    Cell, CellError, DefinedName, MAX_IMPORT_NOTES, Range, Sheet, Value, Workbook,
+};
 use crate::xml::{Element, Event, Reader};
 
 /// Cap on cells read per sheet, bounding a hostile or corrupt dimension.
@@ -547,6 +549,7 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
     let base = package.base();
     let shared = SharedStrings::read(archive, &base);
     let styles = CellStyles::read(archive, &base);
+    let mut notes: Vec<String> = Vec::new();
 
     let mut workbook = Workbook {
         defined_names: read_defined_names(&workbook_xml),
@@ -562,7 +565,7 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
         };
 
         let links = read_hyperlinks(&bytes, &Rels::for_part(archive, &path), &base);
-        let mut parsed = read_cells(&bytes, &shared, &styles, &links);
+        let mut parsed = read_cells(&bytes, &shared, &styles, &links, &sheet.name, &mut notes);
         parsed.name = sheet.name;
         parsed.hidden = sheet.hidden;
         workbook.sheets.push(parsed);
@@ -571,6 +574,7 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
     if workbook.sheets.is_empty() {
         return Err(PdfError::MissingPart("xlsx contains no worksheets".into()));
     }
+    workbook.import_notes = notes;
     Ok(workbook)
 }
 
@@ -653,6 +657,8 @@ fn read_cells(
     shared: &SharedStrings,
     styles: &CellStyles,
     links: &HashMap<(usize, usize), String>,
+    sheet_name: &str,
+    notes: &mut Vec<String>,
 ) -> Sheet {
     let mut sheet = Sheet::default();
     let mut reader = Reader::new(xml);
@@ -744,7 +750,14 @@ fn read_cells(
                 }
 
                 let style = attr_i64(&element, "s").and_then(|v| usize::try_from(v).ok());
-                let (value, formula) = read_typed_cell(&mut reader, &element, shared);
+                let (value, formula, array) = read_typed_cell(&mut reader, &element, shared);
+                let formula = match array {
+                    None => formula,
+                    Some(reference) => {
+                        let at = crate::sheet::a1(row as u32, column as u32);
+                        array_formula(&reference, formula, sheet_name, &at, notes)
+                    }
+                };
 
                 // A cell with nothing in it and no formula is not a cell. One
                 // that is empty but computed is: the formula is the content.
@@ -773,7 +786,50 @@ fn read_cells(
     sheet
 }
 
-/// Read one `<c>` as a typed value and, if it has one, its formula.
+/// What an array formula's `<f t="array" ref="...">` becomes in the cell model.
+///
+/// A single cell whose formula the engine evaluates the same way as an ordinary
+/// one keeps that formula. Any other array formula keeps the value the file
+/// stored, and the reason goes into the notes: a range of several cells, or an
+/// expression the engine would evaluate as one value where Excel evaluates it
+/// element by element (`SUM(A1:A3*B1:B3)`).
+fn array_formula(
+    reference: &str,
+    text: Option<String>,
+    sheet_name: &str,
+    at: &str,
+    notes: &mut Vec<String>,
+) -> Option<String> {
+    let mut note = |text: String| {
+        if notes.len() < MAX_IMPORT_NOTES {
+            // A note past the cap is dropped, as the `.xls` reader drops it.
+            notes.push(text);
+        }
+    };
+    let ends: Vec<&str> = reference.split(':').collect();
+    let single = match ends.as_slice() {
+        [_] => true,
+        [first, last] => crate::sheet::parse_a1(first) == crate::sheet::parse_a1(last),
+        _ => false,
+    };
+    if !single {
+        note(format!(
+            "{sheet_name}!{reference}: array formula {reference} kept as values"
+        ));
+        return None;
+    }
+    let text = text?;
+    if crate::calc::array_formula_is_ordinary(&text) {
+        return Some(text);
+    }
+    note(format!(
+        "{sheet_name}!{at}: array formula {{={text}}} kept as its cached value; array evaluation is not modelled"
+    ));
+    None
+}
+
+/// Read one `<c>` as a typed value, its formula, and the range of an array
+/// formula (`ref`) when the formula is one.
 ///
 /// The difference from [`read_cell_value`] is what is kept rather than how it
 /// is found: the type stays a type instead of becoming its rendering, and the
@@ -782,11 +838,12 @@ fn read_typed_cell(
     reader: &mut Reader,
     start: &Element,
     shared: &SharedStrings,
-) -> (Value, Option<String>) {
+) -> (Value, Option<String>, Option<String>) {
     let cell_type = start.attr_local("t").unwrap_or("n").to_string();
     let mut stored = String::new();
     let mut inline = String::new();
     let mut formula = None;
+    let mut array = None;
 
     while let Some(event) = reader.read_event() {
         match event {
@@ -800,6 +857,15 @@ fn read_typed_cell(
                     }
                 }
                 "f" => {
+                    // An array formula names its range; a single cell is the
+                    // cell itself when the range is left out.
+                    if element.attr_local("t") == Some("array") {
+                        let range = element
+                            .attr_local("ref")
+                            .or_else(|| start.attr_local("r"))
+                            .unwrap_or_default();
+                        array = Some(range.to_string());
+                    }
                     let text = crate::xml::text_of(reader, &element.qname);
                     // A shared formula is stated once and referenced by the
                     // cells that reuse it; those arrive with an empty `<f>`,
@@ -862,5 +928,5 @@ fn read_typed_cell(
         }
     };
 
-    (value, formula)
+    (value, formula, array)
 }

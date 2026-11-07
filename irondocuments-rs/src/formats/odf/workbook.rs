@@ -7,7 +7,7 @@ use crate::{
     doc::SemanticDoc,
     sheet::{
         CM_PER_CHAR_UNIT, CM_PER_INCH, CM_PER_POINT, Cell, CellError, DEFAULT_ROW_HEIGHT_POINTS,
-        DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS, Sheet, Value, Workbook,
+        DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS, MAX_IMPORT_NOTES, Sheet, Value, Workbook,
     },
     sheet_edit::{MAX_COLUMNS, MAX_ROWS},
     xml::{Element, Event, Reader, local_name, ns},
@@ -478,11 +478,21 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 /// `fallback` is the default cell style of the row or column the cell sits in. A
 /// cell with no style of its own takes its number format from it, as it does in
 /// the spreadsheet that wrote the file.
+/// A matrix (array) formula that its cell keeps as values, and why.
+enum MatrixKept {
+    /// A single cell whose formula the engine would not evaluate as an array
+    /// would. The formula text is kept for the note.
+    Formula(String),
+    /// A range of `columns` by `rows` cells, kept as the values stored.
+    Cells { columns: u32, rows: u32 },
+}
+
 fn cell(
     reader: &mut Reader<'_>,
     e: &Element,
     formats: &super::numbers::Catalog,
     fallback: Option<&str>,
+    matrix: &mut Option<MatrixKept>,
 ) -> Result<Option<Cell>, PdfError> {
     if e.attr_local("content-validation-name").is_some() {
         return Err(refuse("validation is not implemented"));
@@ -494,19 +504,32 @@ fn cell(
         .attrs
         .iter()
         .any(|(k, v)| k.rsplit(':').next() == Some("value-type") && v == "error");
-    let formula = match e.attr_local("formula") {
+    let mut formula = match e.attr_local("formula") {
         Some(f) => Some(
             crate::odf_formula::from_odf(f)
                 .ok_or_else(|| refuse("unsupported formula syntax or namespace"))?,
         ),
         None => None,
     };
-    for key in [
-        "number-matrix-columns-spanned",
-        "number-matrix-rows-spanned",
-    ] {
-        if e.attr_local(key).is_some() {
-            return Err(refuse("matrix (array) formulas are not implemented"));
+    // A matrix (array) formula is stored on its first cell, with the size of the
+    // matrix. The other cells of the matrix hold only their values.
+    let is_matrix = ["number-matrix-columns-spanned", "number-matrix-rows-spanned"]
+        .iter()
+        .any(|key| e.attr_local(key).is_some());
+    if is_matrix {
+        let Some(text) = formula.take() else {
+            return Err(refuse("a matrix (array) cell without a formula"));
+        };
+        let columns = repeat(e, "number-matrix-columns-spanned")?;
+        let rows = repeat(e, "number-matrix-rows-spanned")?;
+        let single = columns == 1 && rows == 1;
+        if single && crate::calc::array_formula_is_ordinary(&text) {
+            formula = Some(text);
+        } else {
+            *matrix = Some(match single {
+                true => MatrixKept::Formula(text),
+                false => MatrixKept::Cells { columns, rows },
+            });
         }
     }
     allowed(
@@ -520,6 +543,8 @@ fn cell(
             "number-columns-repeated",
             "number-columns-spanned",
             "number-rows-spanned",
+            "number-matrix-columns-spanned",
+            "number-matrix-rows-spanned",
             "style-name",
             "date-value",
             "time-value",
@@ -769,6 +794,24 @@ fn materialize_columns(sheet: &mut Sheet, runs: &[ColumnRun]) {
     }
 }
 
+/// The import note for a matrix (array) formula kept as values. `row` and
+/// `column` are the position of the matrix's first cell.
+fn matrix_note(sheet: &str, row: u32, column: u32, kept: &MatrixKept) -> String {
+    let first = crate::sheet::a1(row, column);
+    match kept {
+        MatrixKept::Formula(text) => format!(
+            "{sheet}!{first}: array formula {{={text}}} kept as its cached value; array evaluation is not modelled"
+        ),
+        MatrixKept::Cells { columns, rows } => {
+            let last = crate::sheet::a1(
+                row.saturating_add(rows - 1),
+                column.saturating_add(columns - 1),
+            );
+            format!("{sheet}!{first}:{last}: array formula {first}:{last} kept as values")
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worksheet(
     reader: &mut Reader<'_>,
@@ -779,6 +822,7 @@ fn worksheet(
     height_slots: &mut usize,
     formats: &super::numbers::Catalog,
     scoped: &mut Vec<crate::sheet::DefinedName>,
+    notes: &mut Vec<String>,
 ) -> Result<Sheet, PdfError> {
     allowed(e, &["name", "style-name"])?;
     let name = e
@@ -948,8 +992,14 @@ fn worksheet(
                                 Some(style) => Some(style.as_str()),
                                 None => column_default_at(&column_defaults, column),
                             };
-                            let value = cell(reader, &start_cell, formats, fallback)?
+                            let mut matrix = None;
+                            let value = cell(reader, &start_cell, formats, fallback, &mut matrix)?
                                 .or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
+                            if let Some(kept) = matrix
+                                && notes.len() < MAX_IMPORT_NOTES
+                            {
+                                notes.push(matrix_note(name, row, column, &kept));
+                            }
                             // A repeated cell with content takes the default of its first column,
                             // so refuse it where its other columns would read it differently.
                             let content = value
@@ -1273,6 +1323,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
     };
     let mut reader = Reader::new(&content);
     let mut book = Workbook::default();
+    let mut notes: Vec<String> = Vec::new();
     let mut stored = 0;
     let mut text_budget = 0;
     let mut height_slots = 0;
@@ -1324,6 +1375,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                     &mut height_slots,
                     &formats,
                     &mut scoped,
+                    &mut notes,
                 )?;
                 if !names.insert(sheet.name.to_lowercase()) {
                     return Err(refuse("duplicate worksheet name"));
@@ -1368,6 +1420,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
             ));
         }
     }
+    book.import_notes = notes;
     let mut semantic = super::read_metadata(&archive);
     semantic.sections = book
         .sheets
@@ -1792,19 +1845,46 @@ mod tests {
         assert!(book.sheets[0].cell(0, 1).is_none(), "a covered cell is not a value");
     }
 
-    /// A matrix (array) formula is the one merge-like span still refused, and the
-    /// refusal says what it is.
+    /// A matrix (array) formula over several cells keeps the values the file
+    /// stored, and says so in a note, rather than refusing the workbook.
     #[test]
-    fn matrix_formulas_are_refused_by_name() {
+    fn a_matrix_over_several_cells_is_kept_as_values() {
         let data = package(
             "",
-            r#"<table:table table:name="X"><table:table-row><table:table-cell table:formula="of:={1;2}" table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="2" office:value-type="float" office:value="1"><text:p>1</text:p></table:table-cell></table:table-row></table:table>"#,
+            r#"<table:table table:name="X"><table:table-row><table:table-cell table:formula="of:=[.A1:.A2]*2" table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="2" office:value-type="float" office:value="2"><text:p>2</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type="float" office:value="4"/></table:table-row></table:table>"#,
         );
-        let why = match parse(&data) {
-            Err(crate::PdfError::Unsupported(message)) => message,
-            other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
-        };
-        assert!(why.contains("matrix (array) formulas are not implemented"), "{why}");
+        let (book, _) = parse(&data).unwrap();
+        let sheet = &book.sheets[0];
+        let anchor = sheet.cell(0, 0).unwrap();
+        assert_eq!(anchor.value, Value::Number(2.0));
+        assert_eq!(anchor.formula, None);
+        assert_eq!(sheet.cell(1, 0).unwrap().value, Value::Number(4.0));
+        assert_eq!(
+            book.import_notes,
+            vec!["X!A1:A2: array formula A1:A2 kept as values".to_string()]
+        );
+    }
+
+    /// A single cell is kept as a formula only when the engine evaluates it as
+    /// an array formula would. An array product is kept as its value and noted.
+    #[test]
+    fn a_single_cell_matrix_is_a_formula_only_when_it_is_ordinary() {
+        let data = package(
+            "",
+            r#"<table:table table:name="X"><table:table-row><table:table-cell table:formula="of:=SUM([.A1:.A2])" table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="1" office:value-type="float" office:value="3"/><table:table-cell table:formula="of:=SUM([.A1:.A2]*[.A1:.A2])" table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="1" office:value-type="float" office:value="5"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let sheet = &book.sheets[0];
+        assert_eq!(sheet.cell(0, 0).unwrap().formula.as_deref(), Some("SUM(A1:A2)"));
+        let kept = sheet.cell(0, 1).unwrap();
+        assert_eq!(kept.formula, None);
+        assert_eq!(kept.value, Value::Number(5.0));
+        assert_eq!(book.import_notes.len(), 1, "{:?}", book.import_notes);
+        assert!(
+            book.import_notes[0].starts_with("X!B1: array formula {=SUM(A1:A2*A1:A2)} kept as its cached value"),
+            "{:?}",
+            book.import_notes
+        );
     }
 
     #[test]

@@ -29,6 +29,10 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Import notes kept per workbook. A reader drops any further note, so a file
+/// that loses something in every cell cannot grow the notes without limit.
+pub const MAX_IMPORT_NOTES: usize = 256;
+
 /// A workbook: the sheets, plus the names that span them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Workbook {

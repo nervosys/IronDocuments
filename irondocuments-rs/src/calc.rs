@@ -575,6 +575,50 @@ pub fn check(workbook: &Workbook) -> RecalcReport {
     survey(workbook).0
 }
 
+/// Functions that read a range argument as the cells it holds, which is also
+/// what an array formula does with one. [`array_formula_is_ordinary`] allows a
+/// range only as a direct argument to one of these.
+const RANGE_AGGREGATES: &[&str] = &["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA"];
+
+/// Whether a single-cell array formula can be kept as an ordinary formula and
+/// evaluate to what the array formula does.
+///
+/// A single cell in an array formula is evaluated element by element, so
+/// `SUM(A1:A3*B1:B3)` is a sum of products, and this engine, which has no array
+/// values, would answer `#VALUE!` for it. Such a formula is refused here. What
+/// passes is an expression with single cells, constants and operators, and a
+/// range only where a range aggregate reads it (`SUM(A1:A3)`), both of which
+/// give the same value in either reading. A defined name is refused, because it
+/// may stand for a range used as an array.
+pub fn array_formula_is_ordinary(formula: &str) -> bool {
+    match parse(formula) {
+        Ok(expr) => ordinary(&expr, false),
+        Err(_) => false,
+    }
+}
+
+/// Whether `expr` is ordinary, where `range_ok` says a range may stand here.
+fn ordinary(expr: &Expr, range_ok: bool) -> bool {
+    match expr {
+        Expr::Range { .. } => range_ok,
+        Expr::Name(_) => false,
+        Expr::Unary { operand, .. } => ordinary(operand, false),
+        Expr::Binary { left, right, .. } => ordinary(left, false) && ordinary(right, false),
+        Expr::Call { name, args } => {
+            let aggregate = RANGE_AGGREGATES
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(name));
+            args.iter().all(|arg| ordinary(arg, aggregate))
+        }
+        Expr::Number(_)
+        | Expr::Text(_)
+        | Expr::Bool(_)
+        | Expr::Error(_)
+        | Expr::Ref { .. }
+        | Expr::Missing => true,
+    }
+}
+
 /// A computed value to write into a cell, by sheet index and address.
 type Write = (usize, u32, u32, Value);
 
@@ -4614,6 +4658,34 @@ impl<'a> Engine<'a> {
 mod tests {
     use super::*;
     use crate::sheet::Cell;
+
+    /// Which single-cell array formulas may be kept as ordinary formulas. A
+    /// range is allowed only under a range aggregate, and a name never.
+    #[test]
+    fn array_formula_is_ordinary_only_where_the_engine_agrees() {
+        for ordinary in [
+            "A1*2+1",
+            "SUM(A1:A3)",
+            "MAX(A1:B2,3)",
+            "COUNTA(A1:A3)+B1",
+            "IF(A1>1,\"x\",\"y\")",
+        ] {
+            assert!(array_formula_is_ordinary(ordinary), "{ordinary}");
+        }
+        for array in [
+            "SUM(A1:A3*B1:B3)",
+            "IF(A1:A3>1,1,0)",
+            "HLOOKUP(A1,A1:B3,2,FALSE)",
+            "SUM(myname)",
+            "A1:A3",
+            "SUM(A1:A3)*B1:B3",
+            "SUM(A1:A3,IF(B1:B3>1,1,0))",
+            "(A1:A3)",
+            "SUM((A1:A3))+1+",
+        ] {
+            assert!(!array_formula_is_ordinary(array), "{array}");
+        }
+    }
 
     /// Column Z, where the LibreOffice comparison cases put their formulas.
     const HARNESS_COLUMN: u32 = 25;

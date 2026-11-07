@@ -32,6 +32,7 @@
 use std::collections::HashMap;
 
 use crate::PdfError;
+use crate::calc;
 use crate::container::ole::{Ole2, u16_at, u32_at};
 use crate::formats::legacy::biff_formula::{self, Context, ExternSheet, error_from_biff};
 use crate::formats::legacy::xls::{self, Records, parse_sst};
@@ -568,6 +569,15 @@ struct PendingFormula {
     awaiting_string: bool,
 }
 
+/// An array formula: the range it fills and its tokens. The first cell of the
+/// range holds a `FORMULA` record whose tokens are only a reference to this one.
+/// The other cells of the range hold their cached values and no formula text,
+/// whether or not they have a `FORMULA` record of their own.
+struct ArrayFormula {
+    range: Range,
+    tokens: Result<Vec<u8>, String>,
+}
+
 /// A shared formula: the cells it covers and its tokens.
 struct SharedFormula {
     first_row: u32,
@@ -595,7 +605,7 @@ fn read_sheet(
     let mut read = SheetRead::default();
     let mut pending: Vec<PendingFormula> = Vec::new();
     let mut shared: Vec<SharedFormula> = Vec::new();
-    let mut arrays: Vec<Range> = Vec::new();
+    let mut arrays: Vec<ArrayFormula> = Vec::new();
     let mut started = false;
     let mut hidden_rows: Vec<u32> = Vec::new();
     let mut hidden_columns: Vec<u32> = Vec::new();
@@ -880,7 +890,10 @@ fn read_sheet(
             }
             ARRAY => {
                 if let Some(range) = parse_ref8(record.data, 0) {
-                    arrays.push(range);
+                    arrays.push(ArrayFormula {
+                        range,
+                        tokens: array_tokens(&record),
+                    });
                 }
             }
             _ => {}
@@ -940,6 +953,17 @@ fn formula_record_tokens(record: &xls::Record) -> Result<Vec<u8>, String> {
         Some(tokens) => Ok(tokens.to_vec()),
         None if record.continuations.is_empty() => Err("a truncated formula".into()),
         None => Err("a formula continued across CONTINUE records".into()),
+    }
+}
+
+/// The tokens of an `ARRAY` record. After the range come two option bytes, four
+/// reserved bytes and the length word, so the tokens start at byte 14.
+fn array_tokens(record: &xls::Record) -> Result<Vec<u8>, String> {
+    let length = u16_at(record.data, 12).ok_or("a truncated array formula")? as usize;
+    match record.data.get(14..14 + length) {
+        Some(tokens) => Ok(tokens.to_vec()),
+        None if record.continuations.is_empty() => Err("a truncated array formula".into()),
+        None => Err("an array formula continued across CONTINUE records".into()),
     }
 }
 
@@ -1010,7 +1034,7 @@ fn shared_lookup(shared: &[SharedFormula]) -> Result<HashMap<(u32, u32), usize>,
 struct Decoding<'a> {
     shared: &'a [SharedFormula],
     shared_map: &'a HashMap<(u32, u32), usize>,
-    arrays: &'a [Range],
+    arrays: &'a [ArrayFormula],
     context: &'a Context<'a>,
     globals: &'a Globals,
     sheet: &'a str,
@@ -1019,8 +1043,8 @@ struct Decoding<'a> {
 /// Build the cell a pending formula stands for.
 ///
 /// A formula that cannot be decoded keeps its cached value and no formula
-/// text, and its reason goes into the notes. An array formula is refused,
-/// because a matrix is not modelled.
+/// text, and its reason goes into the notes. An array formula is handled by
+/// [`array_cell`].
 fn formula_cell(
     pending: PendingFormula,
     decoding: &Decoding<'_>,
@@ -1031,13 +1055,9 @@ fn formula_cell(
     if let Some(array) = decoding
         .arrays
         .iter()
-        .find(|range| range.contains(pending.row, pending.column))
+        .find(|array| array.range.contains(pending.row, pending.column))
     {
-        return Err(PdfError::Unsupported(format!(
-            "the array (matrix) formula over {} in '{}' is not modelled",
-            array.reference(),
-            decoding.sheet
-        )));
+        return Ok(array_cell(pending, array, decoding, notes));
     }
 
     let decoded = match pending.tokens {
@@ -1094,6 +1114,87 @@ fn formula_cell(
 // ============================================================================
 // Cell values
 // ============================================================================
+
+/// The cell an array formula's first cell stands for.
+///
+/// A single-cell array formula is kept as an ordinary formula only when the
+/// engine evaluates it to the same value ([`calc::array_formula_is_ordinary`]).
+/// Otherwise, and for a range of several cells, the cell keeps the result the
+/// file stored and the reason goes into the notes. Nothing is evaluated that
+/// this build would evaluate differently.
+fn array_cell(
+    pending: PendingFormula,
+    array: &ArrayFormula,
+    decoding: &Decoding<'_>,
+    notes: &mut Notes,
+) -> Option<Cell> {
+    let range = &array.range;
+    let single = range.first_row == range.last_row && range.first_column == range.last_column;
+    let at = crate::sheet::a1(pending.row, pending.column);
+    let formula = match single {
+        // Excel can give every cell of a matrix a formula record, so the note
+        // is made once, for the matrix's first cell.
+        false => {
+            let first = (range.first_row, range.first_column);
+            if (pending.row, pending.column) == first {
+                note(
+                    notes,
+                    format!(
+                        "{}!{}: array formula {} kept as values",
+                        decoding.sheet,
+                        range.reference(),
+                        range.reference()
+                    ),
+                );
+            }
+            None
+        }
+        true => {
+            let decoded = match &array.tokens {
+                Ok(tokens) => {
+                    let position = Some((pending.row, pending.column));
+                    biff_formula::decode(tokens, position, decoding.context)
+                }
+                Err(reason) => Err(reason.clone()),
+            };
+            match decoded {
+                Ok(text) if calc::array_formula_is_ordinary(&text) => Some(text),
+                Ok(text) => {
+                    note(
+                        notes,
+                        format!(
+                            "{}!{at}: array formula {{={text}}} kept as its cached value; array evaluation is not modelled",
+                            decoding.sheet
+                        ),
+                    );
+                    None
+                }
+                Err(reason) => {
+                    note(
+                        notes,
+                        format!(
+                            "{}!{at}: the array formula is not read ({reason}); its cached value is kept",
+                            decoding.sheet
+                        ),
+                    );
+                    None
+                }
+            }
+        }
+    };
+    let number_format = format_for(pending.xf, decoding.globals);
+    match (formula, pending.value) {
+        (None, Value::Empty) => None,
+        (formula, value) => Some(Cell {
+            row: pending.row,
+            column: pending.column,
+            value,
+            formula,
+            number_format,
+            href: None,
+        }),
+    }
+}
 
 /// A number as the cell holds it. A date in a 1904 workbook keeps its serial
 /// as written, as the xlsx reader does; the workbook's date system is in the

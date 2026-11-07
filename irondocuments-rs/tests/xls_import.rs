@@ -197,15 +197,23 @@ fn a_1904_workbook_keeps_its_serials_and_says_so() {
     );
 }
 
+/// A multi-cell array formula is not modelled: each cell keeps the value the
+/// file stored, and the import says so. The workbook still opens.
 #[test]
-fn an_array_formula_is_refused_by_its_range_and_sheet() {
-    match load("array.xls") {
-        Err(PdfError::Unsupported(message)) => assert!(
-            message.contains("array (matrix) formula over B1:B2 in 'Arr' is not modelled"),
-            "{message}"
-        ),
-        other => panic!("expected a refusal, got {other:?}"),
-    }
+fn a_multi_cell_array_formula_is_kept_as_values_with_a_note() {
+    let wb = load("array.xls").unwrap();
+    let sheet = wb.sheet_by_name("Arr").unwrap();
+    let b1 = sheet.cell(0, 1).unwrap();
+    assert_eq!(b1.value, Value::Number(2.0));
+    assert_eq!(b1.formula, None);
+    assert_eq!(sheet.cell(1, 1).unwrap().value, Value::Number(4.0));
+    assert!(
+        wb.import_notes
+            .iter()
+            .any(|note| note == "Arr!B1:B2: array formula B1:B2 kept as values"),
+        "notes: {:?}",
+        wb.import_notes
+    );
 }
 
 #[test]

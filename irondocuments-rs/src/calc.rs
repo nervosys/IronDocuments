@@ -580,6 +580,166 @@ pub fn check(workbook: &Workbook) -> RecalcReport {
 /// range only as a direct argument to one of these.
 const RANGE_AGGREGATES: &[&str] = &["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA"];
 
+/// Lookup functions whose second argument is a table or vector read by
+/// position, never element by element, so a range there means the same in an
+/// array formula as in an ordinary one.
+const LOOKUP_TABLES: &[&str] = &["MATCH", "VLOOKUP", "HLOOKUP"];
+
+/// Where calls to the function `name` start in `formula`, as char indices. A
+/// call is the name, whole and in any case, followed directly by `(`. Text in
+/// double quotes and sheet names in single quotes is not read.
+pub fn call_starts(formula: &str, name: &str) -> Vec<usize> {
+    let chars: Vec<char> = formula.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let mut starts = Vec::new();
+    let mut in_text = false;
+    let mut in_sheet = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_text {
+            in_text = c != '"';
+            i += 1;
+            continue;
+        }
+        if in_sheet {
+            in_sheet = c != '\'';
+            i += 1;
+            continue;
+        }
+        match c {
+            '"' => in_text = true,
+            '\'' => in_sheet = true,
+            _ => {}
+        }
+        let word_start =
+            i == 0 || !matches!(chars[i - 1], 'A'..='Z' | 'a'..='z' | '0'..='9' | '_' | '.' | '$');
+        let end = i + name.len();
+        if (c == '"' || c == '\'') || !word_start || end >= chars.len() {
+            i += 1;
+            continue;
+        }
+        let whole = chars[i..end]
+            .iter()
+            .zip(&name)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b));
+        if whole && chars[end] == '(' {
+            starts.push(i);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    starts
+}
+
+/// The index of the `)` that closes the `(` at `open`, skipping text.
+fn closing_paren(chars: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_text = false;
+    let mut in_sheet = false;
+    for (i, &c) in chars.iter().enumerate().skip(open) {
+        if in_text {
+            in_text = c != '"';
+            continue;
+        }
+        if in_sheet {
+            in_sheet = c != '\'';
+            continue;
+        }
+        match c {
+            '"' => in_text = true,
+            '\'' => in_sheet = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text inside a call to `name` when that call is the whole formula.
+pub fn whole_call_argument(formula: &str, name: &str) -> Option<String> {
+    let formula = formula.trim();
+    if call_starts(formula, name) != [0] {
+        return None;
+    }
+    let chars: Vec<char> = formula.chars().collect();
+    let open = name.chars().count();
+    let close = closing_paren(&chars, open)?;
+    (close + 1 == chars.len()).then(|| chars[open + 1..close].iter().collect())
+}
+
+/// `formula` with every call to `from` written as a call to `to`.
+pub fn rename_calls(formula: &str, from: &str, to: &str) -> String {
+    let starts = call_starts(formula, from);
+    if starts.is_empty() {
+        return formula.to_string();
+    }
+    let chars: Vec<char> = formula.chars().collect();
+    let width = from.chars().count();
+    let mut out = String::with_capacity(formula.len() + to.len());
+    let mut next = starts.iter().peekable();
+    let mut i = 0;
+    while i < chars.len() {
+        if next.peek() == Some(&&i) {
+            out.push_str(to);
+            i += width;
+            next.next();
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The formula as the ODS writer can state it. A `SINGLE` that wraps the whole
+/// formula is dropped: a non-array formula is intersected implicitly, which is
+/// what the wrapper says. A `SINGLE` anywhere else has no ODS form.
+pub fn strip_implicit_intersection(formula: &str) -> Result<String, &'static str> {
+    let body = match whole_call_argument(formula, "SINGLE") {
+        Some(inner) => inner,
+        None => formula.to_string(),
+    };
+    match call_starts(&body, "SINGLE").is_empty() {
+        true => Ok(body),
+        false => Err("a formula using SINGLE (implicit intersection) has no ODS form"),
+    }
+}
+
+/// What a defined name stands for, as far as an array formula cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameShape {
+    /// A single cell, which reads the same in either reading.
+    Cell,
+    /// A range, which is allowed only where a range is read as a whole.
+    Area,
+    /// Anything else, or a name the caller does not know. Refused.
+    Other,
+}
+
+/// The [`NameShape`] of a name's text, as the workbook defines it.
+pub fn name_shape(refers_to: &str) -> NameShape {
+    match parse(refers_to) {
+        Ok(Expr::Ref { .. }) => NameShape::Cell,
+        Ok(Expr::Range {
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+            ..
+        }) if first_row == last_row && first_column == last_column => NameShape::Cell,
+        Ok(Expr::Range { .. }) => NameShape::Area,
+        _ => NameShape::Other,
+    }
+}
+
 /// Whether a single-cell array formula can be kept as an ordinary formula and
 /// evaluate to what the array formula does.
 ///
@@ -587,28 +747,71 @@ const RANGE_AGGREGATES: &[&str] = &["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "CO
 /// `SUM(A1:A3*B1:B3)` is a sum of products, and this engine, which has no array
 /// values, would answer `#VALUE!` for it. Such a formula is refused here. What
 /// passes is an expression with single cells, constants and operators, and a
-/// range only where a range aggregate reads it (`SUM(A1:A3)`), both of which
-/// give the same value in either reading. A defined name is refused, because it
-/// may stand for a range used as an array.
+/// range only where a range aggregate reads it (`SUM(A1:A3)`), a lookup reads
+/// it as a table (`HLOOKUP(x, A1:B3, 2, FALSE)`), or `SINGLE` intersects it
+/// (`SINGLE(A1:A3)`), all of which give the same value in either reading. A
+/// defined name is refused unless the caller says what it stands for, with
+/// [`array_formula_is_ordinary_with`].
 pub fn array_formula_is_ordinary(formula: &str) -> bool {
+    array_formula_is_ordinary_with(formula, &|_| NameShape::Other)
+}
+
+/// [`array_formula_is_ordinary`], where `shape` says what each defined name
+/// stands for. A name that is a single cell may be used anywhere a cell may; a
+/// name for a range only where a range is read as a whole.
+pub fn array_formula_is_ordinary_with(formula: &str, shape: &dyn Fn(&str) -> NameShape) -> bool {
     match parse(formula) {
-        Ok(expr) => ordinary(&expr, false),
+        Ok(expr) => ordinary(&expr, Reading::Scalar, shape),
         Err(_) => false,
     }
 }
 
-/// Whether `expr` is ordinary, where `range_ok` says a range may stand here.
-fn ordinary(expr: &Expr, range_ok: bool) -> bool {
+/// How a range or name is read where it stands in an expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// A single value, as an operand of an operator or a scalar argument.
+    Scalar,
+    /// The cells of a range argument to a range aggregate such as `SUM`.
+    Aggregate,
+    /// A table or vector argument to a lookup, read by position.
+    Table,
+    /// The argument of `SINGLE`, which intersects a range.
+    Single,
+}
+
+/// Whether `expr` is ordinary, where `reading` says how it is read.
+fn ordinary(expr: &Expr, reading: Reading, shape: &dyn Fn(&str) -> NameShape) -> bool {
     match expr {
-        Expr::Range { .. } => range_ok,
-        Expr::Name(_) => false,
-        Expr::Unary { operand, .. } => ordinary(operand, false),
-        Expr::Binary { left, right, .. } => ordinary(left, false) && ordinary(right, false),
+        Expr::Range { .. } => reading != Reading::Scalar,
+        // A name for a range is read whole only by a lookup or by `SINGLE`. The
+        // engine reads it that way there, and nowhere else: an aggregate given
+        // a name would take it as a scalar.
+        Expr::Name(name) => match shape(name) {
+            NameShape::Cell => true,
+            NameShape::Area => matches!(reading, Reading::Table | Reading::Single),
+            NameShape::Other => false,
+        },
+        Expr::Unary { operand, .. } => ordinary(operand, Reading::Scalar, shape),
+        Expr::Binary { left, right, .. } => {
+            ordinary(left, Reading::Scalar, shape) && ordinary(right, Reading::Scalar, shape)
+        }
         Expr::Call { name, args } => {
             let aggregate = RANGE_AGGREGATES
                 .iter()
                 .any(|known| known.eq_ignore_ascii_case(name));
-            args.iter().all(|arg| ordinary(arg, aggregate))
+            let lookup = LOOKUP_TABLES
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(name));
+            let single = name.eq_ignore_ascii_case("SINGLE");
+            args.iter().enumerate().all(|(at, arg)| {
+                let reading = match () {
+                    _ if aggregate => Reading::Aggregate,
+                    _ if single && at == 0 => Reading::Single,
+                    _ if lookup && at == 1 => Reading::Table,
+                    _ => Reading::Scalar,
+                };
+                ordinary(arg, reading, shape)
+            })
         }
         Expr::Number(_)
         | Expr::Text(_)
@@ -853,6 +1056,7 @@ const IMPLEMENTED: &[&str] = &[
     "IMSECH",
     "IMCSCH",
     "FORMULA",
+    "SINGLE",
 ];
 
 fn implements(name: &str) -> bool {
@@ -1125,10 +1329,20 @@ impl<'a> Engine<'a> {
                 None => Value::Error(CellError::Ref),
             },
 
-            // A range in scalar position is not a value. Excel resolves it by
-            // implicit intersection; refusing is the honest answer for a build
-            // that does not implement that.
-            Expr::Range { .. } => Value::Error(CellError::Value),
+            // A range where one value is wanted is intersected with the row or
+            // column of the formula cell, as Excel and LibreOffice do for a
+            // formula that is not an array formula.
+            Expr::Range {
+                sheet: name,
+                first_row,
+                first_column,
+                last_row,
+                last_column,
+            } => self.intersect(
+                name,
+                (*first_row, *first_column, *last_row, *last_column),
+                sheet,
+            ),
 
             Expr::Name(name) => self.resolve_name(name, sheet),
 
@@ -1156,6 +1370,35 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Implicit intersection, as `SINGLE` and a range in a scalar position
+    /// both take it. A single cell is that cell. A range of one row is
+    /// intersected at the formula cell's column, a range of one column at its
+    /// row. Anything else, or a formula cell outside the range's row or column,
+    /// is `#VALUE!`.
+    fn intersect(
+        &mut self,
+        target: &Option<String>,
+        (first_row, first_column, last_row, last_column): (u32, u32, u32, u32),
+        sheet: usize,
+    ) -> Value {
+        let Some(here) = self.here else {
+            return Value::Error(CellError::Value);
+        };
+        let Some(index) = self.resolve_sheet(target, sheet) else {
+            return Value::Error(CellError::Ref);
+        };
+        let (row, column) = if first_row == last_row && first_column == last_column {
+            (first_row, first_column)
+        } else if first_row == last_row && (first_column..=last_column).contains(&here.2) {
+            (first_row, here.2)
+        } else if first_column == last_column && (first_row..=last_row).contains(&here.1) {
+            (here.1, first_column)
+        } else {
+            return Value::Error(CellError::Value);
+        };
+        self.value_of((index, row, column))
+    }
+
     /// A defined name expands to the formula it stands for.
     fn resolve_name(&mut self, name: &str, sheet: usize) -> Value {
         let Some(target) = self.defined_name(name, sheet) else {
@@ -1170,6 +1413,14 @@ impl<'a> Engine<'a> {
     /// Flatten a function argument into the values it stands for, so that
     /// `SUM(A1:A9, 3)` and `SUM(A1, A2, 3)` are the same to the function.
     fn spread(&mut self, expr: &Expr, sheet: usize) -> Vec<Value> {
+        // A defined name for a range is the range it stands for, as an argument
+        // to a function that reads its cells, as `area` already reads it.
+        if let Expr::Name(name) = expr
+            && let Some(defined) = self.defined_name(name, sheet)
+            && let Ok(target @ Expr::Range { .. }) = parse(&defined.refers_to)
+        {
+            return self.spread(&target, sheet);
+        }
         match expr {
             Expr::Range {
                 sheet: name,
@@ -1255,6 +1506,15 @@ impl<'a> Engine<'a> {
             // IFS and SWITCH evaluate only the branch they choose, as IF does.
             "IFS" => return self.ifs(args, sheet),
             "SWITCH" => return self.switch(args, sheet),
+            // SINGLE is implicit intersection, spelled as a function. Its
+            // argument is evaluated as a scalar, which is where the intersection
+            // happens.
+            "SINGLE" => {
+                if args.len() != 1 {
+                    return Value::Error(CellError::Value);
+                }
+                return self.eval(&args[0], sheet);
+            }
             // These read a range as positions, not only as the values in it.
             "TEXTJOIN" => return self.text_join(args, sheet),
             "LARGE" | "SMALL" => return self.kth(name == "LARGE", args, sheet),
@@ -4669,22 +4929,164 @@ mod tests {
             "MAX(A1:B2,3)",
             "COUNTA(A1:A3)+B1",
             "IF(A1>1,\"x\",\"y\")",
+            "HLOOKUP(A1,A1:B3,2,FALSE)",
+            "SINGLE(A1:A3)+1",
         ] {
             assert!(array_formula_is_ordinary(ordinary), "{ordinary}");
         }
         for array in [
             "SUM(A1:A3*B1:B3)",
             "IF(A1:A3>1,1,0)",
-            "HLOOKUP(A1,A1:B3,2,FALSE)",
             "SUM(myname)",
             "A1:A3",
             "SUM(A1:A3)*B1:B3",
             "SUM(A1:A3,IF(B1:B3>1,1,0))",
             "(A1:A3)",
             "SUM((A1:A3))+1+",
+            "SUM(table)",
+            "SINGLE(A1:A3*2)",
         ] {
             assert!(!array_formula_is_ordinary(array), "{array}");
         }
+    }
+
+    /// A range where one value is wanted is intersected with the row or column
+    /// of the formula cell, and is `#VALUE!` where it has neither. SINGLE is
+    /// the same intersection, spelled as a function.
+    #[test]
+    fn implicit_intersection_takes_the_formula_cells_row_or_column() {
+        // A1:A3 holds 2, 3, 5 and C1 holds 11. The formula sits in column E.
+        let at = |row: u32, column: u32, formula: &str| {
+            let mut workbook = sheet_with(&[
+                (0, 0, Value::Number(2.0), None),
+                (1, 0, Value::Number(3.0), None),
+                (2, 0, Value::Number(5.0), None),
+                (2, 1, Value::Number(7.0), None),
+                (row, column, Value::Empty, Some(formula)),
+            ]);
+            recalculate(&mut workbook);
+            workbook.sheets[0].cell(row, column).unwrap().value.clone()
+        };
+        // Row 2 of the formula cell is A2.
+        assert_eq!(at(1, 4, "A1:A3"), Value::Number(3.0));
+        assert_eq!(at(1, 4, "SINGLE(A1:A3)"), Value::Number(3.0));
+        assert_eq!(at(1, 4, "SUM(SINGLE(A1:A3),1)"), Value::Number(4.0));
+        // A row outside the range has no value there.
+        assert_eq!(at(4, 4, "A1:A3"), Value::Error(CellError::Value));
+        assert_eq!(at(4, 4, "SINGLE(A1:A3)"), Value::Error(CellError::Value));
+        // A row range is intersected at the formula cell's column: B2 reads B3.
+        assert_eq!(at(0, 4, "A1:C1"), Value::Error(CellError::Value));
+        assert_eq!(at(1, 1, "A3:C3"), Value::Number(7.0));
+        // A two-dimensional range has no single intersection.
+        assert_eq!(at(1, 4, "SINGLE(A1:B2)"), Value::Error(CellError::Value));
+        // SINGLE of a value is the value, and takes one argument.
+        assert_eq!(at(1, 4, "SINGLE(7)"), Value::Number(7.0));
+        assert_eq!(at(1, 4, "SINGLE(A1:A3,1)"), Value::Error(CellError::Value));
+    }
+
+    /// Which names an array formula may keep: a single cell anywhere, a range
+    /// only where a lookup or SINGLE reads it whole. An aggregate given a range
+    /// name is refused, because the engine would read it as a scalar.
+    #[test]
+    fn array_formula_is_ordinary_with_names_only_where_they_are_read_whole() {
+        let shape = |name: &str| match name {
+            "cell" => NameShape::Cell,
+            "table" => NameShape::Area,
+            _ => NameShape::Other,
+        };
+        let ordinary = |formula: &str| array_formula_is_ordinary_with(formula, &shape);
+        for kept in [
+            "HLOOKUP(cell,table,2,FALSE)",
+            "SINGLE(MATCH(\"x\",table,FALSE))+6",
+            "SINGLE(table)",
+            "cell*2",
+            "SUM(cell,1)",
+        ] {
+            assert!(ordinary(kept), "{kept}");
+        }
+        for refused in [
+            "SUM(table)",
+            "table*2",
+            "cell+table",
+            "SINGLE(table*2)",
+            "HLOOKUP(table,table,2,FALSE)",
+            "other+1",
+        ] {
+            assert!(!ordinary(refused), "{refused}");
+        }
+    }
+
+    /// How a defined name's text is classed for the array check.
+    #[test]
+    fn a_name_is_classed_by_what_its_text_refers_to() {
+        assert_eq!(name_shape("Calculator!$B$10"), NameShape::Cell);
+        assert_eq!(name_shape("Calculator!$B$10:$B$10"), NameShape::Cell);
+        assert_eq!(name_shape("'GPU Data'!$C$2:R$30"), NameShape::Area);
+        assert_eq!(name_shape("1+2"), NameShape::Other);
+    }
+
+    /// Calls are found whole, in any case, and never inside text or sheet names.
+    #[test]
+    fn single_calls_are_found_and_renamed_outside_text_and_sheet_names() {
+        assert_eq!(call_starts("SINGLE(A1)+single(B1)", "SINGLE"), vec![0, 11]);
+        assert_eq!(call_starts("MYSINGLE(A1)", "SINGLE"), Vec::<usize>::new());
+        assert_eq!(
+            call_starts("\"SINGLE(x)\"&A1", "SINGLE"),
+            Vec::<usize>::new()
+        );
+        assert_eq!(call_starts("'SINGLE(x)'!A1+SINGLE(A1)", "SINGLE"), vec![15]);
+        assert_eq!(
+            rename_calls("SUM(SINGLE(A1:A3),\"SINGLE(\")", "SINGLE", "_xlfn.SINGLE"),
+            "SUM(_xlfn.SINGLE(A1:A3),\"SINGLE(\")"
+        );
+        assert_eq!(
+            rename_calls("_xlfn.SINGLE(A1)", "_xlfn.SINGLE", "SINGLE"),
+            "SINGLE(A1)"
+        );
+    }
+
+    /// A SINGLE that wraps the whole formula is dropped for ODS; one inside
+    /// another expression has no ODS form and is named.
+    #[test]
+    fn a_wrapping_single_is_dropped_and_any_other_is_refused_by_name() {
+        assert_eq!(
+            strip_implicit_intersection("SINGLE(A1:A3)"),
+            Ok("A1:A3".to_string())
+        );
+        assert_eq!(
+            strip_implicit_intersection("SINGLE(MATCH(1,A1:A3,0))+6"),
+            Err("a formula using SINGLE (implicit intersection) has no ODS form")
+        );
+        assert_eq!(
+            strip_implicit_intersection("SUM(SINGLE(A1:A3))"),
+            Err("a formula using SINGLE (implicit intersection) has no ODS form")
+        );
+        assert_eq!(
+            strip_implicit_intersection("SINGLE(SINGLE(A1))"),
+            Err("a formula using SINGLE (implicit intersection) has no ODS form")
+        );
+        assert_eq!(strip_implicit_intersection("A1+1"), Ok("A1+1".to_string()));
+    }
+
+    /// A defined name for a range is expanded where an aggregate reads its cells.
+    #[test]
+    fn a_name_for_a_range_is_read_as_its_cells_by_an_aggregate() {
+        let mut workbook = sheet_with(&[
+            (0, 0, Value::Number(2.0), None),
+            (1, 0, Value::Number(3.0), None),
+            (2, 0, Value::Number(5.0), None),
+            (9, 9, Value::Empty, Some("MAX(Vals)")),
+        ]);
+        workbook.defined_names.push(DefinedName {
+            name: "Vals".into(),
+            refers_to: "Sheet1!$A$1:$A$3".into(),
+            sheet: None,
+        });
+        recalculate(&mut workbook);
+        assert_eq!(
+            workbook.sheets[0].cell(9, 9).unwrap().value,
+            Value::Number(5.0)
+        );
     }
 
     /// Column Z, where the LibreOffice comparison cases put their formulas.
@@ -5022,6 +5424,7 @@ mod tests {
                         | "LARGE"
                         | "SMALL"
                         | "RANK"
+                        | "SINGLE"
                 ) || RANGE_FUNCTIONS.contains(&name)
                     || LOOKUP_FUNCTIONS.contains(&name)
                     || apply(name, &[Value::Number(1.0)]) != Value::Error(CellError::Name),

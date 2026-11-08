@@ -871,7 +871,12 @@ fn read_typed_cell(
                     // cells that reuse it; those arrive with an empty `<f>`,
                     // and an empty string is not a formula.
                     if !text.trim().is_empty() {
-                        formula = Some(text.trim().to_string());
+                        // Excel spells SINGLE, the `@` operator, with a prefix.
+                        formula = Some(crate::calc::rename_calls(
+                            text.trim(),
+                            "_xlfn.SINGLE",
+                            "SINGLE",
+                        ));
                     }
                 }
                 _ => {}

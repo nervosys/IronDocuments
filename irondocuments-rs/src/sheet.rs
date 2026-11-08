@@ -33,6 +33,93 @@ use serde::{Deserialize, Serialize};
 /// that loses something in every cell cannot grow the notes without limit.
 pub const MAX_IMPORT_NOTES: usize = 256;
 
+/// Import notes, collected so that a loss which repeats collapses into one line.
+///
+/// A reader calls [`ImportNotes::add`] once per loss, naming the sheet, the
+/// kind of loss (in the plural, as it reads when it stands for several) and the
+/// cell or name it concerns. Losses of one kind on one sheet share a line: one
+/// alone is its full note, several are a count with the first and last place
+/// they occurred. The cap of [`MAX_IMPORT_NOTES`] counts those lines, not the
+/// losses, so a file that loses something in every cell still gets a bounded
+/// list that says how often each thing happened.
+#[derive(Debug, Default)]
+pub struct ImportNotes {
+    groups: Vec<NoteGroup>,
+    /// A loss of a new kind arrived after the cap was reached.
+    omitted: bool,
+}
+
+#[derive(Debug)]
+struct NoteGroup {
+    sheet: String,
+    kind: String,
+    count: usize,
+    first: String,
+    last: String,
+    /// The note for a single loss of this kind.
+    full: String,
+}
+
+impl ImportNotes {
+    /// An empty set of notes.
+    pub fn new() -> ImportNotes {
+        ImportNotes::default()
+    }
+
+    /// Record one loss. `sheet` is empty for a workbook-level loss, `kind` is the
+    /// plural phrase that groups repeats (`"data-table formulas (PtgTbl) not
+    /// read, cached values kept"`), `place` is the cell or name it concerns, and
+    /// `full` is the note when this is the only loss of its kind on its sheet.
+    pub fn add(&mut self, sheet: &str, kind: &str, place: &str, full: String) {
+        if let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|group| group.sheet == sheet && group.kind == kind)
+        {
+            group.count += 1;
+            group.last = place.to_string();
+            return;
+        }
+        if self.groups.len() >= MAX_IMPORT_NOTES {
+            self.omitted = true;
+            return;
+        }
+        self.groups.push(NoteGroup {
+            sheet: sheet.to_string(),
+            kind: kind.to_string(),
+            count: 1,
+            first: place.to_string(),
+            last: place.to_string(),
+            full,
+        });
+    }
+
+    /// The notes, one line each, in the order their kinds first occurred.
+    pub fn into_lines(self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .groups
+            .into_iter()
+            .map(|group| {
+                if group.count == 1 {
+                    return group.full;
+                }
+                let summary = format!(
+                    "{} {}; first {}, last {}",
+                    group.count, group.kind, group.first, group.last
+                );
+                match group.sheet.is_empty() {
+                    true => summary,
+                    false => format!("{}: {summary}", group.sheet),
+                }
+            })
+            .collect();
+        if self.omitted {
+            lines.push("further import notes omitted".to_string());
+        }
+        lines
+    }
+}
+
 /// A workbook: the sheets, plus the names that span them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Workbook {
@@ -752,5 +839,79 @@ mod tests {
             assert_eq!(CellError::from_u8(error.to_u8()), Some(error));
         }
         assert_eq!(CellError::from_code("#WAT?"), None);
+    }
+    /// A loss that occurs once is its own note. Repeats of one kind on one sheet
+    /// share a line that counts them and names the first and last place.
+    #[test]
+    fn repeated_losses_of_one_kind_on_a_sheet_collapse_into_one_line() {
+        let mut notes = ImportNotes::new();
+        for cell in ["B4", "C4", "Z90"] {
+            notes.add(
+                "Calculator",
+                "data-table formulas (PtgTbl) not read, cached values kept",
+                cell,
+                format!("Calculator!{cell}: the formula is not read (a data table (PtgTbl))"),
+            );
+        }
+        notes.add(
+            "Help",
+            "array formulas kept as cached values",
+            "A1",
+            "Help!A1: one".into(),
+        );
+        assert_eq!(
+            notes.into_lines(),
+            vec![
+                "Calculator: 3 data-table formulas (PtgTbl) not read, cached values kept; first B4, last Z90"
+                    .to_string(),
+                "Help!A1: one".to_string(),
+            ]
+        );
+    }
+
+    /// The same kind of loss on two sheets is two lines, and a workbook-level
+    /// loss, with no sheet, is summarised without one.
+    #[test]
+    fn losses_are_grouped_by_sheet_and_the_workbook_is_named_without_one() {
+        let mut notes = ImportNotes::new();
+        notes.add("One", "formulas not read", "A1", "One!A1".into());
+        notes.add("Two", "formulas not read", "A2", "Two!A2".into());
+        notes.add("One", "formulas not read", "A3", "One!A3".into());
+        notes.add(
+            "",
+            "chart sheets are not imported",
+            "'C1'",
+            "chart sheet 'C1' is not imported".into(),
+        );
+        notes.add(
+            "",
+            "chart sheets are not imported",
+            "'C2'",
+            "chart sheet 'C2' is not imported".into(),
+        );
+        assert_eq!(
+            notes.into_lines(),
+            vec![
+                "One: 2 formulas not read; first A1, last A3".to_string(),
+                "Two!A2".to_string(),
+                "2 chart sheets are not imported; first 'C1', last 'C2'".to_string(),
+            ]
+        );
+    }
+
+    /// The cap bounds the lines, not the losses. A kind that arrives after it
+    /// is reached is counted as omitted, and a kind already kept keeps counting.
+    #[test]
+    fn the_cap_counts_distinct_lines_and_a_kept_line_keeps_counting() {
+        let mut notes = ImportNotes::new();
+        for index in 0..MAX_IMPORT_NOTES {
+            notes.add("S", &format!("kind {index}"), "A1", format!("kind {index}"));
+        }
+        notes.add("S", "kind 0", "B2", "unused".into());
+        notes.add("S", "a new kind", "A9", "a new kind".into());
+        let lines = notes.into_lines();
+        assert_eq!(lines.len(), MAX_IMPORT_NOTES + 1);
+        assert_eq!(lines[0], "S: 2 kind 0; first A1, last B2");
+        assert_eq!(lines[MAX_IMPORT_NOTES], "further import notes omitted");
     }
 }

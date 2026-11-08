@@ -35,6 +35,9 @@ pub struct Context<'a> {
     pub externs: &'a [ExternSheet],
     /// For each `SUPBOOK`, whether it is this workbook (`true`) or another one.
     pub supbook_internal: &'a [bool],
+    /// For each `SUPBOOK`, the file name of the other workbook it names, or
+    /// empty when it names none. Parallel to `supbook_internal`.
+    pub supbook_names: &'a [String],
     /// Defined names by their one-based index, as `PtgName` refers to them.
     /// `None` for a name this reader did not import.
     pub names: &'a [Option<String>],
@@ -573,7 +576,15 @@ fn sheet_prefix(ctx: &Context, tokens: &[u8], at: usize) -> Result<String, Strin
         .copied()
         .unwrap_or(false);
     if !internal {
-        return Err("a reference into another workbook".into());
+        let book = ctx
+            .supbook_names
+            .get(entry.book as usize)
+            .map(String::as_str)
+            .unwrap_or("");
+        return Err(match book.is_empty() {
+            true => OTHER_WORKBOOK.to_string(),
+            false => format!("{OTHER_WORKBOOK} ({book})"),
+        });
     }
     let first = ctx
         .sheets
@@ -617,6 +628,10 @@ pub fn error_from_biff(code: u8) -> Option<CellError> {
         _ => None,
     }
 }
+
+/// The reason a reference into another workbook is refused. The file name of
+/// that workbook, when the file states it, follows in parentheses.
+pub const OTHER_WORKBOOK: &str = "a reference into another workbook";
 
 /// Marks a function whose argument count the file states on each call.
 const VARIADIC: u8 = 255;
@@ -752,6 +767,7 @@ mod tests {
             sheets,
             externs,
             supbook_internal: &[true],
+            supbook_names: &[],
             names,
         }
     }

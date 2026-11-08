@@ -447,10 +447,14 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                     }
                 };
                 let attrs = match &cell.formula {
-                    Some(f) => format!(
-                        " table:formula=\"{}\"{attrs}",
-                        escaped(&crate::odf_formula::to_odf(f))?
-                    ),
+                    Some(f) => {
+                        let f = crate::calc::strip_implicit_intersection(f)
+                            .map_err(|why| PdfError::ExportError(why.into()))?;
+                        format!(
+                            " table:formula=\"{}\"{attrs}",
+                            escaped(&crate::odf_formula::to_odf(&f))?
+                        )
+                    }
                     None => attrs,
                 };
                 let style = match (&cell.number_format, &cell.formula) {

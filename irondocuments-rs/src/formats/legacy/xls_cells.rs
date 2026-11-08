@@ -34,9 +34,13 @@ use std::collections::HashMap;
 use crate::PdfError;
 use crate::calc;
 use crate::container::ole::{Ole2, u16_at, u32_at};
-use crate::formats::legacy::biff_formula::{self, Context, ExternSheet, error_from_biff};
+use crate::formats::legacy::biff_formula::{
+    self, Context, ExternSheet, OTHER_WORKBOOK, error_from_biff,
+};
 use crate::formats::legacy::xls::{self, Records, parse_sst};
-use crate::sheet::{Cell, CellError, DefinedName, Range, Sheet, Value, Workbook, trim_row_heights};
+use crate::sheet::{
+    Cell, CellError, DefinedName, ImportNotes, Range, Sheet, Value, Workbook, trim_row_heights,
+};
 
 // Record types, from the BIFF8 specification.
 const BOF: u16 = 0x0809;
@@ -85,10 +89,9 @@ const MAX_COLUMNS: u32 = 256;
 const MAX_SHEETS: usize = 1_024;
 const MAX_CELLS: usize = 2_000_000;
 const MAX_NAMES: usize = 1 << 14;
-const MAX_NOTES: usize = 256;
 
-/// Losses recorded while reading, one line each. See [`Workbook::import_notes`].
-type Notes = Vec<String>;
+/// Losses recorded while reading, grouped into lines. See [`Workbook::import_notes`].
+type Notes = ImportNotes;
 
 /// Read an Excel 97-2003 workbook into the cell model.
 pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
@@ -99,12 +102,10 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
         .ok_or_else(|| PdfError::MissingPart("Workbook".into()))?;
 
     let globals = read_globals(&stream)?;
-    let mut notes: Notes = Vec::new();
+    let mut notes: Notes = ImportNotes::new();
     if globals.date_1904 {
-        note(
-            &mut notes,
-            "the workbook uses the 1904 date system; date serials are kept as written, counted from 1 January 1904".to_string(),
-        );
+        let text = "the workbook uses the 1904 date system; date serials are kept as written, counted from 1 January 1904";
+        notes.add("", text, "", text.to_string());
     }
 
     // Worksheet index for each sheet in the directory. Chart sheets are not
@@ -117,8 +118,10 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
             next_index += 1;
         } else {
             worksheet_index.push(None);
-            note(
-                &mut notes,
+            notes.add(
+                "",
+                "chart sheets are not imported",
+                &format!("'{}'", sheet.name),
                 format!("chart sheet '{}' is not imported", sheet.name),
             );
         }
@@ -127,11 +130,13 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
     let sheet_names: Vec<String> = globals.sheets.iter().map(|s| s.name.clone()).collect();
     let (defined_names, name_text) =
         read_names(&globals, &sheet_names, &worksheet_index, &mut notes)?;
+    let name_shapes = name_shapes(&defined_names);
 
     let context = Context {
         sheets: &sheet_names,
         externs: &globals.externs,
         supbook_internal: &globals.supbook_internal,
+        supbook_names: &globals.supbook_names,
         names: &name_text,
     };
 
@@ -154,6 +159,7 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
             sheet.offset,
             &globals,
             &context,
+            &name_shapes,
             &sheet.name,
             &mut notes,
         )?;
@@ -173,8 +179,27 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
     if workbook.sheets.is_empty() {
         return Err(PdfError::MissingPart("xls contains no worksheets".into()));
     }
-    workbook.import_notes = notes;
+    workbook.import_notes = notes.into_lines();
     Ok(workbook)
+}
+
+/// What each defined name stands for, by its lowercased name. A name defined
+/// more than once, in different scopes, takes the shape they all share, or
+/// [`calc::NameShape::Other`] when they differ.
+fn name_shapes(names: &[DefinedName]) -> HashMap<String, calc::NameShape> {
+    let mut shapes: HashMap<String, calc::NameShape> = HashMap::new();
+    for name in names {
+        let shape = calc::name_shape(&name.refers_to);
+        shapes
+            .entry(name.name.to_ascii_lowercase())
+            .and_modify(|known| {
+                if *known != shape {
+                    *known = calc::NameShape::Other;
+                }
+            })
+            .or_insert(shape);
+    }
+    shapes
 }
 
 // ============================================================================
@@ -195,6 +220,8 @@ struct Globals {
     format_codes: HashMap<u16, String>,
     /// Which `SUPBOOK` entries are this workbook.
     supbook_internal: Vec<bool>,
+    /// The file name of each `SUPBOOK`'s other workbook, empty when it names none.
+    supbook_names: Vec<String>,
     /// The `EXTERNSHEET` table.
     externs: Vec<ExternSheet>,
     /// Every `NAME` record, in order, undecoded.
@@ -227,6 +254,7 @@ fn read_globals(stream: &[u8]) -> Result<Globals, PdfError> {
         xf_formats: Vec::new(),
         format_codes: HashMap::new(),
         supbook_internal: Vec::new(),
+        supbook_names: Vec::new(),
         externs: Vec::new(),
         names: Vec::new(),
     };
@@ -287,6 +315,7 @@ fn read_globals(stream: &[u8]) -> Result<Globals, PdfError> {
                 globals
                     .supbook_internal
                     .push(u16_at(record.data, 2) == Some(SUPBOOK_SELF));
+                globals.supbook_names.push(supbook_file_name(record.data));
             }
             EXTERNSHEET => globals.externs = parse_externsheet(record.data)?,
             NAME => {
@@ -415,8 +444,10 @@ fn read_names<'a>(
         // uses for print areas and filters carry over.
         if let Some(id) = raw.builtin {
             let Some(name) = builtin_name(id) else {
-                note(
-                    notes,
+                notes.add(
+                    "",
+                    "built-in names are not imported",
+                    &format!("id {id}"),
                     format!("the built-in name with id {id} is not imported"),
                 );
                 resolved.push(None);
@@ -426,7 +457,7 @@ fn read_names<'a>(
             let scope = match scoped(raw.scope, worksheet_index) {
                 Ok(scope) => scope,
                 Err(index) => {
-                    note(notes, scope_note(name, sheet_names, index));
+                    scope_loss(notes, name, sheet_names, index);
                     continue;
                 }
             };
@@ -437,7 +468,7 @@ fn read_names<'a>(
                     refers_to,
                     sheet: scope,
                 }),
-                Err(reason) => note(notes, format!("the name '{name}' is not imported: {reason}")),
+                Err(reason) => name_loss(notes, name, &reason),
             }
             continue;
         }
@@ -445,7 +476,7 @@ fn read_names<'a>(
         let scope = match scoped(raw.scope, worksheet_index) {
             Ok(scope) => scope,
             Err(index) => {
-                note(notes, scope_note(&raw.name, sheet_names, index));
+                scope_loss(notes, &raw.name, sheet_names, index);
                 resolved.push(None);
                 continue;
             }
@@ -475,10 +506,7 @@ fn read_names<'a>(
                 resolved.push(Some(text));
             }
             Err(reason) => {
-                note(
-                    notes,
-                    format!("the name '{}' is not imported: {reason}", raw.name),
-                );
+                name_loss(notes, &raw.name, &reason);
                 resolved.push(None);
             }
         }
@@ -486,15 +514,96 @@ fn read_names<'a>(
     Ok((defined, resolved))
 }
 
-/// The note for a name scoped to a sheet that is not imported: a chart sheet,
-/// or an index the workbook does not hold, which a damaged file can state.
-fn scope_note(name: &str, sheet_names: &[String], index: usize) -> String {
-    match sheet_names.get(index) {
+/// Record a name scoped to a sheet that is not imported: a chart sheet, or an
+/// index the workbook does not hold, which a damaged file can state.
+fn scope_loss(notes: &mut Notes, name: &str, sheet_names: &[String], index: usize) {
+    let full = match sheet_names.get(index) {
         Some(sheet) => format!("the name '{name}' scoped to chart sheet '{sheet}' is not imported"),
         None => format!(
             "the name '{name}' scoped to sheet {index}, which the workbook does not hold, is not imported"
         ),
+    };
+    notes.add(
+        "",
+        "names scoped to a sheet that is not imported are not imported",
+        &format!("'{name}'"),
+        full,
+    );
+}
+
+/// Record a defined name that is not imported, with the reason. A name for a
+/// reference into another workbook is named with that workbook's file name,
+/// and such names are grouped together.
+fn name_loss(notes: &mut Notes, name: &str, reason: &str) {
+    if let Some(rest) = reason.strip_prefix(OTHER_WORKBOOK) {
+        let book = rest
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
+        let (place, into) = match book.is_empty() {
+            true => (format!("'{name}'"), String::new()),
+            false => (format!("'{name}' ({book})"), format!(" ({book})")),
+        };
+        let full = format!("the name '{name}' refers into another workbook{into}, not imported");
+        notes.add(
+            "",
+            "defined names refer into other workbooks, not imported",
+            &place,
+            full,
+        );
+        return;
     }
+    notes.add(
+        "",
+        &format!("defined names are not imported: {reason}"),
+        &format!("'{name}'"),
+        format!("the name '{name}' is not imported: {reason}"),
+    );
+}
+
+/// The file name of the other workbook a `SUPBOOK` record names, without its
+/// folder. Empty for this workbook, an add-in, or a record that states no path.
+fn supbook_file_name(data: &[u8]) -> String {
+    // The record is a sheet count, then the book's path as an XLUnicodeString.
+    let Some(count) = u16_at(data, 2) else {
+        return String::new();
+    };
+    if count == SUPBOOK_SELF {
+        return String::new();
+    }
+    let Some(&flags) = data.get(4) else {
+        return String::new();
+    };
+    let wide = flags & 0x01 != 0;
+    let units = count as usize;
+    let body = match wide {
+        true => data.get(5..5 + 2 * units),
+        false => data.get(5..5 + units),
+    };
+    let Some(body) = body else {
+        return String::new();
+    };
+    let path: String = match wide {
+        true => char::decode_utf16(
+            body.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair)),
+        )
+        .map(|unit| unit.unwrap_or('\u{FFFD}'))
+        .collect(),
+        false => body.iter().map(|&byte| byte as char).collect(),
+    };
+    // Separators are backslash, slash, and the control characters Excel uses
+    // in an encoded path: a leading 0x01 marks the encoding, and 0x02 and 0x03
+    // split the folders. The last piece is the file name.
+    path.rsplit(|c: char| c == '\\' || c == '/' || c < ' ')
+        .find(|piece| !piece.is_empty())
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string()
 }
 
 /// The worksheet a name is scoped to. The error is the directory index of a
@@ -536,6 +645,7 @@ fn context_for<'a>(
         sheets: sheet_names,
         externs: &globals.externs,
         supbook_internal: &globals.supbook_internal,
+        supbook_names: &globals.supbook_names,
         names: resolved,
     }
 }
@@ -593,6 +703,7 @@ fn read_sheet(
     offset: usize,
     globals: &Globals,
     context: &Context<'_>,
+    name_shapes: &HashMap<String, calc::NameShape>,
     name: &str,
     notes: &mut Notes,
 ) -> Result<SheetRead, PdfError> {
@@ -923,6 +1034,7 @@ fn read_sheet(
         arrays: &arrays,
         context,
         globals,
+        name_shapes,
         sheet: name,
     };
     for formula in pending {
@@ -1037,7 +1149,22 @@ struct Decoding<'a> {
     arrays: &'a [ArrayFormula],
     context: &'a Context<'a>,
     globals: &'a Globals,
+    /// What each defined name stands for, by lowercased name.
+    name_shapes: &'a HashMap<String, calc::NameShape>,
     sheet: &'a str,
+}
+
+impl Decoding<'_> {
+    /// Whether a single-cell array formula, as decoded, may be kept as an
+    /// ordinary formula here.
+    fn is_ordinary(&self, formula: &str) -> bool {
+        calc::array_formula_is_ordinary_with(formula, &|name| {
+            self.name_shapes
+                .get(&name.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(calc::NameShape::Other)
+        })
+    }
 }
 
 /// Build the cell a pending formula stands for.
@@ -1088,12 +1215,23 @@ fn formula_cell(
             href: None,
         })),
         Err(reason) => {
-            note(
-                notes,
+            let at = crate::sheet::a1(pending.row, pending.column);
+            let kind = match reason.as_str() {
+                "a data table (PtgTbl)" => {
+                    "data-table formulas (PtgTbl) not read, cached values kept".to_string()
+                }
+                _ if reason.starts_with(OTHER_WORKBOOK) => {
+                    "formulas refer into other workbooks, not read, cached values kept".to_string()
+                }
+                _ => format!("formulas not read ({reason}), cached values kept"),
+            };
+            notes.add(
+                decoding.sheet,
+                &kind,
+                &at,
                 format!(
-                    "{}!{}: the formula is not read ({reason}); its cached value is kept",
-                    decoding.sheet,
-                    crate::sheet::a1(pending.row, pending.column)
+                    "{}!{at}: the formula is not read ({reason}); its cached value is kept",
+                    decoding.sheet
                 ),
             );
             match pending.value {
@@ -1137,8 +1275,10 @@ fn array_cell(
         false => {
             let first = (range.first_row, range.first_column);
             if (pending.row, pending.column) == first {
-                note(
-                    notes,
+                notes.add(
+                    decoding.sheet,
+                    "multi-cell array formulas kept as values",
+                    &range.reference(),
                     format!(
                         "{}!{}: array formula {} kept as values",
                         decoding.sheet,
@@ -1158,10 +1298,12 @@ fn array_cell(
                 Err(reason) => Err(reason.clone()),
             };
             match decoded {
-                Ok(text) if calc::array_formula_is_ordinary(&text) => Some(text),
+                Ok(text) if decoding.is_ordinary(&text) => Some(text),
                 Ok(text) => {
-                    note(
-                        notes,
+                    notes.add(
+                        decoding.sheet,
+                        "array formulas kept as cached values; array evaluation is not modelled",
+                        &at,
                         format!(
                             "{}!{at}: array formula {{={text}}} kept as its cached value; array evaluation is not modelled",
                             decoding.sheet
@@ -1170,8 +1312,10 @@ fn array_cell(
                     None
                 }
                 Err(reason) => {
-                    note(
-                        notes,
+                    notes.add(
+                        decoding.sheet,
+                        &format!("array formulas not read ({reason}), cached values kept"),
+                        &at,
                         format!(
                             "{}!{at}: the array formula is not read ({reason}); its cached value is kept",
                             decoding.sheet
@@ -1260,18 +1404,9 @@ fn apply_links(cells: &mut [Cell], links: &[(u32, u32, String)]) {
     }
 }
 
-/// Record a loss, up to a bound on how many are kept.
-fn note(notes: &mut Notes, text: String) {
-    if notes.len() < MAX_NOTES {
-        notes.push(text);
-    } else if notes.len() == MAX_NOTES {
-        notes.push("further import notes omitted".to_string());
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::parse_workbook;
+    use super::{ImportNotes, name_loss, parse_workbook, supbook_file_name};
 
     const TYPES: &[u8] = include_bytes!("../../../tests/fixtures/lo/xls/types.xls");
     const FUNCTIONS: &[u8] = include_bytes!("../../../tests/fixtures/lo/xls/functions.xls");
@@ -1330,5 +1465,54 @@ mod tests {
         assert!(parse_workbook(b"").is_err());
         assert!(parse_workbook(&[0xD0, 0xCF, 0x11, 0xE0]).is_err());
         assert!(parse_workbook(b"PK\x03\x04 not an xls").is_err());
+    }
+    /// The file name of another workbook is read from its encoded path, past the
+    /// folders, and a record that names this workbook or no path names none.
+    #[test]
+    fn a_supbook_names_the_other_workbook_by_its_file_name() {
+        let path = "\u{1}\u{2}Users\u{3}someone\u{3}Book one.xls";
+        let mut data = vec![0x04, 0x00];
+        data.extend((path.len() as u16).to_le_bytes());
+        data.push(0x00);
+        data.extend(path.bytes());
+        assert_eq!(supbook_file_name(&data), "Book one.xls");
+        assert_eq!(supbook_file_name(&[0x04, 0x00, 0x01, 0x04]), "");
+        assert_eq!(supbook_file_name(&[0x04, 0x00]), "");
+    }
+
+    /// Names for other workbooks are grouped, each with its name and its
+    /// workbook's file name, and a name for an unnamed workbook has no file name.
+    #[test]
+    fn names_for_other_workbooks_are_grouped_with_their_file_names() {
+        let mut notes = ImportNotes::new();
+        name_loss(
+            &mut notes,
+            "xxxx",
+            "a reference into another workbook (Book.xls)",
+        );
+        name_loss(
+            &mut notes,
+            "yyyy",
+            "a reference into another workbook (Other.xls)",
+        );
+        assert_eq!(
+            notes.into_lines(),
+            vec![
+                "2 defined names refer into other workbooks, not imported; first 'xxxx' (Book.xls), last 'yyyy' (Other.xls)"
+                    .to_string()
+            ]
+        );
+        let mut single = ImportNotes::new();
+        name_loss(
+            &mut single,
+            "zzzz",
+            "a reference into another workbook (Book.xls)",
+        );
+        assert_eq!(
+            single.into_lines(),
+            vec![
+                "the name 'zzzz' refers into another workbook (Book.xls), not imported".to_string()
+            ]
+        );
     }
 }

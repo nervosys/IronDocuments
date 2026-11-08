@@ -235,7 +235,13 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                     cell.reference()
                 ));
                 if let Some(formula) = &cell.formula {
-                    body.push_str(&format!("<f>{}</f>", xml(formula.trim_start_matches('='))));
+                    // Excel spells SINGLE, the engine's implicit intersection, with a prefix.
+                    let formula = crate::calc::rename_calls(
+                        formula.trim_start_matches('='),
+                        "SINGLE",
+                        "_xlfn.SINGLE",
+                    );
+                    body.push_str(&format!("<f>{}</f>", xml(&formula)));
                 }
                 if let Value::Text(text) = &cell.value {
                     if cell.formula.is_none() {

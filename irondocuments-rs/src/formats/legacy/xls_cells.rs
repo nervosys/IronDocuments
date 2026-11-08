@@ -37,9 +37,10 @@ use crate::container::ole::{Ole2, u16_at, u32_at};
 use crate::formats::legacy::biff_formula::{
     self, Context, ExternSheet, OTHER_WORKBOOK, error_from_biff,
 };
-use crate::formats::legacy::xls::{self, Records, parse_sst};
+use crate::formats::legacy::xls::{self, Records, parse_sst_detailed};
 use crate::sheet::{
-    Cell, CellError, DefinedName, ImportNotes, Range, Sheet, Value, Workbook, trim_row_heights,
+    Cell, CellError, DefinedName, ImportNotes, Range, Sheet, Value, Workbook, loss,
+    trim_row_heights,
 };
 
 // Record types, from the BIFF8 specification.
@@ -69,11 +70,34 @@ const EXTERNSHEET: u16 = 0x0017;
 const SUPBOOK: u16 = 0x01AE;
 const SHRFMLA: u16 = 0x04BC;
 const ARRAY: u16 = 0x0221;
+const CONDFMT: u16 = 0x01B0;
+const DV: u16 = 0x01BE;
+const NOTE: u16 = 0x001C;
+const OBJ: u16 = 0x005D;
+const AUTOFILTERINFO: u16 = 0x009D;
+const PROTECT: u16 = 0x0012;
+const WINDOW2: u16 = 0x023E;
+const SXVIEW: u16 = 0x00B0;
 
 /// `fHidden` in a `ROW` record's flags (the same bit [`super::xls`] reads).
 const ROW_HIDDEN: u16 = 0x0020;
 /// `fHidden` in a `COLINFO` record's flags.
 const COLUMN_HIDDEN: u16 = 0x0001;
+/// The outline level of a `ROW` record (low three bits of its flags). A `COLINFO`
+/// record keeps its level three bits up, from bit 8, see `COLUMN_OUTLINE_SHIFT`.
+const ROW_OUTLINE: u16 = 0x0007;
+/// Where the outline level of a `COLINFO` record starts.
+const COLUMN_OUTLINE_SHIFT: u16 = 8;
+/// `fFrozen` in a `WINDOW2` record's flags: the sheet has frozen panes.
+const WINDOW_FROZEN: u16 = 0x0008;
+/// `fLock` in a `PROTECT` record: the sheet is protected.
+const PROTECT_LOCKED: u16 = 0x0001;
+/// The `ftCmo` subrecord that opens an `OBJ` record, and holds its object type.
+const FT_CMO: u16 = 0x0015;
+/// The object types a drawing holds: lines, shapes, charts, text boxes, pictures
+/// and polygons. Comments, groups, form controls and the filter buttons of an
+/// autofilter are other types, and their `OBJ` records are not counted.
+const OBJ_DRAWN: std::ops::RangeInclusive<u16> = 0x0001..=0x0009;
 /// The prefix LibreOffice gives a built-in name it writes as an ordinary name.
 const LO_BUILTIN_COPY: &str = "Excel_BuiltIn_";
 /// `fBuiltin` in a `NAME` record's flags.
@@ -125,6 +149,15 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
                 format!("chart sheet '{}' is not imported", sheet.name),
             );
         }
+    }
+
+    if globals.protected {
+        notes.add(
+            "",
+            loss::PROTECTION,
+            "workbook",
+            "workbook protection not imported; the structure opens unlocked".to_string(),
+        );
     }
 
     let sheet_names: Vec<String> = globals.sheets.iter().map(|s| s.name.clone()).collect();
@@ -214,6 +247,8 @@ struct Globals {
     sheets: Vec<BoundSheet>,
     /// The shared string table.
     strings: Vec<String>,
+    /// The index of each shared string that is rich text, ascending.
+    rich_strings: Vec<usize>,
     /// The number-format id of each `XF`, by its index.
     xf_formats: Vec<u16>,
     /// The code of each custom number format, by its id.
@@ -224,6 +259,8 @@ struct Globals {
     supbook_names: Vec<String>,
     /// The `EXTERNSHEET` table.
     externs: Vec<ExternSheet>,
+    /// The workbook's structure is locked (`PROTECT` in the globals).
+    protected: bool,
     /// Every `NAME` record, in order, undecoded.
     names: Vec<RawName>,
 }
@@ -251,11 +288,13 @@ fn read_globals(stream: &[u8]) -> Result<Globals, PdfError> {
         date_1904: false,
         sheets: Vec::new(),
         strings: Vec::new(),
+        rich_strings: Vec::new(),
         xf_formats: Vec::new(),
         format_codes: HashMap::new(),
         supbook_internal: Vec::new(),
         supbook_names: Vec::new(),
         externs: Vec::new(),
+        protected: false,
         names: Vec::new(),
     };
 
@@ -295,7 +334,14 @@ fn read_globals(stream: &[u8]) -> Result<Globals, PdfError> {
                 }
                 globals.sheets.push(parse_boundsheet(record.data)?);
             }
-            SST => globals.strings = parse_sst(record.data, &record.continuations),
+            PROTECT => {
+                globals.protected = u16_at(record.data, 0).is_some_and(|flags| flags & PROTECT_LOCKED != 0);
+            }
+            SST => {
+                let sst = parse_sst_detailed(record.data, &record.continuations);
+                globals.strings = sst.strings;
+                globals.rich_strings = sst.rich;
+            }
             XF => {
                 if let Some(id) = u16_at(record.data, 2) {
                     globals.xf_formats.push(id);
@@ -720,6 +766,10 @@ fn read_sheet(
     let mut started = false;
     let mut hidden_rows: Vec<u32> = Vec::new();
     let mut hidden_columns: Vec<u32> = Vec::new();
+    // Counts for the notes that name an object by its order on the sheet.
+    let mut validations = 0usize;
+    let mut drawn = 0usize;
+    let mut pivots = 0usize;
 
     for record in Records::starting_at(stream, offset) {
         match record.kind {
@@ -736,6 +786,15 @@ fn read_sheet(
                 let row = row as u32;
                 if flags & ROW_HIDDEN != 0 {
                     hidden_rows.push(row);
+                }
+                if flags & ROW_OUTLINE != 0 {
+                    let place = format!("row {}", row + 1);
+                    notes.add(
+                        name,
+                        loss::OUTLINE,
+                        &place,
+                        format!("{name}: {place} is grouped, grouping not imported"),
+                    );
                 }
                 // The height is in twips, and a set top bit marks a default
                 // height that the row does not state.
@@ -772,6 +831,109 @@ fn read_sheet(
                         hidden_columns.push(column);
                     }
                 }
+                if (flags >> COLUMN_OUTLINE_SHIFT) & ROW_OUTLINE != 0 {
+                    let place = format!("column {}", crate::sheet::column_name(first as u32));
+                    notes.add(
+                        name,
+                        loss::OUTLINE,
+                        &place,
+                        format!("{name}: {place} is grouped, grouping not imported"),
+                    );
+                }
+            }
+            CONDFMT => {
+                // The rule count is at offset 0, the bounding box from 4, and the
+                // ranges the rules apply to from 14 (a `Ref8` list, of which the
+                // first range is named).
+                let count = u16_at(record.data, 0).unwrap_or(0);
+                let place = match parse_ref_u(record.data, 14) {
+                    Some(range) => format!("range {}", range.reference()),
+                    None => "range unknown".to_string(),
+                };
+                for _ in 0..count {
+                    notes.add(
+                        name,
+                        loss::CONDITIONAL_FORMAT,
+                        &place,
+                        format!("{name}: conditional-format rule not imported, {place}"),
+                    );
+                }
+            }
+            DV => {
+                validations += 1;
+                let place = format!("rule {validations}");
+                notes.add(
+                    name,
+                    loss::VALIDATION,
+                    &place,
+                    format!("{name}: data-validation rule not imported, {place}"),
+                );
+            }
+            NOTE => {
+                let (Some(row), Some(column)) = (u16_at(record.data, 0), u16_at(record.data, 2))
+                else {
+                    continue;
+                };
+                let at = crate::sheet::a1(row as u32, column as u32);
+                notes.add(
+                    name,
+                    loss::COMMENTS,
+                    &at,
+                    format!("{name}: cell comment at {at} not imported"),
+                );
+            }
+            OBJ => {
+                // The first subrecord is `ftCmo`, and its object type sits at offset 4.
+                // Comments, groups, form controls and the autofilter buttons are other
+                // types; only the drawn ones are pictures, charts and shapes.
+                let drawn_object = u16_at(record.data, 0) == Some(FT_CMO)
+                    && u16_at(record.data, 4).is_some_and(|kind| OBJ_DRAWN.contains(&kind));
+                if drawn_object {
+                    drawn += 1;
+                    let place = format!("object {drawn}");
+                    notes.add(
+                        name,
+                        loss::DRAWINGS,
+                        &place,
+                        format!("{name}: drawing object not imported ({place})"),
+                    );
+                }
+            }
+            AUTOFILTERINFO => notes.add(
+                name,
+                loss::AUTOFILTER,
+                "sheet",
+                format!("{name}: autofilter not imported; the rows it hides stay hidden"),
+            ),
+            PROTECT => {
+                if u16_at(record.data, 0).is_some_and(|flags| flags & PROTECT_LOCKED != 0) {
+                    notes.add(
+                        name,
+                        loss::PROTECTION,
+                        "sheet",
+                        format!("{name}: sheet protection not imported; the sheet opens unprotected"),
+                    );
+                }
+            }
+            WINDOW2 => {
+                if u16_at(record.data, 0).is_some_and(|flags| flags & WINDOW_FROZEN != 0) {
+                    notes.add(
+                        name,
+                        loss::FREEZE,
+                        "sheet",
+                        format!("{name}: frozen panes not imported"),
+                    );
+                }
+            }
+            SXVIEW => {
+                pivots += 1;
+                let place = format!("pivot table {pivots}");
+                notes.add(
+                    name,
+                    loss::PIVOTS,
+                    &place,
+                    format!("{name}: {place} kept as cached values, its definition is not imported"),
+                );
             }
             MERGEDCELLS => {
                 let count = u16_at(record.data, 0).unwrap_or(0) as usize;
@@ -826,6 +988,17 @@ fn read_sheet(
                         globals.strings.len()
                     ))
                 })?;
+                if globals.rich_strings.binary_search(&(index as usize)).is_ok() {
+                    let at = crate::sheet::a1(row as u32, column as u32);
+                    notes.add(
+                        name,
+                        loss::RICH_TEXT,
+                        &at,
+                        format!(
+                            "{name}!{at}: rich-text cell kept as plain text, its run formatting is not imported"
+                        ),
+                    );
+                }
                 push_cell(
                     &mut read.cells,
                     name,
@@ -854,6 +1027,17 @@ fn read_sheet(
                 else {
                     return Err(PdfError::Malformed(format!("a truncated label in '{name}'")));
                 };
+                if record.kind == RSTRING {
+                    let at = crate::sheet::a1(row as u32, column as u32);
+                    notes.add(
+                        name,
+                        loss::RICH_TEXT,
+                        &at,
+                        format!(
+                            "{name}!{at}: rich-text cell kept as plain text, its run formatting is not imported"
+                        ),
+                    );
+                }
                 push_cell(&mut read.cells, name, row as u32, column as u32, Value::Text(text), None, globals, xf)?;
             }
             RK => {
@@ -1109,6 +1293,29 @@ fn parse_ref8(data: &[u8], at: usize) -> Option<Range> {
     let first_column = *data.get(at + 4)? as u32;
     let last_column = *data.get(at + 5)? as u32;
     if last_row < first_row || last_column < first_column || last_row >= MAX_ROWS {
+        return None;
+    }
+    Some(Range {
+        first_row,
+        last_row,
+        first_column,
+        last_column,
+    })
+}
+
+/// A `RefU` range: rows and columns both as 16-bit values, as the conditional
+/// formats state them. A `Ref8` range has its columns as bytes, and reads a
+/// column past 255 wrongly.
+fn parse_ref_u(data: &[u8], at: usize) -> Option<Range> {
+    let first_row = u16_at(data, at)? as u32;
+    let last_row = u16_at(data, at + 2)? as u32;
+    let first_column = u16_at(data, at + 4)? as u32;
+    let last_column = u16_at(data, at + 6)? as u32;
+    if last_row < first_row
+        || last_column < first_column
+        || last_row >= MAX_ROWS
+        || last_column >= MAX_COLUMNS
+    {
         return None;
     }
     Some(Range {

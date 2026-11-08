@@ -151,6 +151,15 @@ impl Rels {
         Rels { by_id }
     }
 
+    /// Every relationship whose type ends with `suffix`, sorted by target so that
+    /// notes built from them come out in the same order on every run.
+    pub fn all(&self, suffix: &str) -> Vec<&Relationship> {
+        let mut found: Vec<&Relationship> =
+            self.by_id.values().filter(|rel| rel.is(suffix)).collect();
+        found.sort_by(|a, b| a.target.cmp(&b.target));
+        found
+    }
+
     /// Look up a relationship by id.
     pub fn get(&self, id: &str) -> Option<&Relationship> {
         self.by_id.get(id)

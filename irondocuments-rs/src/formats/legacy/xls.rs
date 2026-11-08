@@ -258,10 +258,26 @@ pub(super) fn read_string_body(data: &[u8], len: usize, flags: u8) -> Option<(St
 /// payloads together and parsing once would corrupt exactly those strings, so
 /// this walks the segments explicitly.
 pub(super) fn parse_sst(first: &[u8], continuations: &[&[u8]]) -> Vec<String> {
+    parse_sst_detailed(first, continuations).strings
+}
+
+/// The shared string table, and which of its strings are rich text.
+pub(super) struct Sst {
+    pub(super) strings: Vec<String>,
+    /// The index of each string made of formatted runs, in ascending order.
+    pub(super) rich: Vec<usize>,
+}
+
+/// [`parse_sst`], also reporting the rich-text entries.
+pub(super) fn parse_sst_detailed(first: &[u8], continuations: &[&[u8]]) -> Sst {
     let Some(count) = u32_at(first, 4) else {
-        return Vec::new();
+        return Sst {
+            strings: Vec::new(),
+            rich: Vec::new(),
+        };
     };
     let mut strings = Vec::with_capacity((count as usize).min(1 << 16));
+    let mut rich = Vec::new();
 
     let mut segments: Vec<&[u8]> = Vec::with_capacity(1 + continuations.len());
     segments.push(&first[8.min(first.len())..]);
@@ -340,9 +356,12 @@ pub(super) fn parse_sst(first: &[u8], continuations: &[&[u8]]) -> Vec<String> {
 
         // Skip the formatting runs and extended data that follow the text.
         pos += rich_runs * 4 + extended;
+        if flags & 0x08 != 0 {
+            rich.push(strings.len());
+        }
         strings.push(text);
     }
-    strings
+    Sst { strings, rich }
 }
 
 // ============================================================================

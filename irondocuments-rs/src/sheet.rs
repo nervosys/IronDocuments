@@ -33,6 +33,27 @@ use serde::{Deserialize, Serialize};
 /// that loses something in every cell cannot grow the notes without limit.
 pub const MAX_IMPORT_NOTES: usize = 256;
 
+/// The kinds of loss the spreadsheet readers share, as [`ImportNotes::add`] takes
+/// them. One constant per kind keeps a loss worded the same whichever format it
+/// came from, and keeps the notes of one sheet grouped under one line.
+pub mod loss {
+    pub const CONDITIONAL_FORMAT: &str = "conditional-format rules not imported";
+    pub const VALIDATION: &str = "data-validation rules not imported";
+    pub const COMMENTS: &str = "cell comments not imported";
+    pub const DRAWINGS: &str = "drawing objects (pictures, charts, shapes) not imported";
+    pub const TABLES: &str = "tables kept as cell ranges, not as tables";
+    pub const PIVOTS: &str = "pivot tables kept as cached values";
+    pub const AUTOFILTER: &str = "autofilter ranges not imported";
+    pub const PROTECTION: &str = "sheet protection not imported";
+    pub const OUTLINE: &str = "rows or columns grouped (outline levels) not imported";
+    pub const SPARKLINES: &str = "sparkline groups not imported";
+    pub const FREEZE: &str = "frozen panes not imported";
+    pub const RICH_TEXT: &str = "rich-text cells kept as plain text";
+    pub const ARRAY_CACHED: &str =
+        "array formulas kept as cached values; array evaluation is not modelled";
+    pub const ARRAY_VALUES: &str = "multi-cell array formulas kept as values";
+}
+
 /// Import notes, collected so that a loss which repeats collapses into one line.
 ///
 /// A reader calls [`ImportNotes::add`] once per loss, naming the sheet, the

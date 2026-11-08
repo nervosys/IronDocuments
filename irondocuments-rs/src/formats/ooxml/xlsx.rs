@@ -22,9 +22,9 @@ use std::collections::HashMap;
 use crate::container::zip::ZipArchive;
 use crate::doc::{Block, Section, SemanticDoc, Table};
 use crate::formats::SheetCell;
-use crate::formats::ooxml::{Package, Rels, attr_i64, resolve_path};
+use crate::formats::ooxml::{Package, Rels, attr_i64, resolve_path, split_path};
 use crate::sheet::{
-    Cell, CellError, DefinedName, MAX_IMPORT_NOTES, Range, Sheet, Value, Workbook,
+    Cell, CellError, DefinedName, ImportNotes, Range, Sheet, Value, Workbook, loss,
 };
 use crate::xml::{Element, Event, Reader};
 
@@ -481,15 +481,23 @@ impl CellStyles {
 #[derive(Debug, Default)]
 struct SharedStrings {
     entries: Vec<String>,
+    /// Whether each entry is made of formatted runs, by index into `entries`.
+    rich: Vec<bool>,
 }
 
 impl SharedStrings {
+    /// Whether the entry at `index` is rich text, whose formatting is not kept.
+    fn is_rich(&self, index: usize) -> bool {
+        self.rich.get(index).copied().unwrap_or(false)
+    }
+
     fn read(archive: &ZipArchive, base: &str) -> SharedStrings {
         let Some(bytes) = archive.read_optional(&resolve_path(base, "sharedStrings.xml")) else {
             return SharedStrings::default();
         };
 
         let mut entries = Vec::new();
+        let mut rich = Vec::new();
         let mut reader = Reader::new(&bytes);
         while let Some(event) = reader.read_event() {
             let Event::Start(element) = event else {
@@ -502,6 +510,7 @@ impl SharedStrings {
             // with different formatting; the text is the concatenation either
             // way.
             let mut text = String::new();
+            let mut runs = 0usize;
             let mut depth = 1usize;
             while let Some(event) = reader.read_event() {
                 match event {
@@ -512,6 +521,7 @@ impl SharedStrings {
                         }
                     }
                     Event::Start(inner) if inner.qname == element.qname => depth += 1,
+                    Event::Start(inner) if inner.local == "r" => runs += 1,
                     Event::Start(inner) if inner.local == "t" => {
                         text.push_str(&crate::xml::text_of(&mut reader, &inner.qname));
                     }
@@ -524,8 +534,9 @@ impl SharedStrings {
                 }
             }
             entries.push(text);
+            rich.push(runs > 0);
         }
-        SharedStrings { entries }
+        SharedStrings { entries, rich }
     }
 
     fn get(&self, index: usize) -> Option<String> {
@@ -549,12 +560,25 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
     let base = package.base();
     let shared = SharedStrings::read(archive, &base);
     let styles = CellStyles::read(archive, &base);
-    let mut notes: Vec<String> = Vec::new();
+    let mut notes = ImportNotes::new();
 
     let mut workbook = Workbook {
         defined_names: read_defined_names(&workbook_xml),
         ..Workbook::default()
     };
+    // LibreOffice writes an empty `workbookProtection` when nothing is locked, so
+    // the element alone says nothing; `lockStructure` is what locks the structure.
+    let locked = attribute_of_each(&workbook_xml, "workbookProtection", "lockStructure")
+        .iter()
+        .any(|value| value == "1" || value == "true");
+    if locked {
+        notes.add(
+            "",
+            loss::PROTECTION,
+            "workbook",
+            "workbook protection not imported; the structure opens unlocked".to_string(),
+        );
+    }
 
     for sheet in read_sheet_list_including_hidden(&workbook_xml) {
         let Some(path) = package.main_rels.resolve(&base, &sheet.relationship) else {
@@ -564,8 +588,10 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
             continue;
         };
 
-        let links = read_hyperlinks(&bytes, &Rels::for_part(archive, &path), &base);
+        let rels = Rels::for_part(archive, &path);
+        let links = read_hyperlinks(&bytes, &rels, &base);
         let mut parsed = read_cells(&bytes, &shared, &styles, &links, &sheet.name, &mut notes);
+        note_related_parts(archive, &path, &rels, &sheet.name, &mut notes);
         parsed.name = sheet.name;
         parsed.hidden = sheet.hidden;
         workbook.sheets.push(parsed);
@@ -574,7 +600,7 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
     if workbook.sheets.is_empty() {
         return Err(PdfError::MissingPart("xlsx contains no worksheets".into()));
     }
-    workbook.import_notes = notes;
+    workbook.import_notes = notes.into_lines();
     Ok(workbook)
 }
 
@@ -658,13 +684,18 @@ fn read_cells(
     styles: &CellStyles,
     links: &HashMap<(usize, usize), String>,
     sheet_name: &str,
-    notes: &mut Vec<String>,
+    notes: &mut ImportNotes,
 ) -> Sheet {
     let mut sheet = Sheet::default();
     let mut reader = Reader::new(xml);
     let mut cells_read = 0usize;
     let mut row_index = 0usize;
     let mut last_column = 0usize;
+    // The range of the conditional-format block being read, and whether it is an
+    // extension (`x14:`) block, whose rules have no range of their own.
+    let mut cf_range = String::new();
+    let mut cf_extension = false;
+    let mut sparkline_groups = 0usize;
 
     while let Some(event) = reader.read_event() {
         let Event::Start(element) = event else {
@@ -704,6 +735,75 @@ fn read_cells(
                         sheet.column_widths[index] = width;
                     }
                 }
+                if attr_i64(&element, "outlineLevel").unwrap_or(0) > 0 {
+                    let place = format!("column {}", crate::sheet::column_name((first - 1) as u32));
+                    notes.add(
+                        sheet_name,
+                        loss::OUTLINE,
+                        &place,
+                        format!("{sheet_name}: {place} is grouped, grouping not imported"),
+                    );
+                }
+            }
+            "conditionalFormatting" => {
+                cf_range = element.attr_local("sqref").unwrap_or_default().to_string();
+                cf_extension = element.qname.contains(':');
+            }
+            "cfRule" => {
+                let kind = element.attr_local("type").unwrap_or("unknown");
+                let place = match cf_extension {
+                    true => format!("extension rule ({kind})"),
+                    false => format!("range {cf_range} ({kind})"),
+                };
+                notes.add(
+                    sheet_name,
+                    loss::CONDITIONAL_FORMAT,
+                    &place,
+                    format!("{sheet_name}: conditional-format rule not imported, {place}"),
+                );
+            }
+            "dataValidation" => {
+                let kind = element.attr_local("type").unwrap_or("any");
+                // An extension rule (a list drawn from another sheet) states its
+                // range as a child element, not an attribute.
+                let place = match element.attr_local("sqref") {
+                    Some(range) => format!("range {range} ({kind})"),
+                    None => format!("extension rule ({kind})"),
+                };
+                notes.add(
+                    sheet_name,
+                    loss::VALIDATION,
+                    &place,
+                    format!("{sheet_name}: data-validation rule not imported, {place}"),
+                );
+            }
+            "autoFilter" => {
+                let range = element.attr_local("ref").unwrap_or_default();
+                let place = format!("range {range}");
+                notes.add(
+                    sheet_name,
+                    loss::AUTOFILTER,
+                    &place,
+                    format!(
+                        "{sheet_name}: autofilter not imported, {place}; the rows it hides stay hidden"
+                    ),
+                );
+            }
+            "sheetProtection" => notes.add(
+                sheet_name,
+                loss::PROTECTION,
+                "sheet",
+                format!("{sheet_name}: sheet protection not imported; the sheet opens unprotected"),
+            ),
+            "sparklineGroup" => {
+                sparkline_groups += 1;
+                let place = format!("group {sparkline_groups}");
+                notes.add(
+                    sheet_name,
+                    loss::SPARKLINES,
+                    &place,
+                    format!("{sheet_name}: sparkline {place} not imported"),
+                );
             }
             "row" => {
                 row_index = attr_i64(&element, "r")
@@ -712,6 +812,15 @@ fn read_cells(
                 last_column = 0;
                 if matches!(element.attr_local("hidden"), Some("1") | Some("true")) {
                     sheet.hidden_rows.push(row_index as u32);
+                }
+                if attr_i64(&element, "outlineLevel").unwrap_or(0) > 0 {
+                    let place = format!("row {}", row_index + 1);
+                    notes.add(
+                        sheet_name,
+                        loss::OUTLINE,
+                        &place,
+                        format!("{sheet_name}: {place} is grouped, grouping not imported"),
+                    );
                 }
                 // `ht` is the height in points. A height that is missing, zero or
                 // not a number is no height at all.
@@ -750,7 +859,8 @@ fn read_cells(
                 }
 
                 let style = attr_i64(&element, "s").and_then(|v| usize::try_from(v).ok());
-                let (value, formula, array) = read_typed_cell(&mut reader, &element, shared);
+                let (value, formula, array, rich) =
+                    read_typed_cell(&mut reader, &element, shared);
                 let formula = match array {
                     None => formula,
                     Some(reference) => {
@@ -763,6 +873,17 @@ fn read_cells(
                 // that is empty but computed is: the formula is the content.
                 if value.is_empty() && formula.is_none() {
                     continue;
+                }
+                if rich {
+                    let at = crate::sheet::a1(row as u32, column as u32);
+                    notes.add(
+                        sheet_name,
+                        loss::RICH_TEXT,
+                        &at,
+                        format!(
+                            "{sheet_name}!{at}: rich-text cell kept as plain text, its run formatting is not imported"
+                        ),
+                    );
                 }
 
                 sheet.set(Cell {
@@ -798,14 +919,8 @@ fn array_formula(
     text: Option<String>,
     sheet_name: &str,
     at: &str,
-    notes: &mut Vec<String>,
+    notes: &mut ImportNotes,
 ) -> Option<String> {
-    let mut note = |text: String| {
-        if notes.len() < MAX_IMPORT_NOTES {
-            // A note past the cap is dropped, as the `.xls` reader drops it.
-            notes.push(text);
-        }
-    };
     let ends: Vec<&str> = reference.split(':').collect();
     let single = match ends.as_slice() {
         [_] => true,
@@ -813,19 +928,172 @@ fn array_formula(
         _ => false,
     };
     if !single {
-        note(format!(
-            "{sheet_name}!{reference}: array formula {reference} kept as values"
-        ));
+        notes.add(
+            sheet_name,
+            loss::ARRAY_VALUES,
+            reference,
+            format!("{sheet_name}!{reference}: array formula {reference} kept as values"),
+        );
         return None;
     }
     let text = text?;
     if crate::calc::array_formula_is_ordinary(&text) {
         return Some(text);
     }
-    note(format!(
-        "{sheet_name}!{at}: array formula {{={text}}} kept as its cached value; array evaluation is not modelled"
-    ));
+    notes.add(
+        sheet_name,
+        loss::ARRAY_CACHED,
+        at,
+        format!(
+            "{sheet_name}!{at}: array formula {{={text}}} kept as its cached value; array evaluation is not modelled"
+        ),
+    );
     None
+}
+
+/// Notes for the parts a worksheet reaches through its relationships, which the
+/// cell reader does not open: comments, drawings (pictures, charts, shapes),
+/// tables and pivot tables. Each is named, counted and placed; none is read.
+fn note_related_parts(
+    archive: &ZipArchive,
+    path: &str,
+    rels: &Rels,
+    sheet_name: &str,
+    notes: &mut ImportNotes,
+) {
+    let folder = split_path(path).0;
+    let part = |target: &str| archive.read_optional(&resolve_path(&folder, target));
+
+    for rel in rels.all("comments") {
+        let Some(bytes) = part(&rel.target) else {
+            continue;
+        };
+        for reference in attribute_of_each(&bytes, "comment", "ref") {
+            notes.add(
+                sheet_name,
+                loss::COMMENTS,
+                &reference,
+                format!("{sheet_name}: cell comment at {reference} not imported"),
+            );
+        }
+    }
+    for rel in rels.all("drawing") {
+        let Some(bytes) = part(&rel.target) else {
+            continue;
+        };
+        for (index, anchor) in drawing_anchors(&bytes).into_iter().enumerate() {
+            let place = match anchor {
+                Some((column, row)) => crate::sheet::a1(row, column),
+                None => format!("object {}", index + 1),
+            };
+            notes.add(
+                sheet_name,
+                loss::DRAWINGS,
+                &place,
+                format!("{sheet_name}: drawing object not imported ({place})"),
+            );
+        }
+    }
+    for rel in rels.all("table") {
+        let Some(bytes) = part(&rel.target) else {
+            continue;
+        };
+        for reference in attribute_of_each(&bytes, "table", "ref") {
+            notes.add(
+                sheet_name,
+                loss::TABLES,
+                &reference,
+                format!("{sheet_name}: table at {reference} is kept as its cells, not as a table"),
+            );
+        }
+    }
+    for rel in rels.all("pivotTable") {
+        let Some(bytes) = part(&rel.target) else {
+            continue;
+        };
+        for reference in attribute_of_each(&bytes, "location", "ref") {
+            notes.add(
+                sheet_name,
+                loss::PIVOTS,
+                &reference,
+                format!("{sheet_name}: pivot table at {reference} is kept as its cached values"),
+            );
+        }
+    }
+}
+
+/// The `attr` of every element named `local`, in document order.
+fn attribute_of_each(xml: &[u8], local: &str, attr: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut reader = Reader::new(xml);
+    while let Some(event) = reader.read_event() {
+        if let Event::Start(element) = event
+            && element.local == local
+        {
+            values.push(element.attr_local(attr).unwrap_or_default().to_string());
+        }
+    }
+    values
+}
+
+/// The top-left cell of each object a drawing part anchors, `None` for an
+/// anchor that states no cell (an absolute one).
+fn drawing_anchors(xml: &[u8]) -> Vec<Option<(u32, u32)>> {
+    let mut anchors: Vec<Option<(u32, u32)>> = Vec::new();
+    let mut reader = Reader::new(xml);
+    while let Some(event) = reader.read_event() {
+        let Event::Start(element) = event else {
+            continue;
+        };
+        match element.local.as_str() {
+            "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor" => anchors.push(None),
+            "from" => {
+                if let Some(cell) = read_anchor_cell(&mut reader, &element)
+                    && let Some(last) = anchors.last_mut()
+                {
+                    *last = Some(cell);
+                }
+            }
+            _ => {}
+        }
+    }
+    anchors
+}
+
+/// The `col` and `row` of an anchor's `from`, both zero-based.
+fn read_anchor_cell(reader: &mut Reader, start: &Element) -> Option<(u32, u32)> {
+    let (mut column, mut row) = (None, None);
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::End(name) if name == start.qname => break,
+            Event::Start(child) if child.local == "col" => {
+                column = crate::xml::text_of(reader, &child.qname).trim().parse::<u32>().ok();
+            }
+            Event::Start(child) if child.local == "row" => {
+                row = crate::xml::text_of(reader, &child.qname).trim().parse::<u32>().ok();
+            }
+            _ => {}
+        }
+    }
+    Some((column?, row?))
+}
+
+/// The text of an inline string (`<is>`), and how many formatted runs (`<r>`) it
+/// is made of. The runs are the formatting this model does not keep.
+fn inline_text(reader: &mut Reader, start: &Element) -> (String, usize) {
+    let mut text = String::new();
+    let mut runs = 0usize;
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::End(name) if name == start.qname => break,
+            Event::Start(child) if child.local == "r" => runs += 1,
+            Event::Start(child) if child.local == "t" => {
+                text.push_str(&crate::xml::text_of(reader, &child.qname));
+            }
+            _ => {}
+        }
+    }
+    (text, runs)
 }
 
 /// Read one `<c>` as a typed value, its formula, and the range of an array
@@ -838,10 +1106,11 @@ fn read_typed_cell(
     reader: &mut Reader,
     start: &Element,
     shared: &SharedStrings,
-) -> (Value, Option<String>, Option<String>) {
+) -> (Value, Option<String>, Option<String>, bool) {
     let cell_type = start.attr_local("t").unwrap_or("n").to_string();
     let mut stored = String::new();
     let mut inline = String::new();
+    let mut inline_runs = 0usize;
     let mut formula = None;
     let mut array = None;
 
@@ -850,7 +1119,12 @@ fn read_typed_cell(
             Event::End(name) if name == start.qname => break,
             Event::Start(element) => match element.local.as_str() {
                 "v" => stored = crate::xml::text_of(reader, &element.qname),
-                "is" | "t" => {
+                "is" => {
+                    let (text, runs) = inline_text(reader, &element);
+                    inline.push_str(&text);
+                    inline_runs += runs;
+                }
+                "t" => {
                     let text = crate::xml::text_of(reader, &element.qname);
                     if !text.is_empty() {
                         inline.push_str(&text);
@@ -887,6 +1161,14 @@ fn read_typed_cell(
 
     let stored = stored.trim();
     let inline = inline.trim();
+    let rich = match cell_type.as_str() {
+        "s" => stored
+            .parse::<usize>()
+            .ok()
+            .is_some_and(|index| shared.is_rich(index)),
+        "inlineStr" => inline_runs > 0,
+        _ => false,
+    };
 
     let value = match cell_type.as_str() {
         "s" => stored
@@ -933,5 +1215,5 @@ fn read_typed_cell(
         }
     };
 
-    (value, formula, array)
+    (value, formula, array, rich)
 }

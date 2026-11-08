@@ -299,3 +299,72 @@ Two findings outside the format code:
 
 - The trailing-column finding above is resolved; see "Column runs". The fixtures are no longer exported from their xlsx twins.
 - Built-in xlsx date ids are still refused on ODS export (see "Built-in number formats"). SOLVSAMP does not use them.
+
+## Silent-loss audit 2026-11-07
+
+The three spreadsheet readers (`.xlsx`, `.xls`, `.ods`) were checked feature by feature for what they drop without saying so. Each cell says what the reader does with the feature:
+
+- **a**: imported into the cell model.
+- **b**: refused, so the whole workbook is not imported. Named when the refusal names the feature, generic when it names only the structure.
+- **c, noted**: dropped, and now recorded as an import note. Notes are grouped per sheet and kind (`ImportNotes`, `sheet::loss`), with counts and the first and last place.
+- **c, silent**: dropped, not noted. The "Known silent losses" list below gives the exact place to detect each one.
+- **n/a**: the format has no such feature.
+
+Where a cell says "not checked", the reader was not exercised on that feature and the claim rests on reading the code, not on a fixture.
+
+| Feature | xlsx | xls | ODS |
+|---|---|---|---|
+| Conditional formatting | c, noted | c, noted | b, generic (`calcext:conditional-formats` under the table: "unsupported worksheet structure") |
+| Data validation | c, noted | c, noted | b, named ("validation is not implemented") |
+| Comments and notes | c, noted | c, noted | b, generic (`office:annotation` in a cell: "unsupported cell content") |
+| Hyperlinks beyond the target (tooltip, display text) | a for the target; c, silent for tooltip and display | a for the target; c, silent for tooltip and display | a for a single link; other attributes not checked |
+| Autofilter | c, noted (the hidden rows it leaves stay hidden, and are imported) | c, noted (criteria not read) | b, generic (`table:database-ranges` at spreadsheet level, by reading; the fixture's refusal is at that level) |
+| Sheet protection | c, noted | c, noted (password not read) | b, named (`unsupported authored attribute 'table:protected'`, by reading) |
+| Workbook structure protection | c, noted (`lockStructure`) | c, noted (globals `PROTECT`, `fLock`) | not checked |
+| Freeze panes | a (`frozen` and `frozenSplit`; a split pane is not a frozen one, by design) | c, noted (`WINDOW2` `fFrozen`; see below) | a (from `settings.xml`) |
+| Print areas and titles | a (as the `_xlnm.Print_Area` and `_xlnm.Print_Titles` names) | a (built-in names 0x06 and 0x07) | not checked |
+| Page setup, headers and footers, margins | c, silent | c, silent | not checked |
+| Defined-name scope | a (`localSheetId`) | a (scoped `NAME` records) | a (names inside a table) |
+| Rich-text runs in cells | c, noted (per cell; shared and inline strings) | c, noted (per cell; `LABELSST` rich entries and `RSTRING`) | b, named ("styled cell paragraphs are not implemented") |
+| Images, drawings, charts | c, noted (one per anchor in each drawing part) | c, noted (`OBJ` types 1 to 9) | b, generic (`draw:frame` in a cell; `table:shapes` at table level) |
+| Pivot tables | c, noted (worksheet relationship; cached values kept; not checked against a file written by Excel) | c, noted (`SXVIEW`; not checked against a real pivot) | b, generic (`table:data-pilot-tables`) |
+| Sparklines | c, noted (`x14:sparklineGroup`) | n/a | n/a |
+| Tables (ListObjects) | c, noted (table parts; cells kept, definition not read) | n/a | b, generic (database ranges) |
+| Cell styles beyond number format (font, fill, border, alignment) | c, silent | c, silent | c, silent (presentation ignored by design) |
+| Hidden rows and columns | a | a | a |
+| Grouping and outline levels | c, noted (`outlineLevel` on rows and columns) | c, noted (`ROW` bits 0 to 2, `COLINFO` bits 8 to 10) | b, generic (`table:table-row-group`, not checked on a fixture) |
+| Hidden sheets | a | a | a |
+| Chart sheets | c, silent (see below) | c, noted (existing note) | n/a |
+
+What each "noted" line says, and where it comes from:
+
+- **Conditional formatting, xlsx:** `conditionalFormatting` and `cfRule`, in the sheet and in the `x14` extension. A data bar may be counted twice, once as its main rule and once as its extension. Extension rules have no range of their own and are placed as "extension rule (type)".
+- **Conditional formatting, xls:** the `CONDFMT` record's rule count (`ccf`), placed at its first range. LibreOffice writes a `CONDFMT` with a count of 1 for a colour scale and no `CF` record after it, so the count is taken from `CONDFMT`, not from the `CF` records. The range is read as 16-bit columns (`parse_ref_u`); the 8-bit reading gave wrong ranges, and the fixture caught it.
+- **Freeze panes, xls:** `WINDOW2` with `fFrozen` (0x0008). For `silent.xlsx`, LibreOffice's `.xls` carries no frozen flag and no `PANE` record, so the known freeze gap cannot be seen on the fixture and there is nothing to import from it. The note is checked on `frozen.xls`, a copy of that `.xls` with the flag set.
+- **Data validation, xls:** one note per `DV` record, numbered as "rule N". The `DV` record's range list is not decoded, so the place is the rule's order, not a cell range.
+- **Comments:** xlsx counts the legacy comments part (threaded comments are a second copy of the same comments). xls counts `NOTE` records and places them at their cell.
+- **Drawings:** xlsx counts the anchors in each drawing part (charts, pictures and shapes alike) and places them at their `from` cell. xls counts `OBJ` records of drawn types, 1 to 9 (line, rectangle, oval, arc, chart, text box, button, picture, polygon). Comments (type 0x19), groups (0x00) and form controls and the filter buttons (0x0B to 0x14) are not counted.
+- **Pivot tables:** xlsx counts worksheet relationships of type `pivotTable` and places each at its `location`. xls counts `SXVIEW` records. Neither has a fixture: the generator cannot write a pivot table, so both notes rest on the format, not on a file. They are the least-verified notes here.
+- **Workbook protection:** xlsx `workbookProtection` with `lockStructure` set to 1 or true. LibreOffice writes an empty `workbookProtection` when nothing is locked, so the element alone is not a lock (`arrays.xlsx` has one). xls: the globals `PROTECT` with `fLock`. LibreOffice's `.xls` of the fixture has no such record, so the note is checked on `protected.xls`, a copy with the record set (it overwrites the two-byte `BOOKBOOL` record, which the reader does not use).
+- **Rich text:** every cell whose text comes from a rich shared string or an inline string with runs. The text is kept; the run formatting is not.
+
+Known silent losses, with the exact place to detect each:
+
+- **Hyperlink tooltip and display text.** xlsx: `read_hyperlinks` in `src/formats/ooxml/xlsx.rs` reads `ref`, `r:id` and `location` and not `tooltip` or `display`. xls: the `HLINK` record's display and tooltip fields, read by `xls::hyperlink_target` in `src/formats/legacy/xls.rs`.
+- **Cell styles beyond the number format.** xlsx: `CellStyles::read` in `xlsx.rs` takes `numFmt` from `cellXfs` and nothing else (`fonts`, `fills`, `borders`, `alignment`, `protection`). xls: the `XF` arm of `read_globals` in `xls_cells.rs` keeps the format id only. ODS: presentation formatting is ignored on purpose (`styles`, `cell_style_child_reason` in `src/formats/odf/`). Not noted: almost every styled workbook has these, so a note would fire on nearly every file and say nothing a reader could act on.
+- **Page setup, headers and footers, margins, page breaks.** xlsx: `pageSetup`, `headerFooter`, `printOptions`, `pageMargins`, `rowBreaks`, `colBreaks` in the worksheet. xls: `PAGESETUP` (0x00A1), `HEADER` (0x0014), `FOOTER` (0x0015), `HORIZONTALPAGEBREAK` (0x001B), `VERTICALPAGEBREAK` (0x001A), read by nothing in `xls_cells.rs`.
+- **Form controls (xls).** `OBJ` records whose `ftCmo` type is 0x0B to 0x14 (check boxes, option buttons, list and combo boxes). They are not drawn objects in the note's sense, and are not counted. Place: `OBJ`, `u16` at offset 4 of the first subrecord.
+- **Images in cells (xlsx).** Excel's `richData` parts (the `IMAGE` function and in-cell pictures), reached from the workbook's relationships. Not counted.
+- **Chart sheets (xlsx).** A chart sheet's relationship points at a `chartsheets/` part, which the reader opens as if it were a worksheet: it becomes an empty sheet, and its drawing is counted as a drawing object. Not verified on a fixture. Place: the `sheet` entry in `workbook.xml`, whose relationship target starts with `chartsheets/`.
+- **Threaded comments (xlsx).** A `threadedComment` relationship. The legacy comment copy is counted instead, so the count is right and the thread (replies, resolution) is not kept.
+- **Slicers, timelines, and other extension features (xlsx).** `x14:slicerList` and `x15:timelineRefs` in the worksheet `extLst`. Not counted.
+- **Workbook view and window settings.** `bookViews`, sheet tab colour, zoom and gridlines (`showGridLines`). These change how the sheet looks, not what it holds, so they are not noted.
+- **Print areas that are defined names are kept; the print setup around them is not** (see the page setup line above).
+- **ODS page layout and print ranges.** Not checked on a fixture.
+- **Rich text in ODS** is refused by name, so it is not a silent loss.
+
+The ODS refusals are named at the level of the structure, not the feature (for example, `unsupported worksheet structure` for conditional formatting and pivot tables). The workbook is refused, so nothing is dropped, but the message does not say which feature caused it. Naming each feature in those refusals would be a small change in `src/formats/odf/workbook.rs`; it was not made here, to keep the ODS refusal text as it was.
+
+Tests: `tests/silent_losses.rs` pins the notes of `tests/fixtures/lo/silent/silent.xlsx` and its LibreOffice `.xls` (one feature each); the frozen-pane note on `frozen.xls` and the workbook-protection note on `protected.xls`, both copies of that `.xls` with one flag set; that the plain `plain.xlsx` and `plain.xls` give none; and that the ODS reader refuses `silent.ods` rather than importing it half-way. `src/formats/ooxml/format_tests.rs` builds the workbook with the features LibreOffice does not write (extension rules, sparklines, extension validations, comments, drawings, a table and a pivot through relationships, shared and inline rich text) and pins its notes; a plain-cells workbook gives none. The fixtures and their generator, `tests/fixtures/lo/silent/build_silent.py`, are under the gitignored `tests/fixtures/lo/` and were added with `git add -f`. `silent.ods` is LibreOffice's conversion of `silent.xlsx`.
+
+Changed behaviour: xlsx notes now go through `ImportNotes`, so array-formula notes group per sheet and kind, as the `.xls` reader's already did. Workbook structure protection is newly noted in both formats. In `tests/array_formulas.rs` the xlsx expectation changed from two per-cell lines to the one grouped line the `.xls` expectation already had (`Arr: 2 array formulas kept as cached values; array evaluation is not modelled; first C1, last G1`). Nothing else in the existing expectations changed.

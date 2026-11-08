@@ -1525,3 +1525,121 @@ fn a_package_missing_its_main_part_reports_which_part() {
         Err(crate::PdfError::MissingPart(_))
     ));
 }
+
+// ============================================================================
+// xlsx losses named in the import notes
+// ============================================================================
+
+/// A workbook of one sheet, `Ledger`, whose worksheet relationships reach the
+/// parts a reader does not open. Every part is given, so each note is traceable.
+fn ledger_workbook() -> Vec<u8> {
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let workbook = format!(
+        r#"<workbook xmlns="{MAIN}" xmlns:r="{REL}"><sheets><sheet name="Ledger" sheetId="1" r:id="rId1"/></sheets></workbook>"#
+    );
+    let workbook_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+    );
+    let shared = format!(
+        r#"<sst xmlns="{MAIN}"><si><r><t>bold</t></r><r><t xml:space="preserve"> text</t></r></si></sst>"#
+    );
+    // Columns, rows and cells first, then the blocks that follow the data, then
+    // the extension block at the end, in the order the schema gives.
+    let sheet = format!(
+        r#"<worksheet xmlns="{MAIN}" xmlns:r="{REL}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+  <cols><col min="2" max="2" width="9" outlineLevel="2"/></cols>
+  <sheetData>
+    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><r><t>a</t></r><r><t>b</t></r></is></c><c r="C1" t="inlineStr"><is><t>plain</t></is></c></row>
+    <row r="3" outlineLevel="1"><c r="A3"><v>1</v></c></row>
+  </sheetData>
+  <sheetProtection sheet="1"/>
+  <autoFilter ref="A1:C9"/>
+  <conditionalFormatting sqref="A1:A9"><cfRule type="cellIs" priority="1" operator="greaterThan"><formula>5</formula></cfRule></conditionalFormatting>
+  <conditionalFormatting sqref="C1:C4"><cfRule type="expression" priority="2"><formula>C1&gt;1</formula></cfRule><cfRule type="expression" priority="3"><formula>C1&gt;2</formula></cfRule></conditionalFormatting>
+  <dataValidations count="1"><dataValidation type="list" sqref="D1:D3"><formula1>"a,b"</formula1></dataValidation></dataValidations>
+  <extLst>
+    <ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}">
+      <x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="dataBar" id="{{1}}"><x14:dataBar/></x14:cfRule><xm:sqref>E1</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings>
+      <x14:dataValidations count="1"><x14:dataValidation type="list" allowBlank="1"><x14:formula1><xm:f>Other!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>F1</xm:sqref></x14:dataValidation></x14:dataValidations>
+      <x14:sparklineGroups><x14:sparklineGroup displayEmptyCellsAs="gap"><x14:sparklines><x14:sparkline><xm:f>Ledger!A1:A3</xm:f><xm:sqref>G1</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups>
+    </ext>
+  </extLst>
+</worksheet>"#
+    );
+    let sheet_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="{REL}/comments" Target="../comments1.xml"/>
+  <Relationship Id="rId2" Type="{REL}/drawing" Target="../drawings/drawing1.xml"/>
+  <Relationship Id="rId3" Type="{REL}/table" Target="../tables/table1.xml"/>
+  <Relationship Id="rId4" Type="{REL}/pivotTable" Target="../pivotTables/pivotTable1.xml"/>
+</Relationships>"#
+    );
+    let comments = format!(
+        r#"<comments xmlns="{MAIN}"><authors><author>Ann</author></authors><commentList><comment ref="A1" authorId="0"/><comment ref="B2" authorId="0"/></commentList></comments>"#
+    );
+    let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:twoCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>8</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to></xdr:twoCellAnchor><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="1" cy="1"/></xdr:absoluteAnchor></xdr:wsDr>"#;
+    let table = format!(
+        r#"<table xmlns="{MAIN}" id="1" name="Stock" displayName="Stock" ref="H1:I3"/>"#
+    );
+    let pivot = format!(
+        r#"<pivotTableDefinition xmlns="{MAIN}" name="Totals"><location ref="K1:L4" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/></pivotTableDefinition>"#
+    );
+    let root = root_rels("xl/workbook.xml");
+    build_zip(&[
+        ("_rels/.rels", root.as_bytes(), true),
+        ("xl/workbook.xml", workbook.as_bytes(), true),
+        ("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes(), true),
+        ("xl/sharedStrings.xml", shared.as_bytes(), true),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes(), true),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            sheet_rels.as_bytes(),
+            true,
+        ),
+        ("xl/comments1.xml", comments.as_bytes(), true),
+        ("xl/drawings/drawing1.xml", drawing.as_bytes(), true),
+        ("xl/tables/table1.xml", table.as_bytes(), true),
+        ("xl/pivotTables/pivotTable1.xml", pivot.as_bytes(), true),
+    ])
+}
+
+/// Every feature the reader does not model is named, one line per sheet and
+/// kind, in the order the sheet gives them. The extension rules are counted with
+/// the main ones, and a rule with no range of its own is placed by its kind.
+#[test]
+fn xlsx_names_each_feature_it_does_not_import() {
+    let (workbook, _) = super::parse_workbook(&ledger_workbook(), Format::Xlsx).unwrap();
+    assert_eq!(
+        workbook.import_notes,
+        vec![
+            "Ledger: 2 rows or columns grouped (outline levels) not imported; first column B, last row 3",
+            "Ledger: 2 rich-text cells kept as plain text; first A1, last B1",
+            "Ledger: sheet protection not imported; the sheet opens unprotected",
+            "Ledger: autofilter not imported, range A1:C9; the rows it hides stay hidden",
+            "Ledger: 4 conditional-format rules not imported; first range A1:A9 (cellIs), last extension rule (dataBar)",
+            "Ledger: 2 data-validation rules not imported; first range D1:D3 (list), last extension rule (list)",
+            "Ledger: sparkline group 1 not imported",
+            "Ledger: 2 cell comments not imported; first A1, last B2",
+            "Ledger: 2 drawing objects (pictures, charts, shapes) not imported; first C5, last object 2",
+            "Ledger: table at H1:I3 is kept as its cells, not as a table",
+            "Ledger: pivot table at K1:L4 is kept as its cached values",
+        ]
+    );
+    // The cells themselves are kept: the rich text as its plain words.
+    let sheet = &workbook.sheets[0];
+    assert_eq!(
+        sheet.cell(0, 0).map(|cell| cell.value.clone()),
+        Some(crate::sheet::Value::Text("bold text".into()))
+    );
+}
+
+/// A workbook with none of those features gives no notes at all.
+#[test]
+fn xlsx_with_plain_cells_gives_no_import_notes() {
+    let zip = xlsx_with_sheet(
+        r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" t="inlineStr"><is><t>plain</t></is></c></row></sheetData>"#,
+    );
+    let (workbook, _) = super::parse_workbook(&zip, Format::Xlsx).unwrap();
+    assert!(workbook.import_notes.is_empty(), "{:?}", workbook.import_notes);
+}

@@ -1,0 +1,373 @@
+# Cell styles: design
+
+Status: design only, no code. Scope: the spreadsheet profile of `irondocuments-rs`
+(the `Cell` model, ADF persistence, xlsx/xls/ODS readers and writers, the
+typesetter path behind the reader's views, conditional formats).
+
+Problem: `Cell` (`src/sheet.rs:379`) carries `value`, `formula`, `number_format`
+and `href`. Font, fill, border and alignment are dropped on import and never
+written (see "Silent-loss audit" in `REAL_WORKBOOKS.md`). Requirement: formatting
+survives import, edit and export; it is human-viewable; memory stays inside
+`BUDGETS.md` (120 B/cell, 1M cells).
+
+## 0. Facts this design rests on
+
+- `Sheet::cells` is a sorted `Vec<Cell>`; lookup is a binary search.
+- `Cell` is 104 B. A reproduction of the layout in a throwaway `rustc` probe
+  (`Value` 24 B, three `Option<String>` 72 B, two `u32` 8 B) gives 104 B, which
+  matches the budget's measured value. No crate bench was run.
+- `Value::Empty` is documented as "a cell that carries a format or a merge, no
+  content", so a formatting-only cell already has a model slot.
+- `Sheet::to_section` (`sheet.rs:675`) builds a `doc::Table` with default run
+  styles. `doc::Cell` (`doc.rs:281`) has `blocks`, `col_span`, `row_span` only:
+  no fill, no border.
+- The typesetter emits `RenderOp::Fill`, `Stroke`, `Text` (`engine.rs:1758`).
+  Table rules come through `h_lines`/`v_lines` in `emit_table`
+  (`typeset/mod.rs:1378`).
+- `TextStyle` (`doc.rs:373`) has `font`, `size`, `color`, `background`.
+  Nothing in `src/typeset` reads `background`, so it is carried, not painted.
+- `typeset/fonts.rs:96` maps any font name to a standard-14 family (Helvetica,
+  Times, Courier). A cell in Calibri is stored as Calibri but drawn as Helvetica.
+- The reader grid (`apps/reader/web/grid.js`, `renderGrid`) prints
+  `cell.value.value` and says "values are unformatted". Number formats are not
+  human-visible in the reader today, independent of styles.
+- `Command::SetCell` (`command.rs:37`) replaces the whole cell; its undo
+  inverse is the old whole cell (`command.rs` ~1089-1104). A new field on `Cell`
+  is therefore undone for free.
+- ADF readers do not gate on minor. Unknown op tags are refused
+  (`oplog.rs:1351`, "unknown operation tag"). Unknown chunk kinds and unknown
+  header flag bits are skipped. `decode_sheet` (`codec.rs:948`) treats whatever
+  follows the cells as the row-height list, so a style tail appended to the
+  sheet record would be misread by an older reader as row heights.
+
+## 1. Model
+
+### 1.1 Interned style table (workbook level)
+
+```text
+Xf {                      // index 0 is the default style, always present
+  font:   u32,            // -> Font {name?, size (x100 pt), bold, italic,
+                          //          underline (none|single|double), strike,
+                          //          color, vert_align}
+  fill:   u32,            // -> Fill {pattern: u8, fg: Color, bg: Color}; 0 = none
+  border: u32,            // -> Border {left, right, top, bottom: Side{style, color}}
+  align:  Align,          // {h, v, wrap, indent, rotation}
+  numfmt: u32,            // -> number-format table
+}
+Color = Auto | Rgb([u8;3]) | Theme{index: u8, tint: i16} | Indexed(u8)
+```
+
+- Interned by canonical encoding at materialisation (`HashMap<Vec<u8>, u32>`);
+  the map is not kept on the cell.
+- Cell index is `u32`. Excel's ceiling is 64,000 `cellXfs`; `u16` would fit,
+  but `Cell` pads to 8 B alignment either way.
+- Cap at 65,535 distinct looks. Beyond it, a cell keeps its number format and
+  the import notes "formats beyond 65,535 kept as default" by name.
+
+### 1.2 Per-cell index plus run-length defaults
+
+- **A (stage 1):** add `style: u32` to `Cell`; unformatted cells hold 0.
+- **B (stage 2, optional):** move `number_format` into the table (`numfmt`) and
+  drop its 24 B `Option<String>`.
+
+| Layout | B/cell | 1M cells (MiB) | vs today |
+|---|---|---|---|
+| today (probe) | 104 | 99.2 | baseline |
+| A: + `style: u32` | 112 | 106.8 | +7.6 MiB (+8%) |
+| B: A minus `number_format` | 88 | 83.9 | -15.3 MiB (-15%) |
+
+Both are inside the 120 B/cell budget. B touches every `number_format` reader,
+so it is a separate change.
+
+Whole-row and whole-column formatting creates no cells. Per sheet:
+
+```text
+row_styles:    Vec<(first: u32, last: u32, xf: u32)>   // sorted, disjoint
+column_styles: Vec<(first: u32, last: u32, xf: u32)>   // sorted, disjoint
+```
+
+Resolution (ECMA-376 semantics, which ODS must match):
+1. Cell present: its `style`. 0 means default even inside a styled row, because
+   an explicit cell element means "this xf".
+2. Cell absent: the covering row run, else the column run, else 0.
+
+A column formatted to row 1,048,576 is one run. Only existing cells cost 112 B.
+
+### 1.3 File form
+
+In memory the per-cell `u32` keeps lookup at O(log n) and edits cheap. In the
+file, the style column is run-length encoded in cell order as
+`(first cell index, run length, xf)` varints; default runs are omitted. A column
+of a million identical cells is three varints.
+
+### 1.4 Number formats
+
+Stage 1 keeps `Cell.number_format` (already encoded). The effective format is
+the cell's, else the xf's `numfmt`, else General. Stage 2 (B) collapses them.
+
+### 1.5 Agent view
+
+`get_workbook` returns the style table once, and each cell only
+`"style": <index>` when non-zero. The windowed `workbook_view::query` returns the
+indices plus the table entries it references. Token cost follows the number of
+distinct looks, not the number of cells.
+
+## 2. ADF persistence
+
+### 2.1 Where the data lives
+
+All three pieces are written only when the workbook has a style.
+
+1. **Styles chunk** (new `ChunkKind` 14, `Styles`): one workbook chunk with the
+   table, and one per sheet (`id` = sheet index) with its row and column runs and
+   its run-length cell style list. Sheet chunks are unchanged, so unstyled
+   sheets keep their bytes.
+2. **Marker op** (new tag 18, `Change::StyleBase { digest }`): says the `Styles`
+   chunks are authoritative for the base state and carries their SHA-256. Written
+   once at import.
+3. **Edit ops** (section 2.3) for changes after import.
+
+Why a marker rather than a chunk or a sheet tail alone: an older reader skips
+unknown chunks and misreads a sheet tail as row heights. Without a marker it
+would open the workbook unformatted and say nothing. An op tag makes it refuse
+at replay instead, which is the refusal-grade behaviour minors 5 to 14 already
+have.
+
+### 2.2 Minor stamping
+
+- `VERSION_MINOR` 14 -> 15, `MINOR_WITH_STYLES = 15`, stamped only when the log
+  holds tags 18 to 20 (`has_styles()`), wired into `minor_for`
+  (`adf/write.rs:29`). Unstyled files keep the minor they have today.
+- Conditional formats (tags 21, 22) take minor 16.
+- Readers do not gate on the minor. The refusal comes from the tag. The minor
+  tells a human or a log which feature a file needs.
+
+### 2.3 Op tags (next free after 17; `oplog.rs:236-270`)
+
+| Tag | Change | Minor | Encoding |
+|---|---|---|---|
+| 18 | `StyleBase { digest }` | 15 | binary |
+| 19 | `SetStyle { sheet, scope, xf: Option<Xf>, restore }`; scope = `Cells(Range)`, `Rows(a,b)`, `Columns(a,b)`; `None` resets | 15 | binary |
+| 20 | structure layout carrying row/column runs and cell styles (`TAG_STRUCTURE_LAYOUT_STYLES`), extending the 9/10/11 family | 15 | binary |
+| 21 | `AddConditionalRule { sheet, rule }` | 16 | JSON, as tag 17 |
+| 22 | `RemoveConditionalRule { sheet, id }` | 16 | JSON |
+
+Rules for every style op:
+
+- **Absolute, never relative.** `SetStyle` carries the full `Xf` the cell must
+  have. "Toggle bold" is resolved by the caller before the op is built. Replay
+  and keyed-retry fingerprints (`TRANSACTION_PROTOCOL.md`, "Durable request
+  retries") then give the same state.
+- **Self-contained.** The `Xf` is inline. Table indices are derived at
+  materialisation, numbered by first appearance in the sorted replay, so two
+  replicas with the same operations build the same table.
+- **Last writer wins per cell** by Lamport clock, as for `SetCell`.
+- **Area limit.** A `Cells` scope above `MERGE_AREA_LIMIT` (250,000,
+  `sheet_edit.rs:38`) is refused by name. Row and column scopes are runs, so
+  they have no area limit.
+- **Style-only cells** are created only for a `Cells` scope over empty cells.
+  `holds_content` (`sheet_edit.rs:215`) treats them as empty, so merge checks do
+  not change. `extent()` ignores them (the used range stays content-based;
+  owner question 5).
+
+### 2.4 Undo, redo, idempotency, proposals, coalescing
+
+- **Undo** of `SetStyle` is a `SetStyle` (or restore batch) holding each touched
+  cell's or run's prior state, capped at the area limit as `MergeCells` is.
+  **Redo** repeats the absolute op, so it is exact.
+- **Idempotency:** a repeat of an absolute op is a no-op; keyed retries work as
+  today. New ops are content operations, so schema-3 revision tokens cover them.
+- **Proposals (tag 13):** `Command::SetStyle` is an ordinary command and can be
+  proposed. The preview digest (`Change::Proposal.preview_digest`) must cover the
+  style diff, or an accepted proposal can differ from its preview. This is a test.
+- **Coalescing:** not used for styles in stage 4. Format commands are discrete,
+  and the one-target rule (`TRANSACTION_PROTOCOL.md`, "Undo units") would reject a
+  multi-cell scope anyway.
+- **History touch:** `Touch` (`history.rs:177`) gains a cell-range variant.
+
+### 2.5 Structural edits
+
+- **Insert/delete rows:** row runs move with rows, as `shift_heights` moves row
+  heights; a straddling run is split at the edit. Cells move through
+  `edit_sheet` (`sheet_edit.rs:526`) with their `style`, so no extra code.
+- **Insert/delete columns:** column runs move as `shift_list` moves hidden
+  columns; a straddling run is split. Inserted columns take the format of the
+  column to their left (Excel's behaviour).
+- **Undo of a delete:** `StructureLayout` (`sheet_edit.rs:98`) gains the removed
+  row and column runs; removed cells already carry their styles in `restore`.
+  Tag 20 stores the runs.
+- **Sheet add/remove/rename:** the table is workbook-level, so indices do not
+  move. Removal puts runs and cells into `SheetRestore` (`sheet_edit.rs:1154`,
+  JSON, additive). Rename changes no style.
+- **Merges:** the top-left cell's style is kept; covered cells keep theirs
+  (`MergeCells.restore` already holds them).
+
+### 2.6 Compaction
+
+Styles chunks are state, so `compaction.rs` rewrites them from the folded table.
+`CompactionRecord` (tag 16) is unchanged.
+
+### 2.7 What an older reader does
+
+| Reader meets | Result |
+|---|---|
+| minor <= 14 build, file with tag 18 | Refuses at replay ("unknown operation tag"). Nothing shown unformatted, nothing appended. |
+| minor <= 14 build, styles chunk but no marker | Opens. Chunk skipped, sheet tail misread as row heights or rejected. Silent or wrong. Not acceptable; the marker prevents it. |
+| minor 15 build, file with tag 21/22 | Refuses at replay. |
+| any build, unstyled file | Opens; bytes unchanged. |
+
+Refusal-grade here means the older build fails to open the file with an error,
+and neither shows it unformatted nor appends to it. The cost is that older builds
+cannot open styled workbooks until upgraded: a release note is required.
+
+## 3. Readers and writers
+
+### 3.1 Mapping
+
+| Model | xlsx read | xlsx write | xls read | ODS read | ODS write |
+|---|---|---|---|---|---|
+| font name, size, bold, italic, underline, strike | `fonts` via `cellXfs/@fontId`; `CellStyles::read` (`ooxml/xlsx.rs:417`) reads only `numFmt` today | `fonts` list (writer hard-codes one Calibri 11, `writer.rs:333`) | `FONT` 0x0031 via `XF` ifnt (`legacy/xls.rs:44`, `xls_cells.rs:60`) | `style:text-properties` on the cell style | `automatic-styles` `style:text-properties` |
+| font and fill colour | `rgb`/`theme`/`indexed`/`auto` | same | palette index 8-63, `PALETTE` 0x0092 | `fo:color`, `fo:background-color` | same |
+| solid fill | `patternFill` `fgColor` | `fills` | `XF` fill fields | `fo:background-color` | same |
+| other pattern fills | pattern kept; named note if drawn approximately | same | `XF` pattern; named note if not solid | not in ODS | not written |
+| borders | `borders` | `borders` | `XF` border fields | `fo:border-*` on table-cell props | same |
+| diagonal borders | named note | not written | named note | not read | not written |
+| alignment: h, v, wrap, indent, rotation | `alignment` | same | `XF` alignment byte, indent, rotation | `fo:text-align`, `fo:margin-left` (paragraph props); `style:vertical-align`, `fo:wrap-option` (cell props) | same |
+| number format | `numFmtId` (already) | already | `XF` ifmt (already) | `style:data-style-name` (already) | already |
+| protection | named note | not written | named note | not read | not written |
+
+The xls format has no writer in this crate, so it is import-only. Writers stay
+`writer.rs:77` (xlsx) and `writer_ods.rs:141` (ODS).
+
+### 3.2 Resolution rules
+
+- **Theme colours:** store `Color::Theme{index, tint}` and the resolved RGB from
+  `xl/theme/theme1.xml`. Display uses RGB; export writes the theme reference
+  back (owner question 1).
+- **Indexed colours:** map to RGB through the default 64-entry palette, or the
+  file's own `PALETTE` / `indexedColors`. Export writes RGB.
+- **Theme fonts** (`+mn-lt`, `+mj-lt`): resolve to the face name; keep the
+  reference for xlsx export.
+- **ODS inheritance:** `style:parent-style-name` chains and table-column/row
+  default cell styles must resolve before a cell is read. LibreOffice writes a
+  default-cell-style chain on every cell, and a shallow reader loses formatting
+  the file does state.
+- **Import notes:** every refused or approximated case goes through `ImportNotes`
+  with a `sheet::loss` constant. Rich-text run formatting stays `RICH_TEXT`.
+
+Lossy cases to name: gradient fill (kept as its first stop, definition not
+stored); non-solid pattern (kept as the pattern enum, drawn approximately);
+diagonal borders, protection, font shadow/outline/emboss (noted by name).
+
+Writers: xlsx `styles.xml` writes `fonts`, `fills`, `borders`, `cellXfs` and
+`dxfs` from the table; the fixed header (`writer.rs:333`) becomes the default
+entries, so unstyled output is identical. ODS writes one `automatic-styles`
+entry per distinct `Xf`, beside the `C{index}` entries (`writer_ods.rs:310`).
+
+## 4. Rendering
+
+### 4.1 Lowest-risk path
+
+Only the spreadsheet section changes:
+
+1. `Sheet::to_section` sets a new optional `doc::Cell.style` (serde default,
+   skipped when `None`), and the run's `TextStyle` (font, size, colour, bold,
+   italic, underline) from the xf. Only spreadsheet sections set it, so DOCX and
+   PDF tables are unaffected.
+2. `emit_table` (`typeset/mod.rs:1378`) draws the fill as a `RenderOp::Fill`
+   behind the text, borders as `Stroke` (or the existing rulings), and alignment
+   through the paragraph's existing `align`.
+3. `Font::resolve` keeps its family mapping. The xf keeps the real name for
+   export. Calibri and Arial render as Helvetica: a stated limit.
+
+For an unstyled sheet nothing emitted changes, so the PDF pixel-match path
+(`pdfjs-reference-render.md`, `webgl-renderer-pixel-match.md`) is not touched.
+The fill, stroke and text kinds are already in the shared display list; the
+renderer change, if any, is confirmed in S5 rather than assumed.
+
+### 4.2 Reader grid
+
+- `grid.js` `renderGrid`: apply the cell's style as CSS on its `<button>`
+  (background, colour, weight, alignment, borders). `aria-label` stays text, so
+  accessibility and existing tests are unchanged.
+- Show the number format in the grid (through the existing format-code path)
+  instead of the raw value. This fixes "values are unformatted" independently
+  of styles.
+- Tests: extend `test-grid.mjs`, `test-workbook.mjs`, `test-export.mjs` (ODS
+  round trip); new assertions for style attributes and an unchanged aria-label.
+
+### 4.3 Run background
+
+`TextStyle.background` is not painted anywhere. Painting it would change the
+PDF/DOCX path, which is pixel-matched. Out of scope: cell fills use
+`doc::Cell.style`.
+
+## 5. Conditional formats
+
+- **Model:** a rule per sheet, `{id, ranges, priority, stop_if_true, kind}`,
+  with `kind` = `cellIs`, `expression`, `colorScale`, `dataBar` or `iconSet`. A
+  match yields a **dxf**: a partial style with a flag per attribute. Dxfs live in
+  the same interned table with a `partial` flag.
+- **Storage:** sheet state in the `Styles` chunks. Ops are tags 21 and 22.
+- **Evaluation API:** `Workbook::effective_style(sheet, row, col) -> Xf`
+  applies the base xf, then matching rules by priority, honouring
+  `stop_if_true`. Expression rules use `formula.rs`. Colour scales, data bars
+  and icon sets need their range's min/max, computed once per range per revision
+  and cached.
+- **Not materialised:** matches are computed for the viewport on read, so saves
+  stay flat and an edit re-evaluates only the visible window.
+- **Import/export:** xlsx `conditionalFormatting`, `cfRule` and `x14` rules, and
+  xls `CONDFMT`/`CF`, replace today's note (`sheet::loss::CONDITIONAL_FORMAT`)
+  for supported kinds. Unsupported kinds stay noted. ODS
+  `calcext:conditional-formats` is refused today; ODS CF is a later stage.
+
+## 6. Staged plan
+
+Every stage must keep an unstyled file byte-identical (golden digests in
+`tests/history_golden.rs`, `tests/undo_units.rs`, `tests/adf_corpus.rs`) and keep
+the PDF/WebGL pixel-match unchanged.
+
+| Stage | Content | Gate | Size |
+|---|---|---|---|
+| S0 model | `src/style.rs`: `Xf`, `Font`, `Fill`, `Border`, `Color`, `Align`, interning; `Cell.style: u32`; `row_styles`/`column_styles` on `Sheet` (serde default, skipped when empty) | `size_of::<Cell>() == 112`; existing tests pass unchanged; unstyled JSON and ADF bytes identical | S |
+| S1 persistence | `Styles` chunk, tag 18, minor 15, run-length form, decode | round trip of a hand-built styled workbook; unstyled byte identity; a minor-14 tag table refuses tag 18; tampered chunk refused by digest | M |
+| S2 import | xlsx `cellXfs`/`fonts`/`fills`/`borders`/`alignment`, theme and indexed colours; xls `XF`/`FONT`/`PALETTE`; ODS table-cell and paragraph styles with parent chains | LibreOffice and Excel fixtures; `tests/silent_losses.rs` rows move from "c, silent" to "a" or "c, noted"; a note for each case in 3.3 | L (three readers) |
+| S3 export | xlsx `styles.xml` lists; ODS `automatic-styles` | unstyled output identical; LibreOffice and Excel open the output (manual, recorded in `REAL_WORKBOOKS.md`); own output re-imports losslessly for mapped fields | M |
+| S4 edits | ops 19 and 20; `Command::SetStyle`; undo/redo; proposals; structural shifts; `holds_content`/`extent` | random edit sequences: undo-all equals start, replay equals state; delete then undo restores runs; preview digest covers style; area-limit refusal | L |
+| S5 render, viewer | `doc::Cell.style`; `to_section`; `emit_table` fill, borders, alignment; grid CSS; number format in grid | PDF/WebGL pixel-match unchanged; `emit_table` output identical when `style` is `None`; grid attribute test; ODS round trip | M |
+| S6 conditional | rules, partial dxf, evaluation API, tags 21/22, minor 16, xlsx import/export | evaluation golden tests on fixtures; priority and stop-if-true tests; viewport evaluation timed on 1M cells | XL |
+
+Measure at S0 and S5: `Cell` size; RSS of a 1M-cell sheet with and without
+styles (release, `-j 2`); reopen time (2.45 s today, `BUDGETS.md`); ADF size of
+unstyled and styled 1M-cell files.
+
+## 7. Risks
+
+- **Older builds refuse styled files:** intended, but visible; needs a release
+  note.
+- **Font fidelity:** Calibri and Arial widths differ from the substitution, so
+  wrapping differs in the view. The file keeps the real name.
+- **Silent ODS inheritance gaps:** test against LibreOffice output, not only our
+  own writer.
+- **xlsx header regression:** the first S3 test pins the unstyled `styles.xml`.
+- **Proposal digest:** must cover styles (S4 test).
+
+## 8. Questions for the owner
+
+1. **Theme colours:** keep the theme reference for export and store resolved RGB
+   for display (recommended), or resolve to RGB on import?
+2. **Older builds:** accept that a styled workbook is refused by older builds
+   (recommended, via the marker), or let them open it unformatted? The second
+   breaks the refusal-grade rule used since minor 5.
+3. **Style cap:** 65,535 looks (recommended), Excel's 64,000, or unbounded?
+4. **Agent style edits:** may agents (MCP/CLI) write styles as `SetStyle`, through
+   the proposal queue (suggested default), or read them only?
+5. **Used range:** should style-only cells extend the used range and the agent's
+   extent (Excel's behaviour), or stay content-based (current)?
+6. **Number format placement:** approve stage 2 (move into the style table,
+   -15% memory)?
+7. **Font rendering:** accept the standard-14 substitution in the view, or bundle
+   metric-compatible fonts for Calibri and Arial?
+8. **Protection and gradients:** note on import (recommended), or store and
+   write them?
+9. **Conditional formats:** xlsx first (stage 6) with ODS later, or both together?

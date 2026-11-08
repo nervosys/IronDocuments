@@ -239,6 +239,83 @@ fn an_empty_currency_symbol_is_refused_by_name_when_its_locale_is_not_in_the_tab
     assert!(why.contains("the locale's currency"), "{why}");
 }
 
+/// The data style `N` read as a cell's format, with its assumed-symbol note.
+fn noted_of(styles: &str) -> Result<Resolved, String> {
+    let body = format!(
+        "{styles}<style:style style:name=\"C\" style:family=\"table-cell\" style:data-style-name=\"N\"/>"
+    );
+    catalog(&body).resolve_noted("C")
+}
+
+#[test]
+fn an_empty_currency_symbol_with_no_locale_is_read_as_dollar_and_noted() {
+    let (format, assumed) = noted_of(&format!(
+        "<number:currency-style style:name=\"N\"><number:currency-symbol/>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    ))
+    .unwrap();
+    assert_eq!(format.unwrap().0, "$#,##0.00");
+    assert_eq!(assumed.as_deref(), Some("N"));
+    assert_eq!(ASSUMED_SYMBOL_NOTE, "currency symbol not stored in the file; assumed $");
+}
+
+#[test]
+fn a_symbol_the_file_stores_or_a_locale_maps_is_not_noted() {
+    // An explicit symbol is the file's own; an empty one with a locale is the locale's.
+    let explicit = noted_of(&format!(
+        "<number:currency-style style:name=\"N\"><number:currency-symbol>$</number:currency-symbol>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    ))
+    .unwrap();
+    assert_eq!(explicit.1, None);
+    let located = noted_of(&format!(
+        "<number:currency-style style:name=\"N\" number:language=\"en\" number:country=\"US\"><number:currency-symbol/>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    ))
+    .unwrap();
+    assert_eq!(located.0.unwrap().0, "$#,##0.00");
+    assert_eq!(located.1, None);
+}
+
+#[test]
+fn an_empty_currency_symbol_with_a_partial_or_symbol_locale_is_still_refused() {
+    // A locale on the symbol element is one this reader does not map, so it is not `$`.
+    let why = noted_of(&format!(
+        "<number:currency-style style:name=\"N\"><number:currency-symbol number:language=\"de\" number:country=\"DE\"/>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    ))
+    .expect_err("a symbol locale with no style locale is refused");
+    assert!(why.contains("the locale's currency"), "{why}");
+    // A language with no country is a partial locale, refused rather than assumed.
+    let why = noted_of(&format!(
+        "<number:currency-style style:name=\"N\" number:language=\"en\"><number:currency-symbol/>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    ))
+    .expect_err("a language alone is refused");
+    assert!(why.contains("the locale's currency"), "{why}");
+}
+
+#[test]
+fn an_assumed_symbol_in_a_conditional_section_is_noted_on_the_data_style_that_applies_it() {
+    // The sections of a conditional style are styles of their own, as LibreOffice writes
+    // Excel's accounting formats. The note belongs to the style a cell names.
+    let (format, assumed) = noted_of(&format!(
+        "<number:currency-style style:name=\"N\"><number:currency-symbol>€</number:currency-symbol>{TWO_DECIMALS} number:grouping=\"true\"/><style:map style:condition=\"value()&gt;=0\" style:apply-style-name=\"NP0\"/></number:currency-style><number:currency-style style:name=\"NP0\" style:volatile=\"true\"><number:currency-symbol/>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    ))
+    .unwrap();
+    let code = format.unwrap().0;
+    assert!(code.contains('$') && code.contains('€'), "{code}");
+    assert_eq!(assumed.as_deref(), Some("N"));
+}
+
+#[test]
+fn an_accounting_style_with_a_text_section_is_a_number_format() {
+    // LibreOffice writes Excel's accounting formats (ids 42 and 44) as a text style: three
+    // number sections, chosen by the value's sign, and a fourth section that shows text. A
+    // number is shown by the first three, so a currency cell may use it.
+    let accounting = format!(
+        "<number:text-style style:name=\"N\"><number:text-content/><style:map style:condition=\"value()&gt;0\" style:apply-style-name=\"P0\"/><style:map style:condition=\"value()&lt;0\" style:apply-style-name=\"P1\"/><style:map style:condition=\"value()=0\" style:apply-style-name=\"P2\"/></number:text-style><number:currency-style style:name=\"P0\" style:volatile=\"true\"><number:currency-symbol>$</number:currency-symbol>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style><number:currency-style style:name=\"P1\" style:volatile=\"true\"><number:currency-symbol>$</number:currency-symbol>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style><number:currency-style style:name=\"P2\" style:volatile=\"true\"><number:currency-symbol>$</number:currency-symbol>{TWO_DECIMALS} number:grouping=\"true\"/></number:currency-style>"
+    );
+    let (code, family) = format_of(&accounting).unwrap().unwrap();
+    assert_eq!(family, Family::Number, "{code}");
+    assert!(code.contains('$') && code.contains(";"), "{code}");
+}
+
 #[test]
 fn percentage_styles_map_their_sign_and_multiply() {
     let (code, family) = format_of(&format!(
@@ -359,10 +436,6 @@ fn ods_data_styles_that_cannot_be_expressed_are_refused_with_a_reason() {
         (
             "<number:time-style style:name=\"N\"><number:seconds number:style=\"long\" number:decimal-places=\"1\" number:min-decimal-places=\"2\"/></number:time-style>",
             "same shown and minimum places",
-        ),
-        (
-            "<number:currency-style style:name=\"N\"><number:currency-symbol/><number:number number:decimal-places=\"0\" number:min-integer-digits=\"1\"/></number:currency-style>",
-            "locale's currency",
         ),
         (
             "<number:date-style style:name=\"N\"><number:era/></number:date-style>",

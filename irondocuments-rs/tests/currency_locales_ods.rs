@@ -11,6 +11,12 @@
 //! currency and the reader can be checked against it. The LibreOffice part runs only
 //! where `soffice` is found: set `IRON_SOFFICE` to its path, or install it at the default
 //! Windows location. Otherwise it is reported and skipped.
+//!
+//! `currency_assumed.ods` is LibreOffice's ODS of `currency_assumed.xlsx` (written by a
+//! script, with no author stamped). Its column B is a custom `$#,##0.00`, which LibreOffice
+//! writes with a literal `$`. Columns C to H are Excel's built-in currency ids 5 to 8, 42
+//! and 44: LibreOffice writes their symbol empty and names no locale, so the reader reads
+//! `$` and notes it.
 
 use irondocuments::document::Document;
 use irondocuments::sheet::Workbook;
@@ -183,7 +189,11 @@ fn libreoffice_shows_each_currency_export_as_it_shows_the_original() {
     let profile = work.join("profile");
     std::fs::create_dir_all(&work).unwrap();
 
-    for name in ["currency_locales.ods", "currency_locale_probe.ods"] {
+    for name in [
+        "currency_locales.ods",
+        "currency_locale_probe.ods",
+        "currency_assumed.ods",
+    ] {
         let original = work.join(name);
         std::fs::write(&original, fixture(name)).unwrap();
         let document = Document::open_with_hint(&fixture(name), Some(name)).unwrap();
@@ -244,6 +254,97 @@ fn libreoffice_still_shows_former_currencies_for_the_euro_locales() {
     ] {
         let row = PROBE.iter().position(|(l, _)| *l == locale).unwrap();
         assert!(lines[row].contains(former), "{locale}: {}", lines[row]);
+    }
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// The import note of an empty symbol with no locale, as the reader writes it.
+const ASSUMED: &str = "currency symbol not stored in the file; assumed $";
+
+#[test]
+fn an_empty_symbol_with_no_locale_reads_as_dollar_and_is_noted_once_per_style() {
+    let workbook = open(&fixture("currency_assumed.ods"), "currency_assumed.ods");
+    let formats = formats_of(&workbook, 1, 4);
+    // Column B's literal `$` is the file's own, so it is not noted.
+    assert_eq!(formats[1], "$#,##0.00");
+    // Each built-in column is a different data style, and each is noted once, at the
+    // first row that shows it.
+    for column in 2..8 {
+        let format = &formats_of(&workbook, column, 4)[1];
+        assert!(format.contains('$'), "column {column}: {format}");
+    }
+    let notes: Vec<String> = ["C", "D", "E", "F", "G", "H"]
+        .iter()
+        .map(|c| format!("Sheet1!{c}2: {ASSUMED}"))
+        .collect();
+    assert_eq!(workbook.import_notes, notes);
+}
+
+#[test]
+fn an_assumed_dollar_exports_and_reads_back_without_a_note() {
+    let bytes = fixture("currency_assumed.ods");
+    let document = Document::open_with_hint(&bytes, Some("currency_assumed.ods")).unwrap();
+    let exported =
+        irondocuments::agent_ops::convert(&document, "currency_assumed.ods", "ods").unwrap();
+    let again = open(&exported, "exported.ods");
+    assert!(again.import_notes.is_empty(), "{:?}", again.import_notes);
+    for column in 1..8 {
+        assert_eq!(
+            formats_of(&again, column, 4),
+            formats_of(&open(&bytes, "currency_assumed.ods"), column, 4),
+            "column {column}"
+        );
+    }
+}
+
+#[test]
+fn libreoffice_shows_the_assumed_dollar_as_a_dollar_with_the_digits() {
+    // The shown text of each cell in columns B to H, as LibreOffice 26.8 writes it on a
+    // machine whose default currency is the dollar. An empty symbol shows the machine's
+    // default currency, so on another default this test shows the difference.
+    let Some(soffice) = soffice() else {
+        return;
+    };
+    let work = std::env::temp_dir().join(format!("irondocs-currency-assumed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let profile = work.join("profile");
+    std::fs::create_dir_all(&work).unwrap();
+    let original = work.join("currency_assumed.ods");
+    std::fs::write(&original, fixture("currency_assumed.ods")).unwrap();
+    let shown = shown_text(&soffice, &original, &profile, &work.join("orig"));
+    let rows: Vec<Vec<String>> = shown
+        .lines()
+        .skip(1)
+        .map(|line| {
+            // The CSV holds the value, then the seven formatted cells, all quoted where
+            // they hold a separator.
+            let mut fields = Vec::new();
+            let mut field = String::new();
+            let mut quoted = false;
+            for c in line.chars() {
+                match (c, quoted) {
+                    ('"', _) => quoted = !quoted,
+                    (',', false) => fields.push(std::mem::take(&mut field)),
+                    _ => field.push(c),
+                }
+            }
+            fields.push(field);
+            // Only the thousands separators and blanks go: the point is the decimal.
+            fields
+                .into_iter()
+                .skip(1)
+                .map(|f| f.chars().filter(|c| !matches!(c, ',' | ' ' | '\u{a0}' | '\u{202f}')).collect())
+                .collect()
+        })
+        .collect();
+    let expected = [
+        ["$1234.50", "$1235", "$1235", "$1234.50", "$1234.50", "$1235", "$1234.50"],
+        ["-$98.25", "($98)", "($98)", "($98.25)", "($98.25)", "$(98)", "$(98.25)"],
+        ["$0.50", "$1", "$1", "$0.50", "$0.50", "$1", "$0.50"],
+    ];
+    assert_eq!(rows.len(), expected.len(), "{shown}");
+    for (row, (got, want)) in rows.iter().zip(expected).enumerate() {
+        assert_eq!(got.as_slice(), want.as_slice(), "row {row}: {shown}");
     }
     let _ = std::fs::remove_dir_all(&work);
 }

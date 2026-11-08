@@ -493,6 +493,7 @@ fn cell(
     formats: &super::numbers::Catalog,
     fallback: Option<&str>,
     matrix: &mut Option<MatrixKept>,
+    assumed: &mut Option<String>,
 ) -> Result<Option<Cell>, PdfError> {
     if e.attr_local("content-validation-name").is_some() {
         return Err(refuse("validation is not implemented"));
@@ -554,11 +555,12 @@ fn cell(
     // A style with no number format reads as the cell's literal value does. A style
     // that cannot be expressed is refused here, with the reason the catalog recorded.
     let own_style = e.attr_local("style-name");
-    let format = match (own_style, fallback) {
-        (Some(name), _) => formats.resolve(name).map_err(|why| refuse(&why))?,
-        (None, Some(name)) => formats.resolve(name).map_err(|why| refuse(&why))?,
-        (None, None) => None,
+    let (format, noted) = match (own_style, fallback) {
+        (Some(name), _) => formats.resolve_noted(name).map_err(|why| refuse(&why))?,
+        (None, Some(name)) => formats.resolve_noted(name).map_err(|why| refuse(&why))?,
+        (None, None) => (None, None),
     };
+    *assumed = noted;
     let inherited = own_style.is_none();
     let family = format.as_ref().map(|(_, family)| *family);
     let number_format = format.map(|(code, _)| code);
@@ -823,6 +825,7 @@ fn worksheet(
     formats: &super::numbers::Catalog,
     scoped: &mut Vec<crate::sheet::DefinedName>,
     notes: &mut Vec<String>,
+    assumed_styles: &mut HashSet<String>,
 ) -> Result<Sheet, PdfError> {
     allowed(e, &["name", "style-name"])?;
     let name = e
@@ -993,8 +996,22 @@ fn worksheet(
                                 None => column_default_at(&column_defaults, column),
                             };
                             let mut matrix = None;
-                            let value = cell(reader, &start_cell, formats, fallback, &mut matrix)?
-                                .or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
+                            let mut assumed = None;
+                            let parsed =
+                                cell(reader, &start_cell, formats, fallback, &mut matrix, &mut assumed)?;
+                            let kept = parsed.is_some();
+                            let value = parsed.or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
+                            // One note per data style, at the first cell that shows it.
+                            if let Some(style) = assumed.filter(|_| kept)
+                                && notes.len() < MAX_IMPORT_NOTES
+                                && assumed_styles.insert(style)
+                            {
+                                notes.push(format!(
+                                    "{name}!{}: {}",
+                                    crate::sheet::a1(row, column),
+                                    super::numbers::ASSUMED_SYMBOL_NOTE
+                                ));
+                            }
                             if let Some(kept) = matrix
                                 && notes.len() < MAX_IMPORT_NOTES
                             {
@@ -1324,6 +1341,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
     let mut reader = Reader::new(&content);
     let mut book = Workbook::default();
     let mut notes: Vec<String> = Vec::new();
+    let mut assumed_styles = HashSet::new();
     let mut stored = 0;
     let mut text_budget = 0;
     let mut height_slots = 0;
@@ -1376,6 +1394,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                     &formats,
                     &mut scoped,
                     &mut notes,
+                    &mut assumed_styles,
                 )?;
                 if !names.insert(sheet.name.to_lowercase()) {
                     return Err(refuse("duplicate worksheet name"));
@@ -1440,7 +1459,7 @@ mod tests {
 
     fn package_with_settings(styles: &str, table: &str, settings: Option<&str>) -> Vec<u8> {
         let content = format!(
-            "<office:document-content xmlns:office=\"{office}\" xmlns:table=\"{table_ns}\" xmlns:text=\"{text}\" xmlns:style=\"{style}\" xmlns:xlink=\"{link}\"><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:spreadsheet>{table}</office:spreadsheet></office:body></office:document-content>",
+            "<office:document-content xmlns:office=\"{office}\" xmlns:table=\"{table_ns}\" xmlns:text=\"{text}\" xmlns:style=\"{style}\" xmlns:xlink=\"{link}\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\"><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:spreadsheet>{table}</office:spreadsheet></office:body></office:document-content>",
             office = ns::ODF_OFFICE,
             table_ns = ns::ODF_TABLE,
             text = ns::ODF_TEXT,
@@ -1884,6 +1903,27 @@ mod tests {
             book.import_notes[0].starts_with("X!B1: array formula {=SUM(A1:A2*A1:A2)} kept as its cached value"),
             "{:?}",
             book.import_notes
+        );
+    }
+
+    /// A currency symbol the file does not store reads as `$`, and is noted once per data
+    /// style, at the first cell that shows it.
+    #[test]
+    fn an_assumed_currency_symbol_is_noted_once_per_data_style() {
+        let styles = r#"<number:currency-style style:name="N1"><number:currency-symbol/><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1" number:grouping="true"/></number:currency-style><style:style style:name="C1" style:family="table-cell" style:data-style-name="N1"/>"#;
+        let data = package(
+            styles,
+            r#"<table:table table:name="X"><table:table-row><table:table-cell table:style-name="C1" office:value-type="float" office:value="1"/><table:table-cell table:style-name="C1" office:value-type="float" office:value="2"/></table:table-row><table:table-row><table:table-cell table:style-name="C1" office:value-type="float" office:value="3"/></table:table-row></table:table>"#,
+        );
+        let (book, _) = parse(&data).unwrap();
+        let sheet = &book.sheets[0];
+        assert_eq!(
+            sheet.cell(1, 0).unwrap().number_format.as_deref(),
+            Some("$#,##0.00")
+        );
+        assert_eq!(
+            book.import_notes,
+            vec!["X!A1: currency symbol not stored in the file; assumed $".to_string()]
         );
     }
 

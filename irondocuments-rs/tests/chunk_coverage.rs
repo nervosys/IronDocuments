@@ -126,10 +126,10 @@ fn every_word_of_a_document_lands_in_a_chunk() {
 #[test]
 fn overflowing_spreadsheet_cells_stay_apart() {
     let cases = [
-        (
-            "tests/fixtures/lo/builtin_formats.ods",
-            "PT1106294H23M59.999999665S PT1106298H17M59.999999329S",
-        ),
+        // builtin_formats.ods used to be refused as a workbook, so its text
+        // came from the ODS fallback; with locale-less currency now read it
+        // takes the workbook path and no longer overflows. number_sections
+        // still exercises the overflow case.
         ("tests/fixtures/lo/number_sections.ods", "-1234.5 -1234.5"),
     ];
 

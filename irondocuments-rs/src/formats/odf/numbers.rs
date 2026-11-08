@@ -1512,7 +1512,20 @@ struct Open {
     /// The `number:language` and `number:country` of the style. An empty currency symbol
     /// stands for the currency of this locale.
     locale: Option<(String, String)>,
+    /// The style carries a `number:language` or a `number:country`, or both.
+    located: bool,
+    /// The currency symbol element names a locale of its own.
+    symbol_located: bool,
+    /// The empty currency symbol was read as `$`, because the file names no locale for it.
+    assumed: bool,
 }
+
+/// The import note for a currency symbol that the file does not store.
+///
+/// An empty `number:currency-symbol` with no locale on its style or on the symbol names
+/// no currency. LibreOffice then shows the machine's default currency, so the reader
+/// reads it as `$` and says so.
+pub const ASSUMED_SYMBOL_NOTE: &str = "currency symbol not stored in the file; assumed $";
 
 /// The symbol an empty `number:currency-symbol` stands for, by the locale of its style.
 ///
@@ -1600,6 +1613,9 @@ impl Open {
                 (Some(language), Some(country)) => Some((language.into(), country.into())),
                 _ => None,
             },
+            located: e.attr_local("language").is_some() || e.attr_local("country").is_some(),
+            symbol_located: false,
+            assumed: false,
         }
     }
 
@@ -1695,6 +1711,8 @@ impl Open {
                     ));
                 }
             }
+            self.symbol_located = e.attr_local("language").is_some()
+                || e.attr_local("country").is_some();
             self.text = Some(String::new());
         } else if let Some(name) = FIELD_ELEMENTS.into_iter().find(|name| e.is(NUMBER, name)) {
             if !matches!(self.kind, Kind::Date | Kind::Time) {
@@ -1847,6 +1865,7 @@ impl Open {
             pieces,
             colour: self.colour,
             maps: self.maps,
+            assumed: self.assumed,
         }))
     }
 }
@@ -2304,6 +2323,10 @@ mod presentation {
     }
 }
 
+/// A cell style's format as [`Catalog::resolve_noted`] gives it: its code and family, and the
+/// data style whose assumed currency symbol the caller notes.
+pub type Resolved = (Option<(String, Family)>, Option<String>);
+
 /// The number formats of one workbook.
 ///
 /// A data style is held as its canonical code and family, as `Ok(None)` when it
@@ -2391,8 +2414,16 @@ impl Catalog {
                     } else if style.text.is_some() && matches!(local, "text" | "currency-symbol") {
                         if local == "currency-symbol" && style.text.as_deref() == Some("") {
                             // An empty symbol is the currency of the style's locale. A
-                            // file that names no locale, or one the table lacks, is refused.
+                            // locale the table lacks is refused; a file that names none reads
+                            // as `$`, below.
                             match style.locale.as_ref() {
+                                // No locale anywhere: LibreOffice shows the machine's default
+                                // currency, which the file does not store. It is read as `$`
+                                // and noted where a cell uses it.
+                                None if !style.located && !style.symbol_located => {
+                                    style.text = Some("$".into());
+                                    style.assumed = true;
+                                }
                                 None => {
                                     style.reason.get_or_insert_with(|| {
                                         "a currency symbol with no text, the locale's currency, is not implemented".into()
@@ -2428,6 +2459,16 @@ impl Catalog {
     /// reader neither ignores nor expresses (such as conditional formatting), or has a
     /// format it refuses. Presentation formatting does not count as either.
     pub fn resolve(&self, name: &str) -> Result<Option<(String, Family)>, String> {
+        self.resolve_noted(name).map(|(format, _)| format)
+    }
+
+    /// The format of a cell style, as [`resolve`](Self::resolve), and the name of its data
+    /// style when that style's currency symbol was assumed (see [`ASSUMED_SYMBOL_NOTE`]).
+    /// The name is the data style the file names, so a caller notes each style once.
+    pub fn resolve_noted(
+        &self,
+        name: &str,
+    ) -> Result<Resolved, String> {
         if self.overflow {
             return Err("the workbook has more than 4096 number or cell styles".into());
         }
@@ -2453,14 +2494,26 @@ impl Catalog {
             current = style.parent.as_deref();
         }
         match data {
-            None => Ok(None),
+            None => Ok((None, None)),
             Some(data) => match self.formats.get(data) {
-                Some(Ok(Some(style))) => self.assemble(style),
-                Some(Ok(None)) => Ok(None),
+                Some(Ok(Some(style))) => {
+                    let assumed = self.assumes(style).then(|| data.to_string());
+                    Ok((self.assemble(style)?, assumed))
+                }
+                Some(Ok(None)) => Ok((None, None)),
                 Some(Err(why)) => Err(why.clone()),
                 None => Err(format!("number format '{data}' is not defined")),
             },
         }
+    }
+
+    /// Whether a data style shows an assumed currency symbol, in its own sections or in
+    /// the conditional sections it applies.
+    fn assumes(&self, style: &Stored) -> bool {
+        style.assumed
+            || style.maps.iter().any(|(_, apply)| {
+                matches!(self.formats.get(apply), Some(Ok(Some(section))) if section.assumed)
+            })
     }
 
     /// The canonical code and family of a stored style. A style with conditional maps
@@ -2519,7 +2572,13 @@ impl Catalog {
             pieces: style.pieces.clone(),
         });
         validate_sections(&sections)?;
-        let family = if sections.len() == 4 {
+        // Excel's accounting formats have four sections, the fourth showing text. A number
+        // is shown by the first three, so the format is a number format when one of them
+        // shows a number.
+        let numeric = sections
+            .iter()
+            .any(|section| validate(&section.pieces) == Ok(Family::Number));
+        let family = if sections.len() == 4 && !numeric {
             Family::Text
         } else {
             Family::Number
@@ -2536,6 +2595,8 @@ struct Stored {
     colour: Option<&'static str>,
     /// `(condition, style name)` for each `style:map` child.
     maps: Vec<(String, String)>,
+    /// The style's empty currency symbol was read as `$`.
+    assumed: bool,
 }
 
 #[cfg(test)]

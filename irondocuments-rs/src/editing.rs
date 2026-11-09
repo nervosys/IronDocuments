@@ -48,8 +48,10 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
     // A workbook is edited through typed cells, never through its rendered
     // table, so seeding the log with that table only costs memory: it is cloned
     // and re-encoded on every edit (20 ms per cell edit at 10k cells).
-    let is_workbook =
-        log.is_empty() && crate::agent_ops::workbook_of(document.data(), document).is_ok();
+    // A styled workbook's log holds the style base marker and nothing else until
+    // its first edit, so it is still a fresh workbook.
+    let is_workbook = log.holds_only_style_base()
+        && crate::agent_ops::workbook_of(document.data(), document).is_ok();
     // Read once, and only when something needs it: a reopened workbook never
     // does, and for a format without a parsed model this is a typesetting pass.
     let needs_semantic = !is_workbook && (log.is_empty() || prose);

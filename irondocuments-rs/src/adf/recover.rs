@@ -173,7 +173,10 @@ fn intact_report(count: u64, footer_restored: bool) -> Report {
 /// Open `bytes` in full and return the operation count, so no output leaves
 /// recovery without having passed the same checks as any other open.
 fn verified_count(bytes: &[u8]) -> Result<u64, AdfError> {
-    Ok(AdfDoc::open(bytes)?.oplog()?.len() as u64)
+    let doc = AdfDoc::open(bytes)?;
+    let count = doc.oplog()?.len() as u64;
+    super::styles::check(&doc)?;
+    Ok(count)
 }
 
 /// Rebuild the tail of a file from its snapshot (everything through the chunk

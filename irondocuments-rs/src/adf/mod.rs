@@ -75,6 +75,7 @@ pub mod oplog;
 pub mod provenance;
 pub mod read;
 pub mod recover;
+pub mod styles;
 pub mod sha256;
 pub mod wire;
 pub mod write;
@@ -89,7 +90,9 @@ pub use write::AdfWriter;
 /// [`AdfDoc::open`] makes, plus a decode of the op log. This is what a native
 /// save runs on the bytes it read back from disk before replacing the target.
 pub fn verify(bytes: &[u8]) -> Result<(), AdfError> {
-    AdfDoc::open(bytes)?.oplog().map(|_| ())
+    let doc = AdfDoc::open(bytes)?;
+    doc.oplog()?;
+    styles::check(&doc)
 }
 
 use crate::PdfError;
@@ -142,7 +145,15 @@ pub const VERSION_MAJOR: u16 = 1;
 // (`oplog::Change::SheetStructure`, JSON). A minor 13 reader refuses tag 17, so it
 // refuses the file rather than replay a sheet list it cannot see. Only a file
 // holding such an operation is stamped 14; every other file keeps its minor.
-pub const VERSION_MINOR: u16 = 14;
+// Minor 15 adds cell styles: the `Styles` chunks (kind 14) and the style base
+// marker, a digest of those chunks, as tag 18 (`oplog::Change::StyleBase`). A
+// minor 14 reader refuses tag 18, so it refuses a styled file rather than open it
+// unformatted. Only a file holding the marker is stamped 15; every other file
+// keeps its minor, and an unstyled workbook's bytes are unchanged.
+pub const VERSION_MINOR: u16 = 15;
+
+/// The minor a log holding the style base marker is written under.
+pub const MINOR_WITH_STYLES: u16 = 15;
 
 /// The minor a log adding, removing or renaming a worksheet is written under.
 pub const MINOR_WITH_SHEET_STRUCTURE: u16 = 14;
@@ -263,6 +274,10 @@ pub enum ChunkKind {
     Workbook = 12,
     /// One worksheet's cells. `id` is the sheet index.
     Sheet = 13,
+    /// Cell styles. Workbook chunk `id` 0 is the interned table; sheet `n` is
+    /// `id` n + 1: its row and column runs and its cell style runs. Written only
+    /// with the style base marker (ADF minor 15). See `adf::styles`.
+    Styles = 14,
     /// Unrecognised — carried through untouched so that round-tripping a file
     /// written by a newer version does not silently discard its data.
     Unknown(u16),
@@ -284,6 +299,7 @@ impl ChunkKind {
             ChunkKind::Geometry => 11,
             ChunkKind::Workbook => 12,
             ChunkKind::Sheet => 13,
+            ChunkKind::Styles => 14,
             ChunkKind::Unknown(value) => value,
         }
     }
@@ -303,6 +319,7 @@ impl ChunkKind {
             11 => ChunkKind::Geometry,
             12 => ChunkKind::Workbook,
             13 => ChunkKind::Sheet,
+            14 => ChunkKind::Styles,
             other => ChunkKind::Unknown(other),
         }
     }

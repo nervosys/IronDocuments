@@ -157,8 +157,8 @@ pub struct Workbook {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_notes: Vec<String>,
     /// The interned cell looks. Owned here because a look is a workbook
-    /// property: two sheets that format alike share one entry. Not serialized
-    /// yet (design stage S0); see `cell_style.rs`.
+    /// property: two sheets that format alike share one entry. ADF persists it
+    /// in a styled workbook (stage S1, `adf::styles`); the JSON forms skip it.
     #[serde(skip)]
     pub styles: crate::cell_style::StyleTable,
 }
@@ -168,7 +168,9 @@ impl Workbook {
         self.sheets.iter().find(|sheet| sheet.name == name)
     }
 
-    /// Total non-empty cells across every sheet.
+    /// Total cell records across every sheet, style-only cells included: they are
+    /// stored in the sorted cell list and persisted, though they hold no content.
+    /// The used range (`extent`) is content-based and does not count them.
     pub fn cell_count(&self) -> usize {
         self.sheets.iter().map(|sheet| sheet.cells.len()).sum()
     }
@@ -253,10 +255,10 @@ pub struct Sheet {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_columns: Vec<u32>,
     /// Style runs over whole rows, sorted and disjoint (see `cell_style.rs`).
-    /// Not serialized yet (design stage S0).
+    /// ADF persists it in a styled workbook (stage S1); the JSON forms skip it.
     #[serde(skip)]
     pub row_styles: Vec<crate::cell_style::StyleRun>,
-    /// Style runs over whole columns. Not serialized yet (design stage S0).
+    /// Style runs over whole columns. As for rows, persisted in ADF (stage S1).
     #[serde(skip)]
     pub column_styles: Vec<crate::cell_style::StyleRun>,
 }
@@ -415,9 +417,9 @@ pub struct Cell {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub href: Option<String>,
     /// Index into the workbook's [`StyleTable`](crate::cell_style::StyleTable);
-    /// `0` is the default look. Not serialized yet (design stage S0): the ADF
-    /// encoder and every serde form ignore it, and a style-only cell is not
-    /// persisted. See `cell_style.rs`.
+    /// `0` is the default look. ADF persists it in a styled workbook (stage S1);
+    /// the JSON forms skip it. A style-only cell is an empty record in ADF.
+    /// See `cell_style.rs`.
     #[serde(skip)]
     pub style: u32,
 }

@@ -15,19 +15,22 @@ use super::codec::{self, StringTable};
 use super::index::{self, RetrievalChunk, TermIndexBuilder};
 use super::oplog::OpLog;
 use super::provenance::{self, Provenance};
+use super::styles;
 use super::wire::Writer;
 use super::{
     ChunkEntry, ChunkKind, Header, MINOR_WITH_COALESCING, MINOR_WITH_PROPOSALS, MINOR_WITH_SCHEMA3_RETRY,
     MINOR_WITH_SECTIONS, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR, chunk_flags,
 };
 
-/// The minor a file needs for `log`: 14 when the log adds, removes or renames a
-/// worksheet, 13 when it holds a compaction record, 12 when it holds an undo
+/// The minor a file needs for `log`: 15 when it holds the style base marker, 14
+/// when the log adds, removes or renames a worksheet, 13 when it holds a
+/// compaction record, 12 when it holds an undo
 /// unit, 11 when it holds review-queue operations, 10 when it holds a schema-3
 /// retry record, 9 when it holds blocks under a section parent (which a minor 8
 /// reader would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_styles() => super::MINOR_WITH_STYLES,
         Some(log) if log.has_sheet_structure() => super::MINOR_WITH_SHEET_STRUCTURE,
         Some(log) if log.has_compaction() => super::MINOR_WITH_COMPACTION,
         Some(log) if log.has_coalescing() => MINOR_WITH_COALESCING,
@@ -178,6 +181,35 @@ impl AdfWriter {
                 payload,
             });
             self.index_sheet(index as u32, sheet);
+        }
+
+        // A workbook with a style gets its style chunks and the base marker that
+        // names them. One without keeps the marker out, so its bytes are the bytes
+        // it had before styles were persisted.
+        match styles::encode_workbook(workbook) {
+            Some(encoded) => {
+                let digest = encoded.digest();
+                self.oplog
+                    .get_or_insert_with(OpLog::new)
+                    .set_style_base(Some(digest));
+                self.chunks.push(PendingChunk {
+                    kind: ChunkKind::Styles,
+                    id: styles::TABLE_ID,
+                    payload: encoded.table,
+                });
+                for (index, payload) in encoded.sheets {
+                    self.chunks.push(PendingChunk {
+                        kind: ChunkKind::Styles,
+                        id: styles::sheet_chunk_id(index),
+                        payload,
+                    });
+                }
+            }
+            None => {
+                if let Some(log) = self.oplog.as_mut() {
+                    log.set_style_base(None);
+                }
+            }
         }
 
         self.write_index_chunks();

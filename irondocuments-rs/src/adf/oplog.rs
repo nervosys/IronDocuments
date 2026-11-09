@@ -153,6 +153,11 @@ pub enum Change {
         edit: crate::sheet_edit::SheetEdit,
         restore: crate::sheet_edit::SheetRestore,
     },
+    /// The digest (SHA-256) of the workbook's `Styles` chunks, which are the
+    /// authoritative base of the cell styles. Not an edit: it changes no cell and
+    /// replays as nothing. Its presence is what makes an older reader refuse a
+    /// styled file. Added in ADF 1.15 as tag 18; see `adf::styles`.
+    StyleBase { digest: [u8; 32] },
 }
 
 /// What a compaction recorded. Stored as deflated JSON under tag 16.
@@ -268,6 +273,18 @@ const TAG_GROUPED_TRANSACTION: u8 = 15;
 const TAG_COMPACTION: u8 = 16;
 /// A worksheet added, removed or renamed. Added in ADF 1.14; a 1.13 reader refuses it.
 const TAG_SHEET_STRUCTURE: u8 = 17;
+/// The base of the cell styles: the digest of the workbook's `Styles` chunks.
+/// Added in ADF 1.15; a 1.14 reader refuses the tag, so it refuses a styled file
+/// rather than open it unformatted. Written once per styled file, by the writer.
+const TAG_STYLE_BASE: u8 = 18;
+
+/// The id of the style-base marker. Operation ids count from 1, and section
+/// parents are `{counter 0, actor n}` for small `n`, so the largest actor id
+/// under counter 0 cannot collide with either.
+pub const STYLE_BASE_ID: OpId = OpId {
+    counter: 0,
+    actor: u64::MAX,
+};
 
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
@@ -680,6 +697,56 @@ impl OpLog {
         content.encode()
     }
 
+    /// Whether the log holds the style base marker. Such a log needs ADF minor 15,
+    /// which older readers refuse by tag.
+    pub fn has_styles(&self) -> bool {
+        self.ops
+            .values()
+            .any(|op| matches!(op.change, Change::StyleBase { .. }))
+    }
+
+    /// The digests of every style base marker in the log. One is the rule; more
+    /// than one is a malformed file.
+    pub fn style_base_digests(&self) -> Vec<[u8; 32]> {
+        self.ops
+            .values()
+            .filter_map(|op| match op.change {
+                Change::StyleBase { digest } => Some(digest),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Set the style base marker to `digest`, or remove it when `None`. The writer
+    /// calls this with the digest of the chunks it writes, so the marker always
+    /// describes the file it sits in.
+    pub fn set_style_base(&mut self, digest: Option<[u8; 32]>) {
+        match digest {
+            Some(digest) => {
+                self.ops.insert(
+                    STYLE_BASE_ID,
+                    Op {
+                        id: STYLE_BASE_ID,
+                        author: 0,
+                        timestamp: 0,
+                        change: Change::StyleBase { digest },
+                    },
+                );
+            }
+            None => {
+                self.ops.remove(&STYLE_BASE_ID);
+            }
+        }
+    }
+
+    /// Whether the log holds nothing but the style base marker, so it has no edit
+    /// in it and is still the log a freshly imported workbook starts with.
+    pub fn holds_only_style_base(&self) -> bool {
+        self.ops
+            .values()
+            .all(|op| matches!(op.change, Change::StyleBase { .. }))
+    }
+
     /// Whether the log adds, removes or renames a worksheet. Such a log needs ADF
     /// minor 14, which older readers refuse by tag.
     pub fn has_sheet_structure(&self) -> bool {
@@ -785,6 +852,12 @@ impl OpLog {
     /// there, so reading continues until the bytes run out. Because merging is
     /// a set union, segments that repeat an operation are harmless.
     pub fn parse(bytes: &[u8]) -> Result<OpLog, AdfError> {
+        OpLog::parse_upto(bytes, u8::MAX)
+    }
+
+    /// [`OpLog::parse`] as a build whose newest known tag is `ceiling` reads it.
+    /// Only the tests call this: it is the older-reader simulation.
+    pub(crate) fn parse_upto(bytes: &[u8], ceiling: u8) -> Result<OpLog, AdfError> {
         let mut reader = Reader::new(bytes);
         let mut log = OpLog::new();
 
@@ -801,7 +874,7 @@ impl OpLog {
 
             let op_count = reader.count()?;
             for _ in 0..op_count {
-                let op = decode_op(&mut reader)?;
+                let op = decode_op_upto(&mut reader, ceiling)?;
                 log.ops.entry(op.id).or_insert(op);
             }
         }
@@ -1091,10 +1164,21 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             let json = serde_json::to_vec(&(edit, restore)).expect("sheet edits serialize");
             out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&json, 6));
         }
+        Change::StyleBase { digest } => {
+            out.u8(TAG_STYLE_BASE);
+            out.raw(digest);
+        }
     }
 }
 
 fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
+    decode_op_upto(reader, u8::MAX)
+}
+
+/// Decode one operation, refusing any tag above `ceiling` as an unknown tag.
+/// `u8::MAX` decodes every tag this build knows. A lower ceiling is how the
+/// tests show what an older build does with a newer tag: it refuses it by name.
+fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> {
     let id = OpId {
         counter: reader.u64()?,
         actor: reader.u64()?,
@@ -1102,7 +1186,11 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
     let author = reader.u64()?;
     let timestamp = reader.u64()?;
 
-    let change = match reader.u8()? {
+    let tag = reader.u8()?;
+    if tag > ceiling {
+        return Err(AdfError::Malformed("unknown operation tag"));
+    }
+    let change = match tag {
         TAG_INSERT => {
             let parent = OpId {
                 counter: reader.u64()?,
@@ -1351,6 +1439,9 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
                     .map_err(|_| AdfError::Malformed("invalid sheet operation"))?;
             Change::SheetStructure { edit, restore }
         }
+        TAG_STYLE_BASE => Change::StyleBase {
+            digest: reader.digest()?,
+        },
         _ => return Err(AdfError::Malformed("unknown operation tag")),
     };
 

@@ -882,10 +882,12 @@ pub fn encode_sheet(sheet: &Sheet, table: &mut StringTable) -> Vec<u8> {
         out.varint(merge.last_column as u64);
     }
 
-    // Style-only cells are not persisted (design stage S0): the file holds no
-    // style, so a cell that carries only one has nothing to write.
-    out.usize(sheet.cells.iter().filter(|cell| !cell.is_style_only()).count());
-    for cell in sheet.cells.iter().filter(|cell| !cell.is_style_only()) {
+    // Every cell is written, style-only ones included (stage S1): a style-only
+    // cell is an empty record here, and its look comes from the sheet's styles
+    // payload (`adf::styles`). A cell's look is never in this record, so a sheet
+    // without styles encodes exactly as it did before styles were persisted.
+    out.usize(sheet.cells.len());
+    for cell in &sheet.cells {
         out.varint(cell.row as u64);
         out.varint(cell.column as u64);
 

@@ -546,6 +546,73 @@ fn workbook_history_compacts_to_the_same_workbook_layout_merges_and_frozen_panes
     assert_eq!(editor.state()["workbook"], after["workbook"]);
 }
 
+/// A styled workbook, edited through the log, then compacted. The styles, their
+/// marker and the workbook they format survive, and the compacted file verifies.
+#[test]
+fn a_styled_workbook_compacts_with_its_styles_and_its_marker() {
+    use irondocuments::{
+        adf::AdfWriter,
+        cell_style::{Font, Style},
+        doc::SemanticDoc,
+    };
+
+    let mut sheet = Sheet::new("Plan");
+    for row in 0..12u32 {
+        for column in 0..3u32 {
+            sheet.set(Cell::new(row, column, CellValue::Number(f64::from(row * 10 + column))));
+        }
+    }
+    let mut workbook = Workbook::default();
+    workbook.sheets.push(sheet);
+    let bold = Style {
+        font: Font {
+            bold: true,
+            ..Font::default()
+        },
+        ..Style::default()
+    };
+    workbook.set_cell_style(0, 0, 0, &bold).unwrap();
+    workbook.set_row_style(0, 3, 5, &bold).unwrap();
+    workbook.set_column_style(0, 4, 4, &bold).unwrap();
+    let bytes = AdfWriter::new().write_workbook(&workbook, &SemanticDoc::default(), "xlsx");
+
+    let mut editor = Editor::open(&bytes, None).unwrap();
+    let mut committed = 0u64;
+    for step in 0..40u64 {
+        let commands = serde_json::to_value(vec![Command::SetCell {
+            sheet: 0,
+            cell: Cell::new((step % 12) as u32, 1, CellValue::Number(step as f64)),
+        }])
+        .unwrap();
+        if try_apply(&mut editor, AGENT_ACTOR, commands, 100 + step).is_ok() {
+            committed += 1;
+        }
+    }
+    assert!(committed > 10, "{committed} edits committed");
+    let saved = editor.save("plan.adf").unwrap();
+    let before = agent_ops_workbook(&saved);
+    assert_eq!(before.effective_style(0, 0, 0), workbook.effective_style(0, 0, 0));
+
+    let (out, report) = compaction::compact(&saved, Policy { keep_last: 5 }).unwrap();
+    assert!(report.changed, "{report:?}");
+    irondocuments::adf::verify(&out).expect("the compacted styled file verifies");
+    let after = agent_ops_workbook(&out);
+    assert_eq!(
+        serde_json::to_value(&after).unwrap(),
+        serde_json::to_value(&before).unwrap()
+    );
+    assert_eq!(after.styles.count(), before.styles.count());
+    assert_eq!(after.sheets[0].row_styles, before.sheets[0].row_styles);
+    assert_eq!(after.sheets[0].column_styles, before.sheets[0].column_styles);
+    assert_eq!(after.effective_style(0, 0, 0), before.effective_style(0, 0, 0));
+    assert_eq!(after.effective_style(0, 4, 4), before.effective_style(0, 4, 4));
+    assert_eq!(
+        AdfDoc::open(&out).unwrap().oplog().unwrap().style_base_digests().len(),
+        1,
+        "one marker, and it survived the fold"
+    );
+}
+
 fn agent_ops_workbook(bytes: &[u8]) -> Workbook {
     AdfDoc::open(bytes).unwrap().workbook().unwrap()
 }

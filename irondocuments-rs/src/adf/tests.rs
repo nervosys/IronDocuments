@@ -804,6 +804,219 @@ fn altered_text_never_verifies_as_a_match() {
 // The spreadsheet profile
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Cell styles (stage S1): the file form, its minor, its refusal and its repair.
+// ---------------------------------------------------------------------------
+
+/// `rich_workbook` with every kind of style: a content cell, a style-only cell,
+/// a theme-coloured look, a row run and a column run.
+fn styled_workbook() -> Workbook {
+    use crate::cell_style::{Align, Border, BorderStyle, Color, Fill, Font, HAlign, Side, Style, VAlign};
+
+    let mut workbook = rich_workbook();
+    let bold = Style {
+        font: Font {
+            name: Some("Calibri".into()),
+            size: 1100,
+            bold: true,
+            ..Font::default()
+        },
+        ..Style::default()
+    };
+    let theme = Style {
+        fill: Fill {
+            pattern: 1,
+            fg: Color::Theme {
+                index: 4,
+                tint: -250,
+                rgb: [0x44, 0x72, 0xC4],
+            },
+            bg: Color::Auto,
+        },
+        border: Border {
+            bottom: Side {
+                style: BorderStyle::Thin,
+                color: Color::Indexed(64),
+            },
+            ..Border::default()
+        },
+        align: Align {
+            horizontal: HAlign::Right,
+            vertical: VAlign::Center,
+            wrap: true,
+            indent: 2,
+            rotation: 0,
+        },
+        ..Style::default()
+    };
+    workbook.set_cell_style(0, 0, 0, &bold).unwrap();
+    workbook.set_cell_style(0, 0, 1, &theme).unwrap();
+    workbook.set_cell_style(0, 6, 6, &bold).unwrap(); // style-only
+    workbook.set_row_style(0, 5, 20, &theme).unwrap();
+    workbook.set_column_style(0, 3, 3, &bold).unwrap();
+    workbook
+}
+
+/// The styles of two workbooks, compared by value: the table, the runs and each
+/// cell's look. The JSON form leaves styles out, so this is the check.
+fn assert_same_styles(a: &Workbook, b: &Workbook) {
+    assert_eq!(a.styles.count(), b.styles.count(), "table size");
+    for index in 0..a.styles.count() as u32 {
+        assert_eq!(a.style_at(index), b.style_at(index), "look {index}");
+    }
+    assert_eq!(a.sheets.len(), b.sheets.len());
+    for (x, y) in a.sheets.iter().zip(&b.sheets) {
+        assert_eq!(x.row_styles, y.row_styles, "row runs of {}", x.name);
+        assert_eq!(x.column_styles, y.column_styles, "column runs of {}", x.name);
+        let looks = |sheet: &Sheet| -> Vec<(u32, u32, u32)> {
+            sheet.cells.iter().map(|cell| (cell.row, cell.column, cell.style)).collect()
+        };
+        assert_eq!(looks(x), looks(y), "cell looks of {}", x.name);
+    }
+}
+
+#[test]
+fn a_styled_workbook_round_trips_exactly() {
+    let workbook = styled_workbook();
+    let bytes = AdfWriter::new().write_workbook(&workbook, &workbook_metadata(), "xlsx");
+    super::verify(&bytes).expect("a styled file verifies");
+
+    let back = AdfDoc::open(&bytes).unwrap().workbook().unwrap();
+    assert_eq!(
+        serde_json::to_value(&back).unwrap(),
+        serde_json::to_value(&workbook).unwrap()
+    );
+    assert_same_styles(&workbook, &back);
+
+    // A sheet opened alone carries its styles too.
+    let sheet = AdfDoc::open(&bytes).unwrap().sheet(0).unwrap();
+    assert_eq!(sheet.row_styles, workbook.sheets[0].row_styles);
+    assert_eq!(sheet.column_styles, workbook.sheets[0].column_styles);
+}
+
+#[test]
+fn theme_colours_keep_their_reference_and_their_rgb() {
+    use crate::cell_style::Color;
+    let bytes = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    let back = AdfDoc::open(&bytes).unwrap().workbook().unwrap();
+    // Cell (0, 1) carries the theme look.
+    let style = back.effective_style(0, 0, 1).unwrap();
+    assert_eq!(
+        style.fill.fg,
+        Color::Theme {
+            index: 4,
+            tint: -250,
+            rgb: [0x44, 0x72, 0xC4],
+        }
+    );
+}
+
+#[test]
+fn a_style_only_cell_survives_but_does_not_extend_the_used_range() {
+    let bytes = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    let back = AdfDoc::open(&bytes).unwrap().workbook().unwrap();
+    // The style-only cell is at (6, 6). The used range is set by content, so the
+    // extent is the same with or without it.
+    assert_eq!(back.sheets[0].extent(), rich_workbook().sheets[0].extent());
+    assert!(back.sheets[0].cell(6, 6).unwrap().is_style_only());
+}
+
+#[test]
+fn an_unstyled_workbook_has_no_style_chunk_and_no_marker() {
+    let bytes = AdfWriter::new().write_workbook(&rich_workbook(), &workbook_metadata(), "xlsx");
+    let file = AdfDoc::open(&bytes).unwrap();
+    assert_eq!(file.count_of(ChunkKind::Styles), 0);
+    assert!(!file.oplog().unwrap().has_styles());
+    // Without a style the file is stamped as it was before styles: the minor of
+    // a log with no structural or other feature.
+    assert_eq!(file.header().version_minor, super::MINOR_WITHOUT_SECTIONS);
+}
+
+#[test]
+fn a_styled_workbook_is_stamped_minor_15_and_writes_only_the_styled_chunks() {
+    let bytes = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    let file = AdfDoc::open(&bytes).unwrap();
+    assert_eq!(file.header().version_minor, super::MINOR_WITH_STYLES);
+    assert_eq!(super::MINOR_WITH_STYLES, 15);
+    assert!(file.oplog().unwrap().has_styles());
+    // The table, and sheet 0's payload. Sheet 1 has no style and no chunk.
+    assert_eq!(file.count_of(ChunkKind::Styles), 2);
+    assert!(file.chunk(ChunkKind::Styles, super::styles::TABLE_ID).is_some());
+    assert!(file.chunk(ChunkKind::Styles, super::styles::sheet_chunk_id(0)).is_some());
+    assert!(file.chunk(ChunkKind::Styles, super::styles::sheet_chunk_id(1)).is_none());
+}
+
+#[test]
+fn a_minor_14_log_reader_refuses_the_style_base_marker_by_name() {
+    let mut log = OpLog::new();
+    log.set_style_base(Some([7u8; 32]));
+    let bytes = log.encode();
+    // A build that knows tags up to 17 (minor 14) refuses tag 18 by name.
+    let refused = OpLog::parse_upto(&bytes, 17).unwrap_err();
+    assert!(
+        matches!(refused, AdfError::Malformed("unknown operation tag")),
+        "{refused:?}"
+    );
+    // This build reads it back.
+    let back = OpLog::parse(&bytes).unwrap();
+    assert_eq!(back.style_base_digests(), vec![[7u8; 32]]);
+}
+
+#[test]
+fn a_tampered_style_base_digest_is_refused() {
+    let mut bytes = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    let header = Header::read(&bytes).unwrap();
+    let footer_at = super::footer_offset(&header).unwrap();
+    // The marker is the only operation, so its digest is the last 32 bytes of
+    // the log region. Change one, then re-seal the footer, which covers the log,
+    // so that only the digest check can refuse the file.
+    bytes[footer_at - 1] ^= 0x01;
+    let footer = super::file_footer(&bytes[header.chunk_table_offset as usize..footer_at]);
+    bytes[footer_at..footer_at + super::FOOTER_LEN].copy_from_slice(&footer);
+
+    let refused = super::verify(&bytes).unwrap_err();
+    assert!(
+        matches!(refused, AdfError::Malformed(reason) if reason.contains("digest")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_styled_file_survives_a_sweep_of_byte_mutations() {
+    let original = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    for index in (0..original.len()).step_by(17) {
+        let mut bytes = original.clone();
+        bytes[index] ^= 0xFF;
+        if let Ok(file) = AdfDoc::open(&bytes) {
+            let _ = file.workbook();
+            let _ = file.sheet(0);
+        }
+    }
+}
+
+#[test]
+fn edits_to_a_styled_file_keep_its_styles_and_its_one_marker() {
+    let mut bytes = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    let mut log = AdfDoc::open(&bytes).unwrap().oplog().unwrap();
+    log.push(
+        2,
+        1,
+        Change::SetCell {
+            sheet: 0,
+            cell: SheetCell::new(9, 9, Value::Number(3.0)),
+        },
+    );
+    super::write::append_ops(&mut bytes, &log, None);
+
+    let file = AdfDoc::open(&bytes).unwrap();
+    let back = file.workbook().unwrap();
+    assert_eq!(file.oplog().unwrap().style_base_digests().len(), 1);
+    assert_eq!(back.sheets[0].cell(9, 9).unwrap().style, 0);
+    assert_eq!(back.effective_style(0, 0, 0), styled_workbook().effective_style(0, 0, 0));
+    assert_eq!(back.sheets[0].row_styles, styled_workbook().sheets[0].row_styles);
+    super::verify(&bytes).expect("the edited styled file verifies");
+}
+
 /// A workbook exercising every value type, a formula, a merge, a frozen pane
 /// and a defined name, so a round trip is a statement about the whole model.
 fn rich_workbook() -> Workbook {

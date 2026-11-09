@@ -415,6 +415,26 @@ Not yet:
 - Excel's `#REF!A1` form. A name or reference written as `#REF!A1` is still refused on
   import.
 
+## Cell styles persistence (ADF minor 15)
+
+- **Log**: one `Change::StyleBase { digest }` (ADF tag 18, the 32-byte SHA-256 of the
+  styles chunks, raw) at the reserved id `STYLE_BASE_ID` (counter 0, actor `u64::MAX`).
+  It changes no cell and no revision content, and replays as nothing. The writer sets it
+  when it writes a workbook with a style, and removes it otherwise.
+- **Chunks**: `Styles` (kind 14). The table is id 0; sheet `n` is id `n + 1`, present only
+  for a sheet with a style. Layout and digest are in `CELL_STYLES_DESIGN.md`, section 6.2.
+- **Stamping**: a log holding the marker is stamped ADF minor 15 (`MINOR_WITH_STYLES`).
+  Every other file keeps the minor and the bytes it had.
+- **Refusal**: a minor 14 reader refuses tag 18 by name at replay ("unknown operation
+  tag"), so it refuses a styled file rather than open it unformatted. Its release note is
+  needed for that reason.
+- **Checks**: `adf::verify` and the recovery check verify the digest against the chunks,
+  and refuse a mismatch by name. Compaction keeps the marker, rewrites it from the folded
+  styles, and compares style digests in its recovery check.
+- **Not yet**: no `SetStyle` op (S4). A value edit replaces the cell's look, and the
+  logged forms of a cell carry no look, so a reopened edit or undo of a delete loses a
+  look until S4 changes those forms.
+
 ## Sheet-scoped defined names
 
 A `DefinedName` with `sheet: Some(index)` is scoped to that worksheet.

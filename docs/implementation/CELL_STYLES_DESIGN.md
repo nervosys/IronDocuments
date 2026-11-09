@@ -411,6 +411,96 @@ Where the code deviates from sections 1 to 2, or the plan above is wrong:
   so are the JSON forms for content and runs. The existing goldens
   (`history_golden`, `undo_units`, `adf_corpus`) are unchanged and pass.
 
+### 6.2 S1 as built
+
+Status: S1 is implemented in `irondocuments-rs`: `src/adf/styles.rs` (new), and the
+edits in `adf/mod.rs` (chunk kind 14, minor 15), `adf/oplog.rs` (tag 18),
+`adf/codec.rs`, `adf/write.rs`, `adf/read.rs`, `adf/recover.rs`, `compaction.rs`,
+`editing.rs`, `history.rs`. Still not built: `SetStyle` (S4), any xlsx, xls or ODS
+reader or writer (S2, S3), and rendering (S5).
+
+Where the code deviates from section 2, or the plan above is wrong:
+
+- **Chunk ids.** The table is `Styles` id 0 and sheet `n` is `Styles` id `n + 1`. Section
+  2.1 gave the sheets their index, but the table and sheet 0 would then share a
+  (kind, id) pair. The sheet's own `Sheet` chunk is unchanged in layout.
+- **Marker id and digest.** The marker is `Change::StyleBase { digest }` (tag 18, the
+  32-byte digest raw) at the reserved id `STYLE_BASE_ID` = `{counter 0, actor u64::MAX}`,
+  not at a counter the log allocates. Section 2.1 did not say where it sits. The writer
+  sets it, so a rewrite replaces it and an import does not move the id sequence. The
+  digest is SHA-256 over a domain string, the table payload (length-prefixed), and each
+  present sheet payload with its sheet index and length.
+- **Self-contained payloads.** Font names are stored inline, not as string-heap ids, so
+  a payload and its digest depend on the styles alone and not on the heap's order.
+- **Table payload.** Counted lists of fonts, fills, borders and looks. A colour is a tag
+  (auto, rgb, theme with its rgb, indexed). A look is three `u32` indices and an
+  alignment. Each list is canonical: the default is entry 0 and no entry repeats.
+- **Sheet payload.** Row runs, then column runs, each a count and `(first, last, look)`
+  varints. Then the cell runs: a count and `(first cell index, length, look)` varints,
+  in cell order, default cells omitted. A column of a million identical cells is three
+  varints. This is the run-length form of section 1.3, with the runs carried by the
+  cell list's own order.
+- **Style-only cells are now written.** Section 6.1 said S0 skipped them. `encode_sheet`
+  writes every cell. A style-only cell is an empty record with no look in it; its look is
+  in the payload. An unstyled sheet encodes byte-identically (the test
+  `the_adf_sheet_record_is_byte_identical_with_or_without_styles`, and the goldens).
+- **Used range and count.** A style-only cell does not extend the used range
+  (`extent`), which stays content-based (owner question 5 still open). `Workbook::cell_count`
+  counts it, because it is a cell record in the sorted list.
+- **Minor.** `minor_for` tests `has_styles()` first, so a styled file is stamped 15 even
+  when its log also holds a higher feature. An unstyled file keeps the minor it had. The
+  writer adds the marker only when the workbook has a style (`encode_workbook` returns
+  `None` otherwise), and it removes a stale marker from a log it was handed.
+- **Reading.** `base_workbook` and `sheet(n)` load the styles, and `replay_sheets` keeps
+  `Workbook.styles`, which it had dropped. Each check is by name: a styles chunk without a
+  marker; a marker without a table; more than one marker; a styles chunk that names no
+  sheet; a digest that does not match the chunks; a table whose default is not entry 0, that
+  repeats an entry, that names an absent font, fill or border, or that holds more
+  components than looks; a look count over the cap; a run that is zero, out of order,
+  overlapping, outside the sheet or beyond the table; a cell run naming a cell the sheet does
+  not hold; trailing bytes.
+- **Verify and recovery.** `adf::verify` and the recovery check (`recover::verified_count`)
+  call `styles::check`, which runs the digest. The compaction check compares workbook
+  styles by digest, because the JSON form leaves them out.
+- **Compaction.** `kept_operations` keeps the marker whatever its age. `build` writes the
+  folded workbook through `write_workbook`, which sets the marker from the folded styles.
+- **Editor.** `load_log` treats a log holding only the marker as a fresh workbook
+  (`OpLog::holds_only_style_base`), so the user actor is still registered as before.
+- **Known gaps, for S4.** Log operations carry cells in a binary form with no look, so two
+  things lose their look on reopen. A `SetCell` replayed over a styled cell leaves it with
+  look 0, as S0 already does in memory. An undo of a delete restores its cells with look 0
+  after a reopen, because the `restore` list is encoded without looks. S4 must add the look
+  to those forms before either is exact.
+- **Older builds.** A minor 14 reader refuses tag 18 by name ("unknown operation tag")
+  at replay, so it refuses the whole styled file. That is the refusal-grade behaviour of
+  section 2.7, and it needs the release note. The simulation is `OpLog::parse_upto(bytes,
+  17)`, which is `parse` with a minor-14 tag ceiling. A whole-file minor-14 reader is not
+  run; the test covers the tag, which is the only thing that refuses.
+
+Tests (in `irondocuments-rs`):
+
+- `adf/styles.rs`: every enum variant is listed; every look round-trips through the table
+  payload and the payload is canonical; a table at the cap round-trips, and one look more is
+  refused by the cap; a styled sheet's runs and looks round-trip and apply; a sheet with no
+  style has no payload; a column of 1,000 identical cells is a handful of bytes; every
+  strict prefix of a table or a sheet payload is refused; a look beyond the table is refused
+  by name; a run naming a missing cell is refused by name; a table whose default is not the
+  default is refused; 4,000 random mutations of each payload decode or refuse without a panic.
+- `adf/tests.rs`: a styled workbook round-trips to an equal workbook, with its styles and
+  its sheet opened alone; theme colours keep their reference and their RGB; a style-only cell
+  round-trips and leaves the extent unchanged; an unstyled workbook has no style chunk and no
+  marker and keeps minor 8; a styled one is stamped 15 with two styles chunks; a minor-14
+  simulation refuses tag 18 by name; a tampered digest, with the footer re-sealed so only the
+  digest can refuse it, is refused; a sweep of byte mutations on a styled file never panics;
+  an edit appended to a styled file keeps its styles and its one marker.
+- `cell_style.rs`: the two S0 tests that pinned "style-only cells are not written" now pin
+  the S1 rule (an empty record, look not in the record).
+- `tests/compaction.rs`: a styled workbook, edited through the editor and compacted, keeps
+  its styles and its one marker, and verifies.
+
+Byte identity: the goldens that pin unstyled bytes pass unchanged (`history_golden`,
+`undo_units`, `adf_corpus`, `persistence_faults`, `revision_token`, `compaction`).
+
 ## 7. Risks
 
 - **Older builds refuse styled files:** intended, but visible; needs a release

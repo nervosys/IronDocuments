@@ -263,7 +263,8 @@ impl<'a> AdfDoc<'a> {
                 .nth(index as usize)
                 .ok_or(AdfError::MissingChunk(ChunkKind::Sheet));
         }
-        let base = self.base_sheet(index, &heap)?;
+        let mut base = self.base_sheet(index, &heap)?;
+        super::styles::load_sheet_into(self, index as usize, &mut base)?;
         let mut names: Option<Vec<String>> = None;
         replay_sheet(
             base,
@@ -312,14 +313,18 @@ impl<'a> AdfDoc<'a> {
         for index in 0..stored as u32 {
             sheets.push(self.base_sheet(index, &heap)?);
         }
-        Ok(Workbook {
+        let mut workbook = Workbook {
             styles: Default::default(),
             sheets,
             defined_names,
             // The ADF workbook directory does not carry import notes; see the
             // note on `Workbook::import_notes`.
             import_notes: Vec::new(),
-        })
+        };
+        // The styles are part of the base, as the cells are: a file without
+        // styles leaves the workbook as it was built above.
+        super::styles::load_into(self, &mut workbook)?;
+        Ok(workbook)
     }
 
     /// The whole workbook, every sheet decoded and the log replayed.
@@ -667,6 +672,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
     let Workbook {
         sheets: bases,
         mut defined_names,
+        styles,
         ..
     } = base;
     for operation in log.ops() {
@@ -699,7 +705,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
         )?);
     }
     Ok(Workbook {
-        styles: Default::default(),
+        styles,
         sheets,
         defined_names,
         import_notes: Vec::new(),

@@ -2,10 +2,11 @@
 //! Cell styles: the workbook's interned style table, and the per-sheet
 //! row and column runs that format cells which do not exist.
 //!
-//! This is stage S0 of `docs/implementation/CELL_STYLES_DESIGN.md`: the model
-//! only. Nothing here is serialized. The table, the cell and run indices and
-//! the runs are skipped by serde, and the ADF encoder writes no style, so an
-//! unstyled workbook serializes and persists exactly as it did before.
+//! This is the model of `docs/implementation/CELL_STYLES_DESIGN.md`, stages S0
+//! and S1. The table, the cell and run indices and the runs are still skipped
+//! by serde, so the JSON forms are unchanged. ADF persists them (stage S1, in
+//! `adf/styles.rs`), but only in a workbook that has a style: an unstyled
+//! workbook is written exactly as it was before styles existed.
 //!
 //! # Shape
 //!
@@ -294,6 +295,18 @@ impl Default for StyleTable {
     }
 }
 
+/// Map each entry to its index, refusing a list that repeats an entry: an
+/// interned list never does, so a repeat means the file was not written by one.
+fn index_unique<T: Clone + Eq + std::hash::Hash>(items: &[T]) -> Result<HashMap<T, u32>, &'static str> {
+    let mut ids = HashMap::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        if ids.insert(item.clone(), index as u32).is_some() {
+            return Err("the cell style table repeats an entry");
+        }
+    }
+    Ok(ids)
+}
+
 fn component<T: Clone + Eq + std::hash::Hash>(
     items: &mut Vec<T>,
     ids: &mut HashMap<T, u32>,
@@ -347,6 +360,59 @@ impl StyleTable {
             align: style.align,
         };
         self.xf_ids.get(&xf).copied()
+    }
+
+    /// The component lists, in index order: fonts, fills, borders, looks.
+    pub(crate) fn parts(&self) -> (&[Font], &[Fill], &[Border], &[Xf]) {
+        (&self.fonts, &self.fills, &self.borders, &self.xfs)
+    }
+
+    /// Rebuild a table from its component lists, as read from a file. Refuses
+    /// (by a fixed reason) any list a table built by interning could not hold:
+    /// entry 0 of each list must be the default, no list may repeat an entry, a
+    /// look may name only entries that exist, and no list may be longer than the
+    /// look list, since each new look adds at most one entry to each.
+    pub(crate) fn from_parts(
+        fonts: Vec<Font>,
+        fills: Vec<Fill>,
+        borders: Vec<Border>,
+        xfs: Vec<Xf>,
+    ) -> Result<StyleTable, &'static str> {
+        if xfs.is_empty() || xfs.len() > MAX_CELL_STYLES {
+            return Err("the cell style table has no default look or more looks than the cap");
+        }
+        if fonts.first() != Some(&Font::default())
+            || fills.first() != Some(&Fill::default())
+            || borders.first() != Some(&Border::default())
+            || xfs[0] != Xf::default()
+        {
+            return Err("the cell style table does not start with the default look");
+        }
+        if fonts.len() > xfs.len() || fills.len() > xfs.len() || borders.len() > xfs.len() {
+            return Err("the cell style table holds more components than looks");
+        }
+        let font_ids = index_unique(&fonts)?;
+        let fill_ids = index_unique(&fills)?;
+        let border_ids = index_unique(&borders)?;
+        for xf in &xfs {
+            if xf.font as usize >= fonts.len()
+                || xf.fill as usize >= fills.len()
+                || xf.border as usize >= borders.len()
+            {
+                return Err("a cell style names a font, fill or border the table does not hold");
+            }
+        }
+        let xf_ids = index_unique(&xfs)?;
+        Ok(StyleTable {
+            fonts,
+            font_ids,
+            fills,
+            fill_ids,
+            borders,
+            border_ids,
+            xfs,
+            xf_ids,
+        })
     }
 
     /// The stored indices for a look.
@@ -1203,12 +1269,27 @@ mod tests {
         sheet
     }
 
+    /// Styling content cells and whole rows and columns leaves the sheet record
+    /// as it was: their looks are in the styles payload (stage S1), not here.
     #[test]
     fn the_adf_sheet_record_is_byte_identical_with_or_without_styles() {
         use crate::adf::codec::{encode_sheet, StringTable};
+        let mut styled = plain_sheet();
+        styled.set_cell_style(0, 1, 3).unwrap();
+        styled.set_row_style(5, 9, 6);
+        styled.set_column_style(0, 0, 7);
+        let plain = encode_sheet(&plain_sheet(), &mut StringTable::new());
+        assert_eq!(plain, encode_sheet(&styled, &mut StringTable::new()));
+    }
+
+    /// A style-only cell is an empty cell record once it is persisted (S1), so
+    /// the sheet record grows by exactly that cell; its look is in the payload.
+    #[test]
+    fn a_style_only_cell_adds_one_empty_record_to_the_sheet() {
+        use crate::adf::codec::{encode_sheet, StringTable};
         let plain = encode_sheet(&plain_sheet(), &mut StringTable::new());
         let styled = encode_sheet(&styled_sheet(), &mut StringTable::new());
-        assert_eq!(plain, styled);
+        assert!(styled.len() > plain.len());
     }
 
     #[test]
@@ -1244,13 +1325,22 @@ mod tests {
         );
     }
 
+    /// Stage S1 writes a style-only cell as an empty record (S0 skipped it). Its
+    /// look is in the styles payload, so the record carries no style of its own.
     #[test]
-    fn a_style_only_cell_is_not_written_to_the_adf_record() {
-        use crate::adf::codec::{encode_sheet, StringTable};
+    fn a_style_only_cell_is_written_as_an_empty_record() {
+        use crate::adf::codec::{decode_sheet, encode_sheet, StringTable};
         let mut sheet = plain_sheet();
-        let plain = encode_sheet(&sheet, &mut StringTable::new());
         sheet.set_cell_style(3, 3, 5).unwrap();
         assert_eq!(sheet.cells.len(), 4);
-        assert_eq!(encode_sheet(&sheet, &mut StringTable::new()), plain);
+        let mut table = StringTable::new();
+        let bytes = encode_sheet(&sheet, &mut table);
+        let strings = table.encode();
+        let heap = crate::adf::codec::StringHeap::parse(&strings).unwrap();
+        let back = decode_sheet(&bytes, &heap).unwrap();
+        assert_eq!(back.cells.len(), 4);
+        let empty = back.cell(3, 3).unwrap();
+        assert!(empty.value.is_empty());
+        assert_eq!(empty.style, 0, "the look is not in the sheet record");
     }
 }

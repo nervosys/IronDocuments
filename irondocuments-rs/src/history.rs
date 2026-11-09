@@ -200,7 +200,8 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         Change::Transaction { .. }
         | Change::Proposal { .. }
         | Change::ProposalResolution { .. }
-        | Change::Compaction { .. } => None,
+        | Change::Compaction { .. }
+        | Change::StyleBase { .. } => None,
     }
 }
 

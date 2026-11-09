@@ -419,7 +419,11 @@ fn kept_operations(
             Change::Transaction { .. } => kept_transactions.contains(&op.id),
             Change::Proposal { .. }
             | Change::ProposalResolution { .. }
-            | Change::Compaction { .. } => true,
+            | Change::Compaction { .. }
+            // The style base marker names the styles chunks of the file it sits
+            // in. It is kept whatever its age, and `build` rewrites it from the
+            // folded styles, so a compacted styled file still opens.
+            | Change::StyleBase { .. } => true,
             _ => op.id >= cut,
         };
         if kept_here {
@@ -565,6 +569,13 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
         let b = serde_json::to_value(book_after).map_err(|e| fail(e.to_string()))?;
         if a != b {
             return Err(fail("the workbook differs, layout or merges included".into()));
+        }
+        // The JSON form leaves styles out, so they are compared by digest: the
+        // table, every sheet's runs and every cell's look.
+        if crate::adf::styles::workbook_digest(book_before)
+            != crate::adf::styles::workbook_digest(book_after)
+        {
+            return Err(fail("the cell styles differ".into()));
         }
     }
 

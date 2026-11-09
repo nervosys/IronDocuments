@@ -360,6 +360,7 @@ fn workbook_undo_removes_new_cells_and_restores_formula_caches_after_reopen() {
     let mut sheet = Sheet::new("Budget");
     sheet.set(Cell::computed(0, 1, "A1*2", Value::Number(0.0)));
     let bytes = irondocuments::writer::xlsx(&Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),
@@ -408,6 +409,7 @@ fn native_undo_restores_exact_floating_point_cell_values() {
         sheet.set(Cell::new(0, 0, Value::Number(number)));
         let bytes = AdfWriter::new().write_workbook(
             &Workbook {
+                styles: Default::default(),
                 sheets: vec![sheet],
                 defined_names: vec![],
                 import_notes: Vec::new(),
@@ -513,6 +515,7 @@ fn headless_workbook_commands_preserve_formulas_and_calculated_values() {
     let mut sheet = Sheet::new("Budget");
     sheet.set(Cell::computed(0, 1, "A1*2", Value::Number(0.0)));
     let book = Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),

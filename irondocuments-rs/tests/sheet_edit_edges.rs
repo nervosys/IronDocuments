@@ -17,6 +17,7 @@ fn num(n: f64) -> Value {
 
 fn book(sheets: Vec<Sheet>) -> Workbook {
     Workbook {
+        styles: Default::default(),
         sheets,
         defined_names: Vec::new(),
         import_notes: Vec::new(),
@@ -151,6 +152,7 @@ fn defined_names_resembling_refs_are_left_alone_and_scope_is_respected() {
     let mut t = Sheet::new("T");
     t.set(Cell::computed(0, 0, "Local+Q1_Total", num(0.0)));
     let mut wb = Workbook {
+        styles: Default::default(),
         sheets: vec![s, t],
         defined_names: vec![
             DefinedName {

@@ -27,6 +27,7 @@ fn book() -> Workbook {
     summary.set(Cell::computed(2, 0, "SUM(Data!A1:A4)", Value::Number(6.0)));
     summary.set(Cell::computed(3, 0, "A1+1", Value::Number(1.0)));
     Workbook {
+        styles: Default::default(),
         sheets: vec![data, summary],
         defined_names: vec![DefinedName {
             name: "Rate".into(),
@@ -450,6 +451,7 @@ fn timing_on_a_million_cells() {
     let mut small = Sheet::new("Small");
     small.set(Cell::computed(0, 0, "Big!A1+1", Value::Number(1.0)));
     let mut wb = Workbook {
+        styles: Default::default(),
         sheets: vec![big, small],
         defined_names: vec![],
         import_notes: Vec::new(),

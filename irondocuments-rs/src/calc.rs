@@ -5096,6 +5096,7 @@ mod tests {
         let mut sheet = Sheet::new("Sheet1");
         for (row, column, value, formula) in cells {
             sheet.set(Cell {
+                style: 0,
                 row: *row,
                 column: *column,
                 value: value.clone(),
@@ -5105,6 +5106,7 @@ mod tests {
             });
         }
         Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
@@ -5300,6 +5302,7 @@ mod tests {
         sheet.set(Cell::computed(0, 0, "OFFSET(A3,1,0)", Value::Number(10.0)));
         sheet.set(Cell::computed(0, 1, "A1*2", Value::Number(999.0)));
         let mut workbook = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
@@ -5349,6 +5352,7 @@ mod tests {
         sheet.set(Cell::computed(1, 0, "Lookup+1", Value::Number(5.0)));
         sheet.set(Cell::computed(2, 0, "Nowhere+1", Value::Empty));
         let mut workbook = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: vec![crate::sheet::DefinedName {
                 name: "Lookup".into(),
@@ -5384,6 +5388,7 @@ mod tests {
         sheet.set(Cell::new(0, 0, Value::Error(CellError::Name)));
         sheet.set(Cell::computed(1, 0, "A1+1", Value::Empty));
         let mut workbook = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
@@ -5528,6 +5533,7 @@ mod tests {
         rates.set(Cell::new(0, 0, Value::Number(0.2)));
         let mut main = Sheet::new("Main");
         main.set(Cell {
+            style: 0,
             row: 0,
             column: 0,
             value: Value::Empty,
@@ -5536,6 +5542,7 @@ mod tests {
             href: None,
         });
         main.set(Cell {
+            style: 0,
             row: 1,
             column: 0,
             value: Value::Empty,
@@ -5545,6 +5552,7 @@ mod tests {
         });
 
         let mut workbook = Workbook {
+            styles: Default::default(),
             sheets: vec![main, rates],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
@@ -5567,6 +5575,7 @@ mod tests {
         let mut sheet = Sheet::new("Sheet1");
         sheet.set(Cell::new(0, 0, Value::Number(0.25)));
         sheet.set(Cell {
+            style: 0,
             row: 1,
             column: 0,
             value: Value::Empty,
@@ -5575,6 +5584,7 @@ mod tests {
             href: None,
         });
         let mut workbook = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: vec![crate::sheet::DefinedName {
                 name: "Tax_Rate".into(),
@@ -5689,6 +5699,7 @@ mod tests {
         let mut sheet = criteria_table();
         sheet.set(Cell::computed(200, 9, formula, Value::Empty));
         let mut workbook = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
@@ -5972,6 +5983,7 @@ mod tests {
         }
 
         let mut workbook = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
@@ -6027,6 +6039,7 @@ mod tests {
             .count() as f64;
 
         let mut workbook = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
@@ -6870,6 +6883,7 @@ mod tests {
             [("exact", exact, false), ("approximate", approximate, true)]
         {
             let mut workbook = Workbook {
+                styles: Default::default(),
                 sheets: vec![sheet],
                 defined_names: Vec::new(),
                 import_notes: Vec::new(),

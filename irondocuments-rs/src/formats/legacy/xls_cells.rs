@@ -1414,6 +1414,7 @@ fn formula_cell(
     let number_format = format_for(pending.xf, decoding.globals);
     match decoded {
         Ok(text) => Ok(Some(Cell {
+            style: 0,
             row: pending.row,
             column: pending.column,
             value: pending.value,
@@ -1444,6 +1445,7 @@ fn formula_cell(
             match pending.value {
                 Value::Empty => Ok(None),
                 value => Ok(Some(Cell {
+                    style: 0,
                     row: pending.row,
                     column: pending.column,
                     value,
@@ -1537,6 +1539,7 @@ fn array_cell(
     match (formula, pending.value) {
         (None, Value::Empty) => None,
         (formula, value) => Some(Cell {
+            style: 0,
             row: pending.row,
             column: pending.column,
             value,
@@ -1586,6 +1589,7 @@ fn push_cell(
         return Ok(());
     }
     cells.push(Cell {
+        style: 0,
         row,
         column,
         value,

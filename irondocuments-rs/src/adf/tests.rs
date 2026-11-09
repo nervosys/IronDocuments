@@ -826,6 +826,7 @@ fn rich_workbook() -> Workbook {
     // A cell far out to the right, so the sparse path is exercised rather than
     // a tidy rectangle.
     sheet.set(SheetCell {
+        style: 0,
         row: 9,
         column: 40,
         value: Value::Number(1.5),
@@ -843,6 +844,7 @@ fn rich_workbook() -> Workbook {
     second.set(SheetCell::new(0, 0, Value::Number(0.2)));
 
     Workbook {
+        styles: Default::default(),
         sheets: vec![sheet, second],
         defined_names: vec![DefinedName {
             name: "Tax_Rate".into(),

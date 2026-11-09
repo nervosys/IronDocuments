@@ -18,6 +18,7 @@ fn book() -> Workbook {
     summary.set(Cell::computed(0, 0, "Rate*10", Value::Empty));
     summary.set(Cell::computed(1, 0, "Local*10", Value::Empty));
     let mut wb = Workbook {
+        styles: Default::default(),
         sheets: vec![data, summary],
         defined_names: vec![
             DefinedName {

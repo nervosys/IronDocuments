@@ -1200,6 +1200,7 @@ fn error_cells_write_to_ods_and_read_back_as_their_excel_names() {
     sheet.set(Cell::computed(0, 0, "1/0", Value::Error(CellError::Div0)));
     sheet.set(Cell::new(1, 0, Value::Error(CellError::NotAvailable)));
     let workbook = Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),

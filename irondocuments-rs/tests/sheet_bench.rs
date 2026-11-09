@@ -102,6 +102,7 @@ fn sheet_scaling() {
     println!("    hits={hits}");
 
     let mut wb = Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: Vec::new(),
         import_notes: Vec::new(),
@@ -183,6 +184,7 @@ fn replay_of_scattered_edits() {
         }
     }
     let wb = Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: Vec::new(),
         import_notes: Vec::new(),

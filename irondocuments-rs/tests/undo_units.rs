@@ -542,6 +542,7 @@ fn book() -> Workbook {
     data.set(Cell::new(0, 0, CellValue::Number(1.0)));
     data.set(Cell::new(1, 0, CellValue::Number(2.0)));
     Workbook {
+        styles: Default::default(),
         sheets: vec![data],
         defined_names: vec![],
         import_notes: Vec::new(),

@@ -19,6 +19,7 @@ fn book() -> Workbook {
     let mut other = Sheet::new("Other");
     other.set(Cell::computed(0, 0, "Data!A2*2", Value::Number(4.0)));
     Workbook {
+        styles: Default::default(),
         sheets: vec![data, other],
         defined_names: vec![],
         import_notes: Vec::new(),

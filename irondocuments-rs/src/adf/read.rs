@@ -313,6 +313,7 @@ impl<'a> AdfDoc<'a> {
             sheets.push(self.base_sheet(index, &heap)?);
         }
         Ok(Workbook {
+            styles: Default::default(),
             sheets,
             defined_names,
             // The ADF workbook directory does not carry import notes; see the
@@ -698,6 +699,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
         )?);
     }
     Ok(Workbook {
+        styles: Default::default(),
         sheets,
         defined_names,
         import_notes: Vec::new(),

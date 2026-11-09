@@ -882,8 +882,10 @@ pub fn encode_sheet(sheet: &Sheet, table: &mut StringTable) -> Vec<u8> {
         out.varint(merge.last_column as u64);
     }
 
-    out.usize(sheet.cells.len());
-    for cell in &sheet.cells {
+    // Style-only cells are not persisted (design stage S0): the file holds no
+    // style, so a cell that carries only one has nothing to write.
+    out.usize(sheet.cells.iter().filter(|cell| !cell.is_style_only()).count());
+    for cell in sheet.cells.iter().filter(|cell| !cell.is_style_only()) {
         out.varint(cell.row as u64);
         out.varint(cell.column as u64);
 
@@ -1008,6 +1010,7 @@ pub fn decode_sheet(bytes: &[u8], heap: &StringHeap<'_>) -> Result<Sheet, AdfErr
         let [formula, number_format, href] = optional;
 
         cells.push(SheetCell {
+            style: 0,
             row,
             column,
             value,
@@ -1045,6 +1048,8 @@ pub fn decode_sheet(bytes: &[u8], heap: &StringHeap<'_>) -> Result<Sheet, AdfErr
     }
 
     Ok(Sheet {
+        row_styles: Vec::new(),
+        column_styles: Vec::new(),
         name,
         cells,
         merges,

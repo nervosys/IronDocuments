@@ -134,6 +134,7 @@ fn workbook_of_one_million_cells() {
         sheets: vec![sheet],
         defined_names: Vec::new(),
         import_notes: Vec::new(),
+        styles: Default::default(),
     };
     let adf = irondocuments::agent_ops::write_adf_workbook(
         &workbook,

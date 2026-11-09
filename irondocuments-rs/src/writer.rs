@@ -381,6 +381,7 @@ mod tests {
         hidden.hidden = true;
         hidden.set(Cell::new(0, 0, Value::Text("kept but hidden".into())));
         Workbook {
+            styles: Default::default(),
             sheets: vec![sheet, hidden],
             defined_names: vec![DefinedName {
                 name: "Total".into(),

@@ -156,6 +156,11 @@ pub struct Workbook {
     /// otherwise here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_notes: Vec<String>,
+    /// The interned cell looks. Owned here because a look is a workbook
+    /// property: two sheets that format alike share one entry. Not serialized
+    /// yet (design stage S0); see `cell_style.rs`.
+    #[serde(skip)]
+    pub styles: crate::cell_style::StyleTable,
 }
 
 impl Workbook {
@@ -247,6 +252,13 @@ pub struct Sheet {
     /// Columns the author hid, by index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_columns: Vec<u32>,
+    /// Style runs over whole rows, sorted and disjoint (see `cell_style.rs`).
+    /// Not serialized yet (design stage S0).
+    #[serde(skip)]
+    pub row_styles: Vec<crate::cell_style::StyleRun>,
+    /// Style runs over whole columns. Not serialized yet (design stage S0).
+    #[serde(skip)]
+    pub column_styles: Vec<crate::cell_style::StyleRun>,
 }
 
 impl Sheet {
@@ -322,10 +334,13 @@ impl Sheet {
 
     /// The extent of the used range, as `(rows, columns)`. Both are exclusive
     /// upper bounds, so an empty sheet is `(0, 0)`.
+    ///
+    /// A style-only cell (see `cell_style.rs`) does not count: formatting an
+    /// empty cell does not make the sheet longer.
     pub fn extent(&self) -> (u32, u32) {
         let mut rows = 0;
         let mut columns = 0;
-        for cell in &self.cells {
+        for cell in self.cells.iter().filter(|cell| !cell.is_style_only()) {
             rows = rows.max(cell.row + 1);
             columns = columns.max(cell.column + 1);
         }
@@ -333,17 +348,22 @@ impl Sheet {
     }
 
     /// The used rows, each as the slice of cells it holds. Rows with no cells
-    /// are not yielded — a sheet is sparse in rows as well as in columns.
+    /// are not yielded — a sheet is sparse in rows as well as in columns. A row
+    /// holding only style-only cells is not used, so it is not yielded either.
     pub fn rows(&self) -> impl Iterator<Item = (u32, &[Cell])> {
         let mut at = 0usize;
-        std::iter::from_fn(move || {
+        std::iter::from_fn(move || loop {
             let first = self.cells.get(at)?;
             let row = first.row;
             let start = at;
             while self.cells.get(at).is_some_and(|cell| cell.row == row) {
                 at += 1;
             }
-            Some((row, &self.cells[start..at]))
+            let cells = &self.cells[start..at];
+            if cells.iter().all(Cell::is_style_only) {
+                continue;
+            }
+            return Some((row, cells));
         })
     }
 
@@ -394,6 +414,12 @@ pub struct Cell {
     pub number_format: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub href: Option<String>,
+    /// Index into the workbook's [`StyleTable`](crate::cell_style::StyleTable);
+    /// `0` is the default look. Not serialized yet (design stage S0): the ADF
+    /// encoder and every serde form ignore it, and a style-only cell is not
+    /// persisted. See `cell_style.rs`.
+    #[serde(skip)]
+    pub style: u32,
 }
 
 impl Cell {

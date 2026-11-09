@@ -1817,6 +1817,7 @@ fn cmd_sheet(
     let rendered = match format {
         "json" => {
             let selected = irondocuments::sheet::Workbook {
+                styles: Default::default(),
                 sheets: sheets.into_iter().cloned().collect(),
                 defined_names: workbook.defined_names.clone(),
                 import_notes: workbook.import_notes.clone(),

@@ -472,6 +472,7 @@ pub fn sheet(data: &[u8], document: &Document, wanted: Option<&str>) -> Result<V
                 PdfError::MissingPart(format!("no sheet named or numbered '{name}'"))
             })?;
             crate::sheet::Workbook {
+                styles: Default::default(),
                 sheets: vec![sheet.clone()],
                 defined_names: workbook.defined_names.clone(),
                 import_notes: workbook.import_notes.clone(),

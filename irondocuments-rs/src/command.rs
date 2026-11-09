@@ -1452,6 +1452,7 @@ mod tests {
         let mut sheet = Sheet::new("Budget");
         sheet.set(Cell::computed(0, 1, "A1*2", Value::Number(0.0)));
         let mut book = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: vec![],
             import_notes: Vec::new(),
@@ -1522,6 +1523,7 @@ mod tests {
         // Nothing stored: it shows #NAME?, and that is recorded.
         sheet.set(Cell::computed(0, 3, "INDIRECT(\"A1\")", Value::Empty));
         let mut book = Workbook {
+            styles: Default::default(),
             sheets: vec![sheet],
             defined_names: vec![],
             import_notes: Vec::new(),

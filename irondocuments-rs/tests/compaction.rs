@@ -447,6 +447,7 @@ fn workbook_scenario() -> (Vec<u8>, Value) {
     let mut notes = Sheet::new("Notes");
     notes.cells = vec![Cell::new(0, 0, CellValue::Text("kept".into()))];
     let workbook = Workbook {
+        styles: Default::default(),
         sheets: vec![sheet, notes],
         defined_names: Vec::new(),
         import_notes: Vec::new(),

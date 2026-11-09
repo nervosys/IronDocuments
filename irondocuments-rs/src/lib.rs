@@ -10,6 +10,7 @@
 pub mod adf;
 pub mod agent_ops;
 pub mod calc;
+pub mod cell_style;
 pub mod command;
 pub mod compaction;
 pub mod container;

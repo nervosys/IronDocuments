@@ -26,6 +26,7 @@
 //! Not handled, and left untouched rather than guessed at: whole-column and
 //! whole-row references (`A:A`, `1:1`), and 3-D references across sheets.
 
+use crate::cell_style::{run_at, set_run, shift_runs, StyleRun};
 use crate::sheet::{column_name, Cell, DefinedName, Range, Sheet, Workbook};
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +123,13 @@ pub struct StructureLayout {
     /// edit alone. Added in ADF 1.8 as tag 11.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merges: Option<Vec<Range>>,
+    /// The sheet's style runs on the edit's axis before the delete, restored
+    /// whole by the undo. In memory only (design stage S0): skipped by serde, so
+    /// the ADF layout records and every serialized form carry none of it. A
+    /// layout read back from a file has `None`, and the undo then leaves the
+    /// runs as the insert shifts them.
+    #[serde(skip)]
+    pub runs: Option<Vec<StyleRun>>,
 }
 
 impl StructureLayout {
@@ -592,6 +600,28 @@ fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
         }
     }
 
+    // Style runs move with their rows or columns. A column inserted inside a
+    // run takes the style of the column to its left, as in Excel; a row
+    // inserted takes none, as its height does not come from a neighbour.
+    match (axis, edit) {
+        (Axis::Row, Edit::Insert { at, count }) => {
+            shift_runs(&mut sheet.row_styles, at, count, false);
+        }
+        (Axis::Row, Edit::Delete { at, count }) => {
+            shift_runs(&mut sheet.row_styles, at, count, true);
+        }
+        (Axis::Column, Edit::Insert { at, count }) => {
+            let inherited = at.checked_sub(1).map_or(0, |left| run_at(&sheet.column_styles, left));
+            shift_runs(&mut sheet.column_styles, at, count, false);
+            if inherited != 0 {
+                set_run(&mut sheet.column_styles, at, at + count - 1, inherited);
+            }
+        }
+        (Axis::Column, Edit::Delete { at, count }) => {
+            shift_runs(&mut sheet.column_styles, at, count, true);
+        }
+    }
+
     if let Some((rows, cols)) = sheet.frozen {
         let n = if axis == Axis::Row { rows } else { cols };
         let n2 = match edit {
@@ -661,6 +691,12 @@ impl Sheet {
         }
         if let Some(merges) = &layout.merges {
             self.merges = merges.clone();
+        }
+        if let Some(runs) = &layout.runs {
+            match s.axis {
+                Axis::Row => self.row_styles = runs.clone(),
+                Axis::Column => self.column_styles = runs.clone(),
+            }
         }
         sizes.resize(layout.len as usize, 0.0);
         for (offset, size) in layout.sizes.iter().enumerate() {
@@ -777,12 +813,19 @@ impl Workbook {
             first < span.end && span.start <= last
         });
         let merges = touched.then(|| sheet.merges.clone());
+        // Always the whole list: a delete takes part of a run, and the parts
+        // that survive cannot be joined back up without knowing what was there.
+        let runs = Some(match s.axis {
+            Axis::Row => sheet.row_styles.clone(),
+            Axis::Column => sheet.column_styles.clone(),
+        });
         Some(StructureLayout {
             len: len as u32,
             sizes: deleted_sizes,
             hidden,
             frozen,
             merges,
+            runs,
         })
     }
 
@@ -1461,6 +1504,7 @@ mod tests {
         let mut t = Sheet::new("T");
         t.set(Cell::computed(0, 0, "S!A3", crate::sheet::Value::Number(5.0)));
         Workbook {
+            styles: Default::default(),
             sheets: vec![s, t],
             defined_names: vec![crate::sheet::DefinedName {
                 name: "N".into(),
@@ -1749,5 +1793,142 @@ mod batch_tests {
         b.apply_batch(&mut batch);
         assert_eq!(a.cells, b.cells);
         assert!(batch.is_empty());
+    }
+}
+
+/// Cell styles through structural edits and their undo (design stage S0). The
+/// undo is the executor's: an insert carrying the layout the delete computed.
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+    use crate::cell_style::{Font, Style, StyleRun};
+    use crate::sheet::Value;
+
+    fn bold() -> Style {
+        Style {
+            font: Font {
+                bold: true,
+                ..Font::default()
+            },
+            ..Style::default()
+        }
+    }
+
+    fn styled_book() -> Workbook {
+        let mut wb = Workbook::default();
+        let mut s = Sheet::new("S");
+        s.set(Cell::new(0, 0, Value::Number(1.0)));
+        s.set(Cell::new(4, 1, Value::Number(2.0)));
+        wb.sheets.push(s);
+        wb.set_column_style(0, 0, 4, &bold()).unwrap();
+        wb.set_row_style(0, 2, 5, &bold()).unwrap();
+        wb.set_cell_style(0, 3, 0, &bold()).unwrap();
+        wb.set_cell_style(0, 9, 9, &bold()).unwrap();
+        wb
+    }
+
+    fn delete_then_undo(before: &Workbook, s: Structure) -> Workbook {
+        let restore = Workbook::inverse_restore(before, 0, s);
+        let layout = Workbook::inverse_layout(before, 0, s);
+        let mut wb = before.clone();
+        wb.apply_structure(0, s, &[], None).unwrap();
+        wb.apply_structure(0, s.inverse(), &restore, layout.as_ref()).unwrap();
+        wb
+    }
+
+    fn delete(axis: Axis, at: u32, count: u32) -> Structure {
+        Structure {
+            axis,
+            delete: true,
+            at,
+            count,
+        }
+    }
+
+    #[test]
+    fn a_column_delete_cuts_its_runs_and_the_undo_restores_them_exactly() {
+        let before = styled_book();
+        let bold_xf = before.styles.find(&bold()).unwrap();
+        let s = delete(Axis::Column, 2, 2);
+        let mut after = before.clone();
+        // The delete itself carries no layout; only its undo does.
+        after.apply_structure(0, s, &[], None).unwrap();
+        // Columns 0..=4 lose columns 2 and 3; the part past them moves to 2..=2,
+        // and the two pieces are one run again.
+        assert_eq!(
+            after.sheets[0].column_styles,
+            vec![StyleRun { first: 0, last: 2, xf: bold_xf }]
+        );
+        // Rows are not touched by a column delete.
+        assert_eq!(after.sheets[0].row_styles, before.sheets[0].row_styles);
+        let undone = delete_then_undo(&before, s);
+        assert_eq!(undone.sheets[0].column_styles, before.sheets[0].column_styles);
+        assert_eq!(undone.sheets[0].row_styles, before.sheets[0].row_styles);
+        assert_eq!(undone.sheets[0].cells, before.sheets[0].cells);
+    }
+
+    #[test]
+    fn a_row_delete_takes_its_styled_cells_and_the_undo_gives_them_back() {
+        let before = styled_book();
+        let s = delete(Axis::Row, 3, 2);
+        let bold_xf = before.styles.find(&bold()).unwrap();
+        let mut after = before.clone();
+        after.apply_structure(0, s, &[], None).unwrap();
+        // The row run 2..=5 loses rows 3 and 4 and keeps 2 and 5, now 2..=3.
+        assert_eq!(
+            after.sheets[0].row_styles,
+            vec![StyleRun { first: 2, last: 3, xf: bold_xf }]
+        );
+        // The style-only cell in row 3 was deleted with its row.
+        assert!(after.sheets[0].cell(3, 0).is_none());
+        let undone = delete_then_undo(&before, s);
+        assert_eq!(undone.sheets[0].row_styles, before.sheets[0].row_styles);
+        assert_eq!(undone.sheets[0].cells, before.sheets[0].cells);
+        assert_eq!(undone.sheets[0].cell_style(3, 0), bold_xf);
+    }
+
+    #[test]
+    fn an_insert_undone_by_its_delete_gives_back_the_same_runs() {
+        let before = styled_book();
+        let mut wb = before.clone();
+        wb.insert_rows(0, 3, 2).unwrap();
+        wb.insert_columns(0, 2, 1).unwrap();
+        // Undo in the executor's order: the inverse of each insert is a delete.
+        wb.apply_structure(0, delete(Axis::Column, 2, 1), &[], None).unwrap();
+        wb.apply_structure(0, delete(Axis::Row, 3, 2), &[], None).unwrap();
+        assert_eq!(wb.sheets[0].row_styles, before.sheets[0].row_styles);
+        assert_eq!(wb.sheets[0].column_styles, before.sheets[0].column_styles);
+    }
+
+    #[test]
+    fn a_layout_carries_the_runs_only_in_memory_and_not_on_the_wire() {
+        let before = styled_book();
+        let s = delete(Axis::Row, 3, 2);
+        let layout = Workbook::inverse_layout(&before, 0, s).unwrap();
+        assert_eq!(layout.runs, Some(before.sheets[0].row_styles.clone()));
+        let json = serde_json::to_string(&layout).unwrap();
+        assert!(!json.contains("runs"), "{json}");
+        let read: StructureLayout = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.runs, None);
+    }
+
+    #[test]
+    fn an_unstyled_delete_has_the_same_layout_it_always_had() {
+        let mut before = Workbook::default();
+        let mut sheet = Sheet::new("S");
+        sheet.set(Cell::new(1, 0, Value::Number(1.0)));
+        before.sheets.push(sheet);
+        let s = delete(Axis::Row, 1, 1);
+        let layout = Workbook::inverse_layout(&before, 0, s).unwrap();
+        assert_eq!(layout.runs, Some(Vec::new()));
+        let json = serde_json::to_string(&layout).unwrap();
+        assert_eq!(
+            json,
+            serde_json::to_string(&StructureLayout {
+                runs: None,
+                ..layout.clone()
+            })
+            .unwrap()
+        );
     }
 }

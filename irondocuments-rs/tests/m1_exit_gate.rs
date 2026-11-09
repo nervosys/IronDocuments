@@ -395,6 +395,7 @@ fn small_workbook() -> Workbook {
         sheet.set(Cell::new(row, 1, CellValue::Number(f64::from(row) * 10.0)));
     }
     Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),
@@ -413,6 +414,7 @@ fn large_workbook() -> Workbook {
         }
     }
     Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),

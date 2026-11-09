@@ -17,6 +17,7 @@ fn book() -> Workbook {
         data.set(Cell::new(row, 0, Value::Number(row as f64)));
     }
     Workbook {
+        styles: Default::default(),
         sheets: vec![data],
         defined_names: vec![],
         import_notes: Vec::new(),

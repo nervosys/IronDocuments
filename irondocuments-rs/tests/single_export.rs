@@ -25,6 +25,7 @@ fn workbook(single: &str) -> Workbook {
     sheet.set(Cell::computed(1, 1, single, Value::Empty));
     sheet.set(Cell::computed(0, 3, "SUM(A1:A3)", Value::Empty));
     Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: Vec::new(),
         import_notes: Vec::new(),

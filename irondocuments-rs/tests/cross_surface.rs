@@ -184,6 +184,7 @@ fn start_workbook() -> irondocuments::sheet::Workbook {
     sheet.set(Cell::new(4, 0, CellValue::Text("Total".into())));
     sheet.set(Cell::computed(4, 1, "B2+B3+B4", CellValue::Number(1740.0)));
     Workbook {
+        styles: Default::default(),
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),

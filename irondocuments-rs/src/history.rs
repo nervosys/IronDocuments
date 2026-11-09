@@ -904,6 +904,7 @@ mod digest_tests {
         let mut second = Sheet::new("Plain");
         second.cells = vec![Cell::new(0, 0, CellValue::Number(2.0))];
         Workbook {
+            styles: Default::default(),
             sheets: vec![busy, plain, second],
             defined_names: vec![
                 DefinedName {

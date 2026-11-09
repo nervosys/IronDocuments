@@ -341,6 +341,76 @@ Measure at S0 and S5: `Cell` size; RSS of a 1M-cell sheet with and without
 styles (release, `-j 2`); reopen time (2.45 s today, `BUDGETS.md`); ADF size of
 unstyled and styled 1M-cell files.
 
+### 6.1 S0 as built
+
+Status: S0 is implemented in `irondocuments-rs` (`src/cell_style.rs`, plus the
+edits in `sheet.rs`, `sheet_edit.rs`, `adf/codec.rs`, `adf/oplog.rs`). Nothing
+is serialized, read, written or rendered yet.
+
+Where the code deviates from sections 1 to 2, or the plan above is wrong:
+
+- **Module name.** `src/cell_style.rs`, not `src/style.rs` as the S0 row says.
+- **Xf has no `numfmt`.** Option A: `number_format` stays on `Cell`, so `Xf` is
+  `{font, fill, border: u32, align}`. Stage B (section 1.2) adds it later.
+- **Interning key.** The design says `HashMap<Vec<u8>, u32>` over a canonical
+  encoding. As built, the component and look maps key on the values themselves
+  (derived `Hash`/`Eq`). There are no floats in the model, so value equality is
+  the canonical encoding. S1 can serialize from the same values.
+- **Theme colour.** `Color::Theme { index, tint, rgb }` keeps the reference and
+  the resolved RGB (owner answer 1). `Indexed` keeps only the palette index;
+  its RGB is resolved in S2.
+- **Cap.** `MAX_CELL_STYLES = 65_535` counts looks including the default at
+  index 0, so the largest index is 65,534. Component lists (fonts, fills,
+  borders) are not capped separately; each new look adds at most one of each.
+  A refused intern changes nothing, and the test asserts that.
+- **Serde.** Section 6 said the run lists are "serde default, skipped when
+  empty". As built, `Cell::style`, `Sheet::row_styles`, `Sheet::column_styles`,
+  `Workbook::styles`, and `StructureLayout::runs` are all `#[serde(skip)]`. The
+  owner rule was that no serialized form carries style data in S0, and skipping
+  is the only way to guarantee that for the empty case too.
+- **Zero on a missing cell.** Section 1.2 does not say what setting style 0 on a
+  cell inside a styled row means. As built it is refused by name
+  (`StyleError::DefaultNeedsCell`), because the only way to say "default here"
+  is an explicit cell with style 0, which is indistinguishable from an ordinary
+  empty cell in the file. Setting 0 on an uncovered missing cell is a no-op.
+  S4 must decide this before proposals carry styles.
+- **Style-only cells** are created by `Sheet::set_cell_style` directly, not only
+  by S4 ops. They are not persisted, not counted by `extent()`, not yielded by
+  `rows()` when a row holds only them, and `encode_sheet` and the restore
+  lists skip them. `holds_content` already treats them as empty, so merge checks
+  did not change.
+- **Inserted columns** inherit the run of the column to their left (section 2.5).
+  At the left edge there is no neighbour, so the new column is uncovered; the
+  design does not say. Inserted rows take no run, as in section 2.5.
+- **Undo of a delete** restores the sheet's whole run list on the edit's axis,
+  taken before the delete, carried in `StructureLayout::runs` (memory only). The
+  undo of an insert is a delete, which needs no layout: runs are kept canonical
+  (sorted, disjoint, no zero, adjacent equal runs merged), so insert followed by
+  delete returns the same list.
+- **Writers.** The xlsx and ODS writers iterate `sheet.cells` and would emit a
+  style-only cell as an empty cell. The S0 contract says no writer changes, so
+  this stays; S3 must skip them or write their style.
+- **Serialized forms that do see a style-only cell.** Its JSON is an empty cell,
+  since it is a real entry in `cells`. This affects the proposal preview and
+  digest only for a workbook that has a style-only cell, which no S0 code path
+  creates. Section 2.4's requirement that the preview digest cover styles is
+  not met yet; it belongs to S4.
+- **SetCell replaces the whole cell.** `Command::SetCell` carries a `Cell`, so
+  an edit that sets a value replaces the style too (style 0 unless the caller
+  sets it). No reader or agent sets styles in S0, so nothing changes today. S4
+  must make value edits keep style, or a styled cell loses its format on the
+  first typed value.
+- **Cell count.** `Workbook::cell_count` still counts style-only cells, because
+  it reads `cells.len()`. Left alone, as the count is an O(1) budget input.
+- **Measured.** `size_of::<Cell>() == 112` is asserted at compile time and in a
+  test. The 1M-cell memory figure is an estimate only: 1,000,000 x 112 B =
+  106.8 MiB, against 99.2 MiB at 104 B. No RSS run was made in S0. The S5 measure
+  in section 6 still stands.
+- **Persistence check.** `encode_sheet` output for a sheet with and without
+  styles is byte-identical (test `the_adf_sheet_record_is_byte_identical...`), and
+  so are the JSON forms for content and runs. The existing goldens
+  (`history_golden`, `undo_units`, `adf_corpus`) are unchanged and pass.
+
 ## 7. Risks
 
 - **Older builds refuse styled files:** intended, but visible; needs a release

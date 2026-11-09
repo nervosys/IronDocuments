@@ -971,8 +971,9 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             out.u8(u8::from(edit.delete));
             out.u32(edit.at);
             out.u32(edit.count);
-            out.usize(restore.len());
-            for (target, cell) in restore {
+            // Style-only cells are not persisted (design stage S0); see codec::encode_sheet.
+            out.usize(restore.iter().filter(|(_, cell)| !cell.is_style_only()).count());
+            for (target, cell) in restore.iter().filter(|(_, cell)| !cell.is_style_only()) {
                 out.u32(*target);
                 out.bytes_with_len(&codec::encode_cell_standalone(cell));
             }
@@ -1014,8 +1015,9 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             out.u32(range.first_column);
             out.u32(range.last_row);
             out.u32(range.last_column);
-            out.usize(restore.len());
-            for (target, cell) in restore {
+            // Style-only cells are not persisted (design stage S0); see codec::encode_sheet.
+            out.usize(restore.iter().filter(|(_, cell)| !cell.is_style_only()).count());
+            for (target, cell) in restore.iter().filter(|(_, cell)| !cell.is_style_only()) {
                 out.u32(*target);
                 out.bytes_with_len(&codec::encode_cell_standalone(cell));
             }
@@ -1256,6 +1258,7 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
                     (frozen, None)
                 };
                 Some(crate::sheet_edit::StructureLayout {
+                    runs: None,
                     len,
                     sizes,
                     hidden,
@@ -1506,6 +1509,7 @@ mod tests {
     #[test]
     fn a_layout_round_trips_under_its_own_tag() {
         let layout = StructureLayout {
+            runs: None,
             len: 4,
             sizes: vec![2.5, 0.0],
             hidden: vec![(0, 1), (3, 2)],
@@ -1549,6 +1553,7 @@ mod tests {
         legacy.u32(1);
 
         let layout = StructureLayout {
+            runs: None,
             len: 4,
             sizes: vec![2.5],
             hidden: vec![(0, 1)],
@@ -1575,6 +1580,7 @@ mod tests {
     #[test]
     fn a_frozen_count_round_trips_under_its_own_tag() {
         let layout = StructureLayout {
+            runs: None,
             len: 4,
             sizes: vec![2.5],
             hidden: vec![(0, 1)],
@@ -1652,6 +1658,7 @@ mod tests {
         ];
         for frozen in [None, Some(3)] {
             let layout = StructureLayout {
+                runs: None,
                 len: 4,
                 sizes: vec![2.5],
                 hidden: vec![(0, 1)],
@@ -1669,6 +1676,7 @@ mod tests {
             }
         }
         let plain = StructureLayout {
+            runs: None,
             len: 4,
             sizes: vec![2.5],
             hidden: vec![(0, 1)],

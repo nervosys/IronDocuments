@@ -887,6 +887,7 @@ fn read_cells(
                 }
 
                 sheet.set(Cell {
+                    style: 0,
                     row: row as u32,
                     column: column as u32,
                     value,

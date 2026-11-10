@@ -795,6 +795,59 @@ Gaps, not fixed:
   touch, so a style change still conflicts with any later edit on its sheet for undo.
 - The reader has no style control in its interface; only the agent action exists.
 
+### 6.7 S3 export, as built
+
+Status: the ODS and xlsx writers export looks. xls is not written: there is no BIFF
+writer in the crate, so the xls path is skipped and nothing is claimed for it. Tests:
+`tests/cell_style_export.rs` (8). The LibreOffice test uses `soffice` when `IRON_SOFFICE`
+or the default install path has it, and skips otherwise.
+
+- **ODS.** Each distinct look becomes an automatic `table-cell` style `X{xf}` (`X{xf}F{fmt}`
+  when a number format is also set). Row and column runs become default cell styles:
+  `table:default-cell-style-name` on `table:table-column`, and on `table:table-row` too,
+  though LibreOffice ignores the row form, so styled rows also get explicit cells. Fonts
+  are declared in `office:font-face-decls` with `svg:font-family`, since LibreOffice drops a
+  font name that has no face declaration. Superscript and subscript are `TSuper`/`TSub`
+  text spans. Indent is 7.5 pt per level.
+- **Extent.** `Sheet::extent()` is content-based, so a styled cell past the last value was
+  silently dropped. The ODS writer now grows the grid by styled cells only.
+- **xlsx.** `Color::Theme` writes `theme` and `tint` with the cached `rgb`. `Color::Indexed`
+  writes `indexed`. The theme part is not written.
+- **Unstyled output.** ODS and xlsx output for every unstyled fixture is byte-identical to
+  the pre-change output (checked on all 88 fixture outputs; the 15 styled fixtures changed).
+
+Asymmetries, import and export:
+
+- The xlsx reader resolves an indexed colour to its RGB on import, so `Indexed` round-trips
+  as `Rgb`. Its palette comes from `xlsx::INDEXED_COLOURS`, which the ODS writer also uses.
+- Theme references resolve against the reader's or Excel's theme. Without a theme part in
+  the file, a custom theme's colours are not reproduced.
+- Non-solid pattern fills are written as their foreground colour, solid.
+- ODS borders: `DashDot`, `SlantDashDot`, `DashDotDot`, `MediumDashDot` and
+  `MediumDashDotDot` are approximated (dashed or dotted).
+- Vertical `Justify` and `Distributed` are not written. Horizontal `Fill`,
+  `CenterContinuous` and `Distributed` are approximated.
+- Stacked text (rotation 255) and diagonal borders are not written or modelled.
+- Looks of cells covered by a merge are not written.
+- The Calibri 11 default font in xlsx reads back with name and size unstated (the S2
+  default-font rule). The look is equivalent, and the test normalises it.
+- LibreOffice 26.8 drops superscript and subscript on import, cell or span. The LibreOffice
+  test normalises `script` to baseline; the model and our ODS reader keep it.
+- LibreOffice's xlsx export drops row and column defaults, so the LibreOffice oracle is its
+  ODS export, read back by our reader.
+- LibreOffice writes an automatic colour as `#000000`. It is equivalent.
+- A styled cell beyond 1024 columns or 4096 rows is refused by the existing bounds check.
+  The refusal is loud.
+
+Bugs found and fixed during the work: the extent drop above; LibreOffice ignoring row
+default cell styles (fixed with explicit cells); font names dropped without
+`svg:font-family`; and tail rows that stored no cells, which LibreOffice gave no column
+defaults (fixed by explicit cells out to the last column run).
+
+Gate: `cargo test --workspace --no-fail-fast`: 70 result blocks, 1660 passed, 0 failed,
+45 ignored. Clippy with `-D warnings`: clean. `cargo check --lib --target wasm32-unknown-unknown`:
+clean.
+
 ## 7. Risks
 
 - **Older builds refuse styled files:** intended, but visible; needs a release

@@ -626,16 +626,30 @@ fn font_xml(font: &Font) -> String {
 }
 
 /// A colour element, or nothing for the automatic colour, which is what a reader
-/// assumes when a colour is absent. A theme colour is written as the RGB it
-/// resolved to: the writer emits no theme part, so a reference would resolve
-/// against a different theme on the way back in.
+/// assumes when a colour is absent.
+///
+/// A theme colour is written as a theme reference (`theme` and `tint`) with the RGB
+/// it resolved to beside it. ECMA-376 allows all of these attributes together. The
+/// writer emits no theme part, so a reader with no theme of its own uses the RGB; a
+/// reader with the file's theme resolves the reference. An indexed colour is written
+/// as its palette index, which the file's own palette (or the default) resolves.
 fn colour_element(tag: &str, color: Color) -> String {
     match color {
         Color::Auto => String::new(),
-        Color::Rgb(rgb) | Color::Theme { rgb, .. } => format!(
+        Color::Rgb(rgb) => format!(
             "<{tag} rgb=\"FF{:02X}{:02X}{:02X}\"/>",
             rgb[0], rgb[1], rgb[2]
         ),
+        Color::Theme { index, tint, rgb } => {
+            let tint = match tint {
+                0 => String::new(),
+                tint => format!(" tint=\"{}\"", f64::from(tint) / 1000.0),
+            };
+            format!(
+                "<{tag} theme=\"{index}\"{tint} rgb=\"FF{:02X}{:02X}{:02X}\"/>",
+                rgb[0], rgb[1], rgb[2]
+            )
+        }
         Color::Indexed(index) => format!("<{tag} indexed=\"{index}\"/>"),
     }
 }

@@ -2,9 +2,234 @@
 //! Conservative literal-cell OpenDocument spreadsheet output.
 use crate::{
     PdfError,
+    cell_style::{BorderStyle, Color, Fill, HAlign, Script, Side, Style, Underline, VAlign},
     sheet::{CM_PER_CHAR_UNIT, CM_PER_POINT, Sheet, Value, Workbook},
     sheet_edit::{MAX_COLUMNS, MAX_ROWS},
 };
+use std::collections::HashSet;
+
+/// Indent levels are written as this many points each, which is what the reader
+/// divides by (LibreOffice's Excel-compatible width of one level).
+const POINTS_PER_INDENT_LEVEL: f64 = 7.5;
+
+/// The last column of a worksheet, which bounds the column declarations.
+const LAST_COLUMN_COUNT: u32 = 16_384;
+
+/// The name of the automatic cell style for a look and, optionally, the data style
+/// (the number format's index) of the same cell. A look without a format is `X{xf}`.
+fn look_style_name(xf: u32, format: Option<usize>) -> String {
+    match format {
+        None => format!("X{xf}"),
+        Some(index) => format!("X{xf}F{index}"),
+    }
+}
+
+/// Records that a look, with its data style, needs an automatic style. Each pair is
+/// listed once, in first-use order, so the output is the same for the same workbook.
+fn note_look(
+    looks: &mut Vec<(u32, Option<usize>)>,
+    ids: &mut HashSet<(u32, Option<usize>)>,
+    xf: u32,
+    format: Option<usize>,
+) {
+    if xf != 0 && ids.insert((xf, format)) {
+        looks.push((xf, format));
+    }
+}
+
+/// The automatic text style of a superscript or subscript span, if the script has one.
+fn script_span(script: Script) -> Option<&'static str> {
+    match script {
+        Script::Baseline => None,
+        Script::Superscript => Some("TSuper"),
+        Script::Subscript => Some("TSub"),
+    }
+}
+
+/// ` table:style-name="X{xf}"` for a look, or nothing for the default look.
+fn look_attribute(xf: u32) -> String {
+    match xf {
+        0 => String::new(),
+        xf => format!(" table:style-name=\"{}\"", look_style_name(xf, None)),
+    }
+}
+
+/// An ODF `#rrggbb` colour. The automatic colour is `None`; an indexed colour is
+/// its palette entry (the default palette, which is what a file without its own
+/// palette means). The model keeps an indexed colour's index, so it is resolved here.
+fn odf_colour(color: Color) -> Option<String> {
+    let rgb = match color {
+        Color::Auto => return None,
+        Color::Rgb(rgb) | Color::Theme { rgb, .. } => rgb,
+        Color::Indexed(index) => {
+            crate::formats::ooxml::xlsx::INDEXED_COLOURS
+                .get(usize::from(index))
+                .map(|hex| crate::formats::ooxml::xlsx::constant_rgb(hex))?
+        }
+    };
+    Some(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
+}
+
+/// The background colour of a fill. A pattern other than solid is written as its
+/// foreground colour, solid: ODF has no pattern fills, so the pattern is not kept.
+fn odf_background(fill: &Fill) -> Option<String> {
+    match fill.pattern {
+        0 => None,
+        _ => odf_colour(fill.fg),
+    }
+}
+
+/// One border edge as ODF writes it, `width style colour`. Styles ODF has no word
+/// for are written as the nearest one (see the design document, section 6.7).
+fn odf_side(side: &Side) -> String {
+    let (width, kind) = match side.style {
+        BorderStyle::None => return "none".into(),
+        BorderStyle::Hair => ("0.1pt", "solid"),
+        BorderStyle::Thin => ("0.75pt", "solid"),
+        BorderStyle::Medium => ("1.5pt", "solid"),
+        BorderStyle::Thick => ("2.5pt", "solid"),
+        BorderStyle::Double => ("0.75pt", "double"),
+        BorderStyle::Dotted | BorderStyle::DashDotDot => ("0.75pt", "dotted"),
+        BorderStyle::Dashed | BorderStyle::DashDot | BorderStyle::SlantDashDot => {
+            ("0.75pt", "dashed")
+        }
+        BorderStyle::MediumDashed | BorderStyle::MediumDashDot | BorderStyle::MediumDashDotDot => {
+            ("1.5pt", "dashed")
+        }
+    };
+    match odf_colour(side.color) {
+        Some(colour) => format!("{width} {kind} {colour}"),
+        None => format!("{width} {kind}"),
+    }
+}
+
+/// The attributes of one `style:table-cell-properties` element for a look: fill,
+/// borders, vertical alignment, wrapping and rotation.
+fn cell_properties(style: &Style) -> String {
+    let mut out = String::new();
+    if let Some(colour) = odf_background(&style.fill) {
+        out.push_str(&format!(" fo:background-color=\"{colour}\""));
+    }
+    let edges = [
+        ("fo:border-left", &style.border.left),
+        ("fo:border-right", &style.border.right),
+        ("fo:border-top", &style.border.top),
+        ("fo:border-bottom", &style.border.bottom),
+    ];
+    for (name, side) in edges {
+        if side.style != BorderStyle::None {
+            out.push_str(&format!(" {name}=\"{}\"", odf_side(side)));
+        }
+    }
+    match style.align.vertical {
+        VAlign::Top => out.push_str(" style:vertical-align=\"top\""),
+        VAlign::Center => out.push_str(" style:vertical-align=\"middle\""),
+        // Bottom is the default. Justify and distributed have no ODF word: not written.
+        VAlign::Bottom | VAlign::Justify | VAlign::Distributed => {}
+    }
+    if style.align.wrap {
+        out.push_str(" fo:wrap-option=\"wrap\"");
+    }
+    // ODF counts degrees anticlockwise; 91 to 180 clockwise is 450 minus the angle.
+    // 255 (stacked text) has no ODF form and is not written.
+    match style.align.rotation {
+        1..=90 => out.push_str(&format!(" style:rotation-angle=\"{}\"", style.align.rotation)),
+        91..=180 => out.push_str(&format!(
+            " style:rotation-angle=\"{}\"",
+            450 - u32::from(style.align.rotation)
+        )),
+        _ => {}
+    }
+    out
+}
+
+/// The attributes of one `style:paragraph-properties` element: horizontal alignment
+/// and the indent, which the reader takes from the paragraph's margin.
+fn paragraph_properties(style: &Style) -> String {
+    let mut out = String::new();
+    let align = match style.align.horizontal {
+        HAlign::Left => Some("start"),
+        HAlign::Right => Some("end"),
+        HAlign::Center | HAlign::CenterContinuous => Some("center"),
+        HAlign::Justify | HAlign::Distributed => Some("justify"),
+        // General and fill have no ODF alignment of their own; not written.
+        HAlign::General | HAlign::Fill => None,
+    };
+    if let Some(align) = align {
+        out.push_str(&format!(
+            " style:text-align-source=\"fix\" fo:text-align=\"{align}\""
+        ));
+    }
+    if style.align.indent > 0 {
+        out.push_str(&format!(
+            " fo:margin-left=\"{}pt\"",
+            f64::from(style.align.indent) * POINTS_PER_INDENT_LEVEL
+        ));
+    }
+    out
+}
+
+/// The attributes of one `style:text-properties` element: the font.
+fn text_properties(style: &Style) -> Result<String, PdfError> {
+    let font = &style.font;
+    let mut out = String::new();
+    if let Some(name) = &font.name {
+        out.push_str(&format!(" style:font-name=\"{}\"", escaped(name)?));
+    }
+    if font.size > 0 {
+        out.push_str(&format!(" fo:font-size=\"{}pt\"", f64::from(font.size) / 100.0));
+    }
+    if font.bold {
+        out.push_str(" fo:font-weight=\"bold\"");
+    }
+    if font.italic {
+        out.push_str(" fo:font-style=\"italic\"");
+    }
+    match font.underline {
+        Underline::None => {}
+        Underline::Single => out.push_str(
+            " style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"",
+        ),
+        Underline::Double => out.push_str(
+            " style:text-underline-style=\"solid\" style:text-underline-type=\"double\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"",
+        ),
+    }
+    if font.strike {
+        out.push_str(" style:text-line-through-style=\"solid\"");
+    }
+    if let Some(colour) = odf_colour(font.color) {
+        out.push_str(&format!(" fo:color=\"{colour}\""));
+    }
+    match font.script {
+        Script::Baseline => {}
+        Script::Superscript => out.push_str(" style:text-position=\"super 58%\""),
+        Script::Subscript => out.push_str(" style:text-position=\"sub 58%\""),
+    }
+    Ok(out)
+}
+
+/// One automatic `table-cell` style for a look, with its data style when it has a
+/// number format. It has no parent: ODF then starts from the default cell style,
+/// and every property the look states is written here.
+fn look_style(name: &str, style: &Style, data_style: Option<usize>) -> Result<String, PdfError> {
+    let data = data_style.map_or(String::new(), |index| format!(" style:data-style-name=\"N{index}\""));
+    let mut out = format!("<style:style style:name=\"{name}\" style:family=\"table-cell\"{data}>");
+    let cell = cell_properties(style);
+    if !cell.is_empty() {
+        out.push_str(&format!("<style:table-cell-properties{cell}/>"));
+    }
+    let text = text_properties(style)?;
+    if !text.is_empty() {
+        out.push_str(&format!("<style:text-properties{text}/>"));
+    }
+    let paragraph = paragraph_properties(style);
+    if !paragraph.is_empty() {
+        out.push_str(&format!("<style:paragraph-properties{paragraph}/>"));
+    }
+    out.push_str("</style:style>");
+    Ok(out)
+}
+
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
 fn escaped(text: &str) -> Result<String, PdfError> {
     if text.chars().any(|c| {
@@ -170,7 +395,14 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     let mut names = std::collections::HashSet::new();
     let mut extents = Vec::new();
     let mut merge_maps = Vec::new();
+    // The looks that need an automatic style: each cell look with its number format
+    // (as its index), and each look a row or column default gives.
+    let mut looks = Vec::<(u32, Option<usize>)>::new();
+    let mut look_ids = HashSet::<(u32, Option<usize>)>::new();
     for sheet in &workbook.sheets {
+        for run in sheet.row_styles.iter().chain(&sheet.column_styles) {
+            note_look(&mut looks, &mut look_ids, run.xf, None);
+        }
         if sheet.name.trim().is_empty() || !names.insert(sheet.name.to_lowercase()) {
             return Err(fail("invalid or duplicate ODS worksheet name"));
         }
@@ -218,6 +450,12 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         }
         let merge_map = crate::ods_merges::positions(sheet)?;
         let (mut rows, mut columns) = sheet.extent();
+        // A styled cell with no content is written too, so it extends the grid. Unstyled
+        // empty cells do not, as before, which keeps an unstyled workbook's output the same.
+        for cell in sheet.cells.iter().filter(|cell| cell.style != 0) {
+            rows = rows.max(cell.row.saturating_add(1));
+            columns = columns.max(cell.column.saturating_add(1));
+        }
         for m in &sheet.merges {
             rows = rows.max(m.last_row + 1);
             columns = columns.max(m.last_column + 1);
@@ -267,6 +505,16 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                 )?;
                 format_index.insert(format.clone(), formats.len());
                 formats.push(sections);
+            }
+            if cell.style != 0 {
+                if workbook.style_at(cell.style).is_none() {
+                    return Err(fail("a cell names a style the workbook does not hold"));
+                }
+                let format = cell
+                    .number_format
+                    .as_ref()
+                    .and_then(|format| format_index.get(format).copied());
+                note_look(&mut looks, &mut look_ids, cell.style, format);
             }
             if matches!(cell.value,Value::Number(n) if !n.is_finite()) {
                 return Err(fail("ODS literal writer requires finite numbers"));
@@ -320,10 +568,61 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     for (index, length) in row_styles.iter().enumerate() {
         number_styles.push_str(&format!("<style:style style:name=\"ro{index}\" style:family=\"table-row\"><style:table-row-properties style:row-height=\"{length}\" style:use-optimal-row-height=\"false\"/></style:style>"));
     }
+    // The looks of cells, and of row and column defaults. Only the looks in use are
+    // written, so a workbook without looks has none of these.
+    let mut scripts = HashSet::new();
+    // The font faces the looks name, declared as ODF requires: LibreOffice does not bind a
+    // `style:font-name` that no face declares.
+    let mut faces = Vec::<String>::new();
+    for &(xf, format) in &looks {
+        let style = workbook
+            .style_at(xf)
+            .ok_or_else(|| fail("a cell style is not in the workbook's table"))?;
+        scripts.insert(style.font.script);
+        if let Some(name) = &style.font.name
+            && !faces.contains(name)
+        {
+            faces.push(name.clone());
+        }
+        number_styles.push_str(&look_style(&look_style_name(xf, format), &style, format)?);
+    }
+    // The text styles of the superscript and subscript spans, for the looks that use them.
+    for script in [Script::Superscript, Script::Subscript] {
+        if let (true, Some(name)) = (scripts.contains(&script), script_span(script)) {
+            let position = match script {
+                Script::Subscript => "sub 58%",
+                _ => "super 58%",
+            };
+            number_styles.push_str(&format!(
+                "<style:style style:name=\"{name}\" style:family=\"text\"><style:text-properties style:text-position=\"{position}\"/></style:style>"
+            ));
+        }
+    }
     body = body.replace(
         "</office:automatic-styles>",
         &format!("{number_styles}</office:automatic-styles>"),
     );
+    if !faces.is_empty() {
+        // Each face names its family in `svg:font-family`, which needs the SVG namespace.
+        // The namespace is declared only here, so a workbook without fonts is unchanged.
+        body = body.replacen(
+            "xmlns:loext=",
+            "xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" xmlns:loext=",
+            1,
+        );
+        let mut decls = String::new();
+        for face in &faces {
+            let name = escaped(face)?;
+            decls.push_str(&format!(
+                "<style:font-face style:name=\"{name}\" svg:font-family=\"&apos;{name}&apos;\"/>"
+            ));
+        }
+        body = body.replacen(
+            "<office:automatic-styles>",
+            &format!("<office:font-face-decls>{decls}</office:font-face-decls><office:automatic-styles>"),
+            1,
+        );
+    }
     for (index, ((sheet, (rows, columns)), merge_map)) in
         workbook.sheets.iter().zip(extents).zip(merge_maps).enumerate()
     {
@@ -337,6 +636,7 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             }
         ));
         // Adjacent columns that share a width and visibility become one repeated element.
+        // A column's key: its width, whether it is hidden, and its default look.
         let column_key = |column: u32| {
             let width = sheet
                 .column_widths
@@ -344,11 +644,22 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                 .copied()
                 .filter(|w| *w > 0.0)
                 .map(column_length);
-            (width, sheet.hidden_columns.contains(&column))
+            (
+                width,
+                sheet.hidden_columns.contains(&column),
+                sheet.column_style(column),
+            )
         };
         // Widths past the grid are declared without cells, so they cost no grid positions.
-        let table_columns =
-            columns.max(u32::try_from(sheet.column_widths.len()).unwrap_or(u32::MAX));
+        // So are column looks, which LibreOffice carries to the edge of the sheet.
+        let run_end = sheet
+            .column_styles
+            .last()
+            .map_or(0, |run| run.last.saturating_add(1));
+        let table_columns = columns
+            .max(u32::try_from(sheet.column_widths.len()).unwrap_or(u32::MAX))
+            .max(run_end)
+            .min(LAST_COLUMN_COUNT);
         let mut column = 0;
         while column < table_columns {
             let key = column_key(column);
@@ -367,14 +678,27 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             } else {
                 ""
             };
+            let default_look = match key.2 {
+                0 => String::new(),
+                xf => format!(
+                    " table:default-cell-style-name=\"{}\"",
+                    look_style_name(xf, None)
+                ),
+            };
             let repeat = if end - column > 1 {
                 format!(" table:number-columns-repeated=\"{}\"", end - column)
             } else {
                 String::new()
             };
-            body.push_str(&format!("<table:table-column{style}{visibility}{repeat}/>"));
+            body.push_str(&format!(
+                "<table:table-column{style}{visibility}{default_look}{repeat}/>"
+            ));
             column = end;
         }
+        let column_run_end = sheet
+            .column_styles
+            .last()
+            .map_or(0, |run| run.last.saturating_add(1));
         for row in 0..rows {
             let mut attributes = String::new();
             let height = sheet
@@ -390,9 +714,23 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             if sheet.hidden_rows.contains(&row) {
                 attributes.push_str(" table:visibility=\"collapse\"");
             }
+            if sheet.row_style(row) != 0 {
+                attributes.push_str(&format!(
+                    " table:default-cell-style-name=\"{}\"",
+                    look_style_name(sheet.row_style(row), None)
+                ));
+            }
             body.push_str(&format!("<table:table-row{attributes}>"));
+            // A row with a look states it in every column, since LibreOffice does not
+            // take a row's default cell style for the cells the row does not store.
+            // The cells of a row run to the last column a column look reaches, for the same
+            // reason: LibreOffice does not apply a column default to a row that stores nothing.
+            let end_column = match sheet.row_style(row) {
+                0 => columns.max(column_run_end),
+                _ => LAST_COLUMN_COUNT,
+            };
             let mut column = 0;
-            while column < columns {
+            while column < end_column {
                 let merge = merge_map.get(&(row, column)).map(|i| &sheet.merges[*i]);
                 if merge.is_some_and(|m| (row, column) != (m.first_row, m.first_column)) {
                     body.push_str("<table:covered-table-cell/>");
@@ -410,21 +748,27 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                     .unwrap_or_default();
                 if merge.is_some() && sheet.cell(row, column).is_none() {
                     // A merge whose top-left cell holds nothing still spans its cells.
-                    body.push_str(&format!("<table:table-cell{span}/>"));
+                    let look = look_attribute(sheet.resolved_style(row, column));
+                    body.push_str(&format!("<table:table-cell{look}{span}/>"));
                     column += 1;
                     continue;
                 }
                 let Some(cell) = sheet.cell(row, column) else {
+                    // A position with no cell shows the look its row or column gives it.
+                    // Runs of one look share an element; a position is one or the other.
+                    let look = sheet.resolved_style(row, column);
                     let start = column;
                     column += 1;
-                    while column < columns
+                    while column < end_column
                         && sheet.cell(row, column).is_none()
                         && !merge_map.contains_key(&(row, column))
+                        && sheet.resolved_style(row, column) == look
                     {
                         column += 1;
                     }
                     body.push_str(&format!(
-                        "<table:table-cell table:number-columns-repeated=\"{}\"/>",
+                        "<table:table-cell{} table:number-columns-repeated=\"{}\"/>",
+                        look_attribute(look),
                         column - start
                     ));
                     continue;
@@ -458,6 +802,17 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                     None => attrs,
                 };
                 let style = match (&cell.number_format, &cell.formula) {
+                    // A look names its own automatic style, with the cell's format.
+                    _ if cell.style != 0 => {
+                        let format = cell
+                            .number_format
+                            .as_ref()
+                            .and_then(|format| format_index.get(format).copied());
+                        format!(
+                            " table:style-name=\"{}\"",
+                            look_style_name(cell.style, format)
+                        )
+                    }
                     (Some(format), _) => format_index
                         .get(format)
                         .map(|i| format!(" table:style-name=\"C{i}\""))
@@ -472,7 +827,24 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                         escaped(href)?
                     ));
                 }
-                body.push_str(&paragraph(&cell.value.to_text())?);
+                // LibreOffice takes a cell's script position from a span of its text, not from
+                // the cell style, so the text is spanned when it has one. The cell style keeps
+                // it too, which is what the reader takes.
+                let text = paragraph(&cell.value.to_text())?;
+                let span = match cell.style {
+                    0 => None,
+                    xf => workbook
+                        .style_at(xf)
+                        .and_then(|style| script_span(style.font.script)),
+                };
+                match span {
+                    Some(name) if !text.is_empty() => {
+                        body.push_str(&format!(
+                            "<text:span text:style-name=\"{name}\">{text}</text:span>"
+                        ));
+                    }
+                    _ => body.push_str(&text),
+                }
                 if cell.href.is_some() {
                     body.push_str("</text:a>");
                 }
@@ -483,6 +855,62 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             if body.len() > 64 * 1024 * 1024 {
                 return Err(fail("ODS content exceeds 64 MiB"));
             }
+        }
+        // Rows past the grid that a row look reaches carry no cells: one empty row
+        // element repeats each run of rows that share a look. The grid bound does not
+        // count them, since they hold no positions.
+        // A column look runs to the last row of the grid, so the tail reaches it when there
+        // is one. Each run of rows is one element, so this costs the same at any height.
+        let row_run_end = sheet
+            .row_styles
+            .last()
+            .map_or(0, |run| run.last.saturating_add(1));
+        let run_end = match column_run_end {
+            0 => row_run_end,
+            _ => row_run_end.max(MAX_ROWS),
+        };
+        let mut row = rows;
+        while row < run_end {
+            let look = sheet.row_style(row);
+            let mut end = row + 1;
+            while end < run_end && sheet.row_style(end) == look {
+                end += 1;
+            }
+            match look {
+                0 if column_run_end == 0 => body.push_str(&format!(
+                    "<table:table-row table:number-rows-repeated=\"{}\"/>",
+                    end - row
+                )),
+                0 => {
+                    // Column looks are stated in each row, as the rows within the grid state them.
+                    let mut cells = String::new();
+                    let mut column = 0;
+                    while column < column_run_end {
+                        let look = sheet.column_style(column);
+                        let mut next = column + 1;
+                        while next < column_run_end && sheet.column_style(next) == look {
+                            next += 1;
+                        }
+                        cells.push_str(&format!(
+                            "<table:table-cell{} table:number-columns-repeated=\"{}\"/>",
+                            look_attribute(look),
+                            next - column
+                        ));
+                        column = next;
+                    }
+                    body.push_str(&format!(
+                        "<table:table-row table:number-rows-repeated=\"{}\">{cells}</table:table-row>",
+                        end - row
+                    ));
+                }
+                xf => body.push_str(&format!(
+                    "<table:table-row table:default-cell-style-name=\"{}\" table:number-rows-repeated=\"{}\"><table:table-cell{} table:number-columns-repeated=\"{LAST_COLUMN_COUNT}\"/></table:table-row>",
+                    look_style_name(xf, None),
+                    end - row,
+                    look_attribute(xf)
+                )),
+            }
+            row = end;
         }
         // Names scoped to this sheet sit inside its table, as LibreOffice writes them.
         let scoped: Vec<&crate::sheet::DefinedName> = workbook

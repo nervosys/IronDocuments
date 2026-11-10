@@ -478,6 +478,9 @@ pub(crate) const INDEXED_COLOURS: [&str; 64] = [
 /// What colour and theme lookups need: the theme colours and the palette.
 struct Palette {
     theme: [[u8; 3]; 12],
+    /// Whether the file has a theme part. Without one a theme reference cannot
+    /// be resolved from the file, so a cached RGB beside it is what it means.
+    theme_part: bool,
     indexed: Vec<[u8; 3]>,
 }
 
@@ -690,23 +693,36 @@ fn read_colour(element: &Element, palette: &Palette) -> Color {
     if matches!(element.attr_local("auto"), Some("1") | Some("true")) {
         return Color::Auto;
     }
-    if let Some(rgb) = element.attr_local("rgb").and_then(hex_rgb) {
-        return Color::Rgb(rgb);
-    }
+    let cached = element.attr_local("rgb").and_then(hex_rgb);
     if let Some(index) = element.attr_local("theme").and_then(|t| t.parse::<u8>().ok()) {
-        let Some(base) = palette.theme.get(usize::from(index)) else {
-            return Color::Auto;
-        };
         let tint = element
             .attr_local("tint")
             .and_then(|t| t.parse::<f64>().ok())
             .filter(|t| t.is_finite())
             .map_or(0, |t| (t.clamp(-1.0, 1.0) * 1000.0).round() as i16);
-        return Color::Theme {
-            index,
-            tint,
-            rgb: tinted(*base, tint),
-        };
+        // A theme reference is resolved against the file's theme part. Without one,
+        // a cached RGB beside it (what this crate's writer leaves) is the colour.
+        match (palette.theme.get(usize::from(index)), cached) {
+            (Some(base), _) if palette.theme_part => {
+                return Color::Theme {
+                    index,
+                    tint,
+                    rgb: tinted(*base, tint),
+                };
+            }
+            (_, Some(rgb)) => return Color::Theme { index, tint, rgb },
+            (Some(base), None) => {
+                return Color::Theme {
+                    index,
+                    tint,
+                    rgb: tinted(*base, tint),
+                };
+            }
+            (None, None) => return Color::Auto,
+        }
+    }
+    if let Some(rgb) = cached {
+        return Color::Rgb(rgb);
     }
     if let Some(index) = element.attr_local("indexed").and_then(|t| t.parse::<usize>().ok()) {
         // 64 and 65 are the system foreground and background, not palette entries.
@@ -1073,9 +1089,12 @@ impl CellStyles {
         let Some(bytes) = archive.read_optional(&resolve_path(base, "styles.xml")) else {
             return styles;
         };
-        let theme = Theme::read(archive.read_optional(&resolve_path(base, "theme/theme1.xml")));
+        let theme_bytes = archive.read_optional(&resolve_path(base, "theme/theme1.xml"));
+        let theme_part = theme_bytes.is_some();
+        let theme = Theme::read(theme_bytes);
         let palette = Palette {
             theme: theme.colours,
+            theme_part,
             indexed: read_palette(&bytes),
         };
 

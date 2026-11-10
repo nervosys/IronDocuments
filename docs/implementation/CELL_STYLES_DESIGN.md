@@ -501,6 +501,69 @@ Tests (in `irondocuments-rs`):
 Byte identity: the goldens that pin unstyled bytes pass unchanged (`history_golden`,
 `undo_units`, `adf_corpus`, `persistence_faults`, `revision_token`, `compaction`).
 
+### 6.3 S2 as built, xlsx only
+
+Status: the xlsx reader and the xlsx writer's styles are implemented in `irondocuments-rs`
+(`src/formats/ooxml/xlsx.rs`, `src/writer.rs`), with `tests/xlsx_cell_styles.rs`. xls
+(S2) and ODS (`formats/odf/cell_look.rs`) are separate rounds. Export of ODS is not touched.
+
+Where the code deviates from section 3, or the plan above is wrong:
+
+- **Looks are resolved lazily.** `<cellXfs>` is parsed once, into looks by value. An entry
+  is interned into the table the first time a cell or a row or column uses it, so an entry
+  nothing uses costs nothing, and the cap refuses only looks in use. Over the cap, the look
+  is the default and one grouped note (`loss::STYLE_CAP`, workbook level) counts them.
+- **Default font.** A font equal to font 0 is `Font::default()`, so the application font is
+  the workbook's default look and a plain file has no styles. The face of font 0 is not kept:
+  when it is not Calibri 11 and the workbook has looks of its own, one note says so
+  (`loss::DEFAULT_FONT`). The writer writes Calibri 11 as its default font.
+- **Theme colours.** `Color::Theme { index, tint, rgb }` as the design says. The tint is
+  quantised to thousandths before the RGB is worked out, so the stored tint and the RGB agree
+  and a round trip cannot move a channel by one. Tint uses ECMA-376's HLS rule. Theme faces
+  (`+mn-lt`, `+mj-lt`, or a scheme) resolve to the theme's face name. With no theme part, the
+  Office 2007 theme is used.
+- **Export writes theme colours as RGB.** The writer emits no `theme1.xml`, so a reference
+  would resolve against a different theme on re-import. The round trip is therefore exact
+  for every field but the theme reference: the RGB it resolved to comes back as `Color::Rgb`.
+  Writing a theme part or theme references is S3 work.
+- **Indexed colours are RGB on import.** The palette is the file's own `<indexedColors>` or
+  the default 64 entries, and `Color::Indexed` is not produced by the reader. Indexes 64 and 65
+  (system foreground and background) are automatic.
+- **Lossy cases, named.** A gradient is kept as its first stop, as a solid fill
+  (`GRADIENT_FILL`); a pattern other than solid or none is kept by pattern (`PATTERN_FILL`); a
+  diagonal border is dropped (`DIAGONAL_BORDER`); cell protection (`CELL_PROTECTION`); shrink to
+  fit, reading order, justified last line, quote prefix (`CELL_OPTIONS`); shadow, outline,
+  condensed, extended fonts (`FONT_EFFECTS`); named styles are kept as their looks, and their
+  names and links are not (`NAMED_STYLES`). Each note is grouped per sheet and kind and names
+  the first cell that uses the look.
+- **Row and column formats.** `<col style>` fills a per-column array of at most 16,384
+  entries, and `<row s customFormat>` fills a map of rows; each becomes a run list, normalised
+  once at the end. A cell with no value or formula is a style-only cell only when its look
+  differs from the look its row or column already gives it. A cell that does not differ is not
+  created, which is the memory rule: a formatted million-row column reads to no cells.
+  An empty `<c>` with look 0 inside a formatted row or column cannot be expressed by a style-only
+  cell (S0 refuses it), so it is dropped and noted (`RESET_CELLS`).
+- **A cell's own style decides.** A cell that exists takes its own `s` (0 when absent), as
+  section 1.2 says. A content cell in a formatted row keeps its own look.
+- **Number formats on empty cells.** A style-only cell carries no number format, as before
+  this stage: an empty cell's format was never kept, and S2 does not change that.
+- **Writer.** A workbook with more than the default look, or with any row or column run, gets
+  a `styles.xml` built from the table: fonts (default font as Calibri 11), fills (`none`,
+  `gray125`, then the table's own), borders, and one `cellXfs` entry per distinct (look, number
+  format) pair in use, with `alignment`. Row runs are one `<row s customFormat>` per row, since
+  the format has no other form; column runs are `<col style>`, clipped past the last stated
+  column. A workbook with no looks writes the header it always had, byte for byte.
+- **Not written.** `dxfs`, `cellStyleXfs` beyond the one default entry, named styles, protection,
+  diagonal borders (their absence is what they become), and theme parts. S3 owns these.
+- **Measured.** `tests/xlsx_cell_styles.rs`: a formatted column of 1,000,000 rows read to 0 cells
+  and 1 column run, with peak working set 129.9 MiB against 112.7 MiB for the same million
+  rows without the format (debug build; the difference is the larger input). Materialising
+  the same million cells would cost 1,000,000 x 112 B, about 107 MiB.
+- **LibreOffice.** `tests/fixtures/lo/styles/styled.xlsx` is LibreOffice's writing of the
+  crate's own styled output, and reads back with its bold, italic, colour, fill, border,
+  alignment and indent intact. Converted to HTML, the five styled cells of that file and of
+  the crate's re-export have identical markup.
+
 ## 7. Risks
 
 - **Older builds refuse styled files:** intended, but visible; needs a release

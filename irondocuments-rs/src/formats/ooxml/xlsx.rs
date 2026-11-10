@@ -17,8 +17,12 @@
 //! a spreadsheet full of integers.
 
 use crate::PdfError;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use crate::cell_style::{
+    Align, Border, BorderStyle, Color, Fill, Font, HAlign, Script, Side, Style, StyleRun,
+    StyleTable, Underline, VAlign, normalize,
+};
 use crate::container::zip::ZipArchive;
 use crate::doc::{Block, Section, SemanticDoc, Table};
 use crate::formats::SheetCell;
@@ -406,19 +410,661 @@ fn read_cell_value(
     }
 }
 
-/// Which cell styles show a date.
+/// Which cell styles show a date, and which looks the workbook uses.
 ///
 /// A `<c>` carries `s="N"`, an index into `<cellXfs>`; that entry names a
 /// number format; and the format decides whether the stored number is a
 /// quantity or a moment. Without reading the chain a date cell reports its
 /// serial -- `46095` for 2026-03-14 -- which is the truth of the file and not
 /// the answer to the question.
+///
+/// The same entries are also the cell looks (font, fill, border, alignment).
+/// Each one is resolved here, by value, against the fonts, fills, borders and
+/// the theme and palette of the file, and is interned into the workbook's
+/// [`StyleTable`] the first time a cell or a row or column uses it. An entry
+/// nothing uses costs nothing, and the style cap is reached only by looks in use.
 #[derive(Debug, Default)]
 struct CellStyles {
     /// Style index -> number format id, in `<cellXfs>` order.
     formats: Vec<u32>,
     /// Custom format id -> its code, for anything at 164 or above.
     codes: HashMap<u32, String>,
+    /// Each `<cellXfs>` entry as a look, in order.
+    looks: Vec<LookSpec>,
+    /// The table index of each entry once it is first used; `None` before.
+    mapped: Vec<Option<u32>>,
+    /// The looks the workbook uses.
+    table: StyleTable,
+    /// The default font is not the one the writer assumes, so its face and size
+    /// are not carried over.
+    default_font_unusual: bool,
+}
+
+/// One `<cellXfs>` entry, resolved to a look, and the features of it that the
+/// model does not keep.
+#[derive(Debug, Default)]
+struct LookSpec {
+    style: Style,
+    losses: Vec<&'static str>,
+}
+
+/// The theme's colours and fonts, from `xl/theme/theme1.xml`.
+struct Theme {
+    /// By SpreadsheetML theme index: 0 lt1, 1 dk1, 2 lt2, 3 dk2, 4 to 9 accent1
+    /// to accent6, 10 hyperlink, 11 followed hyperlink.
+    colours: [[u8; 3]; 12],
+    major: Option<String>,
+    minor: Option<String>,
+}
+
+/// The Office 2007 theme, used when a file has no theme part.
+const OFFICE_THEME: [&str; 12] = [
+    "FFFFFF", "000000", "EEECE1", "1F497D", "4F81BD", "C0504D", "9BBB59", "8064A2", "4BACC6",
+    "F79646", "0000FF", "800080",
+];
+
+/// The default 64-entry indexed palette (ECMA-376 section 18.8.27).
+const INDEXED_COLOURS: [&str; 64] = [
+    "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "000000",
+    "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000", "008000",
+    "000080", "808000", "800080", "008080", "C0C0C0", "808080", "9999FF", "993366", "FFFFCC",
+    "CCFFFF", "660066", "FF8080", "0066CC", "CCCCFF", "000080", "FF00FF", "FFFF00", "00FFFF",
+    "800080", "800000", "008080", "0000FF", "00CCFF", "CCFFFF", "CCFFCC", "FFFF99", "99CCFF",
+    "FF99CC", "CC99FF", "FFCC99", "3366FF", "33CCCC", "99CC00", "FFCC00", "FF9900", "FF6600",
+    "666699", "969696", "003366", "339966", "003300", "333300", "993300", "993366", "333399",
+    "333333",
+];
+
+/// What colour and theme lookups need: the theme colours and the palette.
+struct Palette {
+    theme: [[u8; 3]; 12],
+    indexed: Vec<[u8; 3]>,
+}
+
+/// A 6-digit hex colour, taking the last six digits of an ARGB value.
+fn hex_rgb(text: &str) -> Option<[u8; 3]> {
+    let text = text.trim();
+    if text.len() < 6 || !text.is_ascii() {
+        return None;
+    }
+    let digits = &text[text.len() - 6..];
+    let byte = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// A hex colour from a constant table, which always parses.
+fn constant_rgb(hex: &str) -> [u8; 3] {
+    hex_rgb(hex).unwrap_or([0, 0, 0])
+}
+
+impl Theme {
+    fn office() -> Theme {
+        let mut colours = [[0u8; 3]; 12];
+        for (slot, hex) in colours.iter_mut().zip(OFFICE_THEME) {
+            *slot = constant_rgb(hex);
+        }
+        Theme {
+            colours,
+            major: None,
+            minor: None,
+        }
+    }
+
+    fn read(bytes: Option<Vec<u8>>) -> Theme {
+        let Some(bytes) = bytes else {
+            return Theme::office();
+        };
+        let mut theme = Theme::office();
+        let mut reader = Reader::new(&bytes);
+        let mut slot: Option<usize> = None;
+        let mut major_font: Option<bool> = None; // Some(true) inside majorFont
+        while let Some(event) = reader.read_event() {
+            match event {
+                Event::Start(element) => match element.local.as_str() {
+                    "majorFont" => major_font = Some(true),
+                    "minorFont" => major_font = Some(false),
+                    "latin" => {
+                        let face = element.attr_local("typeface").filter(|f| !f.is_empty());
+                        match (major_font, face) {
+                            (Some(true), Some(face)) => theme.major = Some(face.to_string()),
+                            (Some(false), Some(face)) => theme.minor = Some(face.to_string()),
+                            _ => {}
+                        }
+                    }
+                    "srgbClr" => {
+                        if let (Some(index), Some(rgb)) =
+                            (slot, element.attr_local("val").and_then(hex_rgb))
+                        {
+                            theme.colours[index] = rgb;
+                        }
+                    }
+                    "sysClr" => {
+                        if let (Some(index), Some(rgb)) =
+                            (slot, element.attr_local("lastClr").and_then(hex_rgb))
+                        {
+                            theme.colours[index] = rgb;
+                        }
+                    }
+                    name => {
+                        if let Some(index) = theme_slot(name) {
+                            slot = Some(index);
+                        }
+                    }
+                },
+                Event::End(name) => {
+                    let local = crate::xml::local_name(&name);
+                    if theme_slot(local).is_some() {
+                        slot = None;
+                    }
+                    if local == "majorFont" || local == "minorFont" {
+                        major_font = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        theme
+    }
+}
+
+/// The theme index of a colour slot in `clrScheme`.
+fn theme_slot(name: &str) -> Option<usize> {
+    Some(match name {
+        "lt1" => 0,
+        "dk1" => 1,
+        "lt2" => 2,
+        "dk2" => 3,
+        "accent1" => 4,
+        "accent2" => 5,
+        "accent3" => 6,
+        "accent4" => 7,
+        "accent5" => 8,
+        "accent6" => 9,
+        "hlink" => 10,
+        "folHlink" => 11,
+        _ => return None,
+    })
+}
+
+/// The indexed palette: the default, replaced by the file's own
+/// `<indexedColors>` when it states one.
+fn read_palette(bytes: &[u8]) -> Vec<[u8; 3]> {
+    let mut palette: Vec<[u8; 3]> = INDEXED_COLOURS.iter().map(|hex| constant_rgb(hex)).collect();
+    let mut custom: Vec<[u8; 3]> = Vec::new();
+    let mut in_palette = false;
+    let mut reader = Reader::new(bytes);
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::Start(element) if element.local == "indexedColors" => in_palette = true,
+            Event::Start(element) if in_palette && element.local == "rgbColor" => {
+                custom.push(element.attr_local("rgb").and_then(hex_rgb).unwrap_or([0, 0, 0]));
+            }
+            Event::End(name) if crate::xml::local_name(&name) == "indexedColors" => {
+                in_palette = false;
+            }
+            _ => {}
+        }
+    }
+    for (slot, rgb) in palette.iter_mut().zip(custom) {
+        *slot = rgb;
+    }
+    palette
+}
+
+/// Apply a theme tint (ECMA-376 section 18.8.3, in HLS): negative darkens,
+/// positive lightens. `tint` is in thousandths, as it is stored.
+fn tinted(rgb: [u8; 3], tint: i16) -> [u8; 3] {
+    if tint == 0 {
+        return rgb;
+    }
+    let tint = f64::from(tint) / 1000.0;
+    let [r, g, b] = rgb.map(|c| f64::from(c) / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let lightness = (max + min) / 2.0;
+    let delta = max - min;
+    let (hue, saturation) = if delta == 0.0 {
+        (0.0, 0.0)
+    } else {
+        let saturation = if lightness > 0.5 {
+            delta / (2.0 - max - min)
+        } else {
+            delta / (max + min)
+        };
+        let hue = if max == r {
+            (g - b) / delta + if g < b { 6.0 } else { 0.0 }
+        } else if max == g {
+            (b - r) / delta + 2.0
+        } else {
+            (r - g) / delta + 4.0
+        };
+        (hue / 6.0, saturation)
+    };
+    let lightness = if tint < 0.0 {
+        lightness * (1.0 + tint)
+    } else {
+        lightness * (1.0 - tint) + tint
+    }
+    .clamp(0.0, 1.0);
+    let channels = if saturation == 0.0 {
+        [lightness; 3]
+    } else {
+        let q = if lightness < 0.5 {
+            lightness * (1.0 + saturation)
+        } else {
+            lightness + saturation - lightness * saturation
+        };
+        let p = 2.0 * lightness - q;
+        [
+            hue_channel(p, q, hue + 1.0 / 3.0),
+            hue_channel(p, q, hue),
+            hue_channel(p, q, hue - 1.0 / 3.0),
+        ]
+    };
+    channels.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8)
+}
+
+fn hue_channel(p: f64, q: f64, t: f64) -> f64 {
+    let t = if t < 0.0 {
+        t + 1.0
+    } else if t > 1.0 {
+        t - 1.0
+    } else {
+        t
+    };
+    if t < 1.0 / 6.0 {
+        p + (q - p) * 6.0 * t
+    } else if t < 0.5 {
+        q
+    } else if t < 2.0 / 3.0 {
+        p + (q - p) * (2.0 / 3.0 - t) * 6.0
+    } else {
+        p
+    }
+}
+
+/// A colour element, resolved. A theme colour keeps its reference and the RGB it
+/// resolves to; the tint is quantised to thousandths before it is applied, so the
+/// stored tint and the RGB agree. An indexed colour becomes its palette RGB.
+fn read_colour(element: &Element, palette: &Palette) -> Color {
+    if matches!(element.attr_local("auto"), Some("1") | Some("true")) {
+        return Color::Auto;
+    }
+    if let Some(rgb) = element.attr_local("rgb").and_then(hex_rgb) {
+        return Color::Rgb(rgb);
+    }
+    if let Some(index) = element.attr_local("theme").and_then(|t| t.parse::<u8>().ok()) {
+        let Some(base) = palette.theme.get(usize::from(index)) else {
+            return Color::Auto;
+        };
+        let tint = element
+            .attr_local("tint")
+            .and_then(|t| t.parse::<f64>().ok())
+            .filter(|t| t.is_finite())
+            .map_or(0, |t| (t.clamp(-1.0, 1.0) * 1000.0).round() as i16);
+        return Color::Theme {
+            index,
+            tint,
+            rgb: tinted(*base, tint),
+        };
+    }
+    if let Some(index) = element.attr_local("indexed").and_then(|t| t.parse::<usize>().ok()) {
+        // 64 and 65 are the system foreground and background, not palette entries.
+        return palette.indexed.get(index).map_or(Color::Auto, |rgb| Color::Rgb(*rgb));
+    }
+    Color::Auto
+}
+
+/// The value of a boolean child such as `<b/>`, where `val="0"` is off.
+fn toggle(element: &Element) -> bool {
+    !matches!(element.attr_local("val"), Some("0") | Some("false"))
+}
+
+/// A boolean attribute such as `wrapText="1"`, which is off when absent.
+fn flag(element: &Element, name: &str) -> bool {
+    matches!(element.attr_local(name), Some("1") | Some("true"))
+}
+
+/// Read a `<font>` through its end. Returns the font, and whether it states an
+/// effect (shadow, outline, condensed, extended) the model does not keep.
+fn read_font(reader: &mut Reader, palette: &Palette, theme: &Theme) -> (Font, bool) {
+    let mut font = Font::default();
+    let mut effects = false;
+    let mut scheme: Option<String> = None;
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::Start(element) => match element.local.as_str() {
+                "b" => font.bold = toggle(&element),
+                "i" => font.italic = toggle(&element),
+                "strike" => font.strike = toggle(&element),
+                "u" => {
+                    font.underline = match element.attr_local("val") {
+                        Some("none") => Underline::None,
+                        Some("double") | Some("doubleAccounting") => Underline::Double,
+                        _ => Underline::Single,
+                    }
+                }
+                "vertAlign" => {
+                    font.script = match element.attr_local("val") {
+                        Some("superscript") => Script::Superscript,
+                        Some("subscript") => Script::Subscript,
+                        _ => Script::Baseline,
+                    }
+                }
+                "sz" => {
+                    font.size = element
+                        .attr_local("val")
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .map_or(0, |v| (v * 100.0).round().min(f64::from(u16::MAX)) as u16);
+                }
+                "color" => font.color = read_colour(&element, palette),
+                "name" => font.name = element.attr_local("val").map(str::to_string),
+                "scheme" => scheme = element.attr_local("val").map(str::to_string),
+                "condense" | "extend" | "outline" | "shadow" => effects |= toggle(&element),
+                _ => {}
+            },
+            Event::End(name) if crate::xml::local_name(&name) == "font" => break,
+            _ => {}
+        }
+    }
+    // A theme face (`+mn-lt`, `+mj-lt`, or a scheme with no name) becomes the
+    // face the theme names. The reference itself is not kept.
+    font.name = match font.name.as_deref() {
+        Some(name) if name.starts_with("+mj") => theme.major.clone(),
+        Some(name) if name.starts_with('+') => theme.minor.clone(),
+        Some(name) => Some(name.to_string()),
+        None => match scheme.as_deref() {
+            Some("major") => theme.major.clone(),
+            Some("minor") => theme.minor.clone(),
+            _ => None,
+        },
+    };
+    (font, effects)
+}
+
+/// The number of a named pattern, as ECMA-376 numbers them (`solid` is 1).
+fn pattern_index(name: &str) -> u8 {
+    match name {
+        "solid" => 1,
+        "mediumGray" => 2,
+        "darkGray" => 3,
+        "lightGray" => 4,
+        "darkHorizontal" => 5,
+        "darkVertical" => 6,
+        "darkDown" => 7,
+        "darkUp" => 8,
+        "darkGrid" => 9,
+        "darkTrellis" => 10,
+        "lightHorizontal" => 11,
+        "lightVertical" => 12,
+        "lightDown" => 13,
+        "lightUp" => 14,
+        "lightGrid" => 15,
+        "lightTrellis" => 16,
+        "gray125" => 17,
+        "gray0625" => 18,
+        _ => 0,
+    }
+}
+
+/// Read a `<fill>` through its end. A gradient keeps its first stop as a solid
+/// colour, and says so. Returns the fill and the loss it states, if any.
+fn read_fill(reader: &mut Reader, palette: &Palette) -> (Fill, Option<&'static str>) {
+    let mut pattern: Option<u8> = None;
+    let mut fg = Color::Auto;
+    let mut bg = Color::Auto;
+    let mut gradient = false;
+    let mut first_stop: Option<Color> = None;
+    let mut in_stop = false;
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::Start(element) => match element.local.as_str() {
+                "patternFill" => {
+                    pattern = Some(element.attr_local("patternType").map_or(0, pattern_index));
+                }
+                "fgColor" => fg = read_colour(&element, palette),
+                "bgColor" => bg = read_colour(&element, palette),
+                "gradientFill" => gradient = true,
+                "stop" => in_stop = true,
+                "color" if in_stop && first_stop.is_none() => {
+                    first_stop = Some(read_colour(&element, palette));
+                }
+                _ => {}
+            },
+            Event::End(name) => match crate::xml::local_name(&name) {
+                "stop" => in_stop = false,
+                "fill" => break,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if gradient {
+        let fill = Fill {
+            pattern: 1,
+            fg: first_stop.unwrap_or(Color::Auto),
+            bg: Color::Auto,
+        };
+        return (fill, Some(loss::GRADIENT_FILL));
+    }
+    match pattern.unwrap_or(0) {
+        0 => (Fill::default(), None),
+        1 => (
+            Fill {
+                pattern: 1,
+                fg,
+                bg: Color::Auto,
+            },
+            None,
+        ),
+        other => (Fill { pattern: other, fg, bg }, Some(loss::PATTERN_FILL)),
+    }
+}
+
+fn border_style(name: &str) -> BorderStyle {
+    match name {
+        "thin" => BorderStyle::Thin,
+        "medium" => BorderStyle::Medium,
+        "thick" => BorderStyle::Thick,
+        "double" => BorderStyle::Double,
+        "hair" => BorderStyle::Hair,
+        "dotted" => BorderStyle::Dotted,
+        "dashed" => BorderStyle::Dashed,
+        "dashDot" => BorderStyle::DashDot,
+        "dashDotDot" => BorderStyle::DashDotDot,
+        "mediumDashed" => BorderStyle::MediumDashed,
+        "mediumDashDot" => BorderStyle::MediumDashDot,
+        "mediumDashDotDot" => BorderStyle::MediumDashDotDot,
+        "slantDashDot" => BorderStyle::SlantDashDot,
+        _ => BorderStyle::None,
+    }
+}
+
+/// Read a `<border>` through its end. A diagonal edge is not kept, and is said so.
+fn read_border(reader: &mut Reader, palette: &Palette) -> (Border, Option<&'static str>) {
+    // Edge order: left, right, top, bottom, diagonal.
+    let mut sides = [Side::default(); 5];
+    let mut target: Option<usize> = None;
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::Start(element) => {
+                let edge = match element.local.as_str() {
+                    "left" | "start" => Some(0),
+                    "right" | "end" => Some(1),
+                    "top" => Some(2),
+                    "bottom" => Some(3),
+                    "diagonal" => Some(4),
+                    "color" => {
+                        if let Some(edge) = target {
+                            sides[edge].color = read_colour(&element, palette);
+                        }
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(edge) = edge {
+                    target = Some(edge);
+                    sides[edge].style =
+                        border_style(element.attr_local("style").unwrap_or_default());
+                }
+            }
+            Event::End(name) => match crate::xml::local_name(&name) {
+                "left" | "start" | "right" | "end" | "top" | "bottom" | "diagonal" => {
+                    target = None
+                }
+                "border" => break,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    let lost = (sides[4].style != BorderStyle::None).then_some(loss::DIAGONAL_BORDER);
+    let border = Border {
+        left: sides[0],
+        right: sides[1],
+        top: sides[2],
+        bottom: sides[3],
+    };
+    (border, lost)
+}
+
+/// The `<alignment>` attributes the model keeps, and whether the file states any
+/// of the others (shrink to fit, reading order, justified last line).
+fn read_alignment(element: &Element) -> (Align, bool) {
+    let horizontal = match element.attr_local("horizontal") {
+        Some("left") => HAlign::Left,
+        Some("center") => HAlign::Center,
+        Some("right") => HAlign::Right,
+        Some("fill") => HAlign::Fill,
+        Some("justify") => HAlign::Justify,
+        Some("centerContinuous") => HAlign::CenterContinuous,
+        Some("distributed") => HAlign::Distributed,
+        _ => HAlign::General,
+    };
+    let vertical = match element.attr_local("vertical") {
+        Some("top") => VAlign::Top,
+        Some("center") => VAlign::Center,
+        Some("justify") => VAlign::Justify,
+        Some("distributed") => VAlign::Distributed,
+        _ => VAlign::Bottom,
+    };
+    let indent = element
+        .attr_local("indent")
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(0, |v| v.min(255) as u8);
+    let rotation = element
+        .attr_local("textRotation")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| *v <= 255)
+        .map_or(0, |v| v as u8);
+    let align = Align {
+        horizontal,
+        vertical,
+        wrap: flag(element, "wrapText"),
+        indent,
+        rotation,
+    };
+    let lost = flag(element, "shrinkToFit")
+        || flag(element, "justifyLastLine")
+        || element.attr_local("readingOrder").is_some_and(|v| v != "0");
+    (align, lost)
+}
+
+/// Read one `<xf>` through its end: its number format, its look, and the losses
+/// its attributes and children state.
+fn read_xf_entry(
+    reader: &mut Reader,
+    element: &Element,
+    fonts: &[(Font, bool)],
+    fills: &[(Fill, Option<&'static str>)],
+    borders: &[(Border, Option<&'static str>)],
+) -> (u32, Style, Vec<&'static str>) {
+    let index = |name: &str| {
+        element
+            .attr_local(name)
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let format = attr_i64(element, "numFmtId").unwrap_or(0).max(0) as u32;
+    let mut align = Align::default();
+    let mut losses: Vec<&'static str> = Vec::new();
+    while let Some(event) = reader.read_event() {
+        match event {
+            Event::Start(child) => match child.local.as_str() {
+                "alignment" => {
+                    let (parsed, lost) = read_alignment(&child);
+                    align = parsed;
+                    if lost {
+                        losses.push(loss::CELL_OPTIONS);
+                    }
+                }
+                "protection" if !toggle_locked(&child) || flag(&child, "hidden") => {
+                    losses.push(loss::CELL_PROTECTION);
+                }
+                _ => {}
+            },
+            Event::End(name) if crate::xml::local_name(&name) == "xf" => break,
+            _ => {}
+        }
+    }
+    if flag(element, "quotePrefix") {
+        losses.push(loss::CELL_OPTIONS);
+    }
+    if element.attr_local("xfId").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) > 0 {
+        losses.push(loss::NAMED_STYLES);
+    }
+    let font = match fonts.get(index("fontId")) {
+        Some((font, effects)) => {
+            if *effects {
+                losses.push(loss::FONT_EFFECTS);
+            }
+            font.clone()
+        }
+        None => Font::default(),
+    };
+    let fill = match fills.get(index("fillId")) {
+        Some((fill, lost)) => {
+            losses.extend(*lost);
+            *fill
+        }
+        None => Fill::default(),
+    };
+    let border = match borders.get(index("borderId")) {
+        Some((border, lost)) => {
+            losses.extend(*lost);
+            *border
+        }
+        None => Border::default(),
+    };
+    let style = Style {
+        font,
+        fill,
+        border,
+        align,
+    };
+    (format, style, losses)
+}
+
+/// `<protection locked="0">` leaves a cell unlocked; a cell is locked unless the
+/// file says otherwise.
+fn toggle_locked(element: &Element) -> bool {
+    !matches!(element.attr_local("locked"), Some("0") | Some("false"))
+}
+
+/// A font identical to the first one is the default font: the application's
+/// font, not a look of its own, so it becomes [`Font::default`]. The workbook's
+/// default face is noted when it is not the one the writer assumes.
+fn normalise_fonts(fonts: &mut [(Font, bool)], default_font_unusual: &mut bool) {
+    let Some(first) = fonts.first().map(|(font, _)| font.clone()) else {
+        return;
+    };
+    *default_font_unusual = first.name.as_deref() != Some("Calibri") || first.size != 1100;
+    for (font, _) in fonts.iter_mut() {
+        if *font == first {
+            *font = Font::default();
+        }
+    }
 }
 
 impl CellStyles {
@@ -427,36 +1073,145 @@ impl CellStyles {
         let Some(bytes) = archive.read_optional(&resolve_path(base, "styles.xml")) else {
             return styles;
         };
+        let theme = Theme::read(archive.read_optional(&resolve_path(base, "theme/theme1.xml")));
+        let palette = Palette {
+            theme: theme.colours,
+            indexed: read_palette(&bytes),
+        };
+
+        let mut fonts: Vec<(Font, bool)> = Vec::new();
+        let mut fills: Vec<(Fill, Option<&'static str>)> = Vec::new();
+        let mut borders: Vec<(Border, Option<&'static str>)> = Vec::new();
+        let mut xfs: Vec<(u32, Style, Vec<&'static str>)> = Vec::new();
+
+        // Only the top-level containers are read. `cellStyleXfs` (named styles)
+        // and `dxfs` (differential formats) are left alone, so their `<xf>`,
+        // `<font>` and `<fill>` children never reach a cell.
         let mut reader = Reader::new(&bytes);
-        // `<cellStyleXfs>` holds named-style definitions and `<cellXfs>` the
-        // per-cell ones; only the latter is what `s` indexes.
-        let mut in_cell_xfs = false;
         while let Some(event) = reader.read_event() {
-            match event {
-                // A self-closing element arrives as a Start followed by an
-                // End, so matching Start alone reaches `<xf .../>` too.
-                Event::Start(element) => match element.local.as_str() {
-                    "cellXfs" => in_cell_xfs = true,
-                    "xf" if in_cell_xfs => {
-                        styles
-                            .formats
-                            .push(attr_i64(&element, "numFmtId").unwrap_or(0).max(0) as u32);
+            let Event::Start(element) = event else {
+                continue;
+            };
+            match element.local.as_str() {
+                "numFmts" => loop {
+                    match reader.read_event() {
+                        Some(Event::Start(child)) if child.local == "numFmt" => {
+                            if let (Some(id), Some(code)) =
+                                (attr_i64(&child, "numFmtId"), child.attr_local("formatCode"))
+                            {
+                                styles.codes.insert(id.max(0) as u32, code.to_string());
+                            }
+                        }
+                        Some(Event::End(name)) if crate::xml::local_name(&name) == "numFmts" => {
+                            break;
+                        }
+                        Some(_) => {}
+                        None => break,
                     }
-                    "numFmt" => {
-                        if let (Some(id), Some(code)) = (
-                            attr_i64(&element, "numFmtId"),
-                            element.attr_local("formatCode"),
-                        ) {
-                            styles.codes.insert(id.max(0) as u32, code.to_string());
+                },
+                "fonts" => {
+                    loop {
+                        match reader.read_event() {
+                            Some(Event::Start(child)) if child.local == "font" => {
+                                fonts.push(read_font(&mut reader, &palette, &theme));
+                            }
+                            Some(Event::End(name)) if crate::xml::local_name(&name) == "fonts" => {
+                                break;
+                            }
+                            Some(_) => {}
+                            None => break,
                         }
                     }
-                    _ => {}
+                    normalise_fonts(&mut fonts, &mut styles.default_font_unusual);
+                }
+                "fills" => loop {
+                    match reader.read_event() {
+                        Some(Event::Start(child)) if child.local == "fill" => {
+                            fills.push(read_fill(&mut reader, &palette));
+                        }
+                        Some(Event::End(name)) if crate::xml::local_name(&name) == "fills" => {
+                            break;
+                        }
+                        Some(_) => {}
+                        None => break,
+                    }
                 },
-                Event::End(name) if name.ends_with("cellXfs") => in_cell_xfs = false,
+                "borders" => loop {
+                    match reader.read_event() {
+                        Some(Event::Start(child)) if child.local == "border" => {
+                            borders.push(read_border(&mut reader, &palette));
+                        }
+                        Some(Event::End(name)) if crate::xml::local_name(&name) == "borders" => {
+                            break;
+                        }
+                        Some(_) => {}
+                        None => break,
+                    }
+                },
+                "cellXfs" => loop {
+                    match reader.read_event() {
+                        Some(Event::Start(child)) if child.local == "xf" => {
+                            xfs.push(read_xf_entry(&mut reader, &child, &fonts, &fills, &borders));
+                        }
+                        Some(Event::End(name)) if crate::xml::local_name(&name) == "cellXfs" => {
+                            break;
+                        }
+                        Some(_) => {}
+                        None => break,
+                    }
+                },
                 _ => {}
             }
         }
+
+        for (format, style, losses) in xfs {
+            styles.formats.push(format);
+            styles.looks.push(LookSpec { style, losses });
+        }
+        styles.mapped = vec![None; styles.looks.len()];
         styles
+    }
+
+    /// The table index of the look of `<cellXfs>` entry `xf`, interning it on
+    /// first use. `0` for the default, for an entry that does not exist, and for
+    /// a look past the cap, which is noted once as a group.
+    fn look(
+        &mut self,
+        xf: u32,
+        sheet: &str,
+        place: impl FnOnce() -> String,
+        notes: &mut ImportNotes,
+    ) -> u32 {
+        let index = xf as usize;
+        let Some(spec) = self.looks.get(index) else {
+            return 0;
+        };
+        if let Some(done) = self.mapped[index] {
+            return done;
+        }
+        let place = place();
+        let (style, losses) = (spec.style.clone(), spec.losses.clone());
+        for loss in losses {
+            let full = match sheet.is_empty() {
+                true => format!("{loss} ({place})"),
+                false => format!("{sheet}: {loss} ({place})"),
+            };
+            notes.add(sheet, loss, &place, full);
+        }
+        let look = match self.table.intern(&style) {
+            Ok(look) => look,
+            Err(_) => {
+                notes.add(
+                    "",
+                    loss::STYLE_CAP,
+                    &place,
+                    format!("a cell format beyond the 65,535 kept is kept as the default ({place})"),
+                );
+                0
+            }
+        };
+        self.mapped[index] = Some(look);
+        look
     }
 
     /// The number-format code for a style, when it has a non-default one.
@@ -559,7 +1314,7 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
     let workbook_xml = archive.read(&package.main_part)?;
     let base = package.base();
     let shared = SharedStrings::read(archive, &base);
-    let styles = CellStyles::read(archive, &base);
+    let mut styles = CellStyles::read(archive, &base);
     let mut notes = ImportNotes::new();
 
     let mut workbook = Workbook {
@@ -590,7 +1345,7 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
 
         let rels = Rels::for_part(archive, &path);
         let links = read_hyperlinks(&bytes, &rels, &base);
-        let mut parsed = read_cells(&bytes, &shared, &styles, &links, &sheet.name, &mut notes);
+        let mut parsed = read_cells(&bytes, &shared, &mut styles, &links, &sheet.name, &mut notes);
         note_related_parts(archive, &path, &rels, &sheet.name, &mut notes);
         parsed.name = sheet.name;
         parsed.hidden = sheet.hidden;
@@ -600,6 +1355,17 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
     if workbook.sheets.is_empty() {
         return Err(PdfError::MissingPart("xlsx contains no worksheets".into()));
     }
+    // The default face is only worth a note when the workbook has a look of its
+    // own, since a plain workbook has nothing that depends on it.
+    if styles.default_font_unusual && styles.table.count() > 1 {
+        notes.add(
+            "",
+            loss::DEFAULT_FONT,
+            "default font",
+            "the workbook's default font face and size are not imported; unformatted cells use the application font".to_string(),
+        );
+    }
+    workbook.styles = std::mem::take(&mut styles.table);
     workbook.import_notes = notes.into_lines();
     Ok(workbook)
 }
@@ -681,7 +1447,7 @@ fn read_defined_names(xml: &[u8]) -> Vec<DefinedName> {
 fn read_cells(
     xml: &[u8],
     shared: &SharedStrings,
-    styles: &CellStyles,
+    styles: &mut CellStyles,
     links: &HashMap<(usize, usize), String>,
     sheet_name: &str,
     notes: &mut ImportNotes,
@@ -691,6 +1457,14 @@ fn read_cells(
     let mut cells_read = 0usize;
     let mut row_index = 0usize;
     let mut last_column = 0usize;
+    // The look of each column that a `<col style>` formats, by zero-based
+    // column, and of each row that a `<row s customFormat>` formats. A cell that
+    // does not exist takes its row's look, else its column's (ECMA-376 18.3.1.4);
+    // these are runs, so a formatted column of a million rows costs one entry.
+    let mut column_looks: Vec<u32> = Vec::new();
+    let mut row_looks: BTreeMap<u32, u32> = BTreeMap::new();
+    // The look of the row being read, `0` when it states none.
+    let mut row_look = 0u32;
     // The range of the conditional-format block being read, and whether it is an
     // extension (`x14:`) block, whose rules have no range of their own.
     let mut cf_range = String::new();
@@ -723,8 +1497,25 @@ fn read_cells(
                 let width = element
                     .attr_local("width")
                     .and_then(|w| w.parse::<f64>().ok());
+                let look = attr_i64(&element, "style")
+                    .and_then(|xf| u32::try_from(xf).ok())
+                    .filter(|xf| *xf != 0)
+                    .map_or(0, |xf| {
+                        styles.look(
+                            xf,
+                            sheet_name,
+                            || format!("column {}", crate::sheet::column_name((first - 1) as u32)),
+                            notes,
+                        )
+                    });
                 for column in first..=last.min(MAX_COLUMNS) {
                     let index = column - 1;
+                    if look != 0 {
+                        if column_looks.is_empty() {
+                            column_looks.resize(MAX_COLUMNS, 0);
+                        }
+                        column_looks[index] = look;
+                    }
                     if hidden {
                         sheet.hidden_columns.push(index as u32);
                     }
@@ -810,6 +1601,23 @@ fn read_cells(
                     .map(|r| (r.max(1) as usize) - 1)
                     .unwrap_or(row_index + 1);
                 last_column = 0;
+                // `s` applies to the row only when `customFormat` says so.
+                row_look = 0;
+                if flag(&element, "customFormat")
+                    && row_index < MAX_ROWS
+                    && let Some(xf) = attr_i64(&element, "s").and_then(|xf| u32::try_from(xf).ok())
+                    && xf != 0
+                {
+                    row_look = styles.look(
+                        xf,
+                        sheet_name,
+                        || format!("row {}", row_index + 1),
+                        notes,
+                    );
+                    if row_look != 0 {
+                        row_looks.insert(row_index as u32, row_look);
+                    }
+                }
                 if matches!(element.attr_local("hidden"), Some("1") | Some("true")) {
                     sheet.hidden_rows.push(row_index as u32);
                 }
@@ -869,9 +1677,45 @@ fn read_cells(
                     }
                 };
 
-                // A cell with nothing in it and no formula is not a cell. One
-                // that is empty but computed is: the formula is the content.
+                let look = match style {
+                    Some(xf) if xf != 0 => styles.look(
+                        xf as u32,
+                        sheet_name,
+                        || crate::sheet::a1(row as u32, column as u32),
+                        notes,
+                    ),
+                    _ => 0,
+                };
+
+                // A cell with nothing in it and no formula is not a cell, unless
+                // it is formatted differently from what its row or column already
+                // gives it: then it is a style-only cell. One that is empty but
+                // computed is a cell: the formula is the content.
                 if value.is_empty() && formula.is_none() {
+                    let covering = match row_look {
+                        0 => column_looks.get(column).copied().unwrap_or(0),
+                        row => row,
+                    };
+                    if look != covering {
+                        if look != 0 {
+                            sheet.set(Cell {
+                                style: look,
+                                row: row as u32,
+                                column: column as u32,
+                                ..Cell::default()
+                            });
+                        } else {
+                            let at = crate::sheet::a1(row as u32, column as u32);
+                            notes.add(
+                                sheet_name,
+                                loss::RESET_CELLS,
+                                &at,
+                                format!(
+                                    "{sheet_name}!{at}: cell reset to the default inside a formatted row or column, not kept"
+                                ),
+                            );
+                        }
+                    }
                     continue;
                 }
                 if rich {
@@ -887,7 +1731,7 @@ fn read_cells(
                 }
 
                 sheet.set(Cell {
-                    style: 0,
+                    style: look,
                     row: row as u32,
                     column: column as u32,
                     value,
@@ -905,6 +1749,31 @@ fn read_cells(
     sheet.hidden_columns.sort_unstable();
     sheet.hidden_columns.dedup();
     crate::sheet::trim_row_heights(&mut sheet.row_heights);
+
+    // Rows arrive keyed by row, so each run is one row until `normalize` joins
+    // neighbours that share a look.
+    let mut rows: Vec<StyleRun> = row_looks
+        .into_iter()
+        .map(|(row, xf)| StyleRun {
+            first: row,
+            last: row,
+            xf,
+        })
+        .collect();
+    normalize(&mut rows);
+    sheet.row_styles = rows;
+    let mut columns: Vec<StyleRun> = column_looks
+        .iter()
+        .enumerate()
+        .filter(|(_, xf)| **xf != 0)
+        .map(|(column, xf)| StyleRun {
+            first: column as u32,
+            last: column as u32,
+            xf: *xf,
+        })
+        .collect();
+    normalize(&mut columns);
+    sheet.column_styles = columns;
     sheet
 }
 

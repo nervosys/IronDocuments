@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Strict, bounded typed import of literal-cell ODS workbooks.
+use super::cell_look::{self, CellStyle, Looks, MAX_STYLE_ONLY_CELLS, Piece};
 use super::numbers::{Family, cell_style_child_reason, cell_style_reason};
 use crate::{
     PdfError,
+    cell_style::{StyleRun, normalize},
     container::zip::ZipArchive,
     doc::SemanticDoc,
     sheet::{
         CM_PER_CHAR_UNIT, CM_PER_INCH, CM_PER_POINT, Cell, CellError, DEFAULT_ROW_HEIGHT_POINTS,
         DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS, MAX_IMPORT_NOTES, Sheet, Value, Workbook,
+        loss,
     },
     sheet_edit::{MAX_COLUMNS, MAX_ROWS},
     xml::{Element, Event, Reader, local_name, ns},
@@ -45,15 +48,8 @@ struct TableStyle {
     unsupported: bool,
 }
 
-#[derive(Default)]
-struct CellStyle {
-    parent: Option<String>,
-    /// Why the style cannot be ignored: formatting that changes data, or a property the
-    /// reader does not list. Presentation formatting is ignored and is not a reason.
-    unsupported: Option<String>,
-}
 /// Converts an ODF length such as `2.258cm`, `0.178in` or `12pt` into centimetres.
-fn length_in_cm(value: &str) -> Result<f64, PdfError> {
+pub(super) fn length_in_cm(value: &str) -> Result<f64, PdfError> {
     let split = value
         .find(|c: char| c.is_ascii_alphabetic())
         .unwrap_or(value.len());
@@ -78,7 +74,7 @@ fn length_in_chars(value: &str) -> Result<f64, PdfError> {
 }
 
 /// Converts an ODF length into points, the unit of row heights.
-fn length_in_points(value: &str) -> Result<f64, PdfError> {
+pub(super) fn length_in_points(value: &str) -> Result<f64, PdfError> {
     Ok(length_in_cm(value)? / CM_PER_POINT)
 }
 
@@ -115,6 +111,8 @@ struct Styles {
     /// Row styles by name, each giving the row's stated height in points, if any.
     rows: HashMap<String, Option<f64>>,
     cells: HashMap<String, CellStyle>,
+    /// Text styles, which a cell's span may name.
+    spans: HashMap<String, CellStyle>,
 }
 
 /// The width of a `table-column` style. Only the width, LibreOffice's optimal-width
@@ -143,6 +141,7 @@ fn styles(
     columns: &mut HashMap<String, f64>,
     rows: &mut HashMap<String, Option<f64>>,
     cells: &mut HashMap<String, CellStyle>,
+    spans: &mut HashMap<String, CellStyle>,
 ) -> Result<(), PdfError> {
     if bytes.len() > 64 * 1024 * 1024 {
         return Err(refuse("style XML exceeds 64 MiB"));
@@ -152,13 +151,30 @@ fn styles(
     let mut current_column: Option<String> = None;
     let mut current_cell: Option<String> = None;
     let mut current_row: Option<String> = None;
+    // The text style whose properties are being read: a span's formatting.
+    let mut current_text: Option<String> = None;
     while let Some(event) = reader.read_event() {
         match event {
+            Event::Start(e) if e.is(ns::ODF_STYLE, "style") && e.attr_local("family") == Some("text") => {
+                current = None;
+                current_column = None;
+                current_cell = None;
+                current_row = None;
+                current_text = None;
+                if let Some(name) = e.attr_local("name") {
+                    spans.insert(
+                        name.to_string(),
+                        CellStyle::new(e.attr_local("parent-style-name").map(str::to_string), None),
+                    );
+                    current_text = Some(name.to_string());
+                }
+            }
             Event::Start(e) if e.is(ns::ODF_STYLE, "style") => {
                 current = None;
                 current_column = None;
                 current_cell = None;
                 current_row = None;
+                current_text = None;
                 if e.attr_local("family") == Some("table-cell") {
                     let name = e
                         .attr_local("name")
@@ -166,10 +182,10 @@ fn styles(
                         .to_string();
                     cells.insert(
                         name.clone(),
-                        CellStyle {
-                            parent: e.attr_local("parent-style-name").map(str::to_string),
-                            unsupported: cell_style_reason(&e),
-                        },
+                        CellStyle::new(
+                            e.attr_local("parent-style-name").map(str::to_string),
+                            cell_style_reason(&e),
+                        ),
                     );
                     if cells.len() > 4096 {
                         return Err(refuse("cell style count exceeds 4096"));
@@ -252,11 +268,17 @@ fn styles(
             // Presentation formatting in a cell style is ignored, as the xlsx reader
             // ignores fonts and fills. Anything else inside a cell style is a reason to
             // refuse the style where it is used.
+            Event::Start(e) if current_text.is_some() => {
+                if let Some(style) = current_text.as_ref().and_then(|name| spans.get_mut(name)) {
+                    style.absorb(&e);
+                }
+            }
             Event::Start(e) if current_cell.is_some() => {
-                if let Some(why) = cell_style_child_reason(&e)
-                    && let Some(style) = current_cell.as_ref().and_then(|name| cells.get_mut(name))
-                {
-                    style.unsupported.get_or_insert(why);
+                if let Some(style) = current_cell.as_ref().and_then(|name| cells.get_mut(name)) {
+                    if let Some(why) = cell_style_child_reason(&e) {
+                        style.unsupported.get_or_insert(why);
+                    }
+                    style.absorb(&e);
                 }
             }
             Event::End(name) if name.rsplit(':').next() == Some("style") => {
@@ -264,6 +286,7 @@ fn styles(
                 current_column = None;
                 current_cell = None;
                 current_row = None;
+                current_text = None;
             }
             _ => {}
         }
@@ -487,6 +510,15 @@ enum MatrixKept {
     Cells { columns: u32, rows: u32 },
 }
 
+/// The text formatting of one cell, as [`cell`] found it.
+#[derive(Default)]
+struct Styling {
+    /// The text style that covers all of the cell's text, which is the cell's look.
+    whole: Option<String>,
+    /// Formatting that is not one whole-cell style. The text is kept; the formatting is not.
+    rich: bool,
+}
+
 fn cell(
     reader: &mut Reader<'_>,
     e: &Element,
@@ -494,6 +526,7 @@ fn cell(
     fallback: Option<&str>,
     matrix: &mut Option<MatrixKept>,
     assumed: &mut Option<String>,
+    styling: &mut Styling,
 ) -> Result<Option<Cell>, PdfError> {
     if e.attr_local("content-validation-name").is_some() {
         return Err(refuse("validation is not implemented"));
@@ -572,6 +605,12 @@ fn cell(
     let mut closed = false;
     let mut in_link = false;
     let mut outside = false;
+    // Character formatting in a cell is a span. One that covers the whole text is the
+    // cell's look; any other kind of span keeps the text and is noted.
+    let mut span_names: Vec<Option<String>> = Vec::new();
+    let mut span_start = 0usize;
+    let mut span_bytes = 0usize;
+    let mut in_span = false;
     while let Some(event) = reader.read_event() {
         match event {
             Event::End(name) if name == e.qname => {
@@ -625,6 +664,20 @@ fn cell(
                 );
             }
             Event::End(name) if name.rsplit(':').next() == Some("a") => in_link = false,
+            Event::Start(child) if child.is(ns::ODF_TEXT, "span") => {
+                if in_link {
+                    return Err(refuse("styled text in a cell link is not implemented"));
+                }
+                span_names.push(child.attr_local("style-name").map(str::to_string));
+                if !child.self_closing {
+                    in_span = true;
+                    span_start = text.len();
+                }
+            }
+            Event::End(name) if in_span && name.rsplit(':').next() == Some("span") => {
+                in_span = false;
+                span_bytes += text.len() - span_start;
+            }
             Event::Start(_) => return Err(refuse("unsupported cell content")),
             Event::Text(value) if inside_p => {
                 if !in_link && !value.is_empty() {
@@ -640,6 +693,14 @@ fn cell(
     }
     if !closed {
         return Err(refuse("truncated table cell"));
+    }
+    if span_names.iter().any(Option::is_some) {
+        match span_names.as_slice() {
+            [Some(name)] if paragraphs == 1 && span_bytes == text.len() => {
+                styling.whole = Some(name.clone());
+            }
+            _ => styling.rich = true,
+        }
     }
     if href.is_some() && outside {
         return Err(refuse("partially linked cell content is not implemented"));
@@ -769,6 +830,7 @@ fn materialize_columns(sheet: &mut Sheet, runs: &[ColumnRun]) {
     let used = sheet
         .cells
         .iter()
+        .filter(|cell| !cell.is_style_only())
         .map(|cell| cell.column + 1)
         .chain(sheet.merges.iter().map(|m| m.last_column + 1))
         .max()
@@ -826,6 +888,7 @@ fn worksheet(
     scoped: &mut Vec<crate::sheet::DefinedName>,
     notes: &mut Vec<String>,
     assumed_styles: &mut HashSet<String>,
+    looks: &mut Looks<'_>,
 ) -> Result<Sheet, PdfError> {
     allowed(e, &["name", "style-name"])?;
     let name = e
@@ -842,6 +905,9 @@ fn worksheet(
     let mut column_runs: Vec<ColumnRun> = Vec::new();
     // The default cell style of each column run, as `(start, end, style)`, sorted.
     let mut column_defaults: Vec<(u32, u32, String)> = Vec::new();
+    // The looks of column and row defaults, as style runs (see `cell_style.rs`).
+    let mut column_look_runs: Vec<StyleRun> = Vec::new();
+    let mut row_look_runs: Vec<StyleRun> = Vec::new();
     let mut closed = false;
     let mut in_names = false;
     while let Some(event) = reader.read_event() {
@@ -886,6 +952,17 @@ fn worksheet(
                     default_cell(style, &styles.cells)?;
                     formats.resolve(style).map_err(|why| refuse(&why))?;
                     column_defaults.push((column_definition, end, style.to_string()));
+                    let look = looks.resolve(Some(style)).map_err(|why| refuse(&why))?;
+                    if look.xf != 0 {
+                        column_look_runs.push(StyleRun {
+                            first: column_definition,
+                            last: end - 1,
+                            xf: look.xf,
+                        });
+                    }
+                    if look.xf != 0 || look.capped {
+                        looks.note(name, &crate::sheet::a1(0, column_definition), &look);
+                    }
                 }
                 let width = match column.attr_local("style-name") {
                     Some(style) => Some(
@@ -928,12 +1005,17 @@ fn worksheet(
                     default_cell(style, &styles.cells)?;
                     formats.resolve(style).map_err(|why| refuse(&why))?;
                 }
+                let row_look = match &row_default {
+                    Some(style) => Some(looks.resolve(Some(style)).map_err(|why| refuse(&why))?),
+                    None => None,
+                };
                 let rows = repeat(&start, "number-rows-repeated")?;
                 let end = row
                     .checked_add(rows)
                     .filter(|n| *n <= 1048576)
                     .ok_or_else(|| refuse("row repeats exceed worksheet bounds"))?;
-                let mut cells = Vec::new();
+                // What each column range of this row holds, in order, before the row is settled.
+                let mut pieces: Vec<Piece> = Vec::new();
                 let mut row_bytes = 0usize;
                 let mut column = 0u32;
                 let mut row_closed = false;
@@ -944,8 +1026,8 @@ fn worksheet(
                             break;
                         }
                         Event::Start(e) if e.is(ns::ODF_TABLE, "covered-table-cell") => {
-                            // A covered cell holds nothing and shows nothing: its style, which
-                            // LibreOffice writes for borders and fills, has no value to change.
+                            // A covered cell holds nothing and shows nothing. Its own
+                            // formatting is not kept, and is noted when it would have shown one.
                             allowed(&e, &["number-columns-repeated", "style-name"])?;
                             if !e.self_closing || rows != 1 {
                                 return Err(refuse(
@@ -962,6 +1044,13 @@ fn worksheet(
                             }
                             for c in column..next {
                                 covered.insert((row, c));
+                            }
+                            // A style this reader cannot resolve is ignored here, as it always was.
+                            if let Some(style) = e.attr_local("style-name")
+                                && let Ok(look) = looks.resolve(Some(style))
+                                && look.xf != 0
+                            {
+                                looks.kind(name, loss::ODS_COVERED, &crate::sheet::a1(row, column));
                             }
                             column = next;
                         }
@@ -991,14 +1080,23 @@ fn worksheet(
                                         .ok_or_else(|| refuse("merge column overflow"))?,
                                 });
                             }
+                            let own_name = start_cell.attr_local("style-name");
                             let fallback = match &row_default {
                                 Some(style) => Some(style.as_str()),
                                 None => column_default_at(&column_defaults, column),
                             };
                             let mut matrix = None;
                             let mut assumed = None;
-                            let parsed =
-                                cell(reader, &start_cell, formats, fallback, &mut matrix, &mut assumed)?;
+                            let mut styling = Styling::default();
+                            let parsed = cell(
+                                reader,
+                                &start_cell,
+                                formats,
+                                fallback,
+                                &mut matrix,
+                                &mut assumed,
+                                &mut styling,
+                            )?;
                             let kept = parsed.is_some();
                             let value = parsed.or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
                             // One note per data style, at the first cell that shows it.
@@ -1025,7 +1123,7 @@ fn worksheet(
                             if count > 1
                                 && content
                                 && row_default.is_none()
-                                && start_cell.attr_local("style-name").is_none()
+                                && own_name.is_none()
                                 && (column + 1..next).any(|c| {
                                     column_default_at(&column_defaults, c) != fallback
                                 })
@@ -1034,19 +1132,47 @@ fn worksheet(
                                     "a repeated cell with content across columns of different default cell styles is not implemented",
                                 ));
                             }
-                            if let Some(value) = value {
-                                row_bytes = row_bytes
-                                    .saturating_add(bytes(&value).saturating_mul(count as usize));
-                                if row_bytes > 16 * 1024 * 1024 {
-                                    return Err(refuse("row text expansion exceeds 16 MiB"));
+                            match value {
+                                Some(template) => {
+                                    row_bytes = row_bytes
+                                        .saturating_add(bytes(&template).saturating_mul(count as usize));
+                                    if row_bytes > 16 * 1024 * 1024 {
+                                        return Err(refuse("row text expansion exceeds 16 MiB"));
+                                    }
+                                    let target = own_name.or(fallback);
+                                    let span = styling
+                                        .whole
+                                        .as_deref()
+                                        .filter(|span| looks.has_span(span));
+                                    if styling.rich || (styling.whole.is_some() && span.is_none()) {
+                                        looks.kind(name, loss::RICH_TEXT, &crate::sheet::a1(row, column));
+                                    }
+                                    let look = match span {
+                                        Some(span) => looks.resolve_span(target, span),
+                                        None => looks.resolve(target),
+                                    }
+                                    .map_err(|why| refuse(&why))?;
+                                    pieces.push(Piece::Content {
+                                        first: column,
+                                        next,
+                                        cell: template,
+                                        look,
+                                    });
                                 }
-                                if cells.len() + count as usize > 250000 {
-                                    return Err(refuse("cell repeat expansion exceeds limit"));
-                                }
-                                for c in column..next {
-                                    let mut value = value.clone();
-                                    value.column = c;
-                                    cells.push(value);
+                                None => {
+                                    // Blank cells with no look of their own take the row's or the
+                                    // column's default; they need a cell only where that differs.
+                                    let own = match own_name {
+                                        Some(style) => Some(
+                                            looks.resolve(Some(style)).map_err(|why| refuse(&why))?,
+                                        ),
+                                        None => None,
+                                    };
+                                    pieces.push(Piece::Blank {
+                                        first: column,
+                                        next,
+                                        own,
+                                    });
                                 }
                             }
                             column = next;
@@ -1057,6 +1183,84 @@ fn worksheet(
                 }
                 if !row_closed {
                     return Err(refuse("truncated table row"));
+                }
+                // Settle the row: its run, and the empty cells the run does not cover.
+                let (row_run, plans) =
+                    cell_look::plan_row(&pieces, row_look.as_ref(), &column_look_runs);
+                match (&row_run, &row_look) {
+                    (Some(look), _) => {
+                        looks.note(name, &crate::sheet::a1(row, 0), look);
+                        row_look_runs.push(StyleRun {
+                            first: row,
+                            last: end - 1,
+                            xf: look.xf,
+                        });
+                    }
+                    (None, Some(look)) if look.capped => {
+                        looks.note(name, &crate::sheet::a1(row, 0), look);
+                    }
+                    _ => {}
+                }
+                // The cells this row stores: its content, and the empty cells whose look
+                // the row or column run does not give them.
+                let style_per_row: usize = plans
+                    .iter()
+                    .flatten()
+                    .filter(|(_, _, xf)| *xf != 0)
+                    .map(|(first, last, _)| (last - first + 1) as usize)
+                    .sum();
+                let keep_style = looks
+                    .style_cells
+                    .saturating_add(style_per_row.saturating_mul(rows as usize))
+                    <= MAX_STYLE_ONLY_CELLS;
+                let mut row_cells: Vec<Cell> = Vec::new();
+                let mut content_per_row = 0usize;
+                let mut style_kept = 0usize;
+                for (piece, segments) in pieces.iter().zip(plans) {
+                    match piece {
+                        Piece::Content {
+                            first,
+                            next,
+                            cell,
+                            look,
+                        } => {
+                            looks.note(name, &crate::sheet::a1(row, *first), look);
+                            for c in *first..*next {
+                                let mut value = cell.clone();
+                                value.column = c;
+                                value.style = look.xf;
+                                row_cells.push(value);
+                            }
+                            content_per_row += (next - first) as usize;
+                        }
+                        Piece::Blank { first, own, .. } => {
+                            if let Some(look) = own
+                                && look.capped
+                            {
+                                looks.kind(name, loss::STYLE_CAP, &crate::sheet::a1(row, *first));
+                            }
+                            for (from, to, xf) in segments {
+                                let place = crate::sheet::a1(row, from);
+                                if xf == 0 {
+                                    looks.kind(name, loss::RESET_CELLS, &place);
+                                    continue;
+                                }
+                                if !keep_style {
+                                    looks.kind(name, loss::ODS_EMPTY_CAP, &place);
+                                    continue;
+                                }
+                                if let Some(look) = own
+                                    && look.xf == xf
+                                {
+                                    looks.note(name, &place, look);
+                                }
+                                for c in from..=to {
+                                    row_cells.push(cell_look::style_only_cell(c, xf));
+                                }
+                                style_kept += (to - from + 1) as usize;
+                            }
+                        }
+                    }
                 }
                 if hidden(&start)? {
                     if sheet.hidden_rows.len() + rows as usize > 100000 {
@@ -1080,24 +1284,26 @@ fn worksheet(
                     }
                     sheet.row_heights[row as usize..end as usize].fill(height);
                 }
-                let added = cells
-                    .len()
+                let added = content_per_row
                     .checked_mul(rows as usize)
                     .ok_or_else(|| refuse("cell expansion exceeds limit"))?;
                 if stored.saturating_add(added) > 250000 {
                     return Err(refuse("workbook cell expansion exceeds 250000 cells"));
                 }
                 *stored += added;
+                looks.style_cells = looks
+                    .style_cells
+                    .saturating_add(style_kept.saturating_mul(rows as usize));
                 *text_budget = text_budget.saturating_add(row_bytes.saturating_mul(rows as usize));
                 if *text_budget > 16 * 1024 * 1024 {
                     return Err(refuse("workbook text expansion exceeds 16 MiB"));
                 }
-                if cells.is_empty() {
+                if row_cells.is_empty() {
                     row = end;
                     continue;
                 }
                 for r in row..end {
-                    for c in &cells {
+                    for c in &row_cells {
                         let mut c = c.clone();
                         c.row = r;
                         sheet.cells.push(c);
@@ -1119,6 +1325,10 @@ fn worksheet(
         return Err(refuse("truncated worksheet"));
     }
     materialize_columns(&mut sheet, &column_runs);
+    normalize(&mut column_look_runs);
+    normalize(&mut row_look_runs);
+    sheet.column_styles = column_look_runs;
+    sheet.row_styles = row_look_runs;
     let positions = crate::ods_merges::positions(&sheet)?;
     let expected: HashSet<_> = positions
         .iter()
@@ -1132,6 +1342,7 @@ fn worksheet(
     }
     Ok(sheet)
 }
+
 /// LibreOffice's default calculation settings, which it writes for every workbook.
 /// Another value changes how formulas evaluate, which the model does not carry,
 /// so it is refused rather than dropped.
@@ -1316,6 +1527,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
     let mut column_styles = HashMap::new();
     let mut row_styles = HashMap::new();
     let mut cell_styles = HashMap::new();
+    let mut span_styles = HashMap::new();
     if let Some(bytes) = archive.read_optional("styles.xml") {
         styles(
             &bytes,
@@ -1323,6 +1535,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
             &mut column_styles,
             &mut row_styles,
             &mut cell_styles,
+            &mut span_styles,
         )?;
     }
     styles(
@@ -1331,15 +1544,18 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
         &mut column_styles,
         &mut row_styles,
         &mut cell_styles,
+        &mut span_styles,
     )?;
     let resolved = Styles {
         tables: table_styles,
         columns: column_styles,
         rows: row_styles,
         cells: cell_styles,
+        spans: span_styles,
     };
     let mut reader = Reader::new(&content);
     let mut book = Workbook::default();
+    let mut looks = Looks::new(&mut book.styles, &resolved.cells, &resolved.spans);
     let mut notes: Vec<String> = Vec::new();
     let mut assumed_styles = HashSet::new();
     let mut stored = 0;
@@ -1395,6 +1611,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                     &mut scoped,
                     &mut notes,
                     &mut assumed_styles,
+                    &mut looks,
                 )?;
                 if !names.insert(sheet.name.to_lowercase()) {
                     return Err(refuse("duplicate worksheet name"));
@@ -1438,6 +1655,14 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                 "document view expansion exceeds one million positions",
             ));
         }
+    }
+    // Legacy notes first, then the grouped style notes, within the cap on lines.
+    let style_lines = std::mem::take(&mut looks.notes).into_lines();
+    drop(looks);
+    notes.extend(style_lines);
+    if notes.len() > MAX_IMPORT_NOTES {
+        notes.truncate(MAX_IMPORT_NOTES - 1);
+        notes.push("further import notes omitted".to_string());
     }
     book.import_notes = notes;
     let mut semantic = super::read_metadata(&archive);

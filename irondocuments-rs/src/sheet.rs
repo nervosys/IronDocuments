@@ -52,6 +52,27 @@ pub mod loss {
     pub const ARRAY_CACHED: &str =
         "array formulas kept as cached values; array evaluation is not modelled";
     pub const ARRAY_VALUES: &str = "multi-cell array formulas kept as values";
+    pub const GRADIENT_FILL: &str = "gradient fills kept as their first colour";
+    pub const PATTERN_FILL: &str =
+        "pattern fills kept by pattern name; the pattern is not drawn";
+    pub const DIAGONAL_BORDER: &str = "diagonal cell borders not imported";
+    pub const CELL_PROTECTION: &str = "cell protection (locked, hidden) not imported";
+    pub const CELL_OPTIONS: &str =
+        "cell options not imported (shrink to fit, reading order, justified last line, quote prefix)";
+    pub const FONT_EFFECTS: &str = "font effects not imported (shadow, outline, condensed, extended)";
+    pub const NAMED_STYLES: &str = "named cell styles kept as their looks; the style names are not imported";
+    pub const DEFAULT_FONT: &str = "default font face and size not imported";
+    pub const STYLE_CAP: &str = "cell formats beyond 65,535 kept as the default";
+    pub const RESET_CELLS: &str = "cells reset to the default inside a formatted row or column are not kept (they show the row or column format)";
+    /// ODS cell styles beyond the number format (`formats/odf/cell_look.rs`).
+    pub const ODS_EFFECTS: &str = "text or cell shadow, outline or relief not imported";
+    pub const ODS_ROTATION: &str = "cells with text rotation or direction not imported";
+    pub const ODS_FIRST_LINE_INDENT: &str = "cells with a first-line indent not imported";
+    pub const ODS_LINE_COLOUR: &str = "cells with an underline colour not imported";
+    pub const ODS_APPROXIMATE: &str = "cells with a line or border style drawn approximately";
+    pub const ODS_UNREADABLE: &str = "cells with formatting the reader cannot read not imported";
+    pub const ODS_EMPTY_CAP: &str = "empty formatted cells beyond the import limit not imported";
+    pub const ODS_COVERED: &str = "formatting of cells covered by a merge not imported";
 }
 
 /// Import notes, collected so that a loss which repeats collapses into one line.

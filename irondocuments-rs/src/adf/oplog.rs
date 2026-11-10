@@ -241,6 +241,15 @@ impl Change {
     pub fn is_queue(&self) -> bool {
         matches!(self, Change::Proposal { .. } | Change::ProposalResolution { .. })
     }
+
+    /// Whether this change is left out of the revision token. The review queue is,
+    /// and so is the style base marker: the writer sets it at save time to describe
+    /// the styles chunks in the file, not an edit. Counting it would give a saved
+    /// and reopened styled workbook a different token from the live one it came
+    /// from, so every client base would go stale on reopen.
+    pub fn is_outside_revision(&self) -> bool {
+        self.is_queue() || matches!(self, Change::StyleBase { .. })
+    }
 }
 
 /// An operation: an identified, attributed, timestamped change.
@@ -672,8 +681,8 @@ impl OpLog {
             out.bytes_with_len(actor.name.as_bytes());
             out.u8(u8::from(actor.is_agent));
         }
-        out.usize(self.ops.values().filter(|op| !op.change.is_queue()).count());
-        for op in self.ops.values().filter(|op| !op.change.is_queue()) {
+        out.usize(self.ops.values().filter(|op| !op.change.is_outside_revision()).count());
+        for op in self.ops.values().filter(|op| !op.change.is_outside_revision()) {
             encode_op(&mut out, op, false);
         }
         crate::adf::sha256::sha256(&out.bytes)

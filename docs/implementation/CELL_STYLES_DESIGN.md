@@ -628,10 +628,11 @@ Where the code deviates from section 2, or the plan above is wrong:
 ### 6.5 S4 as built, part 2: SetStyle (core, not the surfaces)
 
 Status: `Command::SetStyle` and op tag 19 are built, with undo and redo, the
-structural and compaction checks, and the minor stamping. Proposals, the CLI, MCP
-and reader surfaces, the read-back `style` field and the replica tests are not
-built. Unstyled files are unchanged: `history_golden`, `undo_units` and `adf_corpus`
-are part of the gate below.
+structural and compaction checks, and the minor stamping. Part 2b adds the proposal
+queue, the preview digest over looks, replica merge and seeded random sequences, and
+fixes four bugs in the revision, digest and undo guards (see "Part 2b" below). The CLI,
+MCP and reader surfaces and the read-back `style` field are not built. Unstyled files
+are unchanged: `history_golden`, `undo_units` and `adf_corpus` are part of the gate below.
 
 Where the code deviates from section 2.3 and 2.4, or the plan is incomplete:
 
@@ -675,17 +676,69 @@ Where the code deviates from section 2.3 and 2.4, or the plan is incomplete:
   by name in a styled row; the area limit refused by name; a conflict with a later cell
   edit; a structural insert after a style change, with undo and redo after reopen; and
   compaction. `oplog.rs` has a round trip and the minor-14 refusal for tag 19.
-- **Not yet.**
-  - Proposals of `SetStyle` (propose, accept, reject, withdraw), and the preview digest
-    covering the look. The digest is computed from the touches, so the sheet touch
-    should cover the look, but no test pins that.
-  - Concurrent replica merge. The rule intended is last writer wins per cell for cell
-    looks and per run for rows and columns, as for `SetCell`. Nothing in this part tests
-    it, and the merge code was not changed.
-  - Random edit sequences (section 6.4 of the plan): undo-all equals the start, and
-    replay equals the state.
-  - Surfaces: `irondoc style`, MCP `set_style` through the proposal queue, the read-back
-    `style` field, and the reader session action `set_style`.
+- **Part 2b: proposals, digest, replicas, random sequences.** `tests/set_style_proposals.rs`
+  (14 tests).
+  - *Queue.* `SetStyle` is proposed, previewed, accepted, rejected and withdrawn like any
+    command. The preview lists the change as `SemanticChange::Style` (scope, look and
+    restore, by value), since it has no per-cell entries. Accepting applies exactly the
+    previewed change, and its undo is exact. Only the proposer withdraws, and a withdrawn
+    or stale look cannot be accepted.
+  - *Digest.* The proposal digest is taken over the preview diff, so it covers the look.
+    Two proposals that differ only in look, scope, or restore get different stored digests;
+    the same change gets the same digest. A tampered digest is refused at accept.
+  - *Idempotency.* A keyed `SetStyle` replayed on the same base is recognized and not
+    applied again, before and after save and reopen; the same key with another look is
+    refused.
+  - *Revision and recovery.* A `SetStyle` file has a schema-3 token that is the same after
+    reopen. Every truncation between the saves recovers to a file that opens and holds
+    either the state before the change or the state with it.
+  - *Replicas.* Two replicas style overlapping cells, and overlapping row and column runs.
+    Both merge orders write the same bytes, and each cell, or each row, shows the look of
+    the later operation by `NodeId` (counter, then actor).
+  - *Random sequences.* Seeded runs of cell edits, clears, `SetStyle` and undo/redo reopen
+    to the same looks and revision. Refused edits change nothing. Without redo, undoing
+    everything returns the start.
+  - **Bugs found and fixed in this part:**
+    - *The preview and proposal digest ignored looks.* A `SetStyle` has no changed cells, so
+      its preview diff was empty and any two looks gave the same digest. The diff now lists
+      each applied `SetStyle` (`SemanticChange::Style`).
+    - *A saved and reopened styled workbook had a different revision.* The style base marker
+      is written at save time and was counted in the schema-3 head and digest, so the token
+      a client held before a save went stale on reopen (and every proposal made on a styled
+      workbook went stale too). The marker is now left out, like the review queue
+      (`Change::is_outside_revision`). The schema-2 digest still counts it, see below.
+    - *An undo could overwrite a later look.* The sheet fingerprint that undo and redo check
+      did not write looks, so an undo of an older look change under a newer one succeeded
+      and restored the base look over it. Looks are now digested by value (cell looks and
+      row and column runs), with runs sorted, merged and default runs dropped, so a split
+      run that is restored does not read as a change.
+    - *An undo could pass a later edit that still stood.* Conflicts were consulted only when
+      the touched state had changed. An undo whose state still matched, under a later
+      overlapping edit that changed nothing (a second clear of a style-only cell), went
+      through, and the later edit could then not be undone, with no transaction named. The
+      overlap check now always runs, so the undo is refused and names the later edit.
+  - **Gaps, not fixed:**
+    - *Sheet-wide touches block undo of older edits.* A `SetStyle`, a structural edit or a
+      sheet-structure edit touches its whole sheet. With redo in the sequence, an undo can
+      refuse with a named later edit that cannot be undone until something else is, so
+      undo-all can stop short of the start. A per-cell (or per-line) touch for `SetStyle` is
+      the fix; it is future work.
+    - *Recovery keeps an operation whose transaction record was cut.* Recovery keeps every
+      operation that decodes, in file order (`TRANSACTION_PROTOCOL.md`). So a cut between a
+      `SetStyle` and its transaction record keeps the look with no history entry. This is the
+      contract for every operation, not a style rule.
+    - *Sheet-structure, merge and structural proposals still have an empty preview diff.*
+      Their digests cover only the touched blocks and cells, so two add-sheet proposals with
+      different names share a digest. Fixing it changes the digest of proposals already
+      stored, so it needs a digest version.
+    - *Schema-2 tokens of a styled file still count the marker.* The legacy digest
+      (`encode_without_queue`) is left as it was for compaction's lineage. A schema-2 token
+      for a styled file can still go stale on reopen.
+    - *Digest changes for styled files.* The sheet fingerprint now includes looks, and the
+      schema-3 token omits the marker. Undo and redo records of a styled workbook made before
+      this change, with a sheet-wide touch, will refuse. Unstyled files digest as before.
+  - **Not yet.** Surfaces: `irondoc style`, MCP `set_style` through the proposal queue, the
+    read-back `style` field, and the reader session action `set_style`.
 
 ## 7. Risks
 

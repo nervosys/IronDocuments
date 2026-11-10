@@ -281,7 +281,8 @@ fn later_conflicts(log: &OpLog, subject_ops: &[NodeId], after: NodeId) -> Vec<Co
         };
         // Only an edit still in effect can conflict. An undo or redo is a
         // compensation: it reverts or reapplies an edit, and that edit is what
-        // stands or does not.
+        // stands or does not. Order is the edit's own id, so a redo of an older
+        // edit is not a later one.
         if entry.action != Action::Edit || !active(log, op.id) {
             continue;
         }
@@ -405,8 +406,11 @@ pub fn expand(
     } else {
         edits.first().map_or(entry.before, |(_, first)| first.before)
     };
-    if fingerprint(log, workbook, &operations, log) != expected {
-        let conflicts = later_conflicts(log, &operations, target);
+    // An overlapping later edit that stands is a conflict even when the state of
+    // this edit's touches still matches: an undo that restores that state moves
+    // what the later edit left, and the later edit could then not be undone.
+    let conflicts = later_conflicts(log, &operations, target);
+    if !conflicts.is_empty() || fingerprint(log, workbook, &operations, log) != expected {
         return Err(refuse(&if conflicts.is_empty() {
             "later edits changed the same block or cell; undo/redo would overwrite subsequent work"
                 .to_string()
@@ -719,7 +723,7 @@ fn canonical_workbook_json(workbook: Option<&crate::sheet::Workbook>) -> Vec<u8>
             if index > 0 {
                 object.out.push(b',');
             }
-            write_sheet(object.out, sheet);
+            write_sheet(object.out, sheet, &book.styles);
         }
         object.out.push(b']');
     }
@@ -729,7 +733,11 @@ fn canonical_workbook_json(workbook: Option<&crate::sheet::Workbook>) -> Vec<u8>
 
 /// One sheet, with the keys `serde_json` writes for it. Each field is written
 /// only when the model skips it at its default, as the derive does.
-fn write_sheet(out: &mut Vec<u8>, sheet: &crate::sheet::Sheet) {
+fn write_sheet(
+    out: &mut Vec<u8>,
+    sheet: &crate::sheet::Sheet,
+    styles: &crate::cell_style::StyleTable,
+) {
     let mut object = SortedObject::open(out);
     if !sheet.cells.is_empty() {
         object.key("cells");
@@ -738,9 +746,18 @@ fn write_sheet(out: &mut Vec<u8>, sheet: &crate::sheet::Sheet) {
             if index > 0 {
                 object.out.push(b',');
             }
-            write_cell(object.out, cell);
+            write_cell(object.out, cell, styles);
         }
         object.out.push(b']');
+    }
+    // Looks are part of the state a style change edits, so they are digested by
+    // value. An index into the table would move when the table grows, and an
+    // undo that leaves a look behind would then read as unchanged. Unstyled
+    // sheets write exactly what they always wrote, and a sheet whose runs are all
+    // the default writes nothing either.
+    let column_looks = runs_by_value(&sheet.column_styles, styles);
+    if !column_looks.is_empty() {
+        object.field("column_looks", &column_looks);
     }
     if !sheet.column_widths.is_empty() {
         object.field("column_widths", &sheet.column_widths);
@@ -776,11 +793,19 @@ fn write_sheet(out: &mut Vec<u8>, sheet: &crate::sheet::Sheet) {
     if !sheet.row_heights.is_empty() {
         object.field("row_heights", &sheet.row_heights);
     }
+    let row_looks = runs_by_value(&sheet.row_styles, styles);
+    if !row_looks.is_empty() {
+        object.field("row_looks", &row_looks);
+    }
     object.close();
 }
 
 /// One cell, with its keys in sorted order and its skipped optional fields left out.
-fn write_cell(out: &mut Vec<u8>, cell: &crate::sheet::Cell) {
+fn write_cell(
+    out: &mut Vec<u8>,
+    cell: &crate::sheet::Cell,
+    styles: &crate::cell_style::StyleTable,
+) {
     let mut object = SortedObject::open(out);
     object.field("column", &cell.column);
     if let Some(formula) = &cell.formula {
@@ -789,12 +814,46 @@ fn write_cell(out: &mut Vec<u8>, cell: &crate::sheet::Cell) {
     if let Some(href) = &cell.href {
         object.field("href", href);
     }
+    // A cell with the default look is written as one with no look, as a run is.
+    let default = crate::cell_style::Style::default();
+    if cell.style != 0
+        && let Some(look) = styles.style(cell.style).filter(|look| *look != default)
+    {
+        object.field("look", &look);
+    }
     if let Some(number_format) = &cell.number_format {
         object.field("number_format", number_format);
     }
     object.field("row", &cell.row);
     object.field("value", &cell.value);
     object.close();
+}
+
+/// Style runs by position and value, as `(first, last, look)`. A run is a
+/// representation: a change that splits a run and an undo that restores its look
+/// can leave two runs where one stood, with the same look on every line. So the
+/// runs are sorted, the default look is dropped (a line with no run has it), and
+/// adjacent runs with the same look are merged.
+fn runs_by_value(
+    runs: &[crate::cell_style::StyleRun],
+    styles: &crate::cell_style::StyleTable,
+) -> Vec<(u32, u32, crate::cell_style::Style)> {
+    let mut looks: Vec<(u32, u32, crate::cell_style::Style)> = runs
+        .iter()
+        .filter_map(|run| Some((run.first, run.last, styles.style(run.xf)?)))
+        .filter(|(_, _, look)| *look != crate::cell_style::Style::default())
+        .collect();
+    looks.sort_by_key(|(first, _, _)| *first);
+    let mut merged: Vec<(u32, u32, crate::cell_style::Style)> = Vec::with_capacity(looks.len());
+    for (first, last, look) in looks {
+        match merged.last_mut() {
+            Some((_, end, previous)) if *end + 1 >= first && *previous == look => {
+                *end = (*end).max(last);
+            }
+            _ => merged.push((first, last, look)),
+        }
+    }
+    merged
 }
 
 pub fn next(log: &OpLog, redo: bool) -> Option<NodeId> {

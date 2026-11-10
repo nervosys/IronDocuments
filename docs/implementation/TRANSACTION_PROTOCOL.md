@@ -462,9 +462,23 @@ Not yet:
     This is conservative by design.
   - **Stamping and refusal.** Every `SetStyle` makes the log minor 15. A minor 14 reader refuses
     tag 19 at replay with "unknown operation tag", as it refuses 18 and 20.
-  - **Not yet**: proposals of `SetStyle` (propose, accept, reject, withdraw and the preview digest
-    covering the look), concurrent-replica tests, the random edit-sequence tests, and the CLI,
-    MCP and reader surfaces with the read-back `style` field. The record is in
+  - **Proposals.** `SetStyle` goes through the review queue like any command. Its preview lists
+    the change as a `style` diff entry (scope, look and restore, by value), and the proposal
+    digest covers that entry, so two proposals that differ only in look have different digests.
+    A tampered digest is refused at accept.
+  - **Revision.** The style base marker is left out of the schema-3 token, as the review queue
+    is. The writer sets it at save time, so counting it made a saved and reopened styled
+    workbook's token differ from the live one. The schema-2 legacy digest still counts it.
+  - **Undo guard.** The sheet fingerprint digests looks by value (cell looks and row and column
+    runs, with runs normalized). Undo and redo refuse, and name the transaction, when a later
+    overlapping edit stands, even if the touched state still matches. A redo of an older edit is
+    blocked only by a later edit in edit order, not by a later redo.
+  - **Replicas and random sequences.** Concurrent `SetStyle` on two replicas merges to the same
+    bytes in either order, and each cell or line shows the look of the later operation by
+    `NodeId`. Seeded random sequences of edits, looks and undo/redo reopen to the same state.
+  - **Not yet**: the CLI, MCP and reader surfaces with the read-back `style` field; a per-cell touch
+    for `SetStyle` (a sheet-wide touch can stop undo-all short); and a digest version for
+    sheet-structure proposals, whose preview diff is still empty. The record is in
     `CELL_STYLES_DESIGN.md`, section 6.5.
 
 ## Sheet-scoped defined names

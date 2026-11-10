@@ -250,7 +250,7 @@ pub struct Revision {
 /// The head is the last content operation. Review-queue operations are skipped,
 /// so queueing or resolving a proposal leaves every token unchanged.
 pub fn revision(log: &OpLog) -> Option<Revision> {
-    log.ops().rev().find(|op| !op.change.is_queue()).map(|op| Revision {
+    log.ops().rev().find(|op| !op.change.is_outside_revision()).map(|op| Revision {
         head: op.id,
         fingerprint: log.revision_digest(),
         schema: REVISION_SCHEMA,
@@ -380,6 +380,16 @@ pub enum SemanticChange {
         before: Option<crate::sheet::Cell>,
         after: Option<crate::sheet::Cell>,
     },
+    /// A style change, by value: the scope, the look every position takes, and
+    /// the restore list of an undo. Its cells are not itemized, so a reviewer
+    /// sees the change as it was requested. Its look is part of the proposal
+    /// digest.
+    Style {
+        sheet: u32,
+        scope: crate::cell_style::StyleScope,
+        look: Option<crate::cell_style::Style>,
+        restore: Option<Vec<crate::cell_style::StyleEntry>>,
+    },
 }
 
 /// Every block of every section, keyed by node, with its position in the
@@ -453,6 +463,27 @@ fn semantic_diff(
                 column,
                 before,
                 after,
+            });
+        }
+    }
+    // A style change touches a range or whole lines, so it has no per-cell
+    // entries. Its request is listed instead, so two changes that differ only in
+    // their look do not share a preview, or a proposal digest.
+    let applied: std::collections::HashSet<NodeId> =
+        staged.receipt.operations.iter().copied().collect();
+    for op in staged.log.ops().filter(|op| applied.contains(&op.id)) {
+        if let Change::SetStyle {
+            sheet,
+            scope,
+            look,
+            restore,
+        } = &op.change
+        {
+            diff.push(SemanticChange::Style {
+                sheet: *sheet,
+                scope: scope.clone(),
+                look: look.clone(),
+                restore: restore.clone(),
             });
         }
     }

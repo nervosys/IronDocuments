@@ -160,6 +160,18 @@ fn preview_digest(preview: &Preview) -> [u8; 32] {
                 "before": before,
                 "after": after,
             }),
+            SemanticChange::Style {
+                sheet,
+                scope,
+                look,
+                restore,
+            } => serde_json::json!({
+                "kind": "style",
+                "sheet": sheet,
+                "scope": scope,
+                "look": look,
+                "restore": restore,
+            }),
         })
         .collect();
     let bytes = serde_json::to_vec(&changes).expect("changes are serializable");

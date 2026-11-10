@@ -543,6 +543,7 @@ impl<'a> AdfDoc<'a> {
                         | super::oplog::Change::ClearCell { .. }
                         | super::oplog::Change::Structure { .. }
                         | super::oplog::Change::MergeCells { .. }
+                        | super::oplog::Change::SetStyle { .. }
                 )
             }));
         }
@@ -882,6 +883,29 @@ pub(crate) fn replay_sheet(
                     let mut cell = cell.clone();
                     cell.style = resolve_look(styles, look.as_ref()).map_err(look_refused)?;
                     pending.insert((cell.row, cell.column), Some(cell));
+                }
+            }
+            Change::SetStyle {
+                sheet: target,
+                scope,
+                look,
+                restore,
+            } => {
+                if *target as usize >= sheet_count {
+                    return Err(AdfError::Malformed(
+                        "style operation names a missing worksheet",
+                    ));
+                }
+                if *target == index {
+                    // The style change reads and writes cells, so the pending
+                    // edits land first.
+                    sheet.apply_batch(&mut pending);
+                    let entries = restore.as_deref().unwrap_or(&[]);
+                    sheet
+                        .apply_style(styles, scope, look.as_ref(), entries)
+                        .map_err(|_| {
+                            AdfError::Malformed("a style operation does not fit the worksheet")
+                        })?;
                 }
             }
             _ => {}

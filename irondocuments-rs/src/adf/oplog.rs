@@ -167,6 +167,16 @@ pub enum Change {
     /// replays as nothing. Its presence is what makes an older reader refuse a
     /// styled file. Added in ADF 1.15 as tag 18; see `adf::styles`.
     StyleBase { digest: [u8; 32] },
+    /// Give a scope of a sheet the look `look` (`None` the default), then set
+    /// each `restore` entry to its exact look. `restore` is `None` for an
+    /// ordinary change and `Some` for an undo, which is why it is kept apart from
+    /// an empty list. Added in ADF 1.15 as tag 19; see `CELL_STYLES_DESIGN.md`.
+    SetStyle {
+        sheet: u32,
+        scope: crate::cell_style::StyleScope,
+        look: Option<crate::cell_style::Style>,
+        restore: Option<Vec<crate::cell_style::StyleEntry>>,
+    },
 }
 
 /// What a compaction recorded. Stored as deflated JSON under tag 16.
@@ -290,6 +300,12 @@ const TAG_STYLE_BASE: u8 = 18;
 /// so an undo after reopen restores them (design stage S4). Its own tag, so a
 /// layout without runs keeps the bytes of tags 9 to 11.
 const TAG_STRUCTURE_LAYOUT_STYLES: u8 = 20;
+/// A style change to a scope of a sheet, by value (design stage S4, part 2).
+/// Body: the sheet, the scope (kind byte, then its coordinates), the look
+/// (presence byte, then the look), and the restore list (presence byte, then a
+/// count and `(first, last, look)` entries). Added in ADF 1.15; a reader built
+/// before it refuses the tag, as it refuses 18 and 20.
+const TAG_SET_STYLE: u8 = 19;
 
 /// The id of the style-base marker. Operation ids count from 1, and section
 /// parents are `{counter 0, actor n}` for small `n`, so the largest actor id
@@ -1189,6 +1205,35 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             out.u8(TAG_STYLE_BASE);
             out.raw(digest);
         }
+        Change::SetStyle {
+            sheet,
+            scope,
+            look,
+            restore,
+        } => {
+            out.u8(TAG_SET_STYLE);
+            out.u32(*sheet);
+            write_scope(out, scope);
+            match look {
+                None => out.u8(0),
+                Some(look) => {
+                    out.u8(1);
+                    out.raw(&super::styles::encode_look(look));
+                }
+            }
+            match restore {
+                None => out.u8(0),
+                Some(entries) => {
+                    out.u8(1);
+                    out.usize(entries.len());
+                    for (first, last, look) in entries {
+                        out.u32(*first);
+                        out.u32(*last);
+                        out.raw(&super::styles::encode_look(look));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1210,7 +1255,58 @@ fn carries_look(change: &Change) -> bool {
                 || layout.as_ref().is_some_and(|layout| layout.style_runs.is_some())
         }
         Change::MergeCells { restore_looks, .. } => !restore_looks.is_empty(),
+        // Every style change is a style operation, so a log holding one is
+        // stamped 1.15 even when it carries no look (a default with no restore).
+        Change::SetStyle { .. } => true,
         _ => false,
+    }
+}
+
+/// The scope of a style change: a kind byte, then its coordinates.
+fn write_scope(out: &mut Writer, scope: &crate::cell_style::StyleScope) {
+    use crate::cell_style::StyleScope;
+    match scope {
+        StyleScope::Cells { range } => {
+            out.u8(0);
+            out.u32(range.first_row);
+            out.u32(range.first_column);
+            out.u32(range.last_row);
+            out.u32(range.last_column);
+        }
+        StyleScope::Rows { first, last } => {
+            out.u8(1);
+            out.u32(*first);
+            out.u32(*last);
+        }
+        StyleScope::Columns { first, last } => {
+            out.u8(2);
+            out.u32(*first);
+            out.u32(*last);
+        }
+    }
+}
+
+/// Read a scope written by [`write_scope`].
+fn read_scope(reader: &mut Reader<'_>) -> Result<crate::cell_style::StyleScope, AdfError> {
+    use crate::cell_style::StyleScope;
+    match reader.u8()? {
+        0 => Ok(StyleScope::Cells {
+            range: crate::sheet::Range {
+                first_row: reader.u32()?,
+                first_column: reader.u32()?,
+                last_row: reader.u32()?,
+                last_column: reader.u32()?,
+            },
+        }),
+        1 => Ok(StyleScope::Rows {
+            first: reader.u32()?,
+            last: reader.u32()?,
+        }),
+        2 => Ok(StyleScope::Columns {
+            first: reader.u32()?,
+            last: reader.u32()?,
+        }),
+        _ => Err(AdfError::Malformed("unknown style scope")),
     }
 }
 
@@ -1555,6 +1651,35 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
         TAG_STYLE_BASE => Change::StyleBase {
             digest: reader.digest()?,
         },
+        TAG_SET_STYLE => {
+            let sheet = reader.u32()?;
+            let scope = read_scope(reader)?;
+            let look = match reader.u8()? {
+                0 => None,
+                1 => Some(super::styles::decode_look(reader)?),
+                _ => return Err(AdfError::Malformed("invalid style look presence")),
+            };
+            let restore = match reader.u8()? {
+                0 => None,
+                1 => {
+                    let count = reader.count()?;
+                    let mut entries = Vec::with_capacity(count.min(4096));
+                    for _ in 0..count {
+                        let first = reader.u32()?;
+                        let last = reader.u32()?;
+                        entries.push((first, last, super::styles::decode_look(reader)?));
+                    }
+                    Some(entries)
+                }
+                _ => return Err(AdfError::Malformed("invalid style restore presence")),
+            };
+            Change::SetStyle {
+                sheet,
+                scope,
+                look,
+                restore,
+            }
+        }
         _ => return Err(AdfError::Malformed("unknown operation tag")),
     };
 
@@ -1709,6 +1834,56 @@ mod tests {
         let mut log = OpLog::new();
         log.apply(structural(None));
         assert_eq!(log.encode(), legacy.bytes, "a current writer emits the 1.5 bytes");
+    }
+
+    #[test]
+    fn a_set_style_operation_round_trips_and_a_minor_14_reader_refuses_it() {
+        use crate::cell_style::{Font, Style, StyleScope};
+        let look = Style {
+            font: Font {
+                bold: true,
+                ..Font::default()
+            },
+            ..Style::default()
+        };
+        let mut log = OpLog::new();
+        log.push(
+            1,
+            1,
+            Change::SetStyle {
+                sheet: 0,
+                scope: StyleScope::Rows { first: 1, last: 3 },
+                look: Some(look.clone()),
+                restore: None,
+            },
+        );
+        log.push(
+            1,
+            2,
+            Change::SetStyle {
+                sheet: 0,
+                scope: StyleScope::Cells {
+                    range: crate::sheet::Range {
+                        first_row: 0,
+                        first_column: 0,
+                        last_row: 1,
+                        last_column: 1,
+                    },
+                },
+                look: None,
+                restore: Some(vec![(0, 0, look)]),
+            },
+        );
+        assert!(log.has_styles());
+        assert!(log.carries_looks());
+        let bytes = log.encode();
+        assert!(bytes.contains(&TAG_SET_STYLE));
+        assert_eq!(OpLog::parse(&bytes).unwrap().encode(), bytes);
+        let refused = OpLog::parse_upto(&bytes, 17).unwrap_err();
+        assert!(
+            matches!(refused, AdfError::Malformed("unknown operation tag")),
+            "{refused:?}"
+        );
     }
 
     #[test]

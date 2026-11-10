@@ -192,6 +192,7 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         Change::Structure { sheet, .. } | Change::MergeCells { sheet, .. } => {
             Some(Touch::Sheet(*sheet))
         }
+        Change::SetStyle { sheet, .. } => Some(Touch::Sheet(*sheet)),
         Change::SheetStructure { edit, .. } => Some(Touch::Sheet(match edit {
             crate::sheet_edit::SheetEdit::Add { index, .. }
             | crate::sheet_edit::SheetEdit::Remove { index }
@@ -211,6 +212,9 @@ fn command_touch(command: &Command) -> Option<Touch> {
         | Command::DeleteBlock { target }
         | Command::RestoreBlock { target } => Some(Touch::Block(*target)),
         Command::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
+        // A style change touches a range of cells or whole lines: the sheet is the
+        // conservative key, so a conflict is reported for any later cell edit on it.
+        Command::SetStyle { sheet, .. } => Some(Touch::Sheet(*sheet)),
         Command::ClearCell { sheet, row, column } => Some(Touch::Cell(*sheet, *row, *column)),
         Command::StructuralEdit { sheet, .. }
         | Command::MergeCells { sheet, .. }

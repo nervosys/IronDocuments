@@ -441,10 +441,31 @@ Not yet:
   14 reader refuses tag 20 by name.
 - **Value edits keep the look.** `SetCell` replaces a cell's content and keeps the look the
   cell had (a new cell has the default look). `ClearCell` removes the content; a cell with a
-  look stays as a style-only cell. Changing a look is `SetStyle`, which is not built yet.
-- **Not yet**: `SetStyle` (tag 19) and its undo, proposals, `history_conflicts` and compaction
-  coverage of looks, and the CLI, MCP and reader surfaces. The record of what is built is in
-  `CELL_STYLES_DESIGN.md`, section 6.4.
+  look stays as a style-only cell.
+- **Style changes (S4, part 2, tag 19).** `Command::SetStyle { sheet, scope, look, restore }`
+  gives a scope the look `look` by value (`None` is the default look). The scope is
+  `Cells { range }` (at most 250,000 cells, else refused by name), `Rows { first, last }` or
+  `Columns { first, last }` (runs, no area limit). The log form is `Change::SetStyle`, tag 19,
+  minor 15: the sheet, the scope (a kind byte and its coordinates), the look (a presence byte
+  and the look), and the restore list (a presence byte, then a count and `(first, last, look)`
+  entries). The look is absolute and never relative: a "toggle bold" is resolved by the caller.
+  - **Undo is exact and by value.** The undo of a change is `SetStyle` with `look` `None` and
+    `restore` set to the looks the scope had before it (the existing cells with a look, or the
+    clipped runs). Replay applies `look` to every position of the scope, then sets each restore
+    entry; a position not listed has no look, so a cell the change created is removed again.
+    Redo of an undo is the same rule applied to the state before it.
+  - **Refusal.** A default look (`look` `None`, ordinary request only) that would reach an empty
+    cell a styled row or column covers is refused by name, since it would need an explicit
+    cell this build does not store. An undo is replayed exactly and is not checked.
+  - **Conflicts and touches.** A style change touches its whole sheet (`Touch::Sheet`), so a later
+    cell edit anywhere on that sheet is a conflict for its undo, and `history_conflicts` names it.
+    This is conservative by design.
+  - **Stamping and refusal.** Every `SetStyle` makes the log minor 15. A minor 14 reader refuses
+    tag 19 at replay with "unknown operation tag", as it refuses 18 and 20.
+  - **Not yet**: proposals of `SetStyle` (propose, accept, reject, withdraw and the preview digest
+    covering the look), concurrent-replica tests, the random edit-sequence tests, and the CLI,
+    MCP and reader surfaces with the read-back `style` field. The record is in
+    `CELL_STYLES_DESIGN.md`, section 6.5.
 
 ## Sheet-scoped defined names
 

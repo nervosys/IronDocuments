@@ -625,6 +625,68 @@ Where the code deviates from section 2, or the plan above is wrong:
   across reopen; undo of a row delete and of a column delete after reopen restores the
   cell looks and the run list, and redo after reopen matches the first delete.
 
+### 6.5 S4 as built, part 2: SetStyle (core, not the surfaces)
+
+Status: `Command::SetStyle` and op tag 19 are built, with undo and redo, the
+structural and compaction checks, and the minor stamping. Proposals, the CLI, MCP
+and reader surfaces, the read-back `style` field and the replica tests are not
+built. Unstyled files are unchanged: `history_golden`, `undo_units` and `adf_corpus`
+are part of the gate below.
+
+Where the code deviates from section 2.3 and 2.4, or the plan is incomplete:
+
+- **Scope.** `StyleScope` is `Cells { range }`, `Rows { first, last }` or
+  `Columns { first, last }` (`src/cell_style.rs`). A cell scope is limited to
+  `MERGE_AREA_LIMIT` (250,000) cells, refused by `StyleError::AreaTooLarge`.
+- **Look by value.** `Change::SetStyle { sheet, scope, look, restore }` carries the
+  look as `Option<Style>` (`None` is the default). No table index is in the log.
+- **Restore is `Option`.** A request is an ordinary change when `restore` is `None`.
+  An undo sets `restore` to `Some(list)`, which may be empty. The distinction is kept in
+  the log (a presence byte) and in the command, because the refusal below must not
+  apply to an undo. An empty list is a real undo: no cell of the scope had a look.
+- **Undo rule (exact).** The inverse of any applied `SetStyle` is
+  `SetStyle { look: None, restore: Some(looks_in(scope)) }`, where `looks_in` is the
+  state before the change: each existing cell with a look, or the scope's runs clipped
+  to the scope. Replay applies the change in two steps: `look` (or the default) to every
+  position of the scope, then each restore entry. A position with no look after step one
+  is absent, so a style-only cell the change created is removed. Redo is the inverse of
+  the undo, which is the state before it, so it is exact by the same rule.
+- **Refusal of the default.** A request with `look` `None` is refused by name when a
+  cell of its scope has no content and a styled row or column covers it: the default
+  would need an explicit cell, which this build does not store
+  (`Sheet::default_unreachable`). Replay does not check this, because it replays only
+  what the command accepted.
+- **Existing cells keep their look under a run.** A row or column run applies to cells
+  that do not exist, as `set_row_style` documents. An existing cell with style 0 shows
+  the default even inside a styled row. The tests pin this (`set_style.rs`).
+- **Touches.** `Touch::Sheet` for the whole change. A later cell edit on the same sheet
+  is a conflict for the undo, and `history_conflicts` names it. This is coarser than a
+  per-cell touch and is the conservative choice; a per-cell touch set is future work.
+- **Minor and refusal.** Every `SetStyle` is a style operation, so the log is stamped
+  minor 15 (`carries_look`). A minor 14 reader refuses tag 19 at replay with the generic
+  "unknown operation tag", as it refuses 18 and 20; this is the refusal the design calls
+  "by name" in section 2.7.
+- **Compaction.** A `SetStyle` above the cut is kept as a content operation, and one
+  below it is folded into the snapshot. `compaction_keeps_a_style_change_and_its_look`
+  checks that a folded look survives.
+- **Tests.** `tests/set_style.rs` (10 tests): range look after reopen; exact undo and
+  redo of a range that holds existing looks; a default look that removes style-only
+  cells and undoes them; row and column runs with exact run restore; the default refused
+  by name in a styled row; the area limit refused by name; a conflict with a later cell
+  edit; a structural insert after a style change, with undo and redo after reopen; and
+  compaction. `oplog.rs` has a round trip and the minor-14 refusal for tag 19.
+- **Not yet.**
+  - Proposals of `SetStyle` (propose, accept, reject, withdraw), and the preview digest
+    covering the look. The digest is computed from the touches, so the sheet touch
+    should cover the look, but no test pins that.
+  - Concurrent replica merge. The rule intended is last writer wins per cell for cell
+    looks and per run for rows and columns, as for `SetCell`. Nothing in this part tests
+    it, and the merge code was not changed.
+  - Random edit sequences (section 6.4 of the plan): undo-all equals the start, and
+    replay equals the state.
+  - Surfaces: `irondoc style`, MCP `set_style` through the proposal queue, the read-back
+    `style` field, and the reader session action `set_style`.
+
 ## 7. Risks
 
 - **Older builds refuse styled files:** intended, but visible; needs a release

@@ -47,6 +47,26 @@ pub enum Command {
         row: u32,
         column: u32,
     },
+    /// Give every cell of a range, or whole rows or columns, the look `look`.
+    /// The look is absolute: the whole look the position must have, by value,
+    /// never a change relative to the old one. `None` is the default look. A
+    /// cell scope of more than 250,000 cells is refused. A default look cannot
+    /// reach an empty cell that a styled row or column covers, since that would
+    /// need an explicit cell; such a change is refused by name. Each change
+    /// takes one undo entry, and its undo is the change with `restore` set to the
+    /// looks the scope had (design stage S4, part 2).
+    SetStyle {
+        sheet: u32,
+        scope: crate::cell_style::StyleScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<crate::cell_style::Style>,
+        /// Set only by undo: the exact look of each listed position. Every other
+        /// position of the scope takes `look`, which an undo leaves `None`, so
+        /// the positions that had no look return to none. `None` on a request
+        /// means an ordinary change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore: Option<Vec<crate::cell_style::StyleEntry>>,
+    },
     /// Insert or delete rows or columns of a worksheet. Formulas that refer to
     /// the moved cells follow them. `restore` is set afterwards; it exists so
     /// that the undo of a delete can bring back what the delete destroyed.
@@ -125,7 +145,7 @@ pub enum Command {
 }
 
 /// A range as an agent writes it (`"A1:C3"`), or in the object form it serializes to.
-fn range_argument<'de, D>(deserializer: D) -> Result<crate::sheet::Range, D::Error>
+pub(crate) fn range_argument<'de, D>(deserializer: D) -> Result<crate::sheet::Range, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -772,6 +792,7 @@ pub(crate) fn stage(
                 command,
                 Command::SetCell { .. }
                     | Command::ClearCell { .. }
+                    | Command::SetStyle { .. }
                     | Command::StructuralEdit { .. }
                     | Command::MergeCells { .. }
                     | Command::UnmergeCells { .. }
@@ -931,6 +952,59 @@ pub(crate) fn stage(
                     result.changed_cells.push(address);
                 }
                 (change, None)
+            }
+            Command::SetStyle {
+                sheet,
+                scope,
+                look,
+                restore,
+            } => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                book.check_style_scope(sheet as usize, &scope)
+                    .map_err(|why| Refusal { because: why.to_string() })?;
+                // An ordinary request cannot reach a cell a styled row or column
+                // covers, so it is refused. An undo (`restore` set) is replayed
+                // exactly and is not checked.
+                if restore.is_none()
+                    && look.is_none()
+                    && let Some(cell) = book
+                        .sheets
+                        .get(sheet as usize)
+                        .and_then(|sheet| sheet.default_unreachable(&scope))
+                {
+                    return Err(Refusal {
+                        because: format!(
+                            "{cell} is inside a styled row or column; setting it to the default needs an explicit cell, which this build does not store yet"
+                        ),
+                    });
+                }
+                let prior = book
+                    .scope_looks(sheet as usize, &scope)
+                    .map_err(|why| Refusal { because: why.to_string() })?;
+                let logged = restore.clone();
+                let applied = restore.unwrap_or_default();
+                book.apply_style(sheet as usize, &scope, look.as_ref(), &applied)
+                    .map_err(|why| Refusal { because: why.to_string() })?;
+                inverse = Some(Command::SetStyle {
+                    sheet,
+                    scope: scope.clone(),
+                    look: None,
+                    restore: Some(prior),
+                });
+                result.warnings.push(format!(
+                    "style change on sheet {sheet}: changed cells are not itemized"
+                ));
+                (
+                    Change::SetStyle {
+                        sheet,
+                        scope,
+                        look,
+                        restore: logged,
+                    },
+                    None,
+                )
             }
             Command::StructuralEdit {
                 sheet,
@@ -1244,6 +1318,7 @@ pub(crate) fn stage(
                 | Change::Structure { .. }
                 | Change::MergeCells { .. }
                 | Change::SheetStructure { .. }
+                | Change::SetStyle { .. }
         );
         let is_insert = matches!(change, Change::Insert { .. });
         let operation = staged.push(transaction.actor, transaction.timestamp, change);

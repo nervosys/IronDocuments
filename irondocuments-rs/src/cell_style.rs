@@ -236,6 +236,9 @@ pub enum StyleError {
     NoSuchSheet { index: usize },
     /// A cell or range falls outside the worksheet bounds, or is reversed.
     OutOfBounds { what: String },
+    /// A cell scope covers more cells than one change may touch. Row and column
+    /// scopes are runs and have no such limit.
+    AreaTooLarge { cells: u64, limit: u64 },
 }
 
 impl std::fmt::Display for StyleError {
@@ -253,6 +256,10 @@ impl std::fmt::Display for StyleError {
             StyleError::OutOfBounds { what } => {
                 write!(f, "{what} is outside supported worksheet bounds")
             }
+            StyleError::AreaTooLarge { cells, limit } => write!(
+                f,
+                "a style change of {cells} cells is above the {limit}-cell limit; style whole rows or columns instead"
+            ),
         }
     }
 }
@@ -785,6 +792,258 @@ impl Workbook {
             });
         }
         Ok(())
+    }
+}
+
+// ---- SetStyle (design stage S4, part 2) -------------------------------------
+
+/// Where a style change lands. See [`Command::SetStyle`](crate::command::Command::SetStyle).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum StyleScope {
+    /// Every cell of a rectangle. A look where no cell exists creates a style-only cell.
+    Cells {
+        #[serde(deserialize_with = "crate::command::range_argument")]
+        range: crate::sheet::Range,
+    },
+    /// Whole rows `first` to `last`, inclusive, as one run.
+    Rows { first: u32, last: u32 },
+    /// Whole columns `first` to `last`, inclusive, as one run.
+    Columns { first: u32, last: u32 },
+}
+
+/// One restore entry: a cell `(row, column)` for a cell scope, or a run
+/// `(first, last)` for a row or column scope, with the look it has by value.
+pub type StyleEntry = (u32, u32, Style);
+
+/// Whether a cell holds content, as opposed to existing only to carry a look.
+pub(crate) fn has_content(cell: &Cell) -> bool {
+    !cell.value.is_empty()
+        || cell.formula.is_some()
+        || cell.href.is_some()
+        || cell.number_format.is_some()
+}
+
+/// The number of cells a `Cells` scope covers.
+pub(crate) fn scope_area(range: &crate::sheet::Range) -> u64 {
+    u64::from(range.last_row - range.first_row + 1)
+        * u64::from(range.last_column - range.first_column + 1)
+}
+
+/// The runs of `table` clipped to `first..=last`, by value.
+fn clipped_looks(runs: &[StyleRun], first: u32, last: u32, table: &StyleTable) -> Vec<StyleEntry> {
+    runs.iter()
+        .filter(|run| run.first <= last && run.last >= first)
+        .filter_map(|run| Some((run.first.max(first), run.last.min(last), table.style(run.xf)?)))
+        .collect()
+}
+
+fn check_lines(first: u32, last: u32, max: u32, what: &str) -> Result<(), StyleError> {
+    if first > last || last >= max {
+        return Err(StyleError::OutOfBounds {
+            what: format!("{what} {first} to {last}"),
+        });
+    }
+    Ok(())
+}
+
+fn check_cells(range: &crate::sheet::Range) -> Result<(), StyleError> {
+    check_lines(range.first_row, range.last_row, MAX_ROWS, "rows")?;
+    check_lines(range.first_column, range.last_column, MAX_COLUMNS, "columns")?;
+    if scope_area(range) > crate::sheet_edit::MERGE_AREA_LIMIT {
+        return Err(StyleError::AreaTooLarge {
+            cells: scope_area(range),
+            limit: crate::sheet_edit::MERGE_AREA_LIMIT,
+        });
+    }
+    Ok(())
+}
+
+impl Sheet {
+    /// The explicit looks inside `scope`: each existing cell that carries a
+    /// look, or each run clipped to the scope. An undo of a change to `scope`
+    /// needs this list before the change is applied.
+    pub(crate) fn looks_in(&self, table: &StyleTable, scope: &StyleScope) -> Vec<StyleEntry> {
+        match scope {
+            StyleScope::Cells { range } => self
+                .cells
+                .iter()
+                .filter(|cell| cell.style != 0 && range.contains(cell.row, cell.column))
+                .filter_map(|cell| Some((cell.row, cell.column, table.style(cell.style)?)))
+                .collect(),
+            StyleScope::Rows { first, last } => clipped_looks(&self.row_styles, *first, *last, table),
+            StyleScope::Columns { first, last } => {
+                clipped_looks(&self.column_styles, *first, *last, table)
+            }
+        }
+    }
+
+    /// The first cell of a `Cells` scope that the default look cannot reach: it
+    /// has no content and a styled row or column covers it, so the default would
+    /// need an explicit cell, which this build does not store.
+    pub(crate) fn default_unreachable(&self, scope: &StyleScope) -> Option<String> {
+        let StyleScope::Cells { range } = scope else {
+            return None;
+        };
+        for row in range.first_row..=range.last_row {
+            for column in range.first_column..=range.last_column {
+                let content = self.cell(row, column).is_some_and(has_content);
+                if !content && self.covering_style(row, column) != 0 {
+                    return Some(a1(row, column));
+                }
+            }
+        }
+        None
+    }
+
+    /// Apply a style change. Every position of `scope` takes `look` (`None` is
+    /// the default), then each `restore` entry sets its position to its exact
+    /// look. An undo is a change with `look` `None` and the restore list it was
+    /// given. Refusals change nothing.
+    ///
+    /// Replay calls this directly, so it does not refuse a default that a styled
+    /// row or column would show: the command checks that first.
+    pub(crate) fn apply_style(
+        &mut self,
+        table: &mut StyleTable,
+        scope: &StyleScope,
+        look: Option<&Style>,
+        restore: &[StyleEntry],
+    ) -> Result<(), StyleError> {
+        let base = resolve_look(table, look)?;
+        let mut entries = Vec::with_capacity(restore.len());
+        for (first, last, style) in restore {
+            entries.push((*first, *last, table.intern(style)?));
+        }
+        match scope {
+            StyleScope::Cells { range } => {
+                check_cells(range)?;
+                let mut explicit: HashMap<(u32, u32), u32> = HashMap::with_capacity(entries.len());
+                for (row, column, xf) in &entries {
+                    if !range.contains(*row, *column) {
+                        return Err(StyleError::OutOfBounds {
+                            what: a1(*row, *column),
+                        });
+                    }
+                    explicit.insert((*row, *column), *xf);
+                }
+                // Cells and scope are both in row-major order, so one pass
+                // merges them. Cells outside the scope pass through unchanged.
+                let mut old = std::mem::take(&mut self.cells).into_iter().peekable();
+                let mut merged = Vec::with_capacity(old.len());
+                for row in range.first_row..=range.last_row {
+                    for column in range.first_column..=range.last_column {
+                        while old
+                            .peek()
+                            .is_some_and(|cell| (cell.row, cell.column) < (row, column))
+                        {
+                            merged.push(old.next().expect("peeked"));
+                        }
+                        let existing = if old
+                            .peek()
+                            .is_some_and(|cell| (cell.row, cell.column) == (row, column))
+                        {
+                            old.next()
+                        } else {
+                            None
+                        };
+                        let target = explicit.get(&(row, column)).copied().unwrap_or(base);
+                        match existing {
+                            Some(mut cell) if has_content(&cell) => {
+                                cell.style = target;
+                                merged.push(cell);
+                            }
+                            Some(mut cell) if target != 0 => {
+                                cell.style = target;
+                                merged.push(cell);
+                            }
+                            Some(_) => {}
+                            None if target != 0 => merged.push(Cell {
+                                row,
+                                column,
+                                style: target,
+                                ..Cell::default()
+                            }),
+                            None => {}
+                        }
+                    }
+                }
+                merged.extend(old);
+                self.cells = merged;
+            }
+            StyleScope::Rows { first, last } => {
+                check_lines(*first, *last, MAX_ROWS, "rows")?;
+                for (a, b, _) in &entries {
+                    check_lines(*a, *b, MAX_ROWS, "rows")?;
+                    if *a < *first || *b > *last {
+                        return Err(StyleError::OutOfBounds {
+                            what: format!("rows {a} to {b}"),
+                        });
+                    }
+                }
+                set_run(&mut self.row_styles, *first, *last, base);
+                for (a, b, xf) in entries {
+                    set_run(&mut self.row_styles, a, b, xf);
+                }
+            }
+            StyleScope::Columns { first, last } => {
+                check_lines(*first, *last, MAX_COLUMNS, "columns")?;
+                for (a, b, _) in &entries {
+                    check_lines(*a, *b, MAX_COLUMNS, "columns")?;
+                    if *a < *first || *b > *last {
+                        return Err(StyleError::OutOfBounds {
+                            what: format!("columns {a} to {b}"),
+                        });
+                    }
+                }
+                set_run(&mut self.column_styles, *first, *last, base);
+                for (a, b, xf) in entries {
+                    set_run(&mut self.column_styles, a, b, xf);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Workbook {
+    /// The restore list an undo of a change to `scope` on `sheet` needs. Read it
+    /// before the change is applied.
+    pub(crate) fn scope_looks(
+        &self,
+        sheet: usize,
+        scope: &StyleScope,
+    ) -> Result<Vec<StyleEntry>, StyleError> {
+        self.check_sheet(sheet)?;
+        Ok(self.sheets[sheet].looks_in(&self.styles, scope))
+    }
+
+    /// Check a scope against the sheet count, the worksheet bounds and the area limit.
+    pub(crate) fn check_style_scope(
+        &self,
+        sheet: usize,
+        scope: &StyleScope,
+    ) -> Result<(), StyleError> {
+        self.check_sheet(sheet)?;
+        match scope {
+            StyleScope::Cells { range } => check_cells(range),
+            StyleScope::Rows { first, last } => check_lines(*first, *last, MAX_ROWS, "rows"),
+            StyleScope::Columns { first, last } => {
+                check_lines(*first, *last, MAX_COLUMNS, "columns")
+            }
+        }
+    }
+
+    /// Apply a style change to `scope` of `sheet`. See [`Sheet::apply_style`].
+    pub(crate) fn apply_style(
+        &mut self,
+        sheet: usize,
+        scope: &StyleScope,
+        look: Option<&Style>,
+        restore: &[StyleEntry],
+    ) -> Result<(), StyleError> {
+        self.check_style_scope(sheet, scope)?;
+        self.sheets[sheet].apply_style(&mut self.styles, scope, look, restore)
     }
 }
 

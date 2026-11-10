@@ -464,7 +464,7 @@ const OFFICE_THEME: [&str; 12] = [
 ];
 
 /// The default 64-entry indexed palette (ECMA-376 section 18.8.27).
-const INDEXED_COLOURS: [&str; 64] = [
+pub(crate) const INDEXED_COLOURS: [&str; 64] = [
     "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "000000",
     "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF", "800000", "008000",
     "000080", "808000", "800080", "008080", "C0C0C0", "808080", "9999FF", "993366", "FFFFCC",
@@ -493,7 +493,7 @@ fn hex_rgb(text: &str) -> Option<[u8; 3]> {
 }
 
 /// A hex colour from a constant table, which always parses.
-fn constant_rgb(hex: &str) -> [u8; 3] {
+pub(crate) fn constant_rgb(hex: &str) -> [u8; 3] {
     hex_rgb(hex).unwrap_or([0, 0, 0])
 }
 

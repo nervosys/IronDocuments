@@ -29,7 +29,7 @@
 //! the one `calc` applies to a function it does not implement: the value the
 //! file stored is kept, and the loss is named.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::PdfError;
 use crate::calc;
@@ -37,7 +37,12 @@ use crate::container::ole::{Ole2, u16_at, u32_at};
 use crate::formats::legacy::biff_formula::{
     self, Context, ExternSheet, OTHER_WORKBOOK, error_from_biff,
 };
+use crate::cell_style::{
+    Align, Border, BorderStyle, Color, Fill, Font, HAlign, Script, Side, Style, StyleRun,
+    StyleTable, Underline, VAlign, normalize,
+};
 use crate::formats::legacy::xls::{self, Records, parse_sst_detailed};
+use crate::formats::ooxml::xlsx::{INDEXED_COLOURS, constant_rgb};
 use crate::sheet::{
     Cell, CellError, DefinedName, ImportNotes, Range, Sheet, Value, Workbook, loss,
     trim_row_heights,
@@ -58,6 +63,10 @@ const BOOLERR: u16 = 0x0205;
 const FORMULA: u16 = 0x0006;
 const STRING: u16 = 0x0207;
 const XF: u16 = 0x00E0;
+const FONT: u16 = 0x0031;
+const PALETTE: u16 = 0x0092;
+const BLANK: u16 = 0x0201;
+const MULBLANK: u16 = 0x00BE;
 const FORMAT: u16 = 0x041E;
 const FILEPASS: u16 = 0x002F;
 const DATEMODE: u16 = 0x0022;
@@ -178,6 +187,7 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
         ..Workbook::default()
     };
 
+    let mut looks = Looks::new(&globals);
     for sheet in &globals.sheets {
         if !sheet.worksheet {
             continue;
@@ -194,6 +204,7 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
             &context,
             &name_shapes,
             &sheet.name,
+            &mut looks,
             &mut notes,
         )?;
         let mut built = Sheet::new(sheet.name.clone());
@@ -204,6 +215,8 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
         built.hidden_rows = read.hidden_rows;
         built.hidden_columns = read.hidden_columns;
         built.merges = read.merges;
+        built.row_styles = read.row_styles;
+        built.column_styles = read.column_styles;
         built.cells = read.cells;
         apply_links(&mut built.cells, &read.links);
         workbook.sheets.push(built);
@@ -212,6 +225,17 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
     if workbook.sheets.is_empty() {
         return Err(PdfError::MissingPart("xls contains no worksheets".into()));
     }
+    // The default face is only worth a note when the workbook has a look of its
+    // own, since a plain workbook has nothing that depends on it.
+    if looks.default_font_unusual && looks.table.count() > 1 {
+        notes.add(
+            "",
+            loss::DEFAULT_FONT,
+            "default font",
+            "the workbook's default font face and size are not imported; unformatted cells use the application font".to_string(),
+        );
+    }
+    workbook.styles = looks.table;
     workbook.import_notes = notes.into_lines();
     Ok(workbook)
 }
@@ -263,6 +287,12 @@ struct Globals {
     protected: bool,
     /// Every `NAME` record, in order, undecoded.
     names: Vec<RawName>,
+    /// The raw `FONT` records, in order; decoded once the palette is known.
+    fonts: Vec<Vec<u8>>,
+    /// The raw `XF` records, in order; each is one cell format.
+    xf_records: Vec<Vec<u8>>,
+    /// The file's own colours from index 8, from the `PALETTE` record.
+    palette: Vec<[u8; 3]>,
 }
 
 struct BoundSheet {
@@ -296,6 +326,9 @@ fn read_globals(stream: &[u8]) -> Result<Globals, PdfError> {
         externs: Vec::new(),
         protected: false,
         names: Vec::new(),
+        fonts: Vec::new(),
+        xf_records: Vec::new(),
+        palette: Vec::new(),
     };
 
     let mut first = true;
@@ -346,7 +379,10 @@ fn read_globals(stream: &[u8]) -> Result<Globals, PdfError> {
                 if let Some(id) = u16_at(record.data, 2) {
                     globals.xf_formats.push(id);
                 }
+                globals.xf_records.push(record.data.to_vec());
             }
+            FONT => globals.fonts.push(record.data.to_vec()),
+            PALETTE => globals.palette = xls::decode_palette(record.data),
             FORMAT => {
                 if let Some(id) = u16_at(record.data, 0)
                     && let Some(len) = u16_at(record.data, 2)
@@ -710,6 +746,9 @@ struct SheetRead {
     hidden_rows: Vec<u32>,
     hidden_columns: Vec<u32>,
     links: Vec<(u32, u32, String)>,
+    /// Row and column looks as runs, from the `ROW` and `COLINFO` records.
+    row_styles: Vec<StyleRun>,
+    column_styles: Vec<StyleRun>,
 }
 
 /// A formula cell whose tokens are decoded once the whole sheet is read.
@@ -744,6 +783,7 @@ struct SharedFormula {
 }
 
 /// Read one worksheet substream.
+#[allow(clippy::too_many_arguments)]
 fn read_sheet(
     stream: &[u8],
     offset: usize,
@@ -751,6 +791,7 @@ fn read_sheet(
     context: &Context<'_>,
     name_shapes: &HashMap<String, calc::NameShape>,
     name: &str,
+    looks: &mut Looks,
     notes: &mut Notes,
 ) -> Result<SheetRead, PdfError> {
     if offset >= stream.len() {
@@ -770,6 +811,10 @@ fn read_sheet(
     let mut validations = 0usize;
     let mut drawn = 0usize;
     let mut pivots = 0usize;
+    // The cell format each row's `ROW` record gives, and each column's `COLINFO`
+    // format (0 for none). Both are resolved to looks once the sheet is read.
+    let mut row_xfs: BTreeMap<u32, u16> = BTreeMap::new();
+    let mut column_xfs = vec![0u16; MAX_COLUMNS as usize];
 
     for record in Records::starting_at(stream, offset) {
         match record.kind {
@@ -784,6 +829,11 @@ fn read_sheet(
                     continue;
                 };
                 let row = row as u32;
+                if row < MAX_ROWS
+                    && let Some(xf) = xls::decode_row_xf(record.data)
+                {
+                    row_xfs.insert(row, xf);
+                }
                 if flags & ROW_HIDDEN != 0 {
                     hidden_rows.push(row);
                 }
@@ -815,11 +865,13 @@ fn read_sheet(
                 ) else {
                     continue;
                 };
+                let xf = u16_at(record.data, 6).unwrap_or(0);
                 let last = (last as u32).min(MAX_COLUMNS - 1);
                 for column in first as u32..=last {
                     if column >= MAX_COLUMNS {
                         break;
                     }
+                    column_xfs[column as usize] = xf;
                     if width > 0 {
                         if read.column_widths.len() <= column as usize {
                             read.column_widths.resize(column as usize + 1, 0.0);
@@ -973,6 +1025,57 @@ fn read_sheet(
                 }
             }
 
+            BLANK => {
+                let (Some(row), Some(column), Some(xf)) = (
+                    u16_at(record.data, 0),
+                    u16_at(record.data, 2),
+                    u16_at(record.data, 4),
+                ) else {
+                    continue;
+                };
+                push_cell(
+                    &mut read.cells,
+                    name,
+                    row as u32,
+                    column as u32,
+                    Value::Empty,
+                    None,
+                    globals,
+                    xf,
+                )?;
+            }
+            MULBLANK => {
+                // Formatting-only cells: the row, the first column, one format per
+                // column, and the last column, which fixes how many there are.
+                let (Some(row), Some(first)) = (u16_at(record.data, 0), u16_at(record.data, 2))
+                else {
+                    continue;
+                };
+                let Some(last) = u16_at(record.data, record.data.len().saturating_sub(2)) else {
+                    continue;
+                };
+                let count = (last as usize).checked_sub(first as usize).map(|n| n + 1);
+                let Some(count) = count.filter(|count| 6 + count * 2 == record.data.len()) else {
+                    return Err(PdfError::Malformed(format!(
+                        "a run of blank cells in '{name}' whose columns do not match its length"
+                    )));
+                };
+                for index in 0..count {
+                    let Some(xf) = u16_at(record.data, 4 + index * 2) else {
+                        break;
+                    };
+                    push_cell(
+                        &mut read.cells,
+                        name,
+                        row as u32,
+                        first as u32 + index as u32,
+                        Value::Empty,
+                        None,
+                        globals,
+                        xf,
+                    )?;
+                }
+            }
             LABELSST => {
                 let (Some(row), Some(column), Some(xf), Some(index)) = (
                     u16_at(record.data, 0),
@@ -1237,6 +1340,72 @@ fn read_sheet(
         }
     }
     read.cells = unique;
+
+    // Looks. A row's format is its run when it has one, else the column's. A cell
+    // that exists takes its own look. A cell that holds nothing is kept only when
+    // its look differs from the one its row or column gives it.
+    let mut row_runs: Vec<StyleRun> = Vec::new();
+    let mut row_looks: BTreeMap<u32, u32> = BTreeMap::new();
+    for (&row, &xf) in &row_xfs {
+        let look = looks.look(xf, name, || format!("row {}", row + 1), notes);
+        if look != 0 {
+            row_looks.insert(row, look);
+            row_runs.push(StyleRun {
+                first: row,
+                last: row,
+                xf: look,
+            });
+        }
+    }
+    normalize(&mut row_runs);
+    let mut column_looks = vec![0u32; MAX_COLUMNS as usize];
+    for (column, &xf) in column_xfs.iter().enumerate() {
+        if xf != 0 {
+            let place = || format!("column {}", crate::sheet::column_name(column as u32));
+            column_looks[column] = looks.look(xf, name, place, notes);
+        }
+    }
+    let mut column_runs: Vec<StyleRun> = column_looks
+        .iter()
+        .enumerate()
+        .filter(|(_, look)| **look != 0)
+        .map(|(column, look)| StyleRun {
+            first: column as u32,
+            last: column as u32,
+            xf: *look,
+        })
+        .collect();
+    normalize(&mut column_runs);
+    read.row_styles = row_runs;
+    read.column_styles = column_runs;
+
+    let mut settled: Vec<Cell> = Vec::with_capacity(read.cells.len());
+    for mut cell in std::mem::take(&mut read.cells) {
+        let at = || crate::sheet::a1(cell.row, cell.column);
+        let own = looks.look(cell.style as u16, name, at, notes);
+        let covering = match row_looks.get(&cell.row) {
+            Some(look) => *look,
+            None => column_looks.get(cell.column as usize).copied().unwrap_or(0),
+        };
+        cell.style = own;
+        if cell.value.is_empty() && cell.formula.is_none() {
+            if own == covering {
+                continue;
+            }
+            if own == 0 {
+                let at = crate::sheet::a1(cell.row, cell.column);
+                notes.add(
+                    name,
+                    loss::RESET_CELLS,
+                    &at,
+                    format!("{name}!{at}: cell reset to the default inside a formatted row or column, not kept"),
+                );
+                continue;
+            }
+        }
+        settled.push(cell);
+    }
+    read.cells = settled;
     Ok(read)
 }
 
@@ -1391,7 +1560,7 @@ fn formula_cell(
         .iter()
         .find(|array| array.range.contains(pending.row, pending.column))
     {
-        return Ok(array_cell(pending, array, decoding, notes));
+        return Ok(Some(array_cell(pending, array, decoding, notes)));
     }
 
     let decoded = match pending.tokens {
@@ -1414,7 +1583,7 @@ fn formula_cell(
     let number_format = format_for(pending.xf, decoding.globals);
     match decoded {
         Ok(text) => Ok(Some(Cell {
-            style: 0,
+            style: u32::from(pending.xf),
             row: pending.row,
             column: pending.column,
             value: pending.value,
@@ -1442,18 +1611,17 @@ fn formula_cell(
                     decoding.sheet
                 ),
             );
-            match pending.value {
-                Value::Empty => Ok(None),
-                value => Ok(Some(Cell {
-                    style: 0,
-                    row: pending.row,
-                    column: pending.column,
-                    value,
-                    formula: None,
-                    number_format,
-                    href: None,
-                })),
-            }
+            // A cell with no value is kept as a candidate for a style-only cell;
+            // see the settling at the end of `read_sheet`.
+            Ok(Some(Cell {
+                style: u32::from(pending.xf),
+                row: pending.row,
+                column: pending.column,
+                value: pending.value,
+                formula: None,
+                number_format,
+                href: None,
+            }))
         }
     }
 }
@@ -1474,7 +1642,7 @@ fn array_cell(
     array: &ArrayFormula,
     decoding: &Decoding<'_>,
     notes: &mut Notes,
-) -> Option<Cell> {
+) -> Cell {
     let range = &array.range;
     let single = range.first_row == range.last_row && range.first_column == range.last_column;
     let at = crate::sheet::a1(pending.row, pending.column);
@@ -1536,17 +1704,14 @@ fn array_cell(
         }
     };
     let number_format = format_for(pending.xf, decoding.globals);
-    match (formula, pending.value) {
-        (None, Value::Empty) => None,
-        (formula, value) => Some(Cell {
-            style: 0,
-            row: pending.row,
-            column: pending.column,
-            value,
-            formula,
-            number_format,
-            href: None,
-        }),
+    Cell {
+        style: u32::from(pending.xf),
+        row: pending.row,
+        column: pending.column,
+        value: pending.value,
+        formula,
+        number_format,
+        href: None,
     }
 }
 
@@ -1567,7 +1732,9 @@ fn error_value(code: u8, sheet: &str, row: u16, column: u16) -> Result<CellError
     })
 }
 
-/// Push a value cell, keeping it only when it holds something.
+/// Push a cell, with the cell format it names in `style` until the sheet is
+/// settled. A cell with no value is pushed too: it is kept only if its look
+/// differs from its row or column (see the settling in `read_sheet`).
 #[allow(clippy::too_many_arguments)]
 fn push_cell(
     cells: &mut Vec<Cell>,
@@ -1585,16 +1752,17 @@ fn push_cell(
             crate::sheet::a1(row, column)
         )));
     }
-    if value.is_empty() && formula.is_none() {
-        return Ok(());
-    }
+    let number_format = match value.is_empty() && formula.is_none() {
+        true => None,
+        false => format_for(xf, globals),
+    };
     cells.push(Cell {
-        style: 0,
+        style: u32::from(xf),
         row,
         column,
         value,
         formula,
-        number_format: format_for(xf, globals),
+        number_format,
         href: None,
     });
     Ok(())
@@ -1615,9 +1783,282 @@ fn apply_links(cells: &mut [Cell], links: &[(u32, u32, String)]) {
     }
 }
 
+// ============================================================================
+// Cell looks
+// ============================================================================
+
+/// Colour indices that mean "automatic": the system foreground and background
+/// (64 and 65), the automatic colour some writers use (127), and the automatic
+/// colour of a font (0x7FFF).
+const AUTOMATIC_COLOURS: [u16; 4] = [64, 65, 127, 0x7FFF];
+
+/// The palette a file's colour indices resolve against: the default 64 colours,
+/// with the file's own `PALETTE` entries over indices 8 onwards.
+fn palette_of(custom: &[[u8; 3]]) -> Vec<[u8; 3]> {
+    let mut palette: Vec<[u8; 3]> = INDEXED_COLOURS.iter().map(|hex| constant_rgb(hex)).collect();
+    for (slot, rgb) in palette.iter_mut().skip(8).zip(custom) {
+        *slot = *rgb;
+    }
+    palette
+}
+
+/// A palette index as a colour. Automatic indices, and indices past the palette,
+/// are [`Color::Auto`]. Every other index is its RGB, as the `.xlsx` reader gives it.
+fn colour_of(index: u16, palette: &[[u8; 3]]) -> Color {
+    if AUTOMATIC_COLOURS.contains(&index) {
+        return Color::Auto;
+    }
+    palette
+        .get(usize::from(index))
+        .map_or(Color::Auto, |rgb| Color::Rgb(*rgb))
+}
+
+/// The line style of a border edge, from its BIFF8 code.
+fn border_style_of(code: u8) -> BorderStyle {
+    match code {
+        1 => BorderStyle::Thin,
+        2 => BorderStyle::Medium,
+        3 => BorderStyle::Dashed,
+        4 => BorderStyle::Dotted,
+        5 => BorderStyle::Thick,
+        6 => BorderStyle::Double,
+        7 => BorderStyle::Hair,
+        8 => BorderStyle::MediumDashed,
+        9 => BorderStyle::DashDot,
+        10 => BorderStyle::MediumDashDot,
+        11 => BorderStyle::DashDotDot,
+        12 => BorderStyle::MediumDashDotDot,
+        13 => BorderStyle::SlantDashDot,
+        _ => BorderStyle::None,
+    }
+}
+
+/// A font as the model holds it, and whether the file states an effect the model
+/// does not keep.
+fn font_of(record: &xls::FontRecord, palette: &[[u8; 3]]) -> (Font, bool) {
+    let font = Font {
+        name: (!record.name.is_empty()).then(|| record.name.clone()),
+        size: record.twips.saturating_mul(5),
+        bold: record.bold,
+        italic: record.italic,
+        underline: match record.underline {
+            0 => Underline::None,
+            2 | 0x22 => Underline::Double,
+            _ => Underline::Single,
+        },
+        strike: record.strike,
+        color: colour_of(record.colour, palette),
+        script: match record.script {
+            1 => Script::Superscript,
+            2 => Script::Subscript,
+            _ => Script::Baseline,
+        },
+    };
+    (font, record.effects)
+}
+
+/// The look a cell format (`XF`) gives, and the losses it states. A record too
+/// short to decode is the default look: it cannot say anything else.
+fn look_of_xf(
+    raw: &[u8],
+    fonts: &[(Font, bool)],
+    palette: &[[u8; 3]],
+) -> (Style, Vec<&'static str>) {
+    let Some(xf) = xls::decode_xf(raw) else {
+        return (Style::default(), Vec::new());
+    };
+    let mut losses: Vec<&'static str> = Vec::new();
+    // BIFF8 has no font at index 4: a font index above it counts from one lower,
+    // so the records after the gap are at `index - 1`.
+    let font_at = match xf.font {
+        4 => None,
+        index if index > 4 => fonts.get(usize::from(index) - 1),
+        index => fonts.get(usize::from(index)),
+    };
+    let (font, effects) = font_at.cloned().unwrap_or_default();
+    if effects {
+        losses.push(loss::FONT_EFFECTS);
+    }
+    // A cell format that derives from a named style keeps its own look; the name
+    // is not kept. This is the `.xlsx` rule (`xfId`).
+    if !xf.style && xf.parent != 0 {
+        losses.push(loss::NAMED_STYLES);
+    }
+    if !xf.locked || xf.hidden {
+        losses.push(loss::CELL_PROTECTION);
+    }
+    if xf.quote_prefix || xf.justify_last || xf.shrink || xf.reading_order != 0 {
+        losses.push(loss::CELL_OPTIONS);
+    }
+    let fill = match xf.fill_pattern {
+        0 => Fill::default(),
+        // A solid fill is its foreground. Its background is not drawn, so it is
+        // automatic here, as in the `.xlsx` reader.
+        1 => Fill {
+            pattern: 1,
+            fg: colour_of(xf.fill_fore, palette),
+            bg: Color::Auto,
+        },
+        pattern => {
+            losses.push(loss::PATTERN_FILL);
+            Fill {
+                pattern,
+                fg: colour_of(xf.fill_fore, palette),
+                bg: colour_of(xf.fill_back, palette),
+            }
+        }
+    };
+    let side = |(code, index): (u8, u16)| {
+        let style = border_style_of(code);
+        // A side with no line has no colour; the `.xlsx` reader gives it the automatic one.
+        let color = match style {
+            BorderStyle::None => Color::Auto,
+            _ => colour_of(index, palette),
+        };
+        Side { style, color }
+    };
+    if xf.diagonal.0 != 0 {
+        losses.push(loss::DIAGONAL_BORDER);
+    }
+    let [left, right, top, bottom] = xf.border;
+    let border = Border {
+        left: side(left),
+        right: side(right),
+        top: side(top),
+        bottom: side(bottom),
+    };
+    let horizontal = match xf.horizontal {
+        1 => HAlign::Left,
+        2 => HAlign::Center,
+        3 => HAlign::Right,
+        4 => HAlign::Fill,
+        5 => HAlign::Justify,
+        6 => HAlign::CenterContinuous,
+        7 => HAlign::Distributed,
+        _ => HAlign::General,
+    };
+    let vertical = match xf.vertical {
+        0 => VAlign::Top,
+        1 => VAlign::Center,
+        3 => VAlign::Justify,
+        4 => VAlign::Distributed,
+        _ => VAlign::Bottom,
+    };
+    let align = Align {
+        horizontal,
+        vertical,
+        wrap: xf.wrap,
+        indent: xf.indent,
+        rotation: xf.rotation,
+    };
+    (
+        Style {
+            font,
+            fill,
+            border,
+            align,
+        },
+        losses,
+    )
+}
+
+/// The workbook's cell looks: each cell format resolved to a [`Style`] once, and
+/// interned into the workbook's [`StyleTable`] the first time a cell or a row or
+/// column uses it. An unused format costs nothing, and the cap is reached only by
+/// looks in use. The losses a look states are noted once, where it is first used.
+struct Looks {
+    table: StyleTable,
+    /// Each cell format's look and the losses it states, in `XF` order.
+    resolved: Vec<(Style, Vec<&'static str>)>,
+    /// The table index of each format once it is used; `None` before.
+    mapped: Vec<Option<u32>>,
+    /// The first font is not the one the writer assumes, so its face and size
+    /// are not carried over.
+    default_font_unusual: bool,
+}
+
+impl Looks {
+    fn new(globals: &Globals) -> Looks {
+        let palette = palette_of(&globals.palette);
+        let mut fonts: Vec<(Font, bool)> = globals
+            .fonts
+            .iter()
+            .map(|raw| match xls::decode_font(raw) {
+                Some(record) => font_of(&record, &palette),
+                None => (Font::default(), false),
+            })
+            .collect();
+        // A font identical to the first is the default font, as in `.xlsx`.
+        let mut default_font_unusual = false;
+        if let Some(first) = fonts.first().map(|(font, _)| font.clone()) {
+            default_font_unusual = first.name.as_deref() != Some("Calibri") || first.size != 1100;
+            for (font, _) in fonts.iter_mut() {
+                if *font == first {
+                    *font = Font::default();
+                }
+            }
+        }
+        let resolved: Vec<(Style, Vec<&'static str>)> = globals
+            .xf_records
+            .iter()
+            .map(|raw| look_of_xf(raw, &fonts, &palette))
+            .collect();
+        Looks {
+            table: StyleTable::default(),
+            mapped: vec![None; resolved.len()],
+            resolved,
+            default_font_unusual,
+        }
+    }
+
+    /// The table index of cell format `xf`, interning it on first use. `0` for
+    /// the default, for an index that does not exist, and for a look past the cap,
+    /// which is noted once as a group.
+    fn look(
+        &mut self,
+        xf: u16,
+        sheet: &str,
+        place: impl FnOnce() -> String,
+        notes: &mut Notes,
+    ) -> u32 {
+        let index = usize::from(xf);
+        let Some((style, losses)) = self.resolved.get(index) else {
+            return 0;
+        };
+        if let Some(done) = self.mapped[index] {
+            return done;
+        }
+        let (style, losses) = (style.clone(), losses.clone());
+        let place = place();
+        for loss in losses {
+            let full = match sheet.is_empty() {
+                true => format!("{loss} ({place})"),
+                false => format!("{sheet}: {loss} ({place})"),
+            };
+            notes.add(sheet, loss, &place, full);
+        }
+        let look = match self.table.intern(&style) {
+            Ok(look) => look,
+            Err(_) => {
+                notes.add(
+                    "",
+                    loss::STYLE_CAP,
+                    &place,
+                    format!("a cell format beyond the 65,535 kept is kept as the default ({place})"),
+                );
+                0
+            }
+        };
+        self.mapped[index] = Some(look);
+        look
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ImportNotes, name_loss, parse_workbook, supbook_file_name};
+    use super::*;
+    use crate::cell_style::MAX_CELL_STYLES;
 
     const TYPES: &[u8] = include_bytes!("../../../tests/fixtures/lo/xls/types.xls");
     const FUNCTIONS: &[u8] = include_bytes!("../../../tests/fixtures/lo/xls/functions.xls");
@@ -1724,6 +2165,301 @@ mod tests {
             vec![
                 "the name 'zzzz' refers into another workbook (Book.xls), not imported".to_string()
             ]
+        );
+    }
+
+    /// A cell format record with the given fields. The layout is BIFF8's: the font
+    /// index, the number format, the flags, the alignment byte, the rotation, the
+    /// indent, the edges (four line styles and colours), the colour word (diagonal,
+    /// pattern) and the fill colours.
+    #[allow(clippy::too_many_arguments)]
+    fn xf_record(
+        font: u16,
+        flags: u16,
+        alignment: u8,
+        rotation: u8,
+        indent: u8,
+        edges: u32,
+        colours: u32,
+        fills: u16,
+    ) -> Vec<u8> {
+        let mut data = Vec::with_capacity(20);
+        data.extend(font.to_le_bytes());
+        data.extend(0u16.to_le_bytes());
+        data.extend(flags.to_le_bytes());
+        data.extend([alignment, rotation, indent, 0]);
+        data.extend(edges.to_le_bytes());
+        data.extend(colours.to_le_bytes());
+        data.extend(fills.to_le_bytes());
+        data
+    }
+
+    /// A fill pattern and background, as the colour word and the fill word carry them.
+    fn pattern_xf(pattern: u32, fore: u16, back: u16) -> Vec<u8> {
+        xf_record(0, 0x0001, 0x20, 0, 0, 0, pattern << 26, fore | (back << 7))
+    }
+
+    #[test]
+    fn a_pattern_fill_keeps_its_pattern_and_colours_and_is_noted() {
+        let palette = palette_of(&[]);
+        let (style, losses) = look_of_xf(&pattern_xf(3, 10, 9), &[], &palette);
+        assert_eq!(style.fill.pattern, 3);
+        assert_eq!(style.fill.fg, Color::Rgb([0xFF, 0x00, 0x00]));
+        assert_eq!(style.fill.bg, Color::Rgb([0xFF, 0xFF, 0xFF]));
+        assert_eq!(losses, vec![loss::PATTERN_FILL]);
+    }
+
+    #[test]
+    fn a_solid_fill_keeps_its_foreground_and_is_not_noted() {
+        let palette = palette_of(&[]);
+        let (style, losses) = look_of_xf(&pattern_xf(1, 13, 64), &[], &palette);
+        assert_eq!(style.fill.pattern, 1);
+        assert_eq!(style.fill.fg, Color::Rgb([0xFF, 0xFF, 0x00]));
+        assert_eq!(style.fill.bg, Color::Auto);
+        assert!(losses.is_empty());
+    }
+
+    #[test]
+    fn a_diagonal_border_is_noted_and_the_four_edges_are_kept() {
+        let palette = palette_of(&[]);
+        // Left thin in colour 10 (edges), top dashed in colour 12 (colour word),
+        // and a thin diagonal (its style sits in the colour word too).
+        let edges = 1 | (3 << 8) | (10 << 16);
+        let colours = (1 << 21) | 12;
+        let (style, losses) = look_of_xf(
+            &xf_record(0, 0x0001, 0x20, 0, 0, edges, colours, 0),
+            &[],
+            &palette,
+        );
+        assert_eq!(style.border.left.style, BorderStyle::Thin);
+        assert_eq!(style.border.left.color, Color::Rgb([0xFF, 0x00, 0x00]));
+        assert_eq!(style.border.top.style, BorderStyle::Dashed);
+        assert_eq!(style.border.top.color, Color::Rgb([0x00, 0x00, 0xFF]));
+        assert_eq!(losses, vec![loss::DIAGONAL_BORDER]);
+    }
+
+    #[test]
+    fn every_horizontal_and_vertical_alignment_code_maps_to_its_model_value() {
+        let palette = palette_of(&[]);
+        let horizontal = [
+            HAlign::General,
+            HAlign::Left,
+            HAlign::Center,
+            HAlign::Right,
+            HAlign::Fill,
+            HAlign::Justify,
+            HAlign::CenterContinuous,
+            HAlign::Distributed,
+        ];
+        for (code, expected) in horizontal.into_iter().enumerate() {
+            let (style, _) = look_of_xf(&xf_record(0, 1, code as u8, 0, 0, 0, 0, 0), &[], &palette);
+            assert_eq!(style.align.horizontal, expected, "horizontal code {code}");
+        }
+        let vertical = [
+            VAlign::Top,
+            VAlign::Center,
+            VAlign::Bottom,
+            VAlign::Justify,
+            VAlign::Distributed,
+        ];
+        for (code, expected) in vertical.into_iter().enumerate() {
+            let alignment = (code as u8) << 4;
+            let (style, _) = look_of_xf(&xf_record(0, 1, alignment, 0, 0, 0, 0, 0), &[], &palette);
+            assert_eq!(style.align.vertical, expected, "vertical code {code}");
+        }
+    }
+
+    #[test]
+    fn wrap_indent_rotation_and_the_options_they_state_are_read() {
+        let palette = palette_of(&[]);
+        // Wrap (bit 3), indent 3, stacked text.
+        let (style, losses) = look_of_xf(
+            &xf_record(0, 1, 0x08 | 0x20, 255, 3, 0, 0, 0),
+            &[],
+            &palette,
+        );
+        assert!(style.align.wrap);
+        assert_eq!(style.align.indent, 3);
+        assert_eq!(style.align.rotation, 255);
+        assert!(losses.is_empty());
+        // Shrink to fit and justify the last line are not kept, and are noted.
+        let (_, losses) = look_of_xf(&xf_record(0, 1, 0x80, 0, 0x10, 0, 0, 0), &[], &palette);
+        assert_eq!(losses, vec![loss::CELL_OPTIONS]);
+    }
+
+    #[test]
+    fn protection_a_named_style_and_a_quote_prefix_are_noted() {
+        let palette = palette_of(&[]);
+        let (_, losses) = look_of_xf(&xf_record(0, 0, 0x20, 0, 0, 0, 0, 0), &[], &palette);
+        assert_eq!(losses, vec![loss::CELL_PROTECTION], "unlocked is not the default");
+        let (_, losses) = look_of_xf(&xf_record(0, 0x0001 | (5 << 4), 0x20, 0, 0, 0, 0, 0), &[], &palette);
+        assert_eq!(losses, vec![loss::NAMED_STYLES]);
+        let (_, losses) = look_of_xf(&xf_record(0, 0x0001 | 0x0008, 0x20, 0, 0, 0, 0, 0), &[], &palette);
+        assert_eq!(losses, vec![loss::CELL_OPTIONS]);
+        // A style format's own parent is not a named style of a cell.
+        let (_, losses) = look_of_xf(&xf_record(0, 0x0005 | (5 << 4), 0x20, 0, 0, 0, 0, 0), &[], &palette);
+        assert!(losses.is_empty());
+    }
+
+    #[test]
+    fn a_font_index_past_the_gap_counts_from_one_lower() {
+        let palette = palette_of(&[]);
+        let font = |size: u16| Font {
+            size,
+            ..Font::default()
+        };
+        let fonts: Vec<(Font, bool)> = (0..6).map(|index| (font(1000 + index * 100), false)).collect();
+        // Index 3 is the fourth record; index 5 is the fifth (record 4), since
+        // BIFF8 has no font at index 4.
+        let at = |index: u16| look_of_xf(&xf_record(index, 1, 0x20, 0, 0, 0, 0, 0), &fonts, &palette).0.font;
+        assert_eq!(at(3).size, 1300);
+        assert_eq!(at(5).size, 1400);
+        assert_eq!(at(4), Font::default(), "index 4 names no font");
+    }
+
+    #[test]
+    fn a_record_too_short_to_be_a_format_is_the_default_look() {
+        let (style, losses) = look_of_xf(&[1, 2, 3], &[], &palette_of(&[]));
+        assert_eq!(style, Style::default());
+        assert!(losses.is_empty());
+    }
+
+    #[test]
+    fn a_font_record_reads_its_face_its_weight_its_script_and_its_colour() {
+        let mut data = vec![0u8; 14];
+        data[0..2].copy_from_slice(&220u16.to_le_bytes());
+        data[2..4].copy_from_slice(&(0x0002u16 | 0x0008 | 0x0020).to_le_bytes());
+        data[4..6].copy_from_slice(&10u16.to_le_bytes());
+        data[6..8].copy_from_slice(&700u16.to_le_bytes());
+        data[8..10].copy_from_slice(&1u16.to_le_bytes());
+        data[10] = 0x21;
+        data.extend([5, 0]);
+        data.extend(b"Arial");
+        let record = xls::decode_font(&data).expect("the font decodes");
+        assert_eq!(record.name, "Arial");
+        assert!(record.bold && record.italic && record.strike && record.effects);
+        assert_eq!((record.twips, record.colour, record.script, record.underline), (220, 10, 1, 0x21));
+        let (font, effects) = font_of(&record, &palette_of(&[]));
+        assert_eq!(font.size, 1100);
+        assert_eq!(font.color, Color::Rgb([0xFF, 0x00, 0x00]));
+        assert_eq!(font.script, Script::Superscript);
+        assert_eq!(font.underline, Underline::Single);
+        assert!(effects);
+    }
+
+    #[test]
+    fn a_palette_record_replaces_the_colours_from_index_eight() {
+        let mut data = vec![2u8, 0];
+        data.extend([1, 2, 3, 0, 4, 5, 6, 0]);
+        let custom = xls::decode_palette(&data);
+        assert_eq!(custom, vec![[1, 2, 3], [4, 5, 6]]);
+        let palette = palette_of(&custom);
+        assert_eq!(palette[0], [0, 0, 0]);
+        assert_eq!(palette[8], [1, 2, 3]);
+        assert_eq!(palette[9], [4, 5, 6]);
+        assert_eq!(palette[10], [0xFF, 0x00, 0x00], "past the record, the default stands");
+        // A record that claims more entries than it holds keeps the ones it has.
+        assert_eq!(xls::decode_palette(&[9, 0, 1, 2, 3, 0]), vec![[1, 2, 3]]);
+    }
+
+    #[test]
+    fn a_row_record_gives_a_format_only_when_its_format_bit_is_set() {
+        let mut row = vec![0u8; 16];
+        row[14..16].copy_from_slice(&0x0020u16.to_le_bytes());
+        assert_eq!(xls::decode_row_xf(&row), None, "no format bit, no format");
+        row[12..14].copy_from_slice(&0x0180u16.to_le_bytes());
+        assert_eq!(xls::decode_row_xf(&row), Some(0x0020));
+    }
+
+    /// Every prefix of each style record decodes or is refused; none panics. Then
+    /// random bytes over a full record, many times, decode and resolve without a panic.
+    #[test]
+    fn style_records_cut_short_or_corrupted_do_not_panic() {
+        let palette = palette_of(&[]);
+        let mut font = vec![0u8; 14];
+        font.extend([3, 1]);
+        font.extend(b"Calibri");
+        let fonts: [(Font, bool); 6] = std::array::from_fn(|_| (Font::default(), false));
+        let mut row = [0u8; 16];
+        row[12..14].copy_from_slice(&0x0180u16.to_le_bytes());
+        let mut palette_record = vec![64u8, 0];
+        palette_record.extend(std::iter::repeat_n(7u8, 256));
+        let full = xf_record(5, 0x0001 | 0x0004, 0x3F, 200, 15, 0x7FFF_FFFF, u32::MAX, u16::MAX);
+        for len in 0..=full.len() {
+            let _ = xls::decode_xf(&full[..len]);
+            let _ = look_of_xf(&full[..len], &fonts, &palette);
+        }
+        for len in 0..=font.len() {
+            let _ = xls::decode_font(&font[..len]);
+        }
+        for len in 0..=palette_record.len() {
+            let _ = xls::decode_palette(&palette_record[..len]);
+        }
+        for len in 0..=row.len() {
+            let _ = xls::decode_row_xf(&row[..len]);
+        }
+        let mut state = 0x853C_49E6_748F_EA9Bu64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..4000 {
+            let mut copy = full.clone();
+            for _ in 0..1 + (next() % 6) as usize {
+                let at = (next() % copy.len() as u64) as usize;
+                copy[at] = next() as u8;
+            }
+            let _ = look_of_xf(&copy, &fonts, &palette);
+            let mut font_copy = font.clone();
+            let at = (next() % font_copy.len() as u64) as usize;
+            font_copy[at] = next() as u8;
+            let _ = xls::decode_font(&font_copy);
+        }
+    }
+
+    /// A solid fill whose colour is `index`, so that each index is its own look.
+    fn distinct_look(index: usize) -> Style {
+        Style {
+            fill: Fill {
+                pattern: 1,
+                fg: Color::Rgb([(index >> 16) as u8, (index >> 8) as u8, index as u8]),
+                bg: Color::Auto,
+            },
+            ..Style::default()
+        }
+    }
+
+    /// With the table full, a further distinct look is the default, and one grouped
+    /// note says so; the same look seen again adds nothing. BIFF8 indexes formats
+    /// with 16 bits, so the cap is reached here by filling the table directly.
+    #[test]
+    fn a_look_past_the_cap_is_the_default_and_noted_once() {
+        let mut table = StyleTable::default();
+        for index in 1..MAX_CELL_STYLES {
+            table.intern(&distinct_look(index)).expect("below the cap");
+        }
+        assert_eq!(table.count(), MAX_CELL_STYLES);
+        let mut looks = Looks {
+            table,
+            mapped: vec![None; 3],
+            resolved: vec![
+                (Style::default(), Vec::new()),
+                (distinct_look(MAX_CELL_STYLES + 7), Vec::new()),
+                (distinct_look(MAX_CELL_STYLES + 7), Vec::new()),
+            ],
+            default_font_unusual: false,
+        };
+        let mut notes = ImportNotes::new();
+        assert_eq!(looks.look(1, "Sheet", || "A1".to_string(), &mut notes), 0);
+        assert_eq!(looks.look(2, "Sheet", || "A2".to_string(), &mut notes), 0);
+        assert_eq!(looks.table.count(), MAX_CELL_STYLES, "the table does not grow");
+        let lines = notes.into_lines();
+        assert_eq!(
+            lines.iter().filter(|line| line.contains("beyond 65,535")).count(),
+            1,
+            "{lines:?}"
         );
     }
 }

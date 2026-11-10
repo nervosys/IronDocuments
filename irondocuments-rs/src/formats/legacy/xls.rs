@@ -750,6 +750,167 @@ fn error_text(code: u8) -> &'static str {
     }
 }
 
+// ============================================================================
+// Cell formats, fonts, palette and row formats (XF, FONT, PALETTE, ROW)
+// ============================================================================
+
+/// The bytes of a cell format record, which is always this long in BIFF8.
+pub(super) const XF_RECORD_LEN: usize = 20;
+
+/// A cell format (`XF`, BIFF8 layout) as the file states it.
+///
+/// Colours are palette indices (`icv`); the reader resolves them against the
+/// palette in `xls_cells.rs`. A cell format's fields are kept as they are
+/// written. A style format (`style`) is decoded the same way, but a cell only
+/// ever names the cell format of its own index.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct XfRecord {
+    /// Index of the font in the `FONT` records.
+    pub(super) font: u16,
+    /// `fLocked`: the cell is locked (the default).
+    pub(super) locked: bool,
+    /// `fHidden`: the formula is hidden.
+    pub(super) hidden: bool,
+    /// `fStyle`: this is a named style, not a cell format.
+    pub(super) style: bool,
+    /// `f123Prefix`: the text was entered with a leading apostrophe.
+    pub(super) quote_prefix: bool,
+    /// `ixfParent`: the named style a cell format derives from (0 is `Normal`).
+    pub(super) parent: u16,
+    /// Horizontal alignment, as the 3-bit code (0 general, 1 left, ..., 7 distributed).
+    pub(super) horizontal: u8,
+    /// Vertical alignment, as the 3-bit code (0 top, 1 centre, 2 bottom, 3 justify, 4 distributed).
+    pub(super) vertical: u8,
+    pub(super) wrap: bool,
+    /// `fJustLast`: the last line of a justified cell is justified too.
+    pub(super) justify_last: bool,
+    /// `trot`: the text rotation, in the same units as `textRotation` in xlsx.
+    pub(super) rotation: u8,
+    /// `cIndent`: the indent level (0 to 15).
+    pub(super) indent: u8,
+    /// `fShrinkToFit`.
+    pub(super) shrink: bool,
+    /// `iReadingOrder`: 0 is context, 1 left to right, 2 right to left.
+    pub(super) reading_order: u8,
+    /// Left, right, top and bottom: line style code and palette index.
+    pub(super) border: [(u8, u16); 4],
+    /// The diagonal border: line style code and palette index.
+    pub(super) diagonal: (u8, u16),
+    /// `fls`: the fill pattern, as the 6-bit code (0 none, 1 solid, ...).
+    pub(super) fill_pattern: u8,
+    /// `icvFore`: the pattern's foreground colour.
+    pub(super) fill_fore: u16,
+    /// `icvBack`: the pattern's background colour.
+    pub(super) fill_back: u16,
+}
+
+/// Decode an `XF` record. `None` when it is too short to be one.
+pub(super) fn decode_xf(data: &[u8]) -> Option<XfRecord> {
+    if data.len() < XF_RECORD_LEN {
+        return None;
+    }
+    let flags = u16_at(data, 4)?;
+    let alignment = *data.get(6)?;
+    let indent = *data.get(8)?;
+    // Four 4-bit line styles and four 7-bit colours: left, right, top, bottom.
+    let edges = u32_at(data, 10)?;
+    let colours = u32_at(data, 14)?;
+    let fills = u16_at(data, 18)?;
+    Some(XfRecord {
+        font: u16_at(data, 0)?,
+        locked: flags & 0x0001 != 0,
+        hidden: flags & 0x0002 != 0,
+        style: flags & 0x0004 != 0,
+        quote_prefix: flags & 0x0008 != 0,
+        parent: flags >> 4,
+        horizontal: alignment & 0x07,
+        wrap: alignment & 0x08 != 0,
+        vertical: (alignment >> 4) & 0x07,
+        justify_last: alignment & 0x80 != 0,
+        rotation: *data.get(7)?,
+        indent: indent & 0x0F,
+        shrink: indent & 0x10 != 0,
+        reading_order: (indent >> 6) & 0x03,
+        border: [
+            ((edges & 0xF) as u8, ((edges >> 16) & 0x7F) as u16),
+            (((edges >> 4) & 0xF) as u8, ((edges >> 23) & 0x7F) as u16),
+            (((edges >> 8) & 0xF) as u8, (colours & 0x7F) as u16),
+            (((edges >> 12) & 0xF) as u8, ((colours >> 7) & 0x7F) as u16),
+        ],
+        diagonal: (
+            ((colours >> 21) & 0xF) as u8,
+            ((colours >> 14) & 0x7F) as u16,
+        ),
+        fill_pattern: ((colours >> 26) & 0x3F) as u8,
+        fill_fore: fills & 0x7F,
+        fill_back: (fills >> 7) & 0x7F,
+    })
+}
+
+/// A font (`FONT`) as the file states it, before its colour is resolved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct FontRecord {
+    /// The face name; empty when the record names none.
+    pub(super) name: String,
+    /// Height in twentieths of a point.
+    pub(super) twips: u16,
+    /// Palette index of the colour.
+    pub(super) colour: u16,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) strike: bool,
+    /// `sss`: 0 baseline, 1 superscript, 2 subscript.
+    pub(super) script: u16,
+    /// `uls`: 0 none, 1 single, 2 double (the accounting forms are 0x21 and 0x22).
+    pub(super) underline: u8,
+    /// Shadow, outline, condensed or extended is set: the model does not keep it.
+    pub(super) effects: bool,
+}
+
+/// Decode a `FONT` record. `None` when it is too short to hold its fields.
+pub(super) fn decode_font(data: &[u8]) -> Option<FontRecord> {
+    let grbit = u16_at(data, 2)?;
+    let name = data
+        .get(14..)
+        .and_then(parse_short_string)
+        .map(|(name, _)| name)
+        .unwrap_or_default();
+    Some(FontRecord {
+        name,
+        twips: u16_at(data, 0)?,
+        colour: u16_at(data, 4)?,
+        // Weight 400 is regular and 700 is bold; anything heavier counts as bold.
+        bold: u16_at(data, 6)? > 400,
+        italic: grbit & 0x0002 != 0,
+        strike: grbit & 0x0008 != 0,
+        effects: grbit & 0x00F0 != 0,
+        script: u16_at(data, 8)?,
+        underline: *data.get(10)?,
+    })
+}
+
+/// The colours of a `PALETTE` record, from index 8 on. A record that is cut short
+/// keeps the entries it has.
+pub(super) fn decode_palette(data: &[u8]) -> Vec<[u8; 3]> {
+    let count = u16_at(data, 0).unwrap_or(0) as usize;
+    let available = data.len().saturating_sub(2) / 4;
+    (0..count.min(available))
+        .map(|index| {
+            let at = 2 + index * 4;
+            [data[at], data[at + 1], data[at + 2]]
+        })
+        .collect()
+}
+
+/// The cell format a `ROW` record gives its row, when it gives one. Bit 7 of the
+/// option word at offset 12 (`fGhostDirty`) is set on a row that carries a format;
+/// the format is the low 12 bits of the word at offset 14.
+pub(super) fn decode_row_xf(data: &[u8]) -> Option<u16> {
+    let options = u16_at(data, 12)?;
+    let word = u16_at(data, 14)?;
+    (options & 0x0080 != 0).then_some(word & 0x0FFF)
+}
+
 #[cfg(test)]
 mod hyperlink_tests {
     use super::{hlink_range, hyperlink_target};

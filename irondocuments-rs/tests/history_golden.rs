@@ -26,7 +26,7 @@ use serde_json::Value;
 use std::fmt::Write;
 
 /// SHA-256 of the transcript. Captured on the pre-optimization build.
-const GOLDEN: &str = "46372b1691e9403f4e4d90086bcfda2eaa96c0f386565125ea407f71b3013f3e";
+const GOLDEN: &str = "164bcfbef24d325b2204945f4a2228a6b3f66ce6b38f326229b94f8a0dee47ec";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()

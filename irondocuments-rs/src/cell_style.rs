@@ -2,11 +2,11 @@
 //! Cell styles: the workbook's interned style table, and the per-sheet
 //! row and column runs that format cells which do not exist.
 //!
-//! This is the model of `docs/implementation/CELL_STYLES_DESIGN.md`, stages S0
-//! and S1. The table, the cell and run indices and the runs are still skipped
-//! by serde, so the JSON forms are unchanged. ADF persists them (stage S1, in
-//! `adf/styles.rs`), but only in a workbook that has a style: an unstyled
-//! workbook is written exactly as it was before styles existed.
+//! This is the model of `docs/implementation/CELL_STYLES_DESIGN.md`. ADF persists
+//! the table and runs (stage S1, in `adf/styles.rs`), but only in a workbook that
+//! has a style: an unstyled workbook is written exactly as it was before styles
+//! existed. The JSON forms skip the table; the read-back (`workbook_json`, stage S4
+//! part 3) adds a look to each styled cell and to the runs, and nothing else.
 //!
 //! # Shape
 //!
@@ -59,7 +59,12 @@ pub const MAX_CELL_STYLES: usize = 65_535;
 /// `Theme` keeps the theme reference, so an export can write it back, and the
 /// RGB the reader resolved it to, so a display needs no theme part. `Indexed`
 /// is kept as the palette index; its RGB is not resolved in S0.
+///
+/// On the wire (JSON) an RGB colour is `"#RRGGBB"`, `auto` is `"auto"`, a theme
+/// colour is `{"theme": n, "tint": t, "rgb": "#RRGGBB"}` and an indexed colour
+/// is `{"indexed": n}`. See [`ColorWire`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(into = "ColorWire", try_from = "ColorWire")]
 pub enum Color {
     /// The application's automatic colour (black for text, none for fills).
     #[default]
@@ -74,8 +79,81 @@ pub enum Color {
     Indexed(u8),
 }
 
+/// The JSON shape of a [`Color`]. Serde goes through this type, so the enum's
+/// own variants are not the wire form: `"auto"`, `"#RRGGBB"`, or an object for
+/// a theme or indexed colour.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ColorWire {
+    /// `"auto"`, or an RGB colour as `"#RRGGBB"`.
+    Text(String),
+    /// A theme colour, with the RGB the reader resolved it to.
+    Theme {
+        theme: u8,
+        #[serde(default)]
+        tint: i16,
+        rgb: String,
+    },
+    /// A palette index. Its RGB is not resolved in this build.
+    Indexed { indexed: u8 },
+}
+
+/// Parse `#RRGGBB` (hex digits in either case) into its three bytes.
+pub fn parse_hex_color(text: &str) -> Result<[u8; 3], String> {
+    let digits = text
+        .strip_prefix('#')
+        .filter(|digits| digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("colour {text:?} is not of the form #RRGGBB"))?;
+    let byte = |range: std::ops::Range<usize>| {
+        u8::from_str_radix(&digits[range], 16).expect("checked as hex digits")
+    };
+    Ok([byte(0..2), byte(2..4), byte(4..6)])
+}
+
+fn hex_color(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
+}
+
+impl From<Color> for ColorWire {
+    fn from(color: Color) -> ColorWire {
+        match color {
+            Color::Auto => ColorWire::Text("auto".into()),
+            Color::Rgb(rgb) => ColorWire::Text(hex_color(rgb)),
+            Color::Theme { index, tint, rgb } => ColorWire::Theme {
+                theme: index,
+                tint,
+                rgb: hex_color(rgb),
+            },
+            Color::Indexed(index) => ColorWire::Indexed { indexed: index },
+        }
+    }
+}
+
+impl TryFrom<ColorWire> for Color {
+    type Error = String;
+
+    fn try_from(wire: ColorWire) -> Result<Color, String> {
+        match wire {
+            ColorWire::Text(text) if text.eq_ignore_ascii_case("auto") => Ok(Color::Auto),
+            ColorWire::Text(text) => Ok(Color::Rgb(parse_hex_color(&text)?)),
+            ColorWire::Theme { theme, tint, rgb } => {
+                if !(-1000..=1000).contains(&tint) {
+                    return Err(format!("theme tint {tint} is outside -1000..=1000"));
+                }
+                Ok(Color::Theme {
+                    index: theme,
+                    tint,
+                    rgb: parse_hex_color(&rgb)?,
+                })
+            }
+            ColorWire::Indexed { indexed } => Ok(Color::Indexed(indexed)),
+        }
+    }
+}
+
 /// Underline weight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Underline {
     #[default]
     None,
@@ -85,6 +163,7 @@ pub enum Underline {
 
 /// Baseline shift of a run of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Script {
     #[default]
     Baseline,
@@ -94,6 +173,7 @@ pub enum Script {
 
 /// A font. Every field has the value a file that states nothing would imply.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Font {
     /// The face as the file names it. A theme reference (`+mn-lt`) is resolved
     /// to its face before it gets here.
@@ -110,6 +190,7 @@ pub struct Font {
 
 /// A fill. `pattern` is the ECMA-376 pattern index (`0` none, `1` solid).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Fill {
     pub pattern: u8,
     pub fg: Color,
@@ -118,6 +199,7 @@ pub struct Fill {
 
 /// The line style of one border edge, as ECMA-376 names them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BorderStyle {
     #[default]
     None,
@@ -138,6 +220,7 @@ pub enum BorderStyle {
 
 /// One edge of a border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Side {
     pub style: BorderStyle,
     pub color: Color,
@@ -146,6 +229,7 @@ pub struct Side {
 /// The four edges of a cell. Diagonal borders are not modelled; see the design
 /// document's section 3.1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Border {
     pub left: Side,
     pub right: Side,
@@ -155,6 +239,7 @@ pub struct Border {
 
 /// Horizontal alignment of cell content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HAlign {
     #[default]
     General,
@@ -169,6 +254,7 @@ pub enum HAlign {
 
 /// Vertical alignment of cell content. The default is bottom, as in a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VAlign {
     Top,
     Center,
@@ -180,6 +266,7 @@ pub enum VAlign {
 
 /// Alignment and text layout of a cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Align {
     pub horizontal: HAlign,
     pub vertical: VAlign,
@@ -193,6 +280,7 @@ pub struct Align {
 /// A complete look, by value. What a caller passes in and what
 /// [`StyleTable::style`] hands back.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Style {
     pub font: Font,
     pub fill: Fill,
@@ -1047,6 +1135,99 @@ impl Workbook {
     }
 }
 
+// ---- Read-back (design stage S4, part 3) -------------------------------------
+
+/// The look at a table index as JSON, or `None` for the default, which is
+/// never written: an unstyled cell reads exactly as it did before styles.
+fn look_json(table: &StyleTable, index: u32) -> Option<serde_json::Value> {
+    look_of_index(table, index).map(|look| serde_json::to_value(look).expect("a look serializes"))
+}
+
+/// A cell as JSON. A cell whose look is not the default gains a `style` field
+/// holding the whole look; every other cell is what it always was.
+pub fn cell_json(table: &StyleTable, cell: &Cell) -> serde_json::Value {
+    let mut value = serde_json::to_value(cell).expect("a cell serializes");
+    if let Some(look) = look_json(table, cell.style) {
+        value["style"] = look;
+    }
+    value
+}
+
+/// The runs that intersect `within`, as JSON objects `{first, last, style}`.
+/// Runs are clipped to nothing: a reader sees each run's own span.
+pub fn runs_json(
+    runs: &[StyleRun],
+    table: &StyleTable,
+    within: std::ops::Range<u32>,
+) -> Vec<serde_json::Value> {
+    runs.iter()
+        .filter(|run| run.first < within.end && run.last >= within.start)
+        .filter_map(|run| {
+            Some(serde_json::json!({
+                "first": run.first,
+                "last": run.last,
+                "style": look_json(table, run.xf)?,
+            }))
+        })
+        .collect()
+}
+
+/// Whether any cell or run of `book` carries a look. An unstyled workbook is
+/// printed in the serde form, which keeps its field order.
+pub fn has_looks(book: &Workbook) -> bool {
+    book.sheets.iter().any(|sheet| {
+        sheet.cells.iter().any(|cell| cell.style != 0)
+            || !sheet.row_styles.is_empty()
+            || !sheet.column_styles.is_empty()
+    })
+}
+
+/// A workbook as JSON, for an agent or a reader.
+///
+/// The serde form, plus what the serde form leaves out of a styled workbook:
+/// a `style` field on each cell whose look is not the default, and the row and
+/// column runs of a sheet as `row_styles` and `column_styles`, each present only
+/// when non-empty. A cell that is not listed takes the look of the run covering
+/// it (row, then column), as [`Sheet::resolved_style`] resolves it.
+///
+/// An unstyled workbook produces exactly the serde form, byte for byte.
+pub fn workbook_json(book: &Workbook) -> serde_json::Value {
+    let mut value = serde_json::to_value(book).expect("a workbook serializes");
+    let Some(slots) = value.get_mut("sheets").and_then(serde_json::Value::as_array_mut) else {
+        return value;
+    };
+    for (index, sheet) in book.sheets.iter().enumerate() {
+        let Some(slot) = slots.get_mut(index) else {
+            continue;
+        };
+        if let Some(cells) = slot
+            .get_mut("cells")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for (cell_slot, cell) in cells.iter_mut().zip(&sheet.cells) {
+                if let Some(look) = look_json(&book.styles, cell.style) {
+                    cell_slot["style"] = look;
+                }
+            }
+        }
+        if !sheet.row_styles.is_empty() {
+            slot["row_styles"] = serde_json::Value::Array(runs_json(
+                &sheet.row_styles,
+                &book.styles,
+                0..u32::MAX,
+            ));
+        }
+        if !sheet.column_styles.is_empty() {
+            slot["column_styles"] = serde_json::Value::Array(runs_json(
+                &sheet.column_styles,
+                &book.styles,
+                0..u32::MAX,
+            ));
+        }
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1652,5 +1833,93 @@ mod tests {
         let empty = back.cell(3, 3).unwrap();
         assert!(empty.value.is_empty());
         assert_eq!(empty.style, 0, "the look is not in the sheet record");
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    use crate::sheet::Value as CellValue;
+    use serde_json::json;
+
+    #[test]
+    fn colours_are_hex_auto_theme_or_indexed_on_the_wire_and_round_trip() {
+        let cases = [
+            (Color::Auto, json!("auto")),
+            (Color::Rgb([0xFF, 0xEE, 0x00]), json!("#FFEE00")),
+            (
+                Color::Theme {
+                    index: 4,
+                    tint: -250,
+                    rgb: [0x44, 0x72, 0xC4],
+                },
+                json!({"theme": 4, "tint": -250, "rgb": "#4472C4"}),
+            ),
+            (Color::Indexed(9), json!({"indexed": 9})),
+        ];
+        for (color, wire) in cases {
+            assert_eq!(serde_json::to_value(color).unwrap(), wire);
+            let back: Color = serde_json::from_value(wire).unwrap();
+            assert_eq!(back, color);
+        }
+    }
+
+    #[test]
+    fn a_colour_outside_the_wire_form_is_refused_by_name() {
+        for bad in [json!("red"), json!("#FFF"), json!("#GGGGGG"), json!("ffeeff")] {
+            let error = serde_json::from_value::<Color>(bad.clone()).unwrap_err();
+            assert!(error.to_string().contains("#RRGGBB"), "{bad}: {error}");
+        }
+        let tint = json!({"theme": 1, "tint": 1500, "rgb": "#000000"});
+        assert!(serde_json::from_value::<Color>(tint).is_err());
+    }
+
+    #[test]
+    fn a_partial_look_takes_the_default_for_what_it_leaves_out() {
+        let look: Style = serde_json::from_value(json!({"font": {"bold": true}})).unwrap();
+        assert!(look.font.bold);
+        assert_eq!(look.align, Align::default());
+        assert_eq!(look.border, Border::default());
+    }
+
+    #[test]
+    fn an_unstyled_workbook_is_its_serde_form_byte_for_byte() {
+        let mut sheet = Sheet::new("One");
+        sheet.set(Cell::new(0, 0, CellValue::Number(1.0)));
+        let book = Workbook {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        assert_eq!(workbook_json(&book), serde_json::to_value(&book).unwrap());
+        assert!(!has_looks(&book));
+    }
+
+    #[test]
+    fn a_styled_cell_and_its_run_carry_the_look_and_an_unstyled_cell_does_not() {
+        let mut book = Workbook {
+            sheets: vec![Sheet::new("One"), Sheet::new("Two")],
+            ..Default::default()
+        };
+        book.sheets[0].set(Cell::new(0, 0, CellValue::Number(1.0)));
+        book.sheets[0].set(Cell::new(0, 1, CellValue::Number(2.0)));
+        let bold = Style {
+            font: Font {
+                bold: true,
+                ..Font::default()
+            },
+            ..Style::default()
+        };
+        book.set_cell_style(0, 0, 0, &bold).unwrap();
+        book.set_column_style(0, 1, 1, &bold).unwrap();
+        let value = workbook_json(&book);
+        let cells = &value["sheets"][0]["cells"];
+        assert_eq!(cells[0]["style"], serde_json::to_value(&bold).unwrap());
+        assert!(cells[1].get("style").is_none(), "the cell is not in the run");
+        assert_eq!(value["sheets"][0]["column_styles"][0]["first"], 1);
+        assert!(value["sheets"][0].get("row_styles").is_none());
+        assert!(value["sheets"][1].get("column_styles").is_none());
+        // A cell the run covers but that is not listed reads through the runs.
+        let region = runs_json(&book.sheets[0].column_styles, &book.styles, 0..5);
+        assert_eq!(region.len(), 1);
     }
 }

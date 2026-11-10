@@ -206,6 +206,7 @@ A log that holds queue operations is stamped ADF minor 11 (`MINOR_WITH_PROPOSALS
 ### Authority by surface
 
 - **CLI.** `transaction --propose` acts as the agent with `can_edit` false. `proposals accept` and `proposals reject` act as the human reviewer (`USER_ACTOR`, `can_edit` true). `proposals withdraw` acts as the agent, which must be the proposer.
+- **Styles.** `style` (CLI) applies a `set_style` as the agent, like `transaction`, and `style --propose` proposes it. MCP `set_style` and the reader `set_style` only propose. See CELL_STYLES_DESIGN.md section 6.6.
 - **MCP.** `propose_transaction` and `resolve_proposal` act as the agent with `can_edit` false. `resolve_proposal` withdraws only. Accept and reject are refused with a message that names the reader and the CLI, because this server acts as the agent and an agent that could accept its own proposal would bypass review.
 - **Reader.** `propose_transaction`, `preview_proposal`, `list_proposals` and `withdraw_proposal` are agent actions. `accept_proposal` and `reject_proposal` run through `execute_user`, which grants editing authority to the human actor only. The web reader lists proposals in the "Proposed by agents" panel, under the block editor.
 

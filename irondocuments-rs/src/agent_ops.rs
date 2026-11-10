@@ -472,14 +472,14 @@ pub fn sheet(data: &[u8], document: &Document, wanted: Option<&str>) -> Result<V
                 PdfError::MissingPart(format!("no sheet named or numbered '{name}'"))
             })?;
             crate::sheet::Workbook {
-                styles: Default::default(),
+                styles: workbook.styles.clone(),
                 sheets: vec![sheet.clone()],
                 defined_names: workbook.defined_names.clone(),
                 import_notes: workbook.import_notes.clone(),
             }
         }
     };
-    serde_json::to_value(&selected).map_err(|e| PdfError::ExportError(e.to_string()))
+    Ok(crate::cell_style::workbook_json(&selected))
 }
 
 /// Where a stored result no longer follows from its own formula.

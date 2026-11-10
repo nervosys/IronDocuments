@@ -692,6 +692,22 @@ fn build_ontology_inner() -> serde_json::Value {
                 ]
             },
             {
+                "name": "style",
+                "description": "Set the look (font, fill, borders, alignment) of spreadsheet cells, rows or columns (spreadsheets only), and write native ADF. The look given replaces the scope's whole look; --clear resets the scope to the default. A flag not given is the default. --preview checks without writing; --propose records a proposal for review instead of applying it.",
+                "usage": "irondoc style <FILE> (--range A1:B2 | --rows 1:10 | --columns A:C) [--sheet NAME|N] [--bold] [--italic] [--underline none|single|double] [--strike] [--font NAME] [--size PT] [--color #RRGGBB|auto] [--fill #RRGGBB] [--border STYLE --border-color #RRGGBB] [--halign X] [--valign X] [--wrap] [--indent N] [--clear] (--output path | --preview | --propose --output path [--rationale text])",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to the spreadsheet" },
+                    { "name": "--range", "type": "string", "required": false, "description": "A1 cell range, such as B2:D9" },
+                    { "name": "--rows", "type": "string", "required": false, "description": "Whole rows, 1-based, such as 1:10" },
+                    { "name": "--columns", "type": "string", "required": false, "description": "Whole columns by letter, such as A:C" },
+                    { "name": "--sheet", "type": "string", "required": false, "default": "0", "description": "Sheet name or zero-based index" },
+                    { "name": "--output", "type": "string", "required": false, "description": "Native ADF destination" },
+                    { "name": "--preview", "type": "boolean", "required": false, "description": "Validate and calculate without writing" },
+                    { "name": "--propose", "type": "boolean", "required": false, "description": "Record a proposal instead of applying" },
+                    { "name": "--clear", "type": "boolean", "required": false, "description": "Remove the look: the scope takes the default" }
+                ]
+            },
+            {
                 "name": "displaylist",
                 "description": "Emit one page's device-space display list (fills, strokes, text runs, images) as JSON, for GPU rendering. Available for every format: PDF geometry is read from the file, and everything else is laid out by the typesetter.",
                 "usage": "irondoc displaylist <FILE> [--page N]",

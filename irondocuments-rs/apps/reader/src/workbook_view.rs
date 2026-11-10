@@ -87,7 +87,14 @@ pub fn query(session: &Session, params: &Value) -> Result<Value, String> {
         })
         .take(257)
         .collect();
-    Ok(json!({
+    // A styled cell carries its look; a window cell that is not listed takes
+    // the run covering it. The runs that reach the window are sent with it.
+    let styles = &book.styles;
+    let cells: Vec<Value> = cells
+        .iter()
+        .map(|cell| irondocuments::cell_style::cell_json(styles, cell))
+        .collect();
+    let mut region = json!({
         "revision":irondocuments::command::revision(session.log()),
         "sheet":index,"name":sheet.name,"hidden":sheet.hidden,"row":row,"column":column,
         "rows":end_row-row,"columns":end_column-column,"row_indices":row_indices,"column_indices":column_indices,
@@ -95,7 +102,17 @@ pub fn query(session: &Session, params: &Value) -> Result<Value, String> {
         "merges":all_merges.iter().take(256).collect::<Vec<_>>(),"merges_truncated":all_merges.len()>256,
         "hidden_rows":(row..end_row).filter(|r| sheet.hidden_rows.contains(r)).collect::<Vec<_>>(),
         "hidden_columns":(column..end_column).filter(|c| sheet.hidden_columns.contains(c)).collect::<Vec<_>>()
-    }))
+    });
+    let row_runs = irondocuments::cell_style::runs_json(&sheet.row_styles, styles, row..end_row);
+    if !row_runs.is_empty() {
+        region["row_styles"] = Value::Array(row_runs);
+    }
+    let column_runs =
+        irondocuments::cell_style::runs_json(&sheet.column_styles, styles, column..end_column);
+    if !column_runs.is_empty() {
+        region["column_styles"] = Value::Array(column_runs);
+    }
+    Ok(region)
 }
 
 #[cfg(test)]

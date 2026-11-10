@@ -114,6 +114,7 @@ pub fn tool_defs() -> Vec<Value> {
         json!({"name":"history_conflicts","description":"Report whether one recorded edit can be undone now, and the later edits still in effect that touch the same blocks or cells (each with its transaction id and overlapping targets). An undo of an edit in a typing unit reverts the whole unit, and names the unit's latest transaction. Read-only.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"Transaction id of the edit, {counter, actor}, as given by edit_state history","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]}}),&["transaction"])}),
         json!({"name":"list_proposals","description":"List the staged-change review queue: every proposed transaction with its state (pending, stale, accepted, rejected or withdrawn), its proposer, rationale, commands and the revision it was previewed against. Read-only.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"propose_transaction","description":"Propose a typed transaction for human review. The batch is validated and previewed against the current revision and recorded in the file's review queue, but nothing is applied and the document content and revision do not change. Written to an explicit confined output path. A reviewer accepts or rejects it; this agent may only withdraw its own proposals.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; idempotency keys are not used for proposals"},"rationale":{"type":"string","description":"Why the change is proposed, shown to the reviewer"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
+        json!({"name":"set_style","description":"Propose a change of look (font, fill, borders, alignment) to a spreadsheet's cells, rows or columns, for human review. The change is validated and previewed and recorded in the file's review queue; nothing is applied and the content does not change. A reviewer accepts or rejects it. The look given replaces the scope's whole look, and omitting look clears the scope to the default. Colours are \"#RRGGBB\" or \"auto\". Written to an explicit confined output path.","inputSchema":path_schema(json!({"sheet":{"type":"integer","minimum":0,"description":"Zero-based sheet index; default 0"},"scope":{"type":"object","description":"{\"scope\":\"cells\",\"range\":\"A1:B2\"}, or {\"scope\":\"rows\",\"first\":0,\"last\":9}, or {\"scope\":\"columns\",\"first\":0,\"last\":2}; rows and columns are zero-based and inclusive"},"look":{"type":"object","description":"The whole look: {font:{name, size (hundredths of a point, 1100 is 11 pt), bold, italic, underline: none|single|double, strike, color, script: baseline|superscript|subscript}, fill:{pattern (0 none, 1 solid), fg, bg}, border:{left, right, top, bottom: {style, color}}, align:{horizontal: general|left|center|right|fill|justify|center_continuous|distributed, vertical: top|center|bottom|justify|distributed, wrap, indent, rotation}}. A border style is none, thin, medium, thick, double, hair, dotted, dashed, dash_dot, dash_dot_dot, medium_dashed, medium_dash_dot, medium_dash_dot_dot or slant_dash_dot. A colour is \"#RRGGBB\" or \"auto\". Omit for the default look."},"rationale":{"type":"string","description":"Why the change is proposed, shown to the reviewer"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["scope","output"])}),
         json!({"name":"resolve_proposal","description":"Withdraw one of this agent's own pending proposals. Accepting or rejecting needs a human reviewer, so this tool refuses those actions; use the reader or `irondoc proposals`. Writes native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"proposal":{"type":"object","description":"Proposal id as given by list_proposals","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]},"action":{"type":"string","enum":["withdraw","accept","reject"]},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["proposal","action","output"])}),
         json!({"name":"compact","description":"Compact a native ADF document's history into a new file at an explicit confined output path, which must not already exist (create-only). Keeps the newest keep_last transactions (default 50) and folds older history into the snapshot, keeping node ids, the review queue and the import lineage. Before anything is written the result is reopened and compared with the source (content, ids, workbook layout, search, verify --node, editor state, undo then redo of the newest kept edit); a failed check writes nothing. dry_run reports what would change without writing. In-place replacement is CLI only.","inputSchema":path_schema(json!({"keep_last":{"type":"integer","minimum":0,"description":"Transactions to keep, undo and redo entries included; default 50"},"output":{"type":"string","description":"New native ADF path within served roots; must not already exist. Required unless dry_run."},"dry_run":{"type":"boolean","description":"Report only; write nothing"}}),&[])}),
         json!({"name":"recover","description":"Salvage a truncated native ADF document into a new file at an explicit confined output path, which must not already exist. Keeps the snapshot and every operation that decodes whole, and reports which operations were kept and which were lost. Refuses a damaged snapshot or an op log altered in place. Never changes the input.","inputSchema":path_schema(json!({"output":{"type":"string","description":"New native ADF path within served roots; must not already exist"}}),&["output"])}),
@@ -293,7 +294,7 @@ fn run_tool_in(
     #[cfg(not(target_arch = "wasm32"))]
     let mut output_guard = if matches!(
         name,
-        "execute_transaction" | "propose_transaction" | "resolve_proposal"
+        "execute_transaction" | "propose_transaction" | "resolve_proposal" | "set_style"
     ) {
         let output = args
             .get("output")
@@ -319,6 +320,7 @@ fn run_tool_in(
             | "propose_transaction"
             | "resolve_proposal"
             | "history_conflicts"
+            | "set_style"
     ) {
         let editor = crate::editing::Editor::from_document(document).map_err(|e| e.to_string())?;
         if name == "edit_state" {
@@ -387,9 +389,16 @@ fn run_tool_in(
                 );
             }
         }
-        let value = args
-            .get("transaction")
-            .ok_or_else(|| "missing required argument: transaction".to_string())?;
+        // A style change is built from its own arguments against the current
+        // revision, then takes the proposal path below like any batch.
+        let built;
+        let value = if name == "set_style" {
+            built = style_request(args, &editor)?;
+            &built
+        } else {
+            args.get("transaction")
+                .ok_or_else(|| "missing required argument: transaction".to_string())?
+        };
         let actor = editor.agent_actor();
         let authority = crate::command::EditAuthority {
             actor: actor.id,
@@ -405,7 +414,7 @@ fn run_tool_in(
                 &serde_json::json!({"preview":editor.preview(actor,authority,request).map_err(|r|r.because)?}),
             );
         }
-        if name == "propose_transaction" {
+        if name == "propose_transaction" || name == "set_style" {
             // The proposer is not given editing authority. Its batch is checked
             // with the same executor and recorded; nothing is applied.
             let rationale = args.get("rationale").and_then(Value::as_str).unwrap_or("");
@@ -693,6 +702,20 @@ fn compact_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<Strin
         }
         to_json(&report)
     }
+}
+
+/// The transaction request a `set_style` call stands for: one `set_style`
+/// command, at the revision the file has now.
+fn style_request(args: &Value, editor: &crate::editing::Editor) -> Result<Value, String> {
+    let scope = args
+        .get("scope")
+        .ok_or_else(|| "missing required argument: scope".to_string())?;
+    let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0);
+    let mut command = json!({ "command": "set_style", "sheet": sheet, "scope": scope });
+    if let Some(look) = args.get("look").filter(|look| !look.is_null()) {
+        command["look"] = look.clone();
+    }
+    Ok(json!({ "base_revision": editor.state()["revision"].clone(), "commands": [command] }))
 }
 
 fn to_json<T: serde::Serialize + ?Sized>(v: &T) -> Result<String, String> {

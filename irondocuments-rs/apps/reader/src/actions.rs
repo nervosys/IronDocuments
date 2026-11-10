@@ -56,6 +56,7 @@ pub const ACTIONS: &[&str] = &[
     "list_proposals",
     "preview_proposal",
     "propose_transaction",
+    "set_style",
     "accept_proposal",
     "reject_proposal",
     "withdraw_proposal",
@@ -198,7 +199,7 @@ pub(crate) fn execute_as(
         }
         "get_workbook" => match session.workbook() {
             Some(workbook) => {
-                json!({ "revision": irondocuments::command::revision(session.log()), "history": irondocuments::history::items(session.log()), "workbook": workbook })
+                json!({ "revision": irondocuments::command::revision(session.log()), "history": irondocuments::history::items(session.log()), "workbook": irondocuments::cell_style::workbook_json(workbook) })
             }
             None => error("this document has no typed workbook"),
         },
@@ -298,7 +299,19 @@ pub(crate) fn execute_as(
         },
         // A proposal is made by the agent, which may not edit: the batch is
         // checked and recorded, and nothing is applied.
-        "propose_transaction" => {
+        // A style change is a proposal too: the same request, built from the
+        // scope and look, goes through the same session method.
+        "propose_transaction" | "set_style" => {
+            let generated;
+            let params = if action == "set_style" {
+                generated = match style_request(params) {
+                    Ok(request) => request,
+                    Err(reason) => return error(&reason),
+                };
+                &generated
+            } else {
+                params
+            };
             let transaction = match irondocuments::editing::request(
                 params,
                 actor_id,
@@ -936,6 +949,28 @@ fn section_blocks_json(
 /// A string would need parsing on the way back, and a malformed one would be
 /// indistinguishable from a node that no longer exists.
 /// The `proposal` parameter, as a `{counter, actor}` id.
+/// The `propose_transaction` request a `set_style` action stands for: one
+/// `set_style` command at the base revision the caller read.
+fn style_request(params: &Value) -> Result<Value, String> {
+    let base = params
+        .get("base_revision")
+        .cloned()
+        .ok_or("set_style requires base_revision from get_workbook")?;
+    let scope = params.get("scope").ok_or(
+        "set_style requires scope, such as {\"scope\":\"cells\",\"range\":\"A1:B2\"}",
+    )?;
+    let sheet = params.get("sheet").and_then(Value::as_u64).unwrap_or(0);
+    let mut command = json!({"command":"set_style","sheet":sheet,"scope":scope});
+    if let Some(look) = params.get("look").filter(|look| !look.is_null()) {
+        command["look"] = look.clone();
+    }
+    let mut request = json!({"base_revision":base,"commands":[command]});
+    if let Some(rationale) = params.get("rationale") {
+        request["rationale"] = rationale.clone();
+    }
+    Ok(request)
+}
+
 fn proposal_id_param(params: &Value) -> Result<OpId, &'static str> {
     params
         .get("proposal")
@@ -1477,6 +1512,104 @@ mod tests {
         assert_eq!(after["proposals"][1]["state"], "rejected");
         assert_eq!(after["proposals"][1]["reason"], "Not wanted.");
         assert!(!session.as_ref().unwrap().export("text").unwrap().contains("Second."));
+    }
+
+    /// The look `tests/set_style_surfaces.rs` expects from the CLI and MCP for
+    /// the same change. The reader must read it back the same.
+    fn expected_look() -> Value {
+        let edge = json!({"style": "thin", "color": "#102030"});
+        json!({
+            "font": {"name": null, "size": 0, "bold": true, "italic": false,
+                     "underline": "none", "strike": false, "color": "auto", "script": "baseline"},
+            "fill": {"pattern": 1, "fg": "#FFEE00", "bg": "auto"},
+            "border": {"left": edge, "right": edge, "top": edge, "bottom": edge},
+            "align": {"horizontal": "center", "vertical": "bottom", "wrap": false,
+                      "indent": 0, "rotation": 0}
+        })
+    }
+
+    #[test]
+    fn a_style_is_proposed_by_the_agent_applied_by_the_person_and_read_back_the_same() {
+        let mut session = None;
+        assert!(execute(&mut session, "create", &json!({"kind": "spreadsheet"})).get("error").is_none());
+        let state = execute(&mut session, "get_workbook", &json!({}));
+        let typed = execute(
+            &mut session,
+            "execute_transaction",
+            &json!({"base_revision": state["revision"], "commands": [
+                {"command": "set_cell", "sheet": 0,
+                 "cell": {"row": 0, "column": 0, "value": {"type": "text", "value": "Label"}}}
+            ]}),
+        );
+        assert!(typed.get("receipt").is_some(), "{typed}");
+
+        let base = execute(&mut session, "get_workbook", &json!({}));
+        let proposed = execute(
+            &mut session,
+            "set_style",
+            &json!({
+                "base_revision": base["revision"],
+                "sheet": 0,
+                "scope": {"scope": "cells", "range": "A1:B2"},
+                "look": expected_look(),
+                "rationale": "Highlight the totals"
+            }),
+        );
+        assert!(proposed.get("proposal").is_some(), "{proposed}");
+        let region = execute(&mut session, "get_cell_region", &json!({"rows": 2, "columns": 2}));
+        assert!(region["cells"][0].get("style").is_none(), "a proposal changes no content");
+
+        // The agent cannot accept its own proposal; the person can.
+        let id = proposed["proposal"]["id"].clone();
+        let refused = execute(&mut session, "accept_proposal", &json!({"proposal": id}));
+        assert!(refused.get("error").is_some(), "{refused}");
+        let accepted = execute_as(
+            &mut session,
+            "accept_proposal",
+            &json!({"proposal": id}),
+            crate::session::ACTOR_USER,
+        );
+        assert!(accepted.get("acceptance").is_some(), "{accepted}");
+
+        let region = execute(&mut session, "get_cell_region", &json!({"rows": 2, "columns": 2}));
+        assert_eq!(region["cells"][0]["style"], expected_look());
+        assert_eq!(region["cells"][1]["style"], expected_look(), "B1 is style-only");
+        let book = execute(&mut session, "get_workbook", &json!({}));
+        assert_eq!(book["workbook"]["sheets"][0]["cells"][0]["style"], expected_look());
+
+        // Saved and reopened, the look is the same.
+        let bytes = session.as_mut().unwrap().save().unwrap();
+        let mut reopened = Some(Session::open(bytes).unwrap());
+        let book = execute(&mut reopened, "get_workbook", &json!({}));
+        assert_eq!(book["workbook"]["sheets"][0]["cells"][0]["style"], expected_look());
+
+        // An undo of the accepted change restores the default look exactly.
+        let base = execute(&mut reopened, "get_workbook", &json!({}));
+        let undone = execute(
+            &mut reopened,
+            "undo",
+            &json!({"base_revision": base["revision"], "transaction": accepted["acceptance"]["transaction"]}),
+        );
+        assert!(undone.get("receipt").is_some(), "{undone}");
+        let region = execute(&mut reopened, "get_cell_region", &json!({"rows": 2, "columns": 2}));
+        assert!(region["cells"][0].get("style").is_none(), "{region}");
+        assert!(region["cells"][1].get("style").is_none(), "{region}");
+    }
+
+    #[test]
+    fn set_style_names_what_it_lacks_before_anything_is_proposed() {
+        let mut session = None;
+        execute(&mut session, "create", &json!({"kind": "spreadsheet"}));
+        let no_scope = execute(&mut session, "set_style", &json!({"base_revision": null}));
+        assert!(no_scope["error"].as_str().unwrap().contains("scope"), "{no_scope}");
+        let no_revision = execute(
+            &mut session,
+            "set_style",
+            &json!({"scope": {"scope": "cells", "range": "A1"}}),
+        );
+        assert!(no_revision["error"].as_str().unwrap().contains("base_revision"), "{no_revision}");
+        let listed = execute(&mut session, "list_proposals", &json!({}));
+        assert_eq!(listed["proposals"].as_array().unwrap().len(), 0);
     }
 
     #[test]

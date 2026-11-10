@@ -286,6 +286,25 @@ fn capabilities() -> Vec<Capability> {
                       invention for the source's answer.",
         })
         .reachable(Invocation::machine("recalc")),
+        Capability::cli_read(
+            "document.style_apply",
+            "style",
+            "Set the look (font, fill, borders, alignment) of spreadsheet cells, rows or columns, and write native ADF. The look given replaces the scope's whole look; --clear resets the scope to the default. Undo restores each cell's exact prior look.",
+        )
+        .mutating(local(), true)
+        .refusing(Refusal {
+            when: "the sheet or scope is outside the worksheet, a cell scope covers more than 250,000 cells, or the default look would reach a cell that a styled row or column covers",
+            response: "exit 1 with the reason; nothing is written",
+            because: "a look applied to cells the author did not address, or a change too large to review, would be an edit nobody asked for.",
+        }),
+        Capability::cli_read(
+            "document.style_proposal",
+            "style",
+            "Propose a look change for review with `style --propose`: it is validated and previewed against the current revision and recorded in the review queue as a proposal. Nothing is applied and the revision does not change. Over MCP, `set_style` makes the same proposal.",
+        )
+        .mutating(local(), true)
+        .agent_safe_because("A proposal changes no content and no revision, and takes effect only if a reviewer with editing authority accepts it.")
+        .reachable(Invocation::machine("set_style")),
         // -- inspection ---------------------------------------------------
         read(
             "document.scan",

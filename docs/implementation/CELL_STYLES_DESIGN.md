@@ -631,7 +631,7 @@ Status: `Command::SetStyle` and op tag 19 are built, with undo and redo, the
 structural and compaction checks, and the minor stamping. Part 2b adds the proposal
 queue, the preview digest over looks, replica merge and seeded random sequences, and
 fixes four bugs in the revision, digest and undo guards (see "Part 2b" below). The CLI,
-MCP and reader surfaces and the read-back `style` field are not built. Unstyled files
+MCP and reader surfaces and the read-back `style` field are built in section 6.6. Unstyled files
 are unchanged: `history_golden`, `undo_units` and `adf_corpus` are part of the gate below.
 
 Where the code deviates from section 2.3 and 2.4, or the plan is incomplete:
@@ -737,8 +737,63 @@ Where the code deviates from section 2.3 and 2.4, or the plan is incomplete:
     - *Digest changes for styled files.* The sheet fingerprint now includes looks, and the
       schema-3 token omits the marker. Undo and redo records of a styled workbook made before
       this change, with a sheet-wide touch, will refuse. Unstyled files digest as before.
-  - **Not yet.** Surfaces: `irondoc style`, MCP `set_style` through the proposal queue, the
-    read-back `style` field, and the reader session action `set_style`.
+  - **Surfaces.** Built in part 3, see 6.6.
+
+### 6.6 S4 as built, part 3: the surfaces
+
+Status: `irondoc style`, MCP `set_style`, the reader action `set_style`, and the
+read-back `style` field are built. Tests: `tests/set_style_surfaces.rs` (5, CLI and
+MCP, with the review queue), the reader's `actions::tests` (2), and
+`cell_style::wire_tests` (5). Unstyled output is unchanged.
+
+Where the code deviates from section 6.5, or the surfaces need a decision:
+
+- **Wire form of a colour.** `Color` serializes as `"auto"`, `"#RRGGBB"` (hex, either case
+  on input, upper case on output), `{"theme": n, "tint": t, "rgb": "#RRGGBB"}` or
+  `{"indexed": n}` (`ColorWire`). Enums use snake_case names (`"thin"`, `"center"`,
+  `"single"`). A look may omit any part; what it omits is the default. This changes the
+  JSON of a `SetStyle` and so of its preview digest. Nothing is released with the old
+  form, so no stored digest is affected.
+- **Read-back.** `cell_style::workbook_json` is the serde form plus, only for a styled
+  workbook: a `style` object on each cell whose look is not the default, and each
+  sheet's `row_styles` and `column_styles` runs (`{first, last, style}`, zero-based). A
+  cell that is not listed takes the run covering it, row before column, as
+  `Sheet::resolved_style` resolves it. A style-only cell is a listed cell with no value.
+  Every surface that prints a workbook uses it: `irondoc sheet --format json`, the MCP
+  `sheet` tool, `state` (`workbook`), and the reader's `get_workbook` and
+  `get_cell_region` (which also carry `row_styles`/`column_styles` for the window). An
+  unstyled workbook prints exactly as before: `has_looks` keeps the CLI's field order.
+- **CLI `style`.** `irondoc style <file> (--range A1:B2 | --rows 1:10 | --columns A:C)`
+  with look flags (`--bold`, `--italic`, `--underline`, `--strike`, `--font`, `--size`
+  in points, `--color`, `--fill`, `--border` with `--border-color`, `--halign`,
+  `--valign`, `--wrap`, `--indent`) or `--clear`, and `--sheet` (name or index, default
+  0). It runs through the same path as `transaction`: `--output` applies as the agent
+  actor, `--preview` checks, and `--propose [--rationale]` records a proposal instead.
+  Rows are 1-based on the command line, as row numbers show; the JSON scope stays
+  zero-based. Flags describe the whole look: a flag not given is the default, so
+  `--bold` alone clears the other properties of the scope. To change one property,
+  read the look (`sheet --format json`) and state it all again.
+- **MCP `set_style`.** A proposal only, as `propose_transaction` is: arguments `path`,
+  `sheet`, `scope`, `look` (omitted to clear), `rationale`, `output`. The base revision is
+  read from the file at call time.
+- **Reader `set_style`.** A proposal only, through `Session::propose_transaction` (no
+  second method was added: the request is built in `actions::style_request` and checked
+  by the same code). A reviewer accepts with `accept_proposal`.
+- **Decision (section 8, question 4).** Agents write styles through the proposal queue
+  (MCP and the reader). The CLI `style` applies directly, as `transaction` does, because
+  the CLI is the operator's door; `--propose` gives the queue there too.
+- **Process stack.** The CLI runs its work on a 16 MiB thread. A debug build's clap parser
+  and dispatch overflowed the 1 MiB Windows main thread once the style subcommand was
+  added, and `irondoc --help` itself crashed. Release builds fit either way.
+
+Gaps, not fixed:
+
+- The text view of `sheet` does not show looks; only the JSON does.
+- Theme and indexed colours are read back, not written: the flags and the JSON take RGB
+  or `auto`. An indexed colour's RGB is not resolved (S2 gap).
+- A look is replaced whole. There is no "set only the bold bit" operation, and no per-cell
+  touch, so a style change still conflicts with any later edit on its sheet for undo.
+- The reader has no style control in its interface; only the agent action exists.
 
 ## 7. Risks
 
@@ -760,7 +815,8 @@ Where the code deviates from section 2.3 and 2.4, or the plan is incomplete:
    breaks the refusal-grade rule used since minor 5.
 3. **Style cap:** 65,535 looks (recommended), Excel's 64,000, or unbounded?
 4. **Agent style edits:** may agents (MCP/CLI) write styles as `SetStyle`, through
-   the proposal queue (suggested default), or read them only?
+   the proposal queue (suggested default), or read them only? Answered in 6.6: MCP and
+   the reader propose; the CLI applies unless `--propose`.
 5. **Used range:** should style-only cells extend the used range and the agent's
    extent (Excel's behaviour), or stay content-based (current)?
 6. **Number format placement:** approve stage 2 (move into the style table,

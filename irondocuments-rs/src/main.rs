@@ -94,6 +94,75 @@ enum HistoryCommands {
     },
 }
 
+/// The look and the scope of `irondoc style`.
+///
+/// The flags describe the whole look. A flag not given is the default, so
+/// `--bold` alone makes the scope bold in the default font and size, and clears
+/// any other look it had. To change one property and keep the rest, read the
+/// cell's look with `irondoc sheet --format json` and pass it all again.
+#[derive(clap::Args)]
+struct StyleArgs {
+    /// Sheet, by name or zero-based index
+    #[arg(long, default_value = "0")]
+    sheet: String,
+    /// A cell range in A1 notation, such as B2:D9
+    #[arg(long)]
+    range: Option<String>,
+    /// Whole rows, 1-based as row numbers show, such as 1:10
+    #[arg(long)]
+    rows: Option<String>,
+    /// Whole columns, by letter, such as A:C
+    #[arg(long)]
+    columns: Option<String>,
+    /// Bold text
+    #[arg(long)]
+    bold: bool,
+    /// Italic text
+    #[arg(long)]
+    italic: bool,
+    /// Underline: none, single or double
+    #[arg(long)]
+    underline: Option<String>,
+    /// Strikethrough text
+    #[arg(long)]
+    strike: bool,
+    /// Font face, such as Arial
+    #[arg(long)]
+    font: Option<String>,
+    /// Font size in points, such as 11 or 10.5
+    #[arg(long)]
+    size: Option<String>,
+    /// Text colour as #RRGGBB, or auto
+    #[arg(long)]
+    color: Option<String>,
+    /// Solid background colour as #RRGGBB
+    #[arg(long)]
+    fill: Option<String>,
+    /// Line style of all four edges: thin, medium, thick, double, hair, dotted, dashed, dash_dot, dash_dot_dot, medium_dashed, medium_dash_dot, medium_dash_dot_dot or slant_dash_dot
+    #[arg(long)]
+    border: Option<String>,
+    /// Colour of the border, as #RRGGBB (with --border)
+    #[arg(long)]
+    border_color: Option<String>,
+    /// Horizontal alignment: general, left, center, right, fill, justify, center_continuous or distributed
+    #[arg(long)]
+    halign: Option<String>,
+    /// Vertical alignment: top, center, bottom, justify or distributed
+    #[arg(long)]
+    valign: Option<String>,
+    /// Wrap text within the cell
+    #[arg(long)]
+    wrap: bool,
+    /// Indent level
+    #[arg(long)]
+    indent: Option<u8>,
+    /// Remove the look: the scope takes the default look
+    #[arg(long)]
+    clear: bool,
+}
+
+// Parsed once at startup, so the size of the largest variant costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Commands {
     /// Inspect editable block IDs, typed cells and the complete revision token
@@ -111,6 +180,25 @@ enum Commands {
         #[arg(short, long, required_unless_present = "preview")]
         output: Option<String>,
         /// Record the batch as a proposal for review instead of applying it.
+        /// Nothing changes in the document; the proposal is written to --output.
+        #[arg(long, conflicts_with = "preview")]
+        propose: bool,
+        /// Why the proposal is made, shown to the reviewer (with --propose)
+        #[arg(long, requires = "propose")]
+        rationale: Option<String>,
+    },
+    /// Set the look (font, fill, borders, alignment) of spreadsheet cells, rows or columns (spreadsheets only); written as ADF
+    Style {
+        file: String,
+        #[command(flatten)]
+        look: StyleArgs,
+        /// Explicit ADF destination, required unless --preview is set
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Validate and calculate without writing any file
+        #[arg(long, conflicts_with = "output")]
+        preview: bool,
+        /// Record the change as a proposal for review instead of applying it.
         /// Nothing changes in the document; the proposal is written to --output.
         #[arg(long, conflicts_with = "preview")]
         propose: bool,
@@ -470,7 +558,22 @@ enum Commands {
     },
 }
 
+/// Stack for the CLI's work. A debug build's clap parser and dispatch need more
+/// than the 1 MiB a Windows main thread gets; a release build fits in it.
+const CLI_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 pub fn main() {
+    let worker = std::thread::Builder::new()
+        .name("irondoc".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(run_cli)
+        .expect("start the irondoc worker thread");
+    if worker.join().is_err() {
+        process::exit(101);
+    }
+}
+
+fn run_cli() {
     #[cfg(feature = "cli")]
     {
         let cli = Cli::parse();
@@ -487,6 +590,21 @@ pub fn main() {
             } => cmd_transaction(
                 &file,
                 &request,
+                preview,
+                output.as_deref(),
+                propose,
+                rationale.as_deref(),
+            ),
+            Commands::Style {
+                file,
+                look,
+                output,
+                preview,
+                propose,
+                rationale,
+            } => cmd_style(
+                &file,
+                &look,
                 preview,
                 output.as_deref(),
                 propose,
@@ -1722,6 +1840,21 @@ fn cmd_transaction(
     propose: bool,
     rationale: Option<&str>,
 ) -> Result<(), PdfError> {
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(request_path)?)
+        .map_err(|e| PdfError::Unsupported(format!("invalid transaction JSON: {e}")))?;
+    run_transaction(file, &value, preview, output, propose, rationale)
+}
+
+/// Preview, apply or propose a typed transaction request against `file`. The
+/// one path for `transaction` and `style`, so both behave alike.
+fn run_transaction(
+    file: &str,
+    value: &serde_json::Value,
+    preview: bool,
+    output: Option<&str>,
+    propose: bool,
+    rationale: Option<&str>,
+) -> Result<(), PdfError> {
     let guard = if preview {
         None
     } else {
@@ -1732,8 +1865,6 @@ fn cmd_transaction(
         )?)
     };
     let mut editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
-    let value: serde_json::Value = serde_json::from_slice(&fs::read(request_path)?)
-        .map_err(|e| PdfError::Unsupported(format!("invalid transaction JSON: {e}")))?;
     let actor = editor.agent_actor();
     // A proposal is made by an actor that may not edit. Only the proposal is
     // written; the document's content is unchanged until a reviewer accepts it.
@@ -1742,7 +1873,7 @@ fn cmd_transaction(
         can_edit: !propose,
     };
     let timestamp = now_millis();
-    let transaction = irondocuments::editing::request(&value, actor.id, timestamp)
+    let transaction = irondocuments::editing::request(value, actor.id, timestamp)
         .map_err(|r| PdfError::Unsupported(r.because))?;
     let response = if propose {
         let destination = output.ok_or_else(|| {
@@ -1777,6 +1908,220 @@ fn cmd_transaction(
             .map_err(|e| PdfError::ExportError(e.to_string()))?
     );
     Ok(())
+}
+
+/// `irondoc style`: build one `set_style` command from the flags, against the
+/// revision the file has now, and run it through the transaction path.
+#[cfg(feature = "cli")]
+fn cmd_style(
+    file: &str,
+    args: &StyleArgs,
+    preview: bool,
+    output: Option<&str>,
+    propose: bool,
+    rationale: Option<&str>,
+) -> Result<(), PdfError> {
+    let book = load_workbook(file)?;
+    let sheet = book
+        .sheets
+        .iter()
+        .position(|other| other.name == args.sheet)
+        .or_else(|| args.sheet.parse::<usize>().ok().filter(|i| *i < book.sheets.len()))
+        .ok_or_else(|| PdfError::MissingPart(format!("no sheet named or numbered '{}'", args.sheet)))?;
+
+    let scope = style_scope(args)?;
+    let look = if args.clear {
+        if style_look_given(args) {
+            return Err(PdfError::Unsupported(
+                "--clear removes the look; give no look flags with it".into(),
+            ));
+        }
+        None
+    } else {
+        if !style_look_given(args) {
+            return Err(PdfError::Unsupported(
+                "give a look flag (such as --bold or --fill) or --clear".into(),
+            ));
+        }
+        Some(look_from_flags(args)?)
+    };
+
+    let mut command = serde_json::json!({
+        "command": "set_style",
+        "sheet": sheet,
+        "scope": serde_json::to_value(&scope).map_err(|e| PdfError::ExportError(e.to_string()))?,
+    });
+    if let Some(look) = look {
+        command["look"] = serde_json::to_value(&look).map_err(|e| PdfError::ExportError(e.to_string()))?;
+    }
+    let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let value = serde_json::json!({"base_revision": editor.state()["revision"].clone(), "commands": [command]});
+    run_transaction(file, &value, preview, output, propose, rationale)
+}
+
+/// The one scope the flags name: `--range`, `--rows` or `--columns`.
+#[cfg(feature = "cli")]
+fn style_scope(args: &StyleArgs) -> Result<irondocuments::cell_style::StyleScope, PdfError> {
+    use irondocuments::cell_style::StyleScope;
+    let given = [&args.range, &args.rows, &args.columns]
+        .iter()
+        .filter(|flag| flag.is_some())
+        .count();
+    if given != 1 {
+        return Err(PdfError::Unsupported(
+            "give exactly one scope: --range, --rows or --columns".into(),
+        ));
+    }
+    if let Some(range) = &args.range {
+        let range = irondocuments::sheet::Range::parse(range).ok_or_else(|| {
+            PdfError::Unsupported(format!("--range {range:?} is not an A1 range such as B2:D9"))
+        })?;
+        return Ok(StyleScope::Cells { range });
+    }
+    if let Some(rows) = &args.rows {
+        let (a, b) = rows.split_once(':').unwrap_or((rows, rows));
+        let number = |text: &str| {
+            text.trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| PdfError::Unsupported(format!("--rows {rows:?} needs row numbers from 1, such as 1:10")))
+        };
+        let (first, last) = (number(a)? - 1, number(b)? - 1);
+        if last < first {
+            return Err(PdfError::Unsupported(format!("--rows {rows:?} ends before it starts")));
+        }
+        return Ok(StyleScope::Rows { first, last });
+    }
+    let columns = args.columns.as_deref().unwrap_or_default();
+    let (a, b) = columns.split_once(':').unwrap_or((columns, columns));
+    let column = |text: &str| {
+        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return Err(PdfError::Unsupported(format!("--columns {columns:?} needs column letters, such as A:C")));
+        }
+        irondocuments::sheet::parse_a1(&format!("{text}1"))
+            .map(|(_, column)| column)
+            .ok_or_else(|| PdfError::Unsupported(format!("--columns {columns:?} is not a column range")))
+    };
+    let (first, last) = (column(a)?, column(b)?);
+    if last < first {
+        return Err(PdfError::Unsupported(format!("--columns {columns:?} ends before it starts")));
+    }
+    Ok(StyleScope::Columns { first, last })
+}
+
+/// Whether any flag that sets part of the look was given.
+#[cfg(feature = "cli")]
+fn style_look_given(args: &StyleArgs) -> bool {
+    args.bold
+        || args.italic
+        || args.strike
+        || args.wrap
+        || args.underline.is_some()
+        || args.font.is_some()
+        || args.size.is_some()
+        || args.color.is_some()
+        || args.fill.is_some()
+        || args.border.is_some()
+        || args.border_color.is_some()
+        || args.halign.is_some()
+        || args.valign.is_some()
+        || args.indent.is_some()
+}
+
+/// The look the flags describe. Every part not named is the default.
+#[cfg(feature = "cli")]
+fn look_from_flags(args: &StyleArgs) -> Result<irondocuments::cell_style::Style, PdfError> {
+    use irondocuments::cell_style::{
+        Align, Border, BorderStyle, Color, ColorWire, Fill, Font, HAlign, Side, Style, Underline,
+        VAlign,
+    };
+    // A colour goes through the same parser the JSON form uses.
+    let colour = |flag: &str, text: &str| -> Result<Color, PdfError> {
+        Color::try_from(ColorWire::Text(text.to_string()))
+            .map_err(|why| PdfError::Unsupported(format!("--{flag}: {why}")))
+    };
+    // A name goes through the serde names the JSON form uses, so the two agree.
+    fn named<T: serde::de::DeserializeOwned>(flag: &str, text: &str) -> Result<T, PdfError> {
+        serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|_| {
+            PdfError::Unsupported(format!("--{flag} {text:?} is not a known name; see irondoc style --help"))
+        })
+    }
+    let size = match &args.size {
+        None => 0,
+        Some(text) => {
+            let points: f64 = text
+                .parse()
+                .ok()
+                .filter(|p: &f64| p.is_finite() && *p > 0.0 && *p <= 409.0)
+                .ok_or_else(|| PdfError::Unsupported(format!("--size {text:?} is not a size in points from 0 to 409")))?;
+            (points * 100.0).round() as u16
+        }
+    };
+    let font = Font {
+        name: args.font.clone(),
+        size,
+        bold: args.bold,
+        italic: args.italic,
+        underline: match &args.underline {
+            None => Underline::None,
+            Some(text) => named("underline", text)?,
+        },
+        strike: args.strike,
+        color: match &args.color {
+            None => Color::Auto,
+            Some(text) => colour("color", text)?,
+        },
+        ..Font::default()
+    };
+    let fill = match &args.fill {
+        None => Fill::default(),
+        Some(text) => Fill {
+            pattern: 1,
+            fg: colour("fill", text)?,
+            bg: Color::Auto,
+        },
+    };
+    let border = match (&args.border, &args.border_color) {
+        (None, None) => Border::default(),
+        (None, Some(_)) => {
+            return Err(PdfError::Unsupported("--border-color needs --border".into()));
+        }
+        (Some(name), colour_text) => {
+            let edge = Side {
+                style: named::<BorderStyle>("border", name)?,
+                color: match colour_text {
+                    None => Color::Auto,
+                    Some(text) => colour("border-color", text)?,
+                },
+            };
+            Border {
+                left: edge,
+                right: edge,
+                top: edge,
+                bottom: edge,
+            }
+        }
+    };
+    let align = Align {
+        horizontal: match &args.halign {
+            None => HAlign::default(),
+            Some(text) => named("halign", text)?,
+        },
+        vertical: match &args.valign {
+            None => VAlign::default(),
+            Some(text) => named("valign", text)?,
+        },
+        wrap: args.wrap,
+        indent: args.indent.unwrap_or(0),
+        rotation: 0,
+    };
+    Ok(Style {
+        font,
+        fill,
+        border,
+        align,
+    })
 }
 
 /// Read a spreadsheet as cells rather than as text.
@@ -1817,13 +2162,17 @@ fn cmd_sheet(
     let rendered = match format {
         "json" => {
             let selected = irondocuments::sheet::Workbook {
-                styles: Default::default(),
+                styles: workbook.styles.clone(),
                 sheets: sheets.into_iter().cloned().collect(),
                 defined_names: workbook.defined_names.clone(),
                 import_notes: workbook.import_notes.clone(),
             };
-            serde_json::to_string_pretty(&selected)
-                .map_err(|e| PdfError::ExportError(e.to_string()))?
+            let json = if irondocuments::cell_style::has_looks(&selected) {
+                serde_json::to_string_pretty(&irondocuments::cell_style::workbook_json(&selected))
+            } else {
+                serde_json::to_string_pretty(&selected)
+            };
+            json.map_err(|e| PdfError::ExportError(e.to_string()))?
         }
         _ => {
             let mut out = String::new();

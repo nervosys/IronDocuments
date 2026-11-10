@@ -66,6 +66,7 @@ fn formula(book: &Workbook, sheet: usize, row: u32) -> Option<String> {
 
 fn insert_row() -> Command {
     Command::StructuralEdit {
+        restore_looks: Vec::new(),
         sheet: 0,
         edit: Structure {
             axis: Axis::Row,
@@ -123,6 +124,7 @@ fn undoing_a_delete_restores_cells_and_the_formulas_it_broke() {
     let receipt = run(
         &mut editor,
         vec![Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -199,6 +201,7 @@ fn out_of_bounds_edits_are_refused() {
                 coalesce: None,
                 timestamp: 1,
                 commands: vec![Command::StructuralEdit {
+                    restore_looks: Vec::new(),
                     sheet: 0,
                     edit: Structure {
                         axis: Axis::Row,
@@ -285,6 +288,7 @@ fn assert_same_layout(after: &Sheet, before: &Sheet) {
 
 fn delete(axis: Axis, at: u32, count: u32) -> Command {
     Command::StructuralEdit {
+        restore_looks: Vec::new(),
         sheet: 0,
         edit: Structure {
             axis,

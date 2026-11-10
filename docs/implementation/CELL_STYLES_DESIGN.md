@@ -564,6 +564,67 @@ Where the code deviates from section 3, or the plan above is wrong:
   alignment and indent intact. Converted to HTML, the five styled cells of that file and of
   the crate's re-export have identical markup.
 
+### 6.4 S4 as built, part 1: look-carrying edits and the S1 gaps
+
+Status: S4 is started. The two S1 gaps are closed (2a, 2b below). `Command::SetStyle`
+(op tag 19), its undo, its proposals and its surfaces are not built. Nothing here
+changes an unstyled file: its log, its JSON forms and its digests are the same bytes
+as before (`history_golden`, `undo_units`, `adf_corpus` and the rest pass unchanged).
+
+Where the code deviates from section 2, or the plan above is wrong:
+
+- **Looks travel by value.** A table index means nothing outside its workbook, and the
+  table is rebuilt on replay, so no operation names an index. Every operation that
+  carries a cell or a run carries the look itself (`cell_style::Style`), and replay
+  interns it into the workbook's table in log order. In memory, `Cell::style` is still
+  the index; the look is the persisted form.
+- **Serde.** The style model types derive `Serialize`/`Deserialize`. The new JSON fields
+  are all skipped when empty or `None`, so an unstyled command or history entry has the
+  JSON it had.
+- **2a, SetCell keeps the look (exact rule).** `Command::SetCell` replaces the content
+  of the cell (value, formula, number format, link). The cell's look is the look it had:
+  an existing cell (including a style-only cell) keeps its look, and a new cell has the
+  default look. The `style` field the caller sends is not read. To change a look, use
+  `SetStyle` (not built). Replay sets `Cell::style` from `Change::SetCell.look`.
+- **2a, ClearCell keeps the look.** `Command::ClearCell` removes the content. A cell with
+  no look is removed, as before (`Change::ClearCell`, tag 6, unchanged bytes). A cell
+  with a look stays as a style-only cell: the log records it as `Change::SetCell` with
+  its look, so tag 6 never carries a look. Undo of a clear is `SetCell` with the old
+  cell, which restores the look because a value edit keeps it.
+- **2b, restore lists carry looks.** `Change::Structure` and `Change::MergeCells` carry
+  `restore_looks`, aligned with `restore`. Each restored cell's record gets the look
+  appended inside its own length frame only when it has one (`codec::encode_cell_look`),
+  so an unstyled list has the bytes it had. `Command::StructuralEdit` and
+  `Command::UnmergeCells` carry the same list (`restore_looks`, skipped when empty), so
+  the undo entry in the history carries the looks too.
+- **2b, style-only cells are restored.** The S0 filter that dropped style-only cells from
+  restore lists is gone. They have a record (empty) and a look, so they survive.
+- **2b, runs.** `StructureLayout` gains `style_runs: Option<Vec<(first, last, Style)>>`,
+  by value, skipped when `None`. `runs` (indices) stays in memory and is rebuilt by
+  `StructureLayout::resolved`. An undo of a delete of a styled sheet's rows or columns
+  carries the whole run list on that axis. A delete from an unstyled sheet has no
+  `style_runs`, and the replay leaves runs alone, which is the same result: with no
+  runs before the delete, none can come back.
+- **Tag 20 (`TAG_STRUCTURE_LAYOUT_STYLES`).** A structural layout that carries
+  `style_runs`. Body: the tag 9 fields, then frozen (option), merges (option, so
+  `None` stays `None`), then a count and `(first, last, look)` entries. Written only when
+  `style_runs` is `Some`, so tags 9 to 11 keep their bytes.
+- **Minor.** `has_styles()` is also true for a log that carries a look
+  (`OpLog::carries_looks`), so such a log is stamped minor 15 even without the marker.
+  A minor 14 reader refuses tag 20 by name.
+- **Sheet reads.** `AdfDoc::sheet(index)` goes through the workbook replay when the log
+  carries a look, because the interned table is returned only by the workbook replay.
+  Logs without looks take the single-sheet path as before.
+- **Recalculation.** A formula result change carries the look of the cell it replaces.
+- **Not built.** `Command::SetStyle` and tag 19; its preview digest; `history_conflicts`
+  coverage of looks beyond the cell that a `SetCell` touches; compaction tests with
+  looks; the random edit-sequence tests of section 6.4 of the plan; the CLI, MCP and
+  reader surfaces; the read-back `style` field.
+- **Tests.** `tests/cell_style_edits.rs`: a value edit keeps the look across reopen; an
+  unstyled new value gets no column look; clear keeps the look and undo/redo are exact
+  across reopen; undo of a row delete and of a column delete after reopen restores the
+  cell looks and the run list, and redo after reopen matches the first delete.
+
 ## 7. Risks
 
 - **Older builds refuse styled files:** intended, but visible; needs a release

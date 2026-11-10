@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use crate::cell_style::{resolve_look, StyleError, StyleTable};
 use crate::doc::{Asset, Footnote, Section, SemanticDoc};
 use crate::sheet::{DefinedName, Sheet, Workbook};
 use crate::sheet_edit::{MAX_COLUMNS, MAX_ROWS};
@@ -253,9 +254,10 @@ impl<'a> AdfDoc<'a> {
     pub fn sheet(&self, index: u32) -> Result<Sheet, AdfError> {
         let heap = self.strings()?;
         let log = self.oplog()?;
-        if log.has_sheet_structure() {
-            // A sheet edit moves the positions of later sheets, so the sheet at
-            // `index` is found in the replayed workbook.
+        if log.has_sheet_structure() || log.carries_looks() {
+            // A sheet edit moves the positions of later sheets, and a logged look
+            // is interned into the workbook's table, which only the workbook
+            // replay returns. Either way the sheet is found in the replayed workbook.
             return self
                 .workbook()?
                 .sheets
@@ -266,12 +268,14 @@ impl<'a> AdfDoc<'a> {
         let mut base = self.base_sheet(index, &heap)?;
         super::styles::load_sheet_into(self, index as usize, &mut base)?;
         let mut names: Option<Vec<String>> = None;
+        // A log with no look interns nothing, so the table is not kept.
         replay_sheet(
             base,
             index,
             self.sheet_count(),
             &mut |target| self.sheet_name(target, &mut names, &heap),
             &log,
+            &mut StyleTable::default(),
         )
     }
 
@@ -633,6 +637,12 @@ impl<'a> AdfDoc<'a> {
     }
 }
 
+/// A look that cannot be interned into the table is a malformed log: the edit
+/// that wrote it was accepted under the same cap.
+fn look_refused(_: StyleError) -> AdfError {
+    AdfError::Malformed("a cell look does not fit the style table")
+}
+
 /// Replay `log` onto a base workbook, the way opening an ADF file does.
 ///
 /// This is the one replay. [`AdfDoc::workbook`] and the reader's merge both call
@@ -672,7 +682,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
     let Workbook {
         sheets: bases,
         mut defined_names,
-        styles,
+        mut styles,
         ..
     } = base;
     for operation in log.ops() {
@@ -702,6 +712,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
                     .ok_or(AdfError::Malformed("structural operation names a missing worksheet"))
             },
             log,
+            &mut styles,
         )?);
     }
     Ok(Workbook {
@@ -744,6 +755,7 @@ pub(crate) fn replay_sheet(
     sheet_count: usize,
     names: &mut dyn FnMut(u32) -> Result<String, AdfError>,
     log: &OpLog,
+    styles: &mut StyleTable,
 ) -> Result<Sheet, AdfError> {
     // Cell edits are gathered and merged in one pass; see Sheet::apply_batch.
     // A structural edit or merge must see the cells before it, so pending edits
@@ -755,6 +767,7 @@ pub(crate) fn replay_sheet(
                 sheet: target,
                 edit,
                 restore,
+                restore_looks,
                 layout,
             } => {
                 edit.validate()
@@ -783,17 +796,21 @@ pub(crate) fn replay_sheet(
                     if let Some(layout) = layout {
                         // Refused only when a concurrent edit changed what the
                         // layout expects; the refusal is the same on every replica.
-                        let _ = sheet.apply_layout(*edit, layout);
+                        let resolved = layout.resolved(styles).map_err(look_refused)?;
+                        let _ = sheet.apply_layout(*edit, &resolved);
                     }
                 }
-                for (to, cell) in restore {
+                for (position, (to, cell)) in restore.iter().enumerate() {
                     if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
                         return Err(AdfError::Malformed(
                             "restored cell exceeds worksheet bounds",
                         ));
                     }
                     if *to == index {
-                        pending.insert((cell.row, cell.column), Some(cell.clone()));
+                        let look = restore_looks.get(position).and_then(Option::as_ref);
+                        let mut cell = cell.clone();
+                        cell.style = resolve_look(styles, look).map_err(look_refused)?;
+                        pending.insert((cell.row, cell.column), Some(cell));
                     }
                 }
             }
@@ -802,6 +819,7 @@ pub(crate) fn replay_sheet(
                 range,
                 merge,
                 restore,
+                restore_looks,
             } => {
                 if range.last_row >= MAX_ROWS
                     || range.last_column >= MAX_COLUMNS
@@ -820,9 +838,12 @@ pub(crate) fn replay_sheet(
                             sheet.add_merge(*range);
                         }
                     } else if sheet.remove_merge(*range).is_ok() {
-                        for (to, cell) in restore {
+                        for (position, (to, cell)) in restore.iter().enumerate() {
                             if *to == index {
-                                pending.insert((cell.row, cell.column), Some(cell.clone()));
+                                let look = restore_looks.get(position).and_then(Option::as_ref);
+                                let mut cell = cell.clone();
+                                cell.style = resolve_look(styles, look).map_err(look_refused)?;
+                                pending.insert((cell.row, cell.column), Some(cell));
                             }
                         }
                     }
@@ -845,6 +866,7 @@ pub(crate) fn replay_sheet(
             Change::SetCell {
                 sheet: target,
                 cell,
+                look,
             } => {
                 if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
                     return Err(AdfError::Malformed(
@@ -857,7 +879,9 @@ pub(crate) fn replay_sheet(
                     ));
                 }
                 if *target == index {
-                    pending.insert((cell.row, cell.column), Some(cell.clone()));
+                    let mut cell = cell.clone();
+                    cell.style = resolve_look(styles, look.as_ref()).map_err(look_refused)?;
+                    pending.insert((cell.row, cell.column), Some(cell));
                 }
             }
             _ => {}

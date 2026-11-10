@@ -57,6 +57,10 @@ pub enum Command {
         edit: crate::sheet_edit::Structure,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         restore: Vec<(u32, crate::sheet::Cell)>,
+        /// The look of each `restore` cell by value, aligned with it; empty when
+        /// no restored cell is styled (design stage S4).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        restore_looks: Vec<Option<crate::cell_style::Style>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layout: Option<crate::sheet_edit::StructureLayout>,
     },
@@ -80,6 +84,9 @@ pub enum Command {
         range: crate::sheet::Range,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         restore: Vec<(u32, crate::sheet::Cell)>,
+        /// The look of each `restore` cell, as for `StructuralEdit`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        restore_looks: Vec<Option<crate::cell_style::Style>>,
     },
     /// Add a worksheet, empty, named `name`, at position `index` (the end when
     /// omitted). The name follows Excel's rules and is unique without regard to
@@ -852,6 +859,7 @@ pub(crate) fn stage(
                             Change::SetCell {
                                 sheet: sheet as u32,
                                 cell: updated.clone(),
+                                look: crate::cell_style::look_of_index(&book.styles, updated.style),
                             },
                         );
                         result.operations.push(operation);
@@ -895,41 +903,80 @@ pub(crate) fn stage(
                 let Some(old) = pending.current(book, sheet, row, column) else {
                     return Err(refuse("the cell to clear does not exist"));
                 };
-                pending.writes.insert((sheet, row, column), None);
+                // Clearing removes the content. A cell with a look keeps it as a
+                // style-only cell (design stage S4): the look is not content.
+                let (kept, change) = if old.style == 0 {
+                    (None, Change::ClearCell { sheet, row, column })
+                } else {
+                    let cleared = crate::sheet::Cell {
+                        row,
+                        column,
+                        style: old.style,
+                        ..crate::sheet::Cell::default()
+                    };
+                    let look = crate::cell_style::look_of_index(&book.styles, old.style);
+                    (
+                        Some(cleared.clone()),
+                        Change::SetCell {
+                            sheet,
+                            cell: cleared,
+                            look,
+                        },
+                    )
+                };
+                pending.writes.insert((sheet, row, column), kept);
                 inverse = Some(Command::SetCell { sheet, cell: old });
                 let address = (sheet, row, column);
                 if !result.changed_cells.contains(&address) {
                     result.changed_cells.push(address);
                 }
-                (Change::ClearCell { sheet, row, column }, None)
+                (change, None)
             }
             Command::StructuralEdit {
                 sheet,
                 edit,
-                restore,
+                mut restore,
+                restore_looks,
                 layout,
             } => {
                 let Some(book) = staged_workbook.as_mut() else {
                     return Err(refuse("this document has no typed workbook"));
                 };
+                crate::cell_style::resolve_cells(&mut book.styles, &mut restore, &restore_looks)
+                    .map_err(|why| Refusal { because: why.to_string() })?;
+                let resolved = match &layout {
+                    Some(layout) => Some(
+                        layout
+                            .resolved(&mut book.styles)
+                            .map_err(|why| Refusal { because: why.to_string() })?,
+                    ),
+                    None => None,
+                };
                 let restore_cells = crate::sheet::Workbook::inverse_restore(book, sheet as usize, edit);
                 let restore_layout = crate::sheet::Workbook::inverse_layout(book, sheet as usize, edit);
-                book.apply_structure(sheet as usize, edit, &restore, layout.as_ref())
+                book.apply_structure(sheet as usize, edit, &restore, resolved.as_ref())
                     .map_err(|why| Refusal { because: why })?;
+                let inverse_looks = crate::cell_style::looks_of(
+                    &book.styles,
+                    restore_cells.iter().map(|(_, cell)| cell),
+                );
                 inverse = Some(Command::StructuralEdit {
                     sheet,
                     edit: edit.inverse(),
                     restore: restore_cells,
+                    restore_looks: inverse_looks,
                     layout: restore_layout,
                 });
                 result.warnings.push(format!(
                     "structural edit on sheet {sheet}: cells and references moved; changed cells are not itemized"
                 ));
+                let looks = crate::cell_style::looks_of(&book.styles, restore.iter().map(|(_, cell)| cell));
                 (
                     Change::Structure {
                         sheet,
                         edit,
                         restore,
+                        restore_looks: looks,
                         layout,
                     },
                     None,
@@ -952,10 +999,12 @@ pub(crate) fn stage(
                         result.changed_cells.push(address);
                     }
                 }
+                let looks = crate::cell_style::looks_of(&book.styles, removed.iter().map(|(_, cell)| cell));
                 inverse = Some(Command::UnmergeCells {
                     sheet,
                     range,
                     restore: removed.clone(),
+                    restore_looks: looks.clone(),
                 });
                 (
                     Change::MergeCells {
@@ -963,6 +1012,7 @@ pub(crate) fn stage(
                         range,
                         merge: true,
                         restore: removed,
+                        restore_looks: looks,
                     },
                     None,
                 )
@@ -970,11 +1020,14 @@ pub(crate) fn stage(
             Command::UnmergeCells {
                 sheet,
                 range,
-                restore,
+                mut restore,
+                restore_looks,
             } => {
                 let Some(book) = staged_workbook.as_mut() else {
                     return Err(refuse("this document has no typed workbook"));
                 };
+                crate::cell_style::resolve_cells(&mut book.styles, &mut restore, &restore_looks)
+                    .map_err(|why| Refusal { because: why.to_string() })?;
                 book.unmerge_cells(sheet as usize, range, &restore)
                     .map_err(|why| Refusal { because: why })?;
                 for (_, cell) in &restore {
@@ -990,12 +1043,14 @@ pub(crate) fn stage(
                     range,
                     discard: true,
                 });
+                let looks = crate::cell_style::looks_of(&book.styles, restore.iter().map(|(_, cell)| cell));
                 (
                     Change::MergeCells {
                         sheet,
                         range,
                         merge: false,
                         restore,
+                        restore_looks: looks,
                     },
                     None,
                 )
@@ -1100,21 +1155,31 @@ pub(crate) fn stage(
                     return Err(refuse("numeric cells must contain finite values"));
                 }
                 let address = (sheet, cell.row, cell.column);
-                inverse = Some(match pending.current(book, sheet, cell.row, cell.column) {
-                    Some(old) => Command::SetCell { sheet, cell: old },
+                let old = pending.current(book, sheet, cell.row, cell.column);
+                inverse = Some(match &old {
+                    Some(old) => Command::SetCell {
+                        sheet,
+                        cell: old.clone(),
+                    },
                     None => Command::ClearCell {
                         sheet,
                         row: cell.row,
                         column: cell.column,
                     },
                 });
+                // A value edit keeps the look the cell has: the new content takes
+                // the existing cell's style, and a new cell has the default look.
+                // The caller's own style field is not read (design stage S4).
+                let mut cell = cell;
+                cell.style = old.as_ref().map_or(0, |old| old.style);
+                let look = crate::cell_style::look_of_index(&book.styles, cell.style);
                 pending
                     .writes
                     .insert((sheet, cell.row, cell.column), Some(cell.clone()));
                 if !result.changed_cells.contains(&address) {
                     result.changed_cells.push(address);
                 }
-                (Change::SetCell { sheet, cell }, None)
+                (Change::SetCell { sheet, cell, look }, None)
             }
             Command::InsertBlock {
                 after,

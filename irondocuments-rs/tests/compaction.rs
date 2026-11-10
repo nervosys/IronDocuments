@@ -472,6 +472,7 @@ fn workbook_scenario() -> (Vec<u8>, Value) {
                 column: rng.next(4) as u32,
             }],
             3 => vec![Command::StructuralEdit {
+                restore_looks: Vec::new(),
                 sheet: 0,
                 edit: Structure {
                     axis: Axis::Row,

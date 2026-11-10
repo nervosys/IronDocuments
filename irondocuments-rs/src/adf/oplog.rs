@@ -83,10 +83,14 @@ pub enum Change {
         target: OpId,
         block: Block,
     },
-    /// Replace a typed cell, retaining its formula and cached value.
+    /// Replace a typed cell, retaining its formula and cached value. `look` is
+    /// the cell's look by value (`None` is the default), so the log does not
+    /// depend on a table index. Design stage S4: a value edit keeps the look the
+    /// cell had, so the caller passes that look here.
     SetCell {
         sheet: u32,
         cell: crate::sheet::Cell,
+        look: Option<crate::cell_style::Style>,
     },
     Restore {
         target: OpId,
@@ -110,6 +114,9 @@ pub enum Change {
         sheet: u32,
         edit: crate::sheet_edit::Structure,
         restore: Vec<(u32, crate::sheet::Cell)>,
+        /// The look of each `restore` cell, by value, aligned with it. Empty
+        /// when no restored cell is styled (design stage S4).
+        restore_looks: Vec<Option<crate::cell_style::Style>>,
         layout: Option<crate::sheet_edit::StructureLayout>,
     },
     /// Merge (`merge` true) or unmerge one range of a sheet. A merge removes the
@@ -121,6 +128,8 @@ pub enum Change {
         range: crate::sheet::Range,
         merge: bool,
         restore: Vec<(u32, crate::sheet::Cell)>,
+        /// The look of each `restore` cell, as for [`Change::Structure`].
+        restore_looks: Vec<Option<crate::cell_style::Style>>,
     },
     /// A transaction held for review. It changes no content and no revision;
     /// accepting it later applies `commands` as an ordinary transaction. Added
@@ -277,6 +286,10 @@ const TAG_SHEET_STRUCTURE: u8 = 17;
 /// Added in ADF 1.15; a 1.14 reader refuses the tag, so it refuses a styled file
 /// rather than open it unformatted. Written once per styled file, by the writer.
 const TAG_STYLE_BASE: u8 = 18;
+/// A structural layout that carries the style runs of the edit's axis, by value,
+/// so an undo after reopen restores them (design stage S4). Its own tag, so a
+/// layout without runs keeps the bytes of tags 9 to 11.
+const TAG_STRUCTURE_LAYOUT_STYLES: u8 = 20;
 
 /// The id of the style-base marker. Operation ids count from 1, and section
 /// parents are `{counter 0, actor n}` for small `n`, so the largest actor id
@@ -697,12 +710,18 @@ impl OpLog {
         content.encode()
     }
 
+    /// Whether an operation carries a cell look by value, so that replaying the log
+    /// interns looks into the workbook's table.
+    pub fn carries_looks(&self) -> bool {
+        self.ops.values().any(|op| carries_look(&op.change))
+    }
+
     /// Whether the log holds the style base marker. Such a log needs ADF minor 15,
     /// which older readers refuse by tag.
     pub fn has_styles(&self) -> bool {
-        self.ops
-            .values()
-            .any(|op| matches!(op.change, Change::StyleBase { .. }))
+        self.ops.values().any(|op| {
+            matches!(op.change, Change::StyleBase { .. }) || carries_look(&op.change)
+        })
     }
 
     /// The digests of every style base marker in the log. One is the rule; more
@@ -1011,10 +1030,10 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             out.u64(target.actor);
             out.bytes_with_len(&codec::encode_block_standalone(block));
         }
-        Change::SetCell { sheet, cell } => {
+        Change::SetCell { sheet, cell, look } => {
             out.u8(TAG_SET_CELL);
             out.u32(*sheet);
-            out.bytes_with_len(&codec::encode_cell_standalone(cell));
+            out.bytes_with_len(&codec::encode_cell_look(cell, look.as_ref()));
         }
         Change::Restore { target } => {
             out.u8(TAG_RESTORE);
@@ -1031,9 +1050,11 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             sheet,
             edit,
             restore,
+            restore_looks,
             layout,
         } => {
             out.u8(match layout {
+                Some(layout) if layout.style_runs.is_some() => TAG_STRUCTURE_LAYOUT_STYLES,
                 Some(layout) if layout.merges.is_some() => TAG_STRUCTURE_LAYOUT_MERGES,
                 Some(layout) if layout.frozen.is_some() => TAG_STRUCTURE_LAYOUT_FROZEN,
                 Some(_) => TAG_STRUCTURE_LAYOUT,
@@ -1044,12 +1065,7 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             out.u8(u8::from(edit.delete));
             out.u32(edit.at);
             out.u32(edit.count);
-            // Style-only cells are not persisted (design stage S0); see codec::encode_sheet.
-            out.usize(restore.iter().filter(|(_, cell)| !cell.is_style_only()).count());
-            for (target, cell) in restore.iter().filter(|(_, cell)| !cell.is_style_only()) {
-                out.u32(*target);
-                out.bytes_with_len(&codec::encode_cell_standalone(cell));
-            }
+            write_restore(out, restore, restore_looks);
             if let Some(layout) = layout {
                 out.u32(layout.len);
                 out.usize(layout.sizes.len());
@@ -1061,7 +1077,16 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
                     out.u32(*position);
                     out.u32(*index);
                 }
-                if let Some(merges) = &layout.merges {
+                if let Some(runs) = &layout.style_runs {
+                    out.option(layout.frozen, |w, frozen| w.u32(frozen));
+                    out.option(layout.merges.as_ref(), |w, merges| write_merges(w, merges));
+                    out.usize(runs.len());
+                    for (first, last, look) in runs {
+                        out.u32(*first);
+                        out.u32(*last);
+                        out.raw(&super::styles::encode_look(look));
+                    }
+                } else if let Some(merges) = &layout.merges {
                     out.option(layout.frozen, |w, frozen| w.u32(frozen));
                     out.usize(merges.len());
                     for merge in merges {
@@ -1080,6 +1105,7 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             range,
             merge,
             restore,
+            restore_looks,
         } => {
             out.u8(TAG_MERGE_CELLS);
             out.u32(*sheet);
@@ -1088,12 +1114,7 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             out.u32(range.first_column);
             out.u32(range.last_row);
             out.u32(range.last_column);
-            // Style-only cells are not persisted (design stage S0); see codec::encode_sheet.
-            out.usize(restore.iter().filter(|(_, cell)| !cell.is_style_only()).count());
-            for (target, cell) in restore.iter().filter(|(_, cell)| !cell.is_style_only()) {
-                out.u32(*target);
-                out.bytes_with_len(&codec::encode_cell_standalone(cell));
-            }
+            write_restore(out, restore, restore_looks);
         }
         Change::Transaction { entry } => {
             out.u8(if entry.coalesce.is_some() {
@@ -1175,6 +1196,88 @@ fn decode_op(reader: &mut Reader<'_>) -> Result<Op, AdfError> {
     decode_op_upto(reader, u8::MAX)
 }
 
+/// Whether an operation carries a cell look by value, which only a styled
+/// workbook can hold. Such a log is stamped minor 15 like one with a marker.
+fn carries_look(change: &Change) -> bool {
+    match change {
+        Change::SetCell { look, .. } => look.is_some(),
+        Change::Structure {
+            restore_looks,
+            layout,
+            ..
+        } => {
+            !restore_looks.is_empty()
+                || layout.as_ref().is_some_and(|layout| layout.style_runs.is_some())
+        }
+        Change::MergeCells { restore_looks, .. } => !restore_looks.is_empty(),
+        _ => false,
+    }
+}
+
+/// The restored cells of an undo, each with its look. A list with no styled cell
+/// is written as it always was: the looks are written beside each cell record,
+/// which is the only place a look appears.
+fn write_restore(
+    out: &mut Writer,
+    restore: &[(u32, crate::sheet::Cell)],
+    looks: &[Option<crate::cell_style::Style>],
+) {
+    out.usize(restore.len());
+    for (index, (target, cell)) in restore.iter().enumerate() {
+        out.u32(*target);
+        let look = looks.get(index).and_then(Option::as_ref);
+        out.bytes_with_len(&codec::encode_cell_look(cell, look));
+    }
+}
+
+/// A restored cell list and the look of each cell, as [`read_restore`] returns it.
+type RestoreWithLooks = (
+    Vec<(u32, crate::sheet::Cell)>,
+    Vec<Option<crate::cell_style::Style>>,
+);
+
+/// Read a list written by [`write_restore`]. The looks come back empty when no
+/// cell carried one, which is the form the in-memory lists use for unstyled cells.
+fn read_restore(reader: &mut Reader<'_>) -> Result<RestoreWithLooks, AdfError> {
+    let count = reader.count()?;
+    let mut restore = Vec::with_capacity(count.min(4096));
+    let mut looks = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let target = reader.u32()?;
+        let (cell, look) = codec::decode_cell_look(reader.bytes_with_len()?)?;
+        restore.push((target, cell));
+        looks.push(look);
+    }
+    if looks.iter().all(Option::is_none) {
+        looks.clear();
+    }
+    Ok((restore, looks))
+}
+
+fn write_merges(out: &mut Writer, merges: &[crate::sheet::Range]) {
+    out.usize(merges.len());
+    for merge in merges {
+        out.u32(merge.first_row);
+        out.u32(merge.first_column);
+        out.u32(merge.last_row);
+        out.u32(merge.last_column);
+    }
+}
+
+fn read_merges(reader: &mut Reader<'_>) -> Result<Vec<crate::sheet::Range>, AdfError> {
+    let count = reader.count()?;
+    let mut merges = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        merges.push(crate::sheet::Range {
+            first_row: reader.u32()?,
+            first_column: reader.u32()?,
+            last_row: reader.u32()?,
+            last_column: reader.u32()?,
+        });
+    }
+    Ok(merges)
+}
+
 /// Decode one operation, refusing any tag above `ceiling` as an unknown tag.
 /// `u8::MAX` decodes every tag this build knows. A lower ceiling is how the
 /// tests show what an older build does with a newer tag: it refuses it by name.
@@ -1223,10 +1326,11 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
             let block = codec::decode_block_standalone(reader.bytes_with_len()?)?;
             Change::Replace { target, block }
         }
-        TAG_SET_CELL => Change::SetCell {
-            sheet: reader.u32()?,
-            cell: codec::decode_cell_standalone(reader.bytes_with_len()?)?,
-        },
+        TAG_SET_CELL => {
+            let sheet = reader.u32()?;
+            let (cell, look) = codec::decode_cell_look(reader.bytes_with_len()?)?;
+            Change::SetCell { sheet, cell, look }
+        }
         TAG_RESTORE => Change::Restore {
             target: OpId {
                 counter: reader.u64()?,
@@ -1269,24 +1373,21 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                 last_row: reader.u32()?,
                 last_column: reader.u32()?,
             };
-            let count = reader.count()?;
-            let mut restore = Vec::with_capacity(count.min(4096));
-            for _ in 0..count {
-                let target = reader.u32()?;
-                restore.push((target, codec::decode_cell_standalone(reader.bytes_with_len()?)?));
-            }
+            let (restore, restore_looks) = read_restore(reader)?;
             Change::MergeCells {
                 sheet,
                 range,
                 merge,
                 restore,
+                restore_looks,
             }
         }
         tag
             @ (TAG_STRUCTURE
             | TAG_STRUCTURE_LAYOUT
             | TAG_STRUCTURE_LAYOUT_FROZEN
-            | TAG_STRUCTURE_LAYOUT_MERGES) => {
+            | TAG_STRUCTURE_LAYOUT_MERGES
+            | TAG_STRUCTURE_LAYOUT_STYLES) => {
             let sheet = reader.u32()?;
             let axis = match reader.u8()? {
                 0 => crate::sheet_edit::Axis::Row,
@@ -1304,12 +1405,7 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                 at: reader.u32()?,
                 count: reader.u32()?,
             };
-            let count = reader.count()?;
-            let mut restore = Vec::with_capacity(count.min(4096));
-            for _ in 0..count {
-                let target = reader.u32()?;
-                restore.push((target, codec::decode_cell_standalone(reader.bytes_with_len()?)?));
-            }
+            let (restore, restore_looks) = read_restore(reader)?;
             let layout = if tag == TAG_STRUCTURE {
                 None
             } else {
@@ -1324,7 +1420,22 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                 for _ in 0..hidden_count {
                     hidden.push((reader.u32()?, reader.u32()?));
                 }
-                let (frozen, merges) = if tag == TAG_STRUCTURE_LAYOUT_MERGES {
+                let mut style_runs = None;
+                let (frozen, merges) = if tag == TAG_STRUCTURE_LAYOUT_STYLES {
+                    let frozen = reader.option(|r| r.u32())?;
+                    let merges = reader.option(|r| read_merges(r))?;
+                    let run_count = reader.count()?;
+                    let mut runs = Vec::with_capacity(run_count.min(4096));
+                    for _ in 0..run_count {
+                        let first = reader.u32()?;
+                        let last = reader.u32()?;
+                        runs.push((first, last, super::styles::decode_look(reader)?));
+                    }
+                    if !runs.is_empty() {
+                        style_runs = Some(runs);
+                    }
+                    (frozen, merges)
+                } else if tag == TAG_STRUCTURE_LAYOUT_MERGES {
                     let frozen = reader.option(|r| r.u32())?;
                     let merge_count = reader.count()?;
                     let mut merges = Vec::with_capacity(merge_count.min(4096));
@@ -1352,12 +1463,14 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                     hidden,
                     frozen,
                     merges,
+                    style_runs,
                 })
             };
             Change::Structure {
                 sheet,
                 edit,
                 restore,
+                restore_looks,
                 layout,
             }
         }
@@ -1565,6 +1678,7 @@ mod tests {
                     count: 1,
                 },
                 restore: vec![],
+                restore_looks: vec![],
                 layout,
             },
         }
@@ -1606,6 +1720,7 @@ mod tests {
             hidden: vec![(0, 1), (3, 2)],
             frozen: None,
             merges: None,
+            style_runs: None,
         };
         let mut log = OpLog::new();
         log.apply(structural(Some(layout.clone())));
@@ -1650,6 +1765,7 @@ mod tests {
             hidden: vec![(0, 1)],
             frozen: None,
             merges: None,
+            style_runs: None,
         };
         let mut log = OpLog::new();
         log.apply(structural(Some(layout.clone())));
@@ -1677,6 +1793,7 @@ mod tests {
             hidden: vec![(0, 1)],
             frozen: Some(3),
             merges: None,
+            style_runs: None,
         };
         let mut log = OpLog::new();
         log.apply(structural(Some(layout.clone())));
@@ -1703,6 +1820,7 @@ mod tests {
                 range: crate::sheet::Range::parse("B2:C3").unwrap(),
                 merge,
                 restore,
+                restore_looks: vec![],
             },
         }
     }
@@ -1728,6 +1846,7 @@ mod tests {
                     range,
                     merge: read_merge,
                     restore: read_restore,
+                    ..
                 } => {
                     assert_eq!(*sheet, 0);
                     assert_eq!(*read_merge, merge);
@@ -1755,6 +1874,7 @@ mod tests {
                 hidden: vec![(0, 1)],
                 frozen,
                 merges: Some(merges.clone()),
+                style_runs: None,
             };
             let mut log = OpLog::new();
             log.apply(structural(Some(layout.clone())));
@@ -1773,6 +1893,7 @@ mod tests {
             hidden: vec![(0, 1)],
             frozen: Some(3),
             merges: None,
+            style_runs: None,
         };
         let mut log = OpLog::new();
         log.apply(structural(Some(plain)));

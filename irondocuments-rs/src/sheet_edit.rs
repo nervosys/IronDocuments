@@ -26,7 +26,7 @@
 //! Not handled, and left untouched rather than guessed at: whole-column and
 //! whole-row references (`A:A`, `1:1`), and 3-D references across sheets.
 
-use crate::cell_style::{run_at, set_run, shift_runs, StyleRun};
+use crate::cell_style::{run_at, set_run, shift_runs, Style, StyleError, StyleRun, StyleTable};
 use crate::sheet::{column_name, Cell, DefinedName, Range, Sheet, Workbook};
 use serde::{Deserialize, Serialize};
 
@@ -124,15 +124,38 @@ pub struct StructureLayout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merges: Option<Vec<Range>>,
     /// The sheet's style runs on the edit's axis before the delete, restored
-    /// whole by the undo. In memory only (design stage S0): skipped by serde, so
-    /// the ADF layout records and every serialized form carry none of it. A
-    /// layout read back from a file has `None`, and the undo then leaves the
-    /// runs as the insert shifts them.
+    /// whole by the undo. Table indices, so in memory only: the log and the wire
+    /// carry [`StructureLayout::style_runs`] instead, and [`StructureLayout::resolved`]
+    /// rebuilds this from it.
     #[serde(skip)]
     pub runs: Option<Vec<StyleRun>>,
+    /// The same runs by value, `(first, last, look)`, as the log and the wire
+    /// carry them (ADF tag 20). `None` when the sheet had no run on the axis, so
+    /// an unstyled delete serializes as it always did. Design stage S4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_runs: Option<Vec<(u32, u32, Style)>>,
 }
 
 impl StructureLayout {
+    /// The layout with its runs set from [`StructureLayout::style_runs`], looks
+    /// interned into `table`. A layout without style runs is returned unchanged.
+    pub(crate) fn resolved(&self, table: &mut StyleTable) -> Result<StructureLayout, StyleError> {
+        let mut layout = self.clone();
+        if let Some(entries) = &self.style_runs {
+            let mut runs = Vec::with_capacity(entries.len());
+            for (first, last, look) in entries {
+                runs.push(StyleRun {
+                    first: *first,
+                    last: *last,
+                    xf: table.intern(look)?,
+                });
+            }
+            crate::cell_style::normalize(&mut runs);
+            layout.runs = Some(runs);
+        }
+        Ok(layout)
+    }
+
     /// Check the layout against the edit it belongs to.
     pub fn validate(&self, s: Structure) -> Result<(), String> {
         if s.delete {
@@ -815,9 +838,14 @@ impl Workbook {
         let merges = touched.then(|| sheet.merges.clone());
         // Always the whole list: a delete takes part of a run, and the parts
         // that survive cannot be joined back up without knowing what was there.
-        let runs = Some(match s.axis {
+        let runs = match s.axis {
             Axis::Row => sheet.row_styles.clone(),
             Axis::Column => sheet.column_styles.clone(),
+        };
+        let style_runs = (!runs.is_empty()).then(|| {
+            runs.iter()
+                .filter_map(|run| Some((run.first, run.last, before.styles.style(run.xf)?)))
+                .collect::<Vec<_>>()
         });
         Some(StructureLayout {
             len: len as u32,
@@ -825,7 +853,8 @@ impl Workbook {
             hidden,
             frozen,
             merges,
-            runs,
+            runs: Some(runs),
+            style_runs,
         })
     }
 
@@ -1900,16 +1929,23 @@ mod style_tests {
         assert_eq!(wb.sheets[0].column_styles, before.sheets[0].column_styles);
     }
 
+    /// Design stage S4: the table indices stay in memory, and the runs travel by
+    /// value as `style_runs`. A layout read back has the looks, and resolving it
+    /// interns them to the same runs.
     #[test]
-    fn a_layout_carries_the_runs_only_in_memory_and_not_on_the_wire() {
+    fn a_layout_carries_its_runs_by_value_and_not_their_indices() {
         let before = styled_book();
         let s = delete(Axis::Row, 3, 2);
         let layout = Workbook::inverse_layout(&before, 0, s).unwrap();
         assert_eq!(layout.runs, Some(before.sheets[0].row_styles.clone()));
         let json = serde_json::to_string(&layout).unwrap();
-        assert!(!json.contains("runs"), "{json}");
+        assert!(json.contains("style_runs"), "{json}");
+        assert!(!json.contains("\"runs\""), "{json}");
         let read: StructureLayout = serde_json::from_str(&json).unwrap();
         assert_eq!(read.runs, None);
+        let mut table = before.styles.clone();
+        let resolved = read.resolved(&mut table).unwrap();
+        assert_eq!(resolved.runs, layout.runs);
     }
 
     #[test]
@@ -1926,6 +1962,7 @@ mod style_tests {
             json,
             serde_json::to_string(&StructureLayout {
                 runs: None,
+                style_runs: None,
                 ..layout.clone()
             })
             .unwrap()

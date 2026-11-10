@@ -366,6 +366,38 @@ pub fn encode_cell_standalone(cell: &SheetCell) -> Vec<u8> {
     out.bytes
 }
 
+/// A cell record with its look by value, for an operation that carries one
+/// (design stage S4). The look is appended after the record, so an operation
+/// with no look has the bytes it always had.
+pub fn encode_cell_look(cell: &SheetCell, look: Option<&crate::cell_style::Style>) -> Vec<u8> {
+    let mut bytes = encode_cell_standalone(cell);
+    if let Some(look) = look {
+        bytes.extend_from_slice(&super::styles::encode_look(look));
+    }
+    bytes
+}
+
+/// Decode a record written by [`encode_cell_look`].
+pub fn decode_cell_look(
+    bytes: &[u8],
+) -> Result<(SheetCell, Option<crate::cell_style::Style>), AdfError> {
+    let mut reader = Reader::new(bytes);
+    let heap = StringHeap::parse(reader.bytes_with_len()?)?;
+    let mut sheet = decode_sheet(reader.bytes_with_len()?, &heap)?;
+    if sheet.cells.len() != 1 {
+        return Err(AdfError::Malformed("cell operation must contain one cell"));
+    }
+    let look = if reader.remaining() > 0 {
+        Some(super::styles::decode_look(&mut reader)?)
+    } else {
+        None
+    };
+    if reader.remaining() > 0 {
+        return Err(AdfError::Malformed("trailing bytes after a cell look"));
+    }
+    Ok((sheet.cells.remove(0), look))
+}
+
 pub fn decode_cell_standalone(bytes: &[u8]) -> Result<SheetCell, AdfError> {
     let mut reader = Reader::new(bytes);
     let heap = StringHeap::parse(reader.bytes_with_len()?)?;

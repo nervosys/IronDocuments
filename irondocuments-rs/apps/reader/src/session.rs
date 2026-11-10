@@ -1539,6 +1539,7 @@ mod tests {
             .apply_commands(
                 ACTOR_USER,
                 vec![Command::StructuralEdit {
+                    restore_looks: Vec::new(),
                     sheet: 0,
                     edit: Structure {
                         axis: Axis::Row,
@@ -1589,6 +1590,7 @@ mod tests {
     fn insert_row(at: u32) -> Command {
         use irondocuments::sheet_edit::{Axis, Structure};
         Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -1604,6 +1606,7 @@ mod tests {
     fn delete_row(at: u32) -> Command {
         use irondocuments::sheet_edit::{Axis, Structure};
         Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -1746,6 +1749,7 @@ mod tests {
             Change::SetCell {
                 sheet: 0,
                 cell: Cell::new(1_048_576, 0, Value::Text("beyond the sheet".into())),
+                look: None,
             },
         );
         assert!(session.merge(&peer).is_err());

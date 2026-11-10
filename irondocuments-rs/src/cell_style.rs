@@ -43,6 +43,7 @@
 //! encoder, and its row is not yielded by [`Sheet::rows`](crate::sheet::Sheet::rows)
 //! when it has no other cell.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::sheet::{a1, Cell, Sheet, Workbook};
@@ -58,7 +59,7 @@ pub const MAX_CELL_STYLES: usize = 65_535;
 /// `Theme` keeps the theme reference, so an export can write it back, and the
 /// RGB the reader resolved it to, so a display needs no theme part. `Indexed`
 /// is kept as the palette index; its RGB is not resolved in S0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Color {
     /// The application's automatic colour (black for text, none for fills).
     #[default]
@@ -74,7 +75,7 @@ pub enum Color {
 }
 
 /// Underline weight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Underline {
     #[default]
     None,
@@ -83,7 +84,7 @@ pub enum Underline {
 }
 
 /// Baseline shift of a run of text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Script {
     #[default]
     Baseline,
@@ -92,7 +93,7 @@ pub enum Script {
 }
 
 /// A font. Every field has the value a file that states nothing would imply.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Font {
     /// The face as the file names it. A theme reference (`+mn-lt`) is resolved
     /// to its face before it gets here.
@@ -108,7 +109,7 @@ pub struct Font {
 }
 
 /// A fill. `pattern` is the ECMA-376 pattern index (`0` none, `1` solid).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Fill {
     pub pattern: u8,
     pub fg: Color,
@@ -116,7 +117,7 @@ pub struct Fill {
 }
 
 /// The line style of one border edge, as ECMA-376 names them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum BorderStyle {
     #[default]
     None,
@@ -136,7 +137,7 @@ pub enum BorderStyle {
 }
 
 /// One edge of a border.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Side {
     pub style: BorderStyle,
     pub color: Color,
@@ -144,7 +145,7 @@ pub struct Side {
 
 /// The four edges of a cell. Diagonal borders are not modelled; see the design
 /// document's section 3.1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Border {
     pub left: Side,
     pub right: Side,
@@ -153,7 +154,7 @@ pub struct Border {
 }
 
 /// Horizontal alignment of cell content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum HAlign {
     #[default]
     General,
@@ -167,7 +168,7 @@ pub enum HAlign {
 }
 
 /// Vertical alignment of cell content. The default is bottom, as in a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum VAlign {
     Top,
     Center,
@@ -178,7 +179,7 @@ pub enum VAlign {
 }
 
 /// Alignment and text layout of a cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Align {
     pub horizontal: HAlign,
     pub vertical: VAlign,
@@ -191,7 +192,7 @@ pub struct Align {
 
 /// A complete look, by value. What a caller passes in and what
 /// [`StyleTable::style`] hands back.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Style {
     pub font: Font,
     pub fill: Fill,
@@ -201,7 +202,7 @@ pub struct Style {
 
 /// A look as stored: indices into the table's font, fill and border lists.
 /// Index `0` is the default in each list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Xf {
     pub font: u32,
     pub fill: u32,
@@ -441,6 +442,56 @@ impl Cell {
             && self.href.is_none()
             && self.number_format.is_none()
     }
+}
+
+/// The index of an optional look. `None` is the default look, index `0`.
+pub(crate) fn resolve_look(table: &mut StyleTable, look: Option<&Style>) -> Result<u32, StyleError> {
+    match look {
+        None => Ok(0),
+        Some(style) => table.intern(style),
+    }
+}
+
+/// The look at a table index by value. `None` for the default look, index `0`,
+/// which is what an unstyled cell has.
+pub(crate) fn look_of_index(table: &StyleTable, index: u32) -> Option<Style> {
+    if index == 0 {
+        None
+    } else {
+        table.style(index)
+    }
+}
+
+/// The look of each cell by value, for a list that carries looks beside its
+/// cells. Empty when every cell is unstyled, which is the form an unstyled list
+/// has always had on the log and the wire.
+pub(crate) fn looks_of<'a>(
+    table: &StyleTable,
+    cells: impl IntoIterator<Item = &'a Cell>,
+) -> Vec<Option<Style>> {
+    let looks: Vec<Option<Style>> = cells
+        .into_iter()
+        .map(|cell| look_of_index(table, cell.style))
+        .collect();
+    if looks.iter().all(Option::is_none) {
+        Vec::new()
+    } else {
+        looks
+    }
+}
+
+/// Give each cell of a restore list the index of its look, interning the looks
+/// by value. The index a cell carried is replaced: the look is what is kept.
+/// An empty `looks` means every cell is unstyled.
+pub(crate) fn resolve_cells(
+    table: &mut StyleTable,
+    cells: &mut [(u32, Cell)],
+    looks: &[Option<Style>],
+) -> Result<(), StyleError> {
+    for (index, (_, cell)) in cells.iter_mut().enumerate() {
+        cell.style = resolve_look(table, looks.get(index).and_then(Option::as_ref))?;
+    }
+    Ok(())
 }
 
 /// The style of the run covering `index`, or `0` when none covers it.

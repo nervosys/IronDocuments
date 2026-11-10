@@ -267,6 +267,7 @@ fn edit_round_trip(bytes: &[u8], name: &str) -> String {
             coalesce: None,
             timestamp: 1,
             commands: vec![Command::StructuralEdit {
+                restore_looks: Vec::new(),
                 sheet: 0,
                 edit: Structure {
                     axis: Axis::Row,

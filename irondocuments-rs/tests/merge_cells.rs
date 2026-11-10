@@ -93,6 +93,7 @@ fn merge(sheet: u32, reference: &str, discard: bool) -> Command {
 
 fn unmerge(sheet: u32, reference: &str) -> Command {
     Command::UnmergeCells {
+        restore_looks: Vec::new(),
         sheet,
         range: range(reference),
         restore: vec![],
@@ -285,6 +286,7 @@ fn inserting_inside_a_merge_expands_it_and_the_undo_shrinks_it_back() {
     let receipt = run(
         &mut editor,
         vec![Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -310,6 +312,7 @@ fn deleting_inside_a_merge_shrinks_it() {
     run(
         &mut editor,
         vec![Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -331,6 +334,7 @@ fn deleting_a_whole_merge_removes_it_and_the_undo_restores_it() {
     let receipt = run(
         &mut editor,
         vec![Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -357,6 +361,7 @@ fn deleting_the_top_of_a_merge_moves_its_anchor_and_the_undo_restores_the_range(
     let receipt = run(
         &mut editor,
         vec![Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -384,6 +389,7 @@ fn merges_survive_save_and_reopen_and_export_to_both_office_formats() {
     run(
         &mut editor,
         vec![Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -447,6 +453,7 @@ fn a_saved_undo_of_a_merge_history_replays_to_the_live_merges() {
     let deleted = run(
         &mut editor,
         vec![Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,
@@ -497,6 +504,7 @@ fn writes_merged_workbooks_for_libreoffice() {
     run(
         &mut editor,
         vec![Command::StructuralEdit {
+            restore_looks: Vec::new(),
             sheet: 0,
             edit: Structure {
                 axis: Axis::Row,

@@ -431,9 +431,20 @@ Not yet:
 - **Checks**: `adf::verify` and the recovery check verify the digest against the chunks,
   and refuse a mismatch by name. Compaction keeps the marker, rewrites it from the folded
   styles, and compares style digests in its recovery check.
-- **Not yet**: no `SetStyle` op (S4). A value edit replaces the cell's look, and the
-  logged forms of a cell carry no look, so a reopened edit or undo of a delete loses a
-  look until S4 changes those forms.
+- **Looks in edits (S4, part 1).** A cell edit now carries its look by value, not as a table
+  index. `SetCell` (tag 4) appends the look inside the cell's frame when the cell has one. A
+  restore list (tags 8 to 12) appends each restored cell's look the same way, and
+  `StructuralEdit`'s layout may carry the style runs of its axis under **tag 20**
+  (`TAG_STRUCTURE_LAYOUT_STYLES`, minor 15): the tag 9 fields, then frozen, merges (each an
+  option), then `(first, last, look)` runs. A file with no look writes exactly the bytes it
+  wrote before. A look-bearing log is stamped minor 15 even without the marker, and a minor
+  14 reader refuses tag 20 by name.
+- **Value edits keep the look.** `SetCell` replaces a cell's content and keeps the look the
+  cell had (a new cell has the default look). `ClearCell` removes the content; a cell with a
+  look stays as a style-only cell. Changing a look is `SetStyle`, which is not built yet.
+- **Not yet**: `SetStyle` (tag 19) and its undo, proposals, `history_conflicts` and compaction
+  coverage of looks, and the CLI, MCP and reader surfaces. The record of what is built is in
+  `CELL_STYLES_DESIGN.md`, section 6.4.
 
 ## Sheet-scoped defined names
 

@@ -153,6 +153,7 @@ fn workbook_of_one_million_cells() {
         let state = editor.state();
         let command = if step % 7 == 6 {
             Command::StructuralEdit {
+                restore_looks: Vec::new(),
                 sheet: 0,
                 edit: irondocuments::sheet_edit::Structure {
                     axis: irondocuments::sheet_edit::Axis::Row,

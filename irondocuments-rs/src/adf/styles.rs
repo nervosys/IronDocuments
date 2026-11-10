@@ -30,7 +30,7 @@ use super::wire::{Reader, Writer};
 use super::{AdfError, ChunkKind};
 use crate::cell_style::{
     Align, Border, BorderStyle, Color, Font, Fill, HAlign, MAX_CELL_STYLES, Script, Side,
-    StyleRun, StyleTable, Underline, VAlign, Xf,
+    Style, StyleRun, StyleTable, Underline, VAlign, Xf,
 };
 use crate::sheet::{Sheet, Workbook};
 use crate::sheet_edit::{MAX_COLUMNS, MAX_ROWS};
@@ -255,6 +255,28 @@ fn read_align(reader: &mut Reader<'_>) -> Result<Align, AdfError> {
 }
 
 /// Encode the table: its fonts, fills, borders and looks, each list counted.
+/// One look by value, as an operation carries it (design stage S4). The
+/// operation's own table index means nothing elsewhere, so the look travels
+/// whole and is interned again on replay.
+pub(crate) fn encode_look(look: &Style) -> Vec<u8> {
+    let mut out = Writer::new();
+    write_font(&mut out, &look.font);
+    write_fill(&mut out, &look.fill);
+    write_border(&mut out, &look.border);
+    write_align(&mut out, &look.align);
+    out.bytes
+}
+
+/// Read a look written by [`encode_look`].
+pub(crate) fn decode_look(reader: &mut Reader<'_>) -> Result<Style, AdfError> {
+    Ok(Style {
+        font: read_font(reader)?,
+        fill: read_fill(reader)?,
+        border: read_border(reader)?,
+        align: read_align(reader)?,
+    })
+}
+
 pub(crate) fn encode_table(table: &StyleTable) -> Vec<u8> {
     let (fonts, fills, borders, xfs) = table.parts();
     let mut out = Writer::new();

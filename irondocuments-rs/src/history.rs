@@ -187,7 +187,7 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
             Some(Touch::Block(*target))
         }
-        Change::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
+        Change::SetCell { sheet, cell, .. } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
         Change::ClearCell { sheet, row, column } => Some(Touch::Cell(*sheet, *row, *column)),
         Change::Structure { sheet, .. } | Change::MergeCells { sheet, .. } => {
             Some(Touch::Sheet(*sheet))

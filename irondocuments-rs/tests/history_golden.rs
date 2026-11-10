@@ -211,6 +211,7 @@ fn workbook_transcript(out: &mut String) {
             base,
             ts,
             vec![Command::StructuralEdit {
+                restore_looks: Vec::new(),
                 sheet: 0,
                 edit: Structure {
                     axis: Axis::Row,
@@ -250,7 +251,7 @@ fn workbook_transcript(out: &mut String) {
             AGENT_ACTOR,
             base,
             ts,
-            vec![Command::UnmergeCells { sheet: 0, range, restore: Vec::new() }],
+            vec![Command::UnmergeCells { restore_looks: Vec::new(), sheet: 0, range, restore: Vec::new() }],
         ),
     )
     .and_then(|c| c.transaction);

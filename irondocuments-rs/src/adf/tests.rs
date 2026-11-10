@@ -1004,6 +1004,7 @@ fn edits_to_a_styled_file_keep_its_styles_and_its_one_marker() {
         Change::SetCell {
             sheet: 0,
             cell: SheetCell::new(9, 9, Value::Number(3.0)),
+            look: None,
         },
     );
     super::write::append_ops(&mut bytes, &log, None);

@@ -60,6 +60,7 @@ pub fn capabilities() -> serde_json::Value {
             .map(|format| format.id())
             .collect::<Vec<_>>(),
         "writes": ["adf", "markdown", "html", "text", "csv", "xlsx", "ods", "docx"],
+        "chrome": chrome_commands_json(),
         // Taken from the dispatcher's own list, so this cannot advertise an
         // action the app does not implement.
         "actions": crate::actions::ACTIONS,
@@ -189,9 +190,154 @@ pub fn capabilities() -> serde_json::Value {
     })
 }
 
+/// How a window control relates to the agent vocabulary.
+///
+/// Every control is either a declared action (the same name an agent calls, so
+/// the GUI and the agent drive one `Session` method) or a recorded GUI-only
+/// exclusion with its reason. Nothing is silently GUI-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Binding {
+    /// Dispatches the named entry of [`crate::actions::ACTIONS`].
+    Action(&'static str),
+    /// Changes only window state (view, display, workspace selection). Carries
+    /// the reason it has no agent equivalent.
+    GuiOnly(&'static str),
+}
+
+/// One entry in the window's command registry: a menu item, a rail button or a
+/// toolbar control. The menu bar and the command palette are built from this
+/// table, so the two cannot drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChromeCommand {
+    pub id: &'static str,
+    /// The menu it appears in: File, Edit, View, Insert, Tools or Workspace.
+    pub menu: &'static str,
+    pub label: &'static str,
+    /// The key that triggers it today, or empty.
+    pub shortcut: &'static str,
+    pub binding: Binding,
+}
+
+/// The recovery actions the desktop shell adds to its capability list. They are
+/// not in `actions::ACTIONS` because the shell answers them itself.
+pub const NATIVE_RECOVERY_ACTIONS: [&str; 4] = [
+    "list_recoveries",
+    "restore_latest_recovery",
+    "restore_checkpoint",
+    "discard_checkpoint",
+];
+
+const VIEW_STATE: &str = "changes only which view the window shows; no document state";
+const DISPLAY: &str = "a display preference; no document state";
+
+/// Every command the window offers. Order is the order items appear in menus.
+pub const CHROME_COMMANDS: &[ChromeCommand] = &[
+    ChromeCommand { id: "save", menu: "File", label: "Save", shortcut: "S", binding: Binding::Action("save") },
+    ChromeCommand { id: "export", menu: "File", label: "Export...", shortcut: "", binding: Binding::Action("export") },
+    ChromeCommand { id: "export_markdown", menu: "File", label: "Export as Markdown", shortcut: "", binding: Binding::Action("export") },
+    ChromeCommand { id: "recover_latest", menu: "File", label: "Restore last session", shortcut: "", binding: Binding::Action("restore_latest_recovery") },
+    ChromeCommand { id: "recover_file", menu: "File", label: "Repair damaged file", shortcut: "", binding: Binding::Action("recover_file") },
+    ChromeCommand { id: "open", menu: "File", label: "Open...", shortcut: "", binding: Binding::GuiOnly("no file dialog yet; drop a file on the window or pass it on the command line") },
+
+    ChromeCommand { id: "undo", menu: "Edit", label: "Undo", shortcut: "", binding: Binding::Action("undo") },
+    ChromeCommand { id: "redo", menu: "Edit", label: "Redo", shortcut: "", binding: Binding::Action("redo") },
+    ChromeCommand { id: "delete_block", menu: "Edit", label: "Delete selected block", shortcut: "", binding: Binding::Action("delete_block") },
+
+    ChromeCommand { id: "new_document", menu: "Insert", label: "New document", shortcut: "", binding: Binding::Action("create") },
+    ChromeCommand { id: "new_spreadsheet", menu: "Insert", label: "New spreadsheet", shortcut: "", binding: Binding::Action("create") },
+    ChromeCommand { id: "new_presentation", menu: "Insert", label: "New slides", shortcut: "", binding: Binding::Action("create") },
+
+    ChromeCommand { id: "show_page", menu: "View", label: "Page", shortcut: "P", binding: Binding::GuiOnly(VIEW_STATE) },
+    ChromeCommand { id: "show_outline", menu: "View", label: "Outline", shortcut: "O", binding: Binding::GuiOnly(VIEW_STATE) },
+    ChromeCommand { id: "show_search", menu: "View", label: "Search results", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },
+    ChromeCommand { id: "zoom_in", menu: "View", label: "Zoom in", shortcut: "+", binding: Binding::GuiOnly("viewport zoom; no document state") },
+    ChromeCommand { id: "zoom_out", menu: "View", label: "Zoom out", shortcut: "-", binding: Binding::GuiOnly("viewport zoom; no document state") },
+    ChromeCommand { id: "toggle_inspector", menu: "View", label: "Inspector", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },
+    ChromeCommand { id: "theme_dark", menu: "View", label: "Dark theme", shortcut: "", binding: Binding::GuiOnly(DISPLAY) },
+
+    ChromeCommand { id: "find", menu: "Tools", label: "Find", shortcut: "/", binding: Binding::Action("search") },
+    ChromeCommand { id: "previous_page", menu: "Tools", label: "Previous page", shortcut: "Left", binding: Binding::Action("goto_page") },
+    ChromeCommand { id: "next_page", menu: "Tools", label: "Next page", shortcut: "Right", binding: Binding::Action("goto_page") },
+
+    ChromeCommand { id: "ws_documents", menu: "Workspace", label: "Documents", shortcut: "", binding: Binding::GuiOnly("selects the workspace for new files; view state") },
+    ChromeCommand { id: "ws_spreadsheets", menu: "Workspace", label: "Spreadsheets", shortcut: "", binding: Binding::GuiOnly("selects the workspace for new files; view state") },
+    ChromeCommand { id: "ws_notes", menu: "Workspace", label: "Notes", shortcut: "", binding: Binding::GuiOnly("selects the workspace for new files; view state") },
+    ChromeCommand { id: "ws_slides", menu: "Workspace", label: "Slides", shortcut: "", binding: Binding::GuiOnly("selects the workspace for new files; view state") },
+];
+
+/// The chrome commands as data for `capabilities`: each one names its action or
+/// its reason for having none.
+pub fn chrome_commands_json() -> serde_json::Value {
+    serde_json::Value::Array(
+        CHROME_COMMANDS
+            .iter()
+            .map(|command| {
+                let binding = match command.binding {
+                    Binding::Action(action) => serde_json::json!({"action": action}),
+                    Binding::GuiOnly(reason) => serde_json::json!({"gui_only": reason}),
+                };
+                serde_json::json!({
+                    "id": command.id,
+                    "menu": command.menu,
+                    "label": command.label,
+                    "shortcut": command.shortcut,
+                    "binding": binding,
+                })
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_chrome_command_is_declared_or_a_recorded_exclusion() {
+        let mut ids = std::collections::HashSet::new();
+        for command in CHROME_COMMANDS {
+            assert!(ids.insert(command.id), "duplicate command id {}", command.id);
+            match command.binding {
+                Binding::Action(action) => assert!(
+                    crate::actions::ACTIONS.contains(&action)
+                        || NATIVE_RECOVERY_ACTIONS.contains(&action),
+                    "{} names {action}, which is not an agent action",
+                    command.id
+                ),
+                Binding::GuiOnly(reason) => assert!(
+                    !reason.trim().is_empty(),
+                    "{} is GUI-only without a reason",
+                    command.id
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn every_action_the_window_offered_before_stays_reachable() {
+        // The actions the fixed toolbar and outline buttons dispatched. Open
+        // was never a button (it is drag-and-drop and the command line), so it
+        // is reported as a GUI-only exclusion rather than checked here.
+        for action in [
+            "create",
+            "save",
+            "export",
+            "undo",
+            "redo",
+            "delete_block",
+            "goto_page",
+            "search",
+            "restore_latest_recovery",
+            "recover_file",
+        ] {
+            assert!(
+                CHROME_COMMANDS
+                    .iter()
+                    .any(|c| c.binding == Binding::Action(action)),
+                "no menu item reaches {action}"
+            );
+        }
+    }
 
     #[test]
     fn the_registry_describes_every_pane_the_app_shows() {

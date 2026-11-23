@@ -25,12 +25,14 @@
 pub mod actions;
 pub mod autosave;
 pub mod canvas;
+pub mod chrome;
 pub mod glyphs;
 pub mod mobile;
 pub mod ontology;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod recovery;
 pub mod session;
+pub mod theme;
 mod workbook_view;
 
 #[cfg(test)]

@@ -362,8 +362,7 @@ impl<'a> Reader<'a> {
     /// values (`<a href="a>b"/>` is legal).
     fn find_tag_end(&self) -> Option<usize> {
         let mut quote: Option<u8> = None;
-        for at in self.pos..self.data.len() {
-            let byte = self.data[at];
+        for (at, &byte) in self.data.iter().enumerate().skip(self.pos) {
             match quote {
                 Some(q) if byte == q => quote = None,
                 Some(_) => {}

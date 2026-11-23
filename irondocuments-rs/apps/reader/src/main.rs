@@ -9,6 +9,9 @@
 //! drive the same code**: both go through [`session::Session`], so a capability
 //! cannot exist for one and not the other.
 
+use irondoc_reader::chrome::{self, Workspace};
+use irondoc_reader::ontology::CHROME_COMMANDS;
+use irondoc_reader::theme::{Mode, Palette};
 use irondoc_reader::{actions, canvas, ontology, session};
 
 use std::cell::RefCell;
@@ -22,6 +25,33 @@ use session::{ACTOR_USER, Hit, Session};
 
 /// Height of one outline row, matching what the list widget draws.
 const OUTLINE_ROW_HEIGHT: f32 = 24.0;
+/// Height of one dropdown row in the menu bar.
+const MENU_ROW_HEIGHT: f32 = 30.0;
+/// Width of each menu label in the menu bar.
+const MENU_LABEL_WIDTH: f32 = 64.0;
+/// Where the menu labels start, after the application name.
+const MENU_LABELS_X: f32 = 168.0;
+/// Width of a dropdown menu.
+const DROPDOWN_WIDTH: f32 = 264.0;
+/// Body text size. Chrome labels use it; document text uses its own fonts.
+const BODY_TEXT: f32 = 13.0;
+/// The workspace an open document belongs to, so the rail shows where it is.
+fn workspace_for(session: &Session) -> Workspace {
+    if session.workbook().is_some() {
+        Workspace::Spreadsheets
+    } else {
+        Workspace::Documents
+    }
+}
+
+/// The menus in the menu bar, in order: name, and the control's agent id.
+const MENUS: [(&str, &str); 5] = [
+    ("File", "menu_file"),
+    ("Edit", "menu_edit"),
+    ("View", "menu_view"),
+    ("Insert", "menu_insert"),
+    ("Tools", "menu_tools"),
+];
 
 /// What the user can be looking at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +94,14 @@ struct App {
     outline_rect: RefCell<Rect>,
     /// Index of the selected block in the outline, if any.
     selected: Option<usize>,
+    /// The dropdown menu open under the menu bar, by name.
+    open_menu: Option<&'static str>,
+    /// The workspace the rail has selected.
+    workspace: Workspace,
+    /// Whether the right-hand inspector is shown.
+    inspector_open: bool,
+    /// Light or dark chrome. Light until the owner's system preference is read.
+    mode: Mode,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,7 +113,17 @@ enum Msg {
     ZoomIn,
     ZoomOut,
     ShowPane(Pane),
-    SetQuery(String),
+    /// Typed text, appended to the search query.
+    AppendQuery(String),
+    /// Delete the last character of the search query.
+    BackspaceQuery,
+    /// Run a registry command by id (see [`ontology::CHROME_COMMANDS`]).
+    Run(&'static str),
+    OpenMenu(&'static str),
+    CloseMenu,
+    ShowWorkspace(Workspace),
+    ToggleInspector,
+    ToggleDark,
     RunSearch,
     SelectBlock(usize),
     DeleteSelected,
@@ -109,6 +157,57 @@ impl App {
             buttons: RefCell::new(Vec::new()),
             outline_rect: RefCell::new(Rect::ZERO),
             selected: None,
+            open_menu: None,
+            workspace: Workspace::Documents,
+            inspector_open: true,
+            mode: Mode::Light,
+        }
+    }
+
+    fn palette(&self) -> Palette {
+        Palette::for_mode(self.mode)
+    }
+
+    /// The message a registry command sends. Commands that need a document
+    /// are still valid without one: the messages they produce do nothing then.
+    fn command_msg(&self, id: &str) -> Option<Msg> {
+        Some(match id {
+            "new_document" => Msg::New("document"),
+            "new_spreadsheet" => Msg::New("spreadsheet"),
+            "new_presentation" => Msg::New("presentation"),
+            "save" => Msg::Save,
+            "export" => Msg::Export(self.export_target().into()),
+            "export_markdown" => Msg::Export("markdown".into()),
+            "recover_latest" => Msg::Recover,
+            "recover_file" => Msg::RecoverFile,
+            "undo" => Msg::Undo,
+            "redo" => Msg::Redo,
+            "delete_block" => Msg::DeleteSelected,
+            "find" => Msg::ShowPane(Pane::Search),
+            "previous_page" => Msg::PreviousPage,
+            "next_page" => Msg::NextPage,
+            "show_page" => Msg::ShowPane(Pane::Page),
+            "show_outline" => Msg::ShowPane(Pane::Outline),
+            "show_search" => Msg::ShowPane(Pane::Search),
+            "zoom_in" => Msg::ZoomIn,
+            "zoom_out" => Msg::ZoomOut,
+            "toggle_inspector" => Msg::ToggleInspector,
+            "theme_dark" => Msg::ToggleDark,
+            "ws_documents" => Msg::ShowWorkspace(Workspace::Documents),
+            "ws_spreadsheets" => Msg::ShowWorkspace(Workspace::Spreadsheets),
+            "ws_notes" => Msg::ShowWorkspace(Workspace::Notes),
+            "ws_slides" => Msg::ShowWorkspace(Workspace::Slides),
+            _ => return None,
+        })
+    }
+
+    /// `xlsx` for a workbook, `docx` otherwise: the format the Export control
+    /// offers for what is open.
+    fn export_target(&self) -> &'static str {
+        if self.session.as_ref().and_then(Session::workbook).is_some() {
+            "xlsx"
+        } else {
+            "docx"
         }
     }
 
@@ -207,6 +306,7 @@ impl App {
                     session.format().label(),
                     session.page_count()
                 );
+                self.workspace = workspace_for(&session);
                 self.session = Some(session);
                 self.selected = None;
                 self.autosave.reset();
@@ -309,6 +409,7 @@ impl Model for App {
                 } else {
                     match Session::create(kind) {
                         Ok(session) => {
+                            self.workspace = workspace_for(&session);
                             self.session = Some(session);
                             self.autosave.reset();
                             self.refused_open = None;
@@ -328,7 +429,46 @@ impl Model for App {
             }
             Msg::Open(path) => self.open_path(&path),
             Msg::ShowPane(pane) => self.pane = pane,
-            Msg::SetQuery(query) => self.query = query,
+            // Typed characters accumulate, as in any search box. Replacing the
+            // query here once left only the last keystroke in it.
+            Msg::AppendQuery(text) => self.query.push_str(&text),
+            Msg::BackspaceQuery => {
+                self.query.pop();
+            }
+            Msg::Run(id) => {
+                self.open_menu = None;
+                return match self.command_msg(id) {
+                    Some(command) => self.update(command),
+                    None => {
+                        self.status = format!("No command {id}.");
+                        Command::None
+                    }
+                };
+            }
+            Msg::OpenMenu(menu) => {
+                self.open_menu = if self.open_menu == Some(menu) {
+                    None
+                } else {
+                    Some(menu)
+                };
+            }
+            Msg::CloseMenu => self.open_menu = None,
+            Msg::ShowWorkspace(workspace) => {
+                self.open_menu = None;
+                if workspace.available() {
+                    self.workspace = workspace;
+                    self.status = format!("{} workspace. New files open here.", workspace.label());
+                } else {
+                    self.status = format!("{} is not available yet.", workspace.label());
+                }
+            }
+            Msg::ToggleInspector => self.inspector_open = !self.inspector_open,
+            Msg::ToggleDark => {
+                self.mode = match self.mode {
+                    Mode::Light => Mode::Dark,
+                    Mode::Dark => Mode::Light,
+                };
+            }
             Msg::NextPage => {
                 if let Some(session) = &mut self.session {
                     session.next_page();
@@ -431,25 +571,25 @@ impl Model for App {
     }
 
     fn view(&self, frame: &mut Frame<'_>) {
-        let rows = Layout::new(
-            Direction::Vertical,
-            [
-                Constraint::Length(34.0), // toolbar
-                Constraint::Fill(1.0),    // content
-                Constraint::Length(24.0), // status
-            ],
-        )
-        .split(frame.area);
+        // Rebuilt every frame, so a control that moves takes its hit area with
+        // it. A later entry is drawn on top, so `handle_event` tries the last
+        // registered control first.
+        self.buttons.borrow_mut().clear();
+        let area = frame.area;
+        let palette = self.palette();
+        frame.painter().fill_rect(area, palette.window, 0.0);
+        let shell = chrome::shell(area, self.inspector_open);
 
-        self.view_toolbar(rows[0], frame);
-        match self.pane {
-            Pane::Page => self.view_page(rows[1], frame),
-            Pane::Outline => self.view_outline(rows[1], frame),
-            Pane::Search => self.view_search(rows[1], frame),
+        self.view_menu_bar(shell.menu, frame);
+        self.view_rail(shell.rail, frame);
+        self.view_content(shell.content, frame);
+        if self.inspector_open {
+            self.view_inspector(shell.inspector, frame);
         }
-        Label::new(&self.status)
-            .agent_id("status")
-            .render(rows[2], frame);
+        self.view_status(shell.status, frame);
+        if let Some(menu) = self.open_menu {
+            self.view_dropdown(menu, frame);
+        }
     }
 
     fn handle_event(&self, event: Event) -> Option<Msg> {
@@ -461,18 +601,7 @@ impl Model for App {
                 code,
                 kind: dewey::event::KeyEventKind::Press,
                 ..
-            }) => match code {
-                KeyCode::Right | KeyCode::PageDown => Some(Msg::NextPage),
-                KeyCode::Left | KeyCode::PageUp => Some(Msg::PreviousPage),
-                KeyCode::Char('+') | KeyCode::Char('=') => Some(Msg::ZoomIn),
-                KeyCode::Char('-') => Some(Msg::ZoomOut),
-                KeyCode::Char('/') => Some(Msg::ShowPane(Pane::Search)),
-                KeyCode::Char('o') => Some(Msg::ShowPane(Pane::Outline)),
-                KeyCode::Char('p') => Some(Msg::ShowPane(Pane::Page)),
-                KeyCode::Char('s') => Some(Msg::Save),
-                KeyCode::Char('r') => Some(Msg::RecoverFile),
-                _ => None,
-            },
+            }) => self.key_message(code),
             // Dewey delivers a tick at about 60 Hz; autosave checks on each.
             Event::Tick => Some(Msg::AutosaveTick),
             Event::Mouse(ref mouse) if mouse.is_click() => {
@@ -480,10 +609,16 @@ impl Model for App {
                     .buttons
                     .borrow()
                     .iter()
+                    .rev()
                     .find(|(rect, _)| rect.contains(mouse.position))
                     .map(|(_, msg)| msg.clone());
                 if hit.is_some() {
                     return hit;
+                }
+                // A click anywhere else dismisses an open menu and does nothing
+                // more, so it cannot also select a block underneath it.
+                if self.open_menu.is_some() {
+                    return Some(Msg::CloseMenu);
                 }
                 self.input_state.borrow_mut().focused = false;
 
@@ -500,12 +635,13 @@ impl Model for App {
             // Dropping a file onto the window opens it — the most direct way
             // in, and the one a user tries first.
             Event::FileDrop(paths) => paths.first().map(|path| Msg::Open(path.clone())),
-            Event::TextInput(text) => Some(Msg::SetQuery(text)),
+            Event::TextInput(text) => self.text_message(&text),
             _ => None,
         }
     }
 
     fn register_ontology(&self, registry: &mut OntologyRegistry) {
+
         ontology::register(registry);
         registry.register_schema(dewey::ontology::WidgetSchema::new(
             "NativeRecovery",
@@ -549,171 +685,356 @@ impl Model for App {
 }
 
 impl App {
-    /// Draw a button and record where it landed, so clicks reach `update`.
-    fn button(&self, label: &str, agent_id: &str, msg: Msg, area: Rect, frame: &mut Frame<'_>) {
-        Button::new(label).agent_id(agent_id).render(area, frame);
+    /// What a key press means. Letters are shortcuts everywhere except the
+    /// search box, where they are text: typing "store" must not save the file.
+    fn key_message(&self, code: KeyCode) -> Option<Msg> {
+        let searching = self.pane == Pane::Search;
+        match code {
+            KeyCode::Esc if self.open_menu.is_some() => return Some(Msg::CloseMenu),
+            KeyCode::Esc if searching => return Some(Msg::ShowPane(Pane::Page)),
+            KeyCode::Right | KeyCode::PageDown => return Some(Msg::NextPage),
+            KeyCode::Left | KeyCode::PageUp => return Some(Msg::PreviousPage),
+            _ => {}
+        }
+        if searching {
+            return match code {
+                KeyCode::Enter => Some(Msg::RunSearch),
+                KeyCode::Backspace => Some(Msg::BackspaceQuery),
+                _ => None,
+            };
+        }
+        match code {
+            KeyCode::Char('+') | KeyCode::Char('=') => Some(Msg::ZoomIn),
+            KeyCode::Char('-') => Some(Msg::ZoomOut),
+            KeyCode::Char('/') => Some(Msg::ShowPane(Pane::Search)),
+            KeyCode::Char('o') => Some(Msg::ShowPane(Pane::Outline)),
+            KeyCode::Char('p') => Some(Msg::ShowPane(Pane::Page)),
+            KeyCode::Char('s') => Some(Msg::Save),
+            KeyCode::Char('r') => Some(Msg::RecoverFile),
+            _ => None,
+        }
+    }
+
+    /// Typed text goes to the search box while it is showing. The `/` that
+    /// opens search arrives as text too, and is not part of the query.
+    fn text_message(&self, text: &str) -> Option<Msg> {
+        if self.pane != Pane::Search || text.chars().any(char::is_control) {
+            return None;
+        }
+        if text == "/" && self.query.is_empty() {
+            return None;
+        }
+        Some(Msg::AppendQuery(text.to_string()))
+    }
+
+    /// Draw a control and record where it landed, so clicks reach `update`.
+    fn button(
+        &self,
+        label: &str,
+        agent_id: &'static str,
+        msg: Msg,
+        area: Rect,
+        frame: &mut Frame<'_>,
+    ) {
+        let palette = self.palette();
+        self.chip(label, agent_id, msg, area, palette.raised, palette.text, frame);
+    }
+
+    /// A control with explicit colours. Every clickable region goes through
+    /// here or `button`, so the hit map and the drawing cannot disagree.
+    #[allow(clippy::too_many_arguments)]
+    fn chip(
+        &self,
+        label: &str,
+        agent_id: &'static str,
+        msg: Msg,
+        area: Rect,
+        background: Color,
+        foreground: Color,
+        frame: &mut Frame<'_>,
+    ) {
+        Button::new(label)
+            .agent_id(agent_id)
+            .style(
+                Style::new()
+                    .bg(background)
+                    .fg(foreground)
+                    .rounded(6.0)
+                    .text_size(BODY_TEXT),
+            )
+            .render(area, frame);
         self.buttons.borrow_mut().push((area, msg));
     }
 
-    fn view_toolbar(&self, area: Rect, frame: &mut Frame<'_>) {
-        // Rebuilt every frame, so a button that moves takes its hit area with
-        // it rather than leaving a stale rectangle behind.
-        self.buttons.borrow_mut().clear();
+    fn view_menu_bar(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        frame.painter().fill_rect(area, palette.surface, 0.0);
+        frame.painter().line(
+            Position::new(area.x, area.bottom() - 0.5),
+            Position::new(area.right(), area.bottom() - 0.5),
+            palette.border,
+            1.0,
+        );
 
-        let columns = Layout::new(
-            Direction::Horizontal,
-            [
-                Constraint::Length(90.0),
-                Constraint::Length(90.0),
-                Constraint::Length(90.0),
-                Constraint::Length(70.0),
-                Constraint::Length(70.0),
-                Constraint::Fill(1.0),
-                Constraint::Length(80.0),
-                Constraint::Length(75.0),
-                Constraint::Length(75.0),
-                Constraint::Length(75.0),
-                Constraint::Length(80.0),
-                Constraint::Length(65.0),
-                Constraint::Length(65.0),
-                Constraint::Length(75.0),
-            ],
-        )
-        .split(area);
+        Label::new("IronDocuments")
+            .agent_id("app_name")
+            .fg(palette.text)
+            .text_size(BODY_TEXT)
+            .bold()
+            .render(
+                Rect::new(area.x + 16.0, area.y, MENU_LABELS_X - 32.0, area.height),
+                frame,
+            );
 
-        self.button(
-            "Page [p]",
-            "show_page",
-            Msg::ShowPane(Pane::Page),
-            columns[0],
-            frame,
-        );
-        self.button(
-            "Outline [o]",
-            "show_outline",
-            Msg::ShowPane(Pane::Outline),
-            columns[1],
-            frame,
-        );
-        self.button(
-            "Search [/]",
-            "show_search",
-            Msg::RunSearch,
-            columns[2],
-            frame,
-        );
-        self.button(
-            "Prev",
-            "previous_page",
-            Msg::PreviousPage,
-            columns[3],
-            frame,
-        );
-        self.button("Next", "next_page", Msg::NextPage, columns[4], frame);
+        for (i, &(menu, agent_id)) in MENUS.iter().enumerate() {
+            let label = Rect::new(
+                area.x + MENU_LABELS_X + i as f32 * MENU_LABEL_WIDTH,
+                area.y + 4.0,
+                MENU_LABEL_WIDTH,
+                area.height - 8.0,
+            );
+            let active = self.open_menu == Some(menu);
+            let background = if active { palette.selection } else { palette.surface };
+            self.chip(
+                menu,
+                agent_id,
+                Msg::OpenMenu(menu),
+                label,
+                background,
+                palette.text,
+                frame,
+            );
+        }
 
+        // The command bar: one place to search or run anything. It opens the
+        // search box, the same as `/`.
+        let bar = Rect::new(area.right() - 16.0 - 280.0, area.y + 5.0, 280.0, area.height - 10.0);
+        self.chip(
+            "Find or run a command",
+            "command_bar",
+            Msg::Run("find"),
+            bar,
+            palette.panel,
+            palette.text_muted,
+            frame,
+        );
+    }
+
+    /// The dropdown under the open menu. Drawn last, so it sits on top of the
+    /// content and wins a click where they overlap.
+    fn view_dropdown(&self, menu: &'static str, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let index = MENUS
+            .iter()
+            .position(|(name, _)| *name == menu)
+            .unwrap_or(0);
+        let items: Vec<&ontology::ChromeCommand> = CHROME_COMMANDS
+            .iter()
+            .filter(|command| command.menu == menu)
+            .collect();
+        let panel = Rect::new(
+            MENU_LABELS_X + index as f32 * MENU_LABEL_WIDTH,
+            chrome::MENU_HEIGHT,
+            DROPDOWN_WIDTH,
+            items.len() as f32 * MENU_ROW_HEIGHT + 12.0,
+        );
+        frame.painter().fill_rect(panel, palette.raised, 8.0);
+        frame.painter().stroke_rect(panel, palette.border, 1.0, 8.0);
+
+        for (i, command) in items.iter().enumerate() {
+            let row = Rect::new(
+                panel.x + 6.0,
+                panel.y + 6.0 + i as f32 * MENU_ROW_HEIGHT,
+                DROPDOWN_WIDTH - 12.0,
+                MENU_ROW_HEIGHT - 2.0,
+            );
+            self.chip(
+                command.label,
+                command.id,
+                Msg::Run(command.id),
+                row,
+                palette.raised,
+                palette.text,
+                frame,
+            );
+            if !command.shortcut.is_empty() {
+                Label::new(command.shortcut)
+                    .fg(palette.text_muted)
+                    .text_size(12.0)
+                    .render(
+                        Rect::new(row.right() - 72.0, row.y, 60.0, row.height),
+                        frame,
+                    );
+            }
+        }
+    }
+
+    /// The workspace rail: one icon per workspace. A workspace the engine has
+    /// no model for is drawn dimmed and does not respond to a click.
+    fn view_rail(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        frame.painter().fill_rect(area, palette.surface, 0.0);
+        frame.painter().line(
+            Position::new(area.right() - 0.5, area.y),
+            Position::new(area.right() - 0.5, area.bottom()),
+            palette.border,
+            1.0,
+        );
+
+        for (i, workspace) in Workspace::ALL.iter().enumerate() {
+            let button = Rect::new(area.x + 4.0, area.y + 8.0 + i as f32 * 52.0, 40.0, 40.0);
+            let selected = self.workspace == *workspace;
+            let color = if !workspace.available() {
+                palette.border
+            } else if selected {
+                palette.accent
+            } else {
+                palette.text_muted
+            };
+            if workspace.available() {
+                self.chip(
+                    "",
+                    workspace.command_id(),
+                    Msg::Run(workspace.command_id()),
+                    button,
+                    if selected { palette.selection } else { palette.surface },
+                    palette.text,
+                    frame,
+                );
+            } else {
+                Button::new("")
+                    .agent_id(workspace.command_id())
+                    .enabled(false)
+                    .style(Style::new().bg(palette.surface))
+                    .render(button, frame);
+            }
+            if selected {
+                frame.painter().fill_rect(
+                    Rect::new(area.x, button.y + 8.0, 3.0, button.height - 16.0),
+                    palette.accent,
+                    1.5,
+                );
+            }
+            chrome::draw_workspace_icon(frame.painter(), *workspace, button, color);
+        }
+    }
+
+    /// The page, list or search results, inside the content region.
+    fn view_content(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        // The page sits on the canvas colour so its edges read as paper;
+        // lists sit on the window colour.
+        let background = if self.pane == Pane::Page {
+            palette.canvas
+        } else {
+            palette.window
+        };
+        frame.painter().fill_rect(area, background, 0.0);
+        let inner = area.inner(&Margin::uniform(16.0));
+        match self.pane {
+            Pane::Page => self.view_page(inner, frame),
+            Pane::Outline => self.view_outline(inner, frame),
+            Pane::Search => self.view_search(inner, frame),
+        }
+    }
+
+    /// The right-hand inspector: what is open, and whether it is saved.
+    fn view_inspector(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        frame.painter().fill_rect(area, palette.panel, 0.0);
+        frame.painter().line(
+            Position::new(area.x + 0.5, area.y),
+            Position::new(area.x + 0.5, area.bottom()),
+            palette.border,
+            1.0,
+        );
+
+        let inner = area.inner(&Margin::uniform(16.0));
+        Label::new("Inspector")
+            .fg(palette.text)
+            .text_size(15.0)
+            .bold()
+            .render(Rect::new(inner.x, inner.y, inner.width, 22.0), frame);
+
+        let mut y = inner.y + 36.0;
+        let Some(session) = &self.session else {
+            Label::new("Open a document to see its details.")
+                .agent_id("inspector_empty")
+                .fg(palette.text_muted)
+                .text_size(BODY_TEXT)
+                .render(Rect::new(inner.x, y, inner.width, 40.0), frame);
+            return;
+        };
+        let state = if session.is_dirty() {
+            "Edited, not saved"
+        } else {
+            "Saved"
+        };
+        let rows = [
+            ("Title", session.title().to_string()),
+            ("Format", session.format().label().to_string()),
+            ("Pages", session.page_count().to_string()),
+            ("State", state.to_string()),
+        ];
+        for (name, value) in rows {
+            Label::new(name)
+                .fg(palette.text_muted)
+                .text_size(12.0)
+                .render(Rect::new(inner.x, y, inner.width, 16.0), frame);
+            Label::new(value)
+                .fg(palette.text)
+                .text_size(BODY_TEXT)
+                .render(Rect::new(inner.x, y + 18.0, inner.width, 20.0), frame);
+            y += 48.0;
+        }
+    }
+
+    /// The status bar: the last message on the left, the position and save
+    /// state on the right.
+    fn view_status(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        frame.painter().fill_rect(area, palette.surface, 0.0);
+        frame.painter().line(
+            Position::new(area.x, area.y + 0.5),
+            Position::new(area.right(), area.y + 0.5),
+            palette.border,
+            1.0,
+        );
+        Label::new(&self.status)
+            .agent_id("status")
+            .fg(palette.text)
+            .text_size(12.0)
+            .render(
+                Rect::new(area.x + 12.0, area.y, area.width - 380.0, area.height),
+                frame,
+            );
         let position = match &self.session {
             Some(session) => format!(
-                "  {} / {}   {:.0}%{}",
+                "Page {} of {}   {:.0}%   {}",
                 session.page(),
                 session.page_count(),
                 session.zoom() * 100.0,
-                if session.is_dirty() {
-                    "   (edited)"
-                } else {
-                    ""
-                }
+                if session.is_dirty() { "Edited" } else { "Saved" }
             ),
             None => String::new(),
         };
         Label::new(position)
             .agent_id("page_position")
-            .render(columns[5], frame);
-
-        self.button("Save [s]", "save", Msg::Save, columns[6], frame);
-        self.button(
-            "New doc",
-            "new_document",
-            Msg::New("document"),
-            columns[7],
-            frame,
-        );
-        self.button(
-            "New cells",
-            "new_spreadsheet",
-            Msg::New("spreadsheet"),
-            columns[8],
-            frame,
-        );
-        self.button(
-            "New slides",
-            "new_presentation",
-            Msg::New("presentation"),
-            columns[9],
-            frame,
-        );
-        let target = if self.session.as_ref().and_then(Session::workbook).is_some() {
-            "xlsx"
-        } else {
-            "docx"
-        };
-        self.button(
-            "Export",
-            "export",
-            Msg::Export(target.into()),
-            columns[10],
-            frame,
-        );
-        self.button("Undo", "undo", Msg::Undo, columns[11], frame);
-        self.button("Redo", "redo", Msg::Redo, columns[12], frame);
-        self.button(
-            "Recover",
-            "restore_latest_recovery",
-            Msg::Recover,
-            columns[13],
-            frame,
-        );
-    }
-
-    /// The outline's own controls, shown only where they apply.
-    fn view_outline_actions(&self, area: Rect, frame: &mut Frame<'_>) {
-        let columns = Layout::new(
-            Direction::Horizontal,
-            [
-                Constraint::Length(110.0),
-                Constraint::Length(110.0),
-                Constraint::Fill(1.0),
-            ],
-        )
-        .split(area);
-
-        self.button(
-            "Delete block",
-            "delete_block",
-            Msg::DeleteSelected,
-            columns[0],
-            frame,
-        );
-        self.button(
-            "Export .md",
-            "export_markdown",
-            Msg::Export("markdown".into()),
-            columns[1],
-            frame,
-        );
-
-        let selection = match self.selected {
-            Some(index) => format!("  block {index} selected"),
-            None => "  select a block to edit it".to_string(),
-        };
-        Label::new(selection)
-            .agent_id("outline_selection")
-            .render(columns[2], frame);
+            .fg(palette.text_muted)
+            .text_size(12.0)
+            .render(
+                Rect::new(area.right() - 360.0, area.y, 348.0, area.height),
+                frame,
+            );
     }
 
     fn view_page(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
         let Some(session) = &self.session else {
             Label::new("Open a document to begin.")
                 .agent_id("empty_state")
+                .fg(palette.text_muted)
+                .text_size(BODY_TEXT)
                 .render(area, frame);
             return;
         };
@@ -745,17 +1066,59 @@ impl App {
             // rule is to say so rather than invent coordinates.
             Err(why) => Label::new(format!("This page has no geometry: {why}"))
                 .agent_id("page_unavailable")
+                .fg(palette.text_muted)
+                .text_size(BODY_TEXT)
                 .render(area, frame),
         }
     }
 
+    /// The outline's own controls, shown only where they apply.
+    fn view_outline_actions(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let columns = Layout::new(
+            Direction::Horizontal,
+            [
+                Constraint::Length(120.0),
+                Constraint::Length(120.0),
+                Constraint::Fill(1.0),
+            ],
+        )
+        .split(area);
+
+        self.button(
+            "Delete block",
+            "delete_block",
+            Msg::DeleteSelected,
+            columns[0],
+            frame,
+        );
+        self.button(
+            "Export .md",
+            "export_markdown",
+            Msg::Export("markdown".into()),
+            columns[1],
+            frame,
+        );
+
+        let selection = match self.selected {
+            Some(index) => format!("  block {index} selected"),
+            None => "  select a block to edit it".to_string(),
+        };
+        Label::new(selection)
+            .agent_id("outline_selection")
+            .fg(palette.text_muted)
+            .text_size(BODY_TEXT)
+            .render(columns[2], frame);
+    }
+
     fn view_outline(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
         let Some(session) = &self.session else {
             return;
         };
         let rows = Layout::new(
             Direction::Vertical,
-            [Constraint::Length(30.0), Constraint::Fill(1.0)],
+            [Constraint::Length(36.0), Constraint::Fill(1.0)],
         )
         .split(area);
         self.view_outline_actions(rows[0], frame);
@@ -781,25 +1144,53 @@ impl App {
             })
             .collect();
 
-        List::new(items).agent_id("outline").render(
-            area,
-            frame,
-            &mut self.outline_state.borrow_mut(),
-        );
+        List::new(items)
+            .agent_id("outline")
+            .bg(palette.panel)
+            .fg(palette.text)
+            .render(area, frame, &mut self.outline_state.borrow_mut());
     }
 
     fn view_search(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
         let rows = Layout::new(
             Direction::Vertical,
-            [Constraint::Length(30.0), Constraint::Fill(1.0)],
+            [
+                Constraint::Length(32.0),
+                Constraint::Length(12.0),
+                Constraint::Fill(1.0),
+            ],
         )
         .split(area);
 
-        TextInput::new().agent_id("search_query").render(
-            rows[0],
-            frame,
-            &mut self.input_state.borrow_mut(),
-        );
+        // The box shows the query the app holds, so what is typed and what is
+        // searched are the same text.
+        {
+            let mut state = self.input_state.borrow_mut();
+            state.text.clone_from(&self.query);
+            state.cursor = state.text.len();
+            state.focused = true;
+        }
+        TextInput::new()
+            .placeholder("Type a word, then press Enter")
+            .bg(palette.raised)
+            .fg(palette.text)
+            .agent_id("search_query")
+            .render(rows[0], frame, &mut self.input_state.borrow_mut());
+
+        if self.hits.is_empty() {
+            let message = if self.query.is_empty() {
+                "Search this document. Results appear here."
+            } else {
+                "No matches yet. Press Enter to search."
+            };
+            Label::new(message)
+                .agent_id("search_empty")
+                .fg(palette.text_muted)
+                .text_size(BODY_TEXT)
+                .render(rows[2], frame);
+            return;
+        }
 
         let results: Vec<String> = self
             .hits
@@ -810,11 +1201,11 @@ impl App {
             })
             .collect();
 
-        List::new(results).agent_id("search_results").render(
-            rows[1],
-            frame,
-            &mut self.results_state.borrow_mut(),
-        );
+        List::new(results)
+            .agent_id("search_results")
+            .bg(palette.panel)
+            .fg(palette.text)
+            .render(rows[2], frame, &mut self.results_state.borrow_mut());
     }
 }
 
@@ -830,12 +1221,7 @@ fn truncate(text: &str, limit: usize) -> String {
 
 fn native_capabilities() -> serde_json::Value {
     let mut capabilities = ontology::capabilities();
-    for action in [
-        "list_recoveries",
-        "restore_latest_recovery",
-        "restore_checkpoint",
-        "discard_checkpoint",
-    ] {
+    for action in ontology::NATIVE_RECOVERY_ACTIONS {
         capabilities["actions"]
             .as_array_mut()
             .unwrap()
@@ -875,6 +1261,7 @@ fn main() -> std::result::Result<(), eframe::Error> {
 mod tests {
     use super::*;
     use dewey::event::{KeyEventKind, KeyModifiers};
+    use irondoc_reader::ontology::Binding;
 
     #[test]
     fn desktop_checkpoints_agent_edits_restores_and_clears_only_owned_record() {
@@ -1066,6 +1453,171 @@ mod tests {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    /// The search box is an append-only text field: each typed piece joins the
+    /// query, and Backspace takes one character back. It used to replace the
+    /// query with each event, so only the last keystroke survived.
+    #[test]
+    fn search_box_appends_typed_text_and_backspace_edits_it() {
+        let mut app = App::new();
+        app.pane = Pane::Search;
+        for piece in ["s", "t", "o", "r", "e"] {
+            let _ = app.update(Msg::AppendQuery(piece.into()));
+        }
+        assert_eq!(app.query, "store");
+        let _ = app.update(Msg::BackspaceQuery);
+        assert_eq!(app.query, "stor");
+        let _ = app.update(Msg::BackspaceQuery);
+        let _ = app.update(Msg::BackspaceQuery);
+        let _ = app.update(Msg::BackspaceQuery);
+        let _ = app.update(Msg::BackspaceQuery);
+        assert_eq!(app.query, "", "backspace past the start is a no-op");
+    }
+
+    #[test]
+    fn typed_text_reaches_the_search_box_only_while_it_is_showing() {
+        let mut app = App::new();
+        assert_eq!(app.handle_event(Event::TextInput("s".into())), None);
+        app.pane = Pane::Search;
+        assert_eq!(
+            app.handle_event(Event::TextInput("s".into())),
+            Some(Msg::AppendQuery("s".into()))
+        );
+        assert_eq!(app.handle_event(Event::TextInput("\u{8}".into())), None);
+    }
+
+    /// In the search box a letter is text, not a shortcut: typing "store" must
+    /// not save the document, and typing "o" must not switch to the outline.
+    #[test]
+    fn letters_are_text_not_shortcuts_while_searching() {
+        let mut app = App::new();
+        app.pane = Pane::Search;
+        for letter in ['s', 'o', 'p', 'r', '/', '+', '-'] {
+            assert_eq!(
+                app.handle_event(key(KeyCode::Char(letter), KeyEventKind::Press)),
+                None,
+                "{letter:?} must not act as a shortcut in the search box"
+            );
+        }
+        assert_eq!(
+            app.handle_event(key(KeyCode::Enter, KeyEventKind::Press)),
+            Some(Msg::RunSearch)
+        );
+        assert_eq!(
+            app.handle_event(key(KeyCode::Esc, KeyEventKind::Press)),
+            Some(Msg::ShowPane(Pane::Page))
+        );
+    }
+
+    /// The `/` that opens search is delivered as text as well as a key. It
+    /// must not become the first character of the query.
+    #[test]
+    fn the_slash_that_opens_search_is_not_typed_into_it() {
+        let mut app = App::new();
+        app.pane = Pane::Search;
+        assert_eq!(app.handle_event(Event::TextInput("/".into())), None);
+        app.query = "a".into();
+        assert_eq!(
+            app.handle_event(Event::TextInput("/".into())),
+            Some(Msg::AppendQuery("/".into()))
+        );
+    }
+
+    #[test]
+    fn every_registry_command_resolves_to_a_message() {
+        let app = App::new();
+        for command in CHROME_COMMANDS {
+            // Opening a file has no message: it needs a path and the window has
+            // no dialog to ask for one. Drag-and-drop and the command line are
+            // its routes, and the registry records it as GUI-only.
+            if command.id == "open" {
+                assert!(matches!(command.binding, Binding::GuiOnly(_)));
+                continue;
+            }
+            assert!(
+                app.command_msg(command.id).is_some(),
+                "{} has no message",
+                command.id
+            );
+        }
+        assert!(app.command_msg("no_such_command").is_none());
+    }
+
+    /// The palette and the capabilities document are both built from the same
+    /// registry; this keeps the served description in step with it.
+    #[test]
+    fn the_served_capabilities_list_every_command() {
+        let served = native_capabilities();
+        let chrome = served["chrome"].as_array().expect("chrome commands");
+        assert_eq!(chrome.len(), CHROME_COMMANDS.len());
+        for command in CHROME_COMMANDS {
+            assert!(
+                chrome.iter().any(|entry| entry["id"] == command.id),
+                "{} is not served",
+                command.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_menu_opens_then_closes_when_its_item_runs() {
+        let mut app = App::new();
+        let _ = app.update(Msg::OpenMenu("File"));
+        assert_eq!(app.open_menu, Some("File"));
+        let _ = app.update(Msg::OpenMenu("File"));
+        assert_eq!(app.open_menu, None, "the same label toggles it shut");
+        let _ = app.update(Msg::OpenMenu("View"));
+        let _ = app.update(Msg::Run("toggle_inspector"));
+        assert_eq!(app.open_menu, None);
+        assert!(!app.inspector_open);
+    }
+
+    #[test]
+    fn a_click_outside_an_open_menu_only_closes_it() {
+        let mut app = App::new();
+        app.open_menu = Some("Edit");
+        let click = dewey::event::MouseEvent {
+            kind: dewey::event::MouseEventKind::Click(dewey::event::MouseButton::Left),
+            position: Position::new(700.0, 500.0),
+            modifiers: dewey::event::KeyModifiers::empty(),
+        };
+        assert_eq!(
+            app.handle_event(Event::Mouse(click)),
+            Some(Msg::CloseMenu)
+        );
+    }
+
+    #[test]
+    fn the_dark_theme_switches_the_palette_both_ways() {
+        let mut app = App::new();
+        assert_eq!(app.palette(), Palette::light());
+        let _ = app.update(Msg::ToggleDark);
+        assert_eq!(app.palette(), Palette::dark());
+        let _ = app.update(Msg::ToggleDark);
+        assert_eq!(app.palette(), Palette::light());
+    }
+
+    /// The rail follows the open file: a workbook shows under Spreadsheets.
+    #[test]
+    fn the_rail_follows_the_kind_of_document_open() {
+        let workbook = Session::create("spreadsheet").unwrap();
+        let document = Session::create("document").unwrap();
+        assert_eq!(workspace_for(&workbook), Workspace::Spreadsheets);
+        assert_eq!(workspace_for(&document), Workspace::Documents);
+        let mut app = App::new();
+        let _ = app.update(Msg::New("spreadsheet"));
+        assert_eq!(app.workspace, Workspace::Spreadsheets);
+    }
+
+    #[test]
+    fn an_unavailable_workspace_is_not_selected() {
+        let mut app = App::new();
+        let _ = app.update(Msg::ShowWorkspace(Workspace::Notes));
+        assert_eq!(app.workspace, Workspace::Documents);
+        assert!(app.status.contains("not available"), "{}", app.status);
+        let _ = app.update(Msg::ShowWorkspace(Workspace::Slides));
+        assert_eq!(app.workspace, Workspace::Slides);
     }
 
     fn key(code: KeyCode, kind: KeyEventKind) -> Event {

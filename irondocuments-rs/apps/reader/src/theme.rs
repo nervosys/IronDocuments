@@ -40,6 +40,10 @@ pub struct Palette {
     pub text: Color,
     /// Labels, hints and captions.
     pub text_muted: Color,
+    /// Icons and controls that are not available yet. Deliberately low
+    /// contrast; disabled controls are exempt from WCAG contrast, and this is
+    /// the only place they are drawn in a muted tone.
+    pub disabled: Color,
     /// The one accent: active workspace, focus ring, emphasis.
     pub accent: Color,
     /// Text drawn on the accent.
@@ -70,6 +74,7 @@ impl Palette {
             border: Color::hex("#D5DAE1"),
             text: Color::hex("#1A1F28"),
             text_muted: Color::hex("#5B6573"),
+            disabled: Color::hex("#B4BCC8"),
             accent: Color::hex("#2563EB"),
             accent_text: Color::hex("#FFFFFF"),
             selection: Color::hex("#DCE8FB"),
@@ -90,6 +95,7 @@ impl Palette {
             border: Color::hex("#2F3541"),
             text: Color::hex("#E6E9EF"),
             text_muted: Color::hex("#A3ACBA"),
+            disabled: Color::hex("#4B5365"),
             accent: Color::hex("#7AAEFF"),
             accent_text: Color::hex("#0B1220"),
             selection: Color::hex("#22344F"),
@@ -166,6 +172,19 @@ mod tests {
         let black_on_white = contrast_ratio(Color::BLACK, Color::WHITE);
         assert!((black_on_white - 21.0).abs() < 0.01, "{black_on_white}");
         assert!((contrast_ratio(Color::WHITE, Color::WHITE) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn disabled_icons_are_muted_but_still_visible_on_the_rail() {
+        for (name, palette) in [("light", Palette::light()), ("dark", Palette::dark())] {
+            let disabled = contrast_ratio(palette.disabled, palette.surface);
+            let muted = contrast_ratio(palette.text_muted, palette.surface);
+            assert!(disabled > 1.5, "{name} disabled icon is invisible: {disabled:.2}:1");
+            assert!(
+                disabled < muted,
+                "{name} disabled icon ({disabled:.2}:1) is not quieter than muted text ({muted:.2}:1)"
+            );
+        }
     }
 
     #[test]

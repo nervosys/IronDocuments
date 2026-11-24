@@ -262,6 +262,26 @@ impl Session {
             .unwrap_or_else(|| "Untitled".to_string())
     }
 
+    /// The title the inspector shows. When the document names itself nothing,
+    /// the native file's stem is more useful than "Untitled". Display only:
+    /// [`Session::title`] keeps its value for actions, recovery and the web host.
+    pub fn display_title(&self) -> String {
+        let title = self.title();
+        if title != "Untitled" {
+            return title;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(stem) = self
+            .save_path()
+            .and_then(std::path::Path::file_stem)
+            .and_then(std::ffi::OsStr::to_str)
+            .filter(|stem| !stem.is_empty())
+        {
+            return stem.to_string();
+        }
+        title
+    }
+
     /// The geometry for the current page, for the canvas to paint.
     pub fn display_list(&self) -> Result<DisplayList, PdfError> {
         self.document.display_list(self.page)
@@ -1318,6 +1338,20 @@ mod tests {
             std::fs::remove_file(entry.path()).unwrap();
         }
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_inspector_title_falls_back_to_the_file_stem() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/lo/styles/inherit.ods"
+        );
+        let opened = Session::open_file(std::path::Path::new(path)).unwrap();
+        assert_eq!(opened.title(), "Untitled", "fixture gained a title; pick another");
+        assert_eq!(opened.display_title(), "inherit");
+        // A new, unsaved document has no file to name it after.
+        assert_eq!(Session::create("document").unwrap().display_title(), "Untitled");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

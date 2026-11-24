@@ -302,7 +302,7 @@ impl App {
             Ok(session) => {
                 self.status = format!(
                     "{} — {}, {} page(s)",
-                    session.title(),
+                    session.display_title(),
                     session.format().label(),
                     session.page_count()
                 );
@@ -885,7 +885,7 @@ impl App {
             let button = Rect::new(area.x + 4.0, area.y + 8.0 + i as f32 * 52.0, 40.0, 40.0);
             let selected = self.workspace == *workspace;
             let color = if !workspace.available() {
-                palette.border
+                palette.disabled
             } else if selected {
                 palette.accent
             } else {
@@ -902,10 +902,13 @@ impl App {
                     frame,
                 );
             } else {
-                Button::new("")
+                // Not a Button: dewey paints a disabled button as a solid grey
+                // block, which reads as a pressed control. The hover text is
+                // carried by a Tooltip instead. Its "(?)" fallback is drawn in
+                // the surface colour, so it is invisible.
+                Tooltip::hover_only(format!("{} is not available yet", workspace.label()))
                     .agent_id(workspace.command_id())
-                    .enabled(false)
-                    .style(Style::new().bg(palette.surface))
+                    .fg(palette.surface)
                     .render(button, frame);
             }
             if selected {
@@ -971,7 +974,7 @@ impl App {
             "Saved"
         };
         let rows = [
-            ("Title", session.title().to_string()),
+            ("Title", session.display_title()),
             ("Format", session.format().label().to_string()),
             ("Pages", session.page_count().to_string()),
             ("State", state.to_string()),

@@ -76,6 +76,22 @@ pub fn shell(window: Rect, inspector_open: bool) -> Shell {
     }
 }
 
+/// Side of one workspace button on the rail.
+pub const RAIL_BUTTON_SIZE: f32 = 40.0;
+/// Distance from one workspace button to the next.
+pub const RAIL_BUTTON_STEP: f32 = 52.0;
+
+/// Where the workspace button at `index` sits on the rail. Drawing and
+/// hit-testing both take their rectangle from here.
+pub fn rail_button(rail: Rect, index: usize) -> Rect {
+    Rect::new(
+        rail.x + 4.0,
+        rail.y + 8.0 + index as f32 * RAIL_BUTTON_STEP,
+        RAIL_BUTTON_SIZE,
+        RAIL_BUTTON_SIZE,
+    )
+}
+
 /// The four workspaces the app is becoming. Only those the engine has a model
 /// for are enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -50,6 +50,9 @@ pub struct Palette {
     pub accent_text: Color,
     /// Selected rows and the active menu.
     pub selection: Color,
+    /// Background of a control under the pointer. Lighter than `selection`, so
+    /// a hovered row that is also selected still reads as selected.
+    pub hover: Color,
     pub danger: Color,
     pub success: Color,
     pub warn: Color,
@@ -78,6 +81,7 @@ impl Palette {
             accent: Color::hex("#2563EB"),
             accent_text: Color::hex("#FFFFFF"),
             selection: Color::hex("#DCE8FB"),
+            hover: Color::hex("#EEF2F8"),
             danger: Color::hex("#B42318"),
             success: Color::hex("#067647"),
             warn: Color::hex("#93370D"),
@@ -99,6 +103,7 @@ impl Palette {
             accent: Color::hex("#7AAEFF"),
             accent_text: Color::hex("#0B1220"),
             selection: Color::hex("#22344F"),
+            hover: Color::hex("#2A2F3B"),
             danger: Color::hex("#FF8A80"),
             success: Color::hex("#6CD39B"),
             warn: Color::hex("#F5B85C"),
@@ -116,6 +121,8 @@ impl Palette {
             ("text on raised", self.text, self.raised),
             ("text on canvas", self.text, self.canvas),
             ("text on selection", self.text, self.selection),
+            ("text on hover", self.text, self.hover),
+            ("muted on hover", self.text_muted, self.hover),
             ("muted on window", self.text_muted, self.window),
             ("muted on surface", self.text_muted, self.surface),
             ("muted on panel", self.text_muted, self.panel),

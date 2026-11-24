@@ -270,6 +270,8 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
     ChromeCommand { id: "ws_spreadsheets", menu: "Workspace", label: "Spreadsheets", shortcut: "", binding: Binding::GuiOnly("selects the workspace for new files; view state") },
     ChromeCommand { id: "ws_notes", menu: "Workspace", label: "Notes", shortcut: "", binding: Binding::GuiOnly("selects the workspace for new files; view state") },
     ChromeCommand { id: "ws_slides", menu: "Workspace", label: "Slides", shortcut: "", binding: Binding::GuiOnly("selects the workspace for new files; view state") },
+
+    ChromeCommand { id: "tab_close", menu: "Tabs", label: "Close this tab", shortcut: "", binding: Binding::GuiOnly("the close control on each tab; an agent closes a tab with close(index), which Close tab also offers") },
 ];
 
 /// The chrome commands as data for `capabilities`: each one names its action or

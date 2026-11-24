@@ -41,13 +41,15 @@ const MENU_ROW_HEIGHT: f32 = 30.0;
 /// Width of each menu label in the menu bar.
 const MENU_LABEL_WIDTH: f32 = 64.0;
 /// Where the menu labels start, after the application name.
-const MENU_LABELS_X: f32 = 168.0;
+const MENU_LABELS_X: f32 = 140.0;
 /// Width of a dropdown menu.
 const DROPDOWN_WIDTH: f32 = 264.0;
 /// Body text size. Chrome labels use it; document text uses its own fonts.
 const BODY_TEXT: f32 = 13.0;
-/// Width of one tab in the strip.
-const TAB_WIDTH: f32 = 176.0;
+/// Widest a tab is drawn. Tabs share the strip when there are several.
+const TAB_WIDTH: f32 = 208.0;
+/// Narrowest a tab is drawn before the strip stops shrinking it.
+const TAB_MIN_WIDTH: f32 = 120.0;
 /// Rows the palette shows at once.
 const PALETTE_ROWS: usize = 8;
 /// Width of the command palette.
@@ -57,6 +59,10 @@ const PALETTE_WIDTH: f32 = 460.0;
 /// id per control, so the controls take their id from these by position.
 const TAB_IDS: [&str; 8] = [
     "tab_0", "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7",
+];
+const TAB_CLOSE_IDS: [&str; 8] = [
+    "tab_close_0", "tab_close_1", "tab_close_2", "tab_close_3", "tab_close_4", "tab_close_5",
+    "tab_close_6", "tab_close_7",
 ];
 const PALETTE_IDS: [&str; PALETTE_ROWS] = [
     "palette_0", "palette_1", "palette_2", "palette_3", "palette_4", "palette_5", "palette_6",
@@ -172,12 +178,14 @@ struct App {
     command_palette: Option<PaletteState>,
     /// A tab whose close is waiting for Save, Discard or Cancel.
     confirm_close: Option<usize>,
+    /// Where the pointer was last seen over the window. Drives hover
+    /// backgrounds and the rail's tooltips; a click does not need it.
+    pointer: Option<Position>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
     New(&'static str),
-    Open(String),
     /// Ask the operating system for a file to open.
     OpenDialog,
     NextPage,
@@ -212,6 +220,15 @@ enum Msg {
     RecoverFile,
     /// Close the active tab, asking first if it has unsaved changes.
     CloseTab,
+    /// Close the tab whose own close control was clicked, asking first if it
+    /// has unsaved changes. The control is a pointer target, not a command: the
+    /// agent's equivalent is `close(index)`.
+    CloseTabAt(usize),
+    /// Open each dropped file in its own tab.
+    OpenPaths(Vec<String>),
+    /// The pointer moved, or left the window (`None`). Not a command, and not
+    /// checkpointed.
+    Pointer(Option<Position>),
     /// Answer the close prompt.
     ConfirmClose(CloseChoice),
     ActivateTab(usize),
@@ -253,6 +270,7 @@ impl App {
             mode: Mode::Light,
             command_palette: None,
             confirm_close: None,
+            pointer: None,
         }
     }
 
@@ -307,6 +325,7 @@ impl App {
             "save" => Msg::Save,
             "save_as" => Msg::SaveAs,
             "close_tab" => Msg::CloseTab,
+            "tab_close" => Msg::CloseTab,
             "next_tab" => Msg::NextTab,
             "command_palette" => Msg::OpenPalette,
             "export" => Msg::Export(self.export_target().into()),
@@ -678,6 +697,18 @@ impl App {
         }
     }
 
+    /// Open each file in its own tab, in the order given. The first one opened
+    /// is the one shown, so a list of files reads from its start.
+    fn open_paths(&mut self, paths: &[String]) {
+        let first_new = self.tabs.len();
+        for path in paths {
+            self.open_path(path);
+        }
+        if self.tabs.len() > first_new {
+            self.tabs.activate(first_new);
+        }
+    }
+
     /// Save each edited ADF tab that the user opened or saved, once it has been
     /// idle, using the same guarded write as Save. Imports are never autosaved:
     /// their first write is an explicit Save.
@@ -802,9 +833,17 @@ impl Model for App {
             self.autosave_tick(std::time::Instant::now());
             return Command::None;
         }
+        // The pointer moves many times a second; it changes no document, so it
+        // returns before any checkpoint, as the tick does.
+        if let Msg::Pointer(position) = msg {
+            self.pointer = position;
+            return Command::None;
+        }
         match msg {
             // Handled above, before any checkpoint.
-            Msg::AutosaveTick => {}
+            Msg::AutosaveTick | Msg::Pointer(_) => {}
+            Msg::OpenPaths(paths) => self.open_paths(&paths),
+            Msg::CloseTabAt(index) => self.request_close(Some(index)),
             Msg::RecoverFile => self.recover_refused(),
             Msg::New(kind) => match Session::create(kind) {
                 Ok(session) => {
@@ -819,7 +858,6 @@ impl Model for App {
                     self.recovery_action("restore_latest_recovery", &serde_json::json!({}));
                 self.status = result.to_string();
             }
-            Msg::Open(path) => self.open_path(&path),
             Msg::OpenDialog => {
                 if let Some(path) = self.dialogs.pick_open() {
                     self.open_path(&path.to_string_lossy());
@@ -1023,6 +1061,7 @@ impl Model for App {
             self.view_inspector(shell.inspector, frame);
         }
         self.view_status(shell.status, frame);
+        self.view_rail_tooltip(shell.rail, frame);
         if let Some(menu) = self.open_menu {
             self.view_dropdown(menu, frame);
         }
@@ -1082,9 +1121,13 @@ impl Model for App {
                 }
                 None
             }
-            // Dropping a file onto the window opens it in a tab — the most
-            // direct way in, and the one a user tries first.
-            Event::FileDrop(paths) => paths.first().map(|path| Msg::Open(path.clone())),
+            Event::Mouse(mouse) if matches!(mouse.kind, dewey::event::MouseEventKind::Move) => {
+                Some(Msg::Pointer(Some(mouse.position)))
+            }
+            // Dropping files onto the window opens each in its own tab. Dewey's
+            // egui backend does not convert file drops yet, so on the desktop
+            // this arm is reached only from a backend that does.
+            Event::FileDrop(paths) if !paths.is_empty() => Some(Msg::OpenPaths(paths)),
             Event::TextInput(text) => self.text_message(&text),
             _ => None,
         }
@@ -1239,6 +1282,15 @@ impl App {
         foreground: Color,
         frame: &mut Frame<'_>,
     ) {
+        // Under the pointer a control lightens, unless it is the selected one,
+        // which keeps its selection colour so the active state stays visible.
+        let palette = self.palette();
+        let hovered = self.pointer.is_some_and(|pointer| area.contains(pointer));
+        let background = if hovered && background != palette.selection {
+            palette.hover
+        } else {
+            background
+        };
         Button::new(label)
             .agent_id(agent_id)
             .style(
@@ -1262,13 +1314,15 @@ impl App {
             1.0,
         );
 
+        // The label is drawn from x + 4 (the label's own padding), so a box
+        // ending 8 px short of the first menu title keeps the gap even.
         Label::new("IronDocuments")
             .agent_id("app_name")
             .fg(palette.text)
             .text_size(BODY_TEXT)
             .bold()
             .render(
-                Rect::new(area.x + 16.0, area.y, MENU_LABELS_X - 32.0, area.height),
+                Rect::new(area.x + 12.0, area.y, MENU_LABELS_X - 20.0, area.height),
                 frame,
             );
 
@@ -1294,13 +1348,20 @@ impl App {
 
         // The command bar: the entry point to the command palette, the same as
         // Ctrl+K.
+        // While the palette is open the bar shows the selection colour, so it
+        // reads as the control that opened what is on screen.
         let bar = Rect::new(area.right() - 16.0 - 280.0, area.y + 5.0, 280.0, area.height - 10.0);
+        let bar_background = if self.command_palette.is_some() {
+            palette.selection
+        } else {
+            palette.panel
+        };
         self.chip(
             "Find or run a command  (Ctrl+K)",
             "command_bar",
             Msg::OpenPalette,
             bar,
-            palette.panel,
+            bar_background,
             palette.text,
             frame,
         );
@@ -1325,26 +1386,47 @@ impl App {
                 .render(Rect::new(area.x + 12.0, area.y, 240.0, area.height), frame);
             return;
         }
+        // Tabs share the strip when there are several, down to a floor; past
+        // that the strip is simply full and later tabs are not drawn.
+        let shown = self.tabs.len().min(TAB_IDS.len());
+        let tab_width = (area.width / shown as f32).clamp(TAB_MIN_WIDTH, TAB_WIDTH);
         let active = self.tabs.active_index();
         for (index, tab) in self.tabs.iter().enumerate().take(TAB_IDS.len()) {
             let rect = Rect::new(
-                area.x + 4.0 + index as f32 * TAB_WIDTH,
+                area.x + 4.0 + index as f32 * tab_width,
                 area.y + 3.0,
-                TAB_WIDTH - 4.0,
+                tab_width - 4.0,
                 area.height - 6.0,
             );
-            let mut title = truncate(&tab.title(), 20);
-            if tab.is_dirty() {
-                title.push_str(" •");
-            }
             let selected = active == Some(index);
+            let background = if selected { palette.raised } else { palette.panel };
+            self.chip("", TAB_IDS[index], Msg::ActivateTab(index), rect, background, palette.text, frame);
+
+            // The title is left-aligned and cut with an ellipsis to the room
+            // that is left, after the dirty dot and the close control.
+            let close = Rect::new(rect.right() - 22.0, rect.y + 4.0, 18.0, rect.height - 8.0);
+            let dot_x = close.x - 10.0;
+            let title_room = (dot_x - rect.x - 14.0 - 6.0).max(0.0);
+            let title = fit_title(frame.painter(), &tab.title(), title_room);
+            Label::new(title)
+                .fg(palette.text)
+                .text_size(BODY_TEXT)
+                .render(Rect::new(rect.x + 6.0, rect.y, title_room + 4.0, rect.height), frame);
+            if tab.is_dirty() {
+                frame.painter().fill_circle(
+                    Position::new(dot_x, rect.y + rect.height / 2.0),
+                    3.0,
+                    palette.accent,
+                );
+            }
+            // Registered after the tab, so over the tab's own area it wins.
             self.chip(
-                &title,
-                TAB_IDS[index],
-                Msg::ActivateTab(index),
-                rect,
-                if selected { palette.raised } else { palette.panel },
-                palette.text,
+                "×",
+                TAB_CLOSE_IDS[index],
+                Msg::CloseTabAt(index),
+                close,
+                background,
+                palette.text_muted,
                 frame,
             );
             if selected {
@@ -1535,7 +1617,7 @@ impl App {
         );
 
         for (i, workspace) in Workspace::ALL.iter().enumerate() {
-            let button = Rect::new(area.x + 4.0, area.y + 8.0 + i as f32 * 52.0, 40.0, 40.0);
+            let button = chrome::rail_button(area, i);
             let selected = self.workspace == *workspace;
             let color = if !workspace.available() {
                 palette.disabled
@@ -1556,23 +1638,58 @@ impl App {
                 );
             } else {
                 // Not a Button: dewey paints a disabled button as a solid grey
-                // block, which reads as a pressed control. The hover text is
-                // carried by a Tooltip instead. Its "(?)" fallback is drawn in
-                // the surface colour, so it is invisible.
+                // block, which reads as a pressed control. The control is
+                // registered for the agent through a Tooltip, which dewey does
+                // not draw; the visible hint is `view_rail_tooltip`.
                 Tooltip::hover_only(format!("{} is not available yet", workspace.label()))
                     .agent_id(workspace.command_id())
                     .fg(palette.surface)
                     .render(button, frame);
             }
             if selected {
+                // A 4 px bar down the rail's left edge marks the workspace in use.
                 frame.painter().fill_rect(
-                    Rect::new(area.x, button.y + 8.0, 3.0, button.height - 16.0),
+                    Rect::new(area.x, button.y + 4.0, 4.0, button.height - 8.0),
                     palette.accent,
-                    1.5,
+                    2.0,
                 );
             }
             chrome::draw_workspace_icon(frame.painter(), *workspace, button, color);
         }
+    }
+
+    /// The name of the workspace under the pointer, drawn beside the rail. It
+    /// is drawn last so the content cannot paint over it. Disabled workspaces
+    /// keep their "not available yet" hint.
+    fn view_rail_tooltip(&self, rail: Rect, frame: &mut Frame<'_>) {
+        let Some(pointer) = self.pointer else {
+            return;
+        };
+        if !rail.contains(pointer) {
+            return;
+        }
+        let Some(index) =
+            (0..Workspace::ALL.len()).find(|&i| chrome::rail_button(rail, i).contains(pointer))
+        else {
+            return;
+        };
+        let workspace = Workspace::ALL[index];
+        let text = if workspace.available() {
+            workspace.label().to_string()
+        } else {
+            format!("{} is not available yet", workspace.label())
+        };
+        let palette = self.palette();
+        let style = Style::new().text_size(BODY_TEXT).resolved_text();
+        let width = frame.painter().measure_text(&text, &style).width + 20.0;
+        let button = chrome::rail_button(rail, index);
+        let panel = Rect::new(rail.right() + 6.0, button.y + 10.0, width, 24.0);
+        frame.painter().fill_rect(panel, palette.raised, 6.0);
+        frame.painter().stroke_rect(panel, palette.border, 1.0, 6.0);
+        Label::new(text)
+            .fg(palette.text)
+            .text_size(BODY_TEXT)
+            .render(Rect::new(panel.x + 6.0, panel.y, panel.width - 6.0, panel.height), frame);
     }
 
     /// The page, list or search results, inside the content region.
@@ -1596,6 +1713,15 @@ impl App {
 
     /// The right-hand inspector: what is open, and whether it is saved.
     fn view_inspector(&self, area: Rect, frame: &mut Frame<'_>) {
+        // Clipped to its own region, so a long title or a short window can
+        // never draw into the content or the status bar. The rows are a fixed
+        // short list, so they do not scroll; the clip is what keeps them inside.
+        frame.painter().push_clip(area);
+        self.view_inspector_rows(area, frame);
+        frame.painter().pop_clip();
+    }
+
+    fn view_inspector_rows(&self, area: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
         frame.painter().fill_rect(area, palette.panel, 0.0);
         frame.painter().line(
@@ -1885,6 +2011,24 @@ fn ctrl_message(code: KeyCode, modifiers: KeyModifiers) -> Option<Msg> {
     }
 }
 
+/// The longest prefix of `text`, with an ellipsis, that is drawn no wider than
+/// `max_width` at chrome text size. The whole text when it already fits.
+fn fit_title(painter: &dyn Painter, text: &str, max_width: f32) -> String {
+    let style = Style::new().text_size(BODY_TEXT).resolved_text();
+    let width = |candidate: &str| painter.measure_text(candidate, &style).width;
+    if width(text) <= max_width {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.pop().is_some() {
+        let candidate: String = chars.iter().collect::<String>() + "…";
+        if width(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    "…".to_string()
+}
+
 /// Shorten to `limit` characters on a character boundary.
 fn truncate(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
@@ -1907,6 +2051,12 @@ fn native_capabilities() -> serde_json::Value {
     capabilities
 }
 
+/// The paths named on the command line: every argument after the program, but
+/// not the `--flags` the window answers itself (such as `--capabilities`).
+fn paths_from_arguments(arguments: impl Iterator<Item = String>) -> Vec<String> {
+    arguments.filter(|arg| !arg.starts_with("--")).collect()
+}
+
 fn main() -> std::result::Result<(), eframe::Error> {
     // Agent discovery without launching a window: an agent can ask what this
     // program does before deciding to drive it.
@@ -1920,9 +2070,7 @@ fn main() -> std::result::Result<(), eframe::Error> {
         Ok(store) => app.recovery = Some(store),
         Err(error) => app.status = format!("Recovery unavailable: {error}"),
     }
-    if let Some(path) = std::env::args().nth(1) {
-        app.open_path(&path);
-    }
+    app.open_paths(&paths_from_arguments(std::env::args().skip(1)));
 
     Program::new(app)
         .with_options(ProgramOptions {
@@ -2515,7 +2663,7 @@ mod tests {
         let mut app = App::with_dialogs(Box::new(Scripted::default()));
         let _ = app.update(Msg::New("document"));
         type_into_active(&mut app, "Still here.");
-        let _ = app.update(Msg::Open(other.to_string_lossy().into_owned()));
+        let _ = app.update(Msg::OpenPaths(vec![other.to_string_lossy().into_owned()]));
         assert_eq!(app.tabs.len(), 2);
         assert!(app.tabs.get(0).unwrap().is_dirty());
         std::fs::remove_dir_all(directory).unwrap();
@@ -2598,5 +2746,524 @@ mod tests {
     fn the_command_bar_and_ctrl_k_open_the_same_palette() {
         let app = App::new();
         assert_eq!(app.command_msg("command_palette"), Some(Msg::OpenPalette));
+    }
+}
+
+/// Drives the window the way Dewey does. Each event is answered by
+/// `handle_event`, its message is applied by `update`, and the next frame is
+/// drawn by `view` into a recording painter. The tests click at the rectangles
+/// that frame recorded, so a click lands where its control was drawn.
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    use dewey::backend::test::{RenderOp, TestBackend};
+    use dewey::event::{
+        HitMap, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
+    };
+    use dewey::runtime::Frame;
+    use irondoc_reader::dialogs::Scripted;
+    use irondocuments::doc::Block;
+
+    const WIDTH: f32 = 1400.0;
+    const HEIGHT: f32 = 800.0;
+
+    /// The window as a person sees it: the app, and what its last frame drew.
+    struct Window {
+        app: App,
+        hits: HitMap,
+        backend: TestBackend,
+    }
+
+    impl Window {
+        fn new(app: App) -> Window {
+            let mut window = Window {
+                app,
+                hits: HitMap::new(),
+                backend: TestBackend::new(WIDTH, HEIGHT),
+            };
+            window.draw();
+            window
+        }
+
+        /// One frame: what the window does between events.
+        fn draw(&mut self) {
+            self.backend.clear();
+            self.hits = HitMap::new();
+            let area = self.backend.area();
+            let mut frame = Frame::new(area, &mut self.hits, &mut self.backend);
+            self.app.view(&mut frame);
+        }
+
+        /// One event: answered, applied, then the next frame drawn.
+        fn send(&mut self, event: Event) {
+            if let Some(msg) = self.app.handle_event(event) {
+                let command = self.app.update(msg);
+                assert!(matches!(command, Command::None), "an update asked for a side effect");
+            }
+            self.draw();
+        }
+
+        fn mouse(&mut self, kind: MouseEventKind, position: Position) {
+            self.send(Event::Mouse(MouseEvent {
+                kind,
+                position,
+                modifiers: KeyModifiers::empty(),
+            }));
+        }
+
+        /// A press and a release at `position`, as the window delivers a click.
+        fn click_at(&mut self, position: Position) {
+            self.mouse(MouseEventKind::Click(MouseButton::Left), position);
+            self.mouse(MouseEventKind::Release(MouseButton::Left), position);
+        }
+
+        fn move_to(&mut self, position: Position) {
+            self.mouse(MouseEventKind::Move, position);
+        }
+
+        fn press(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+            self.send(Event::Key(KeyEvent {
+                code,
+                modifiers,
+                kind: KeyEventKind::Press,
+            }));
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.send(Event::TextInput(text.to_string()));
+        }
+
+        /// Where the control that sends `msg` was drawn in the last frame.
+        fn rect_of(&self, msg: &Msg) -> Rect {
+            self.app
+                .buttons
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(_, sent)| sent == msg)
+                .map(|(rect, _)| *rect)
+                .unwrap_or_else(|| panic!("no control is drawn that sends {msg:?}"))
+        }
+
+        /// Click the control that sends `msg`, at its centre.
+        fn click(&mut self, msg: Msg) {
+            let rect = self.rect_of(&msg);
+            self.click_at(centre(rect));
+        }
+
+        /// Some text drawn containing `needle`.
+        fn drawn(&self, needle: &str) -> bool {
+            !self.backend.find_text(needle).is_empty()
+        }
+
+        /// Some text drawn that is exactly `text`.
+        fn drawn_exactly(&self, text: &str) -> bool {
+            self.backend
+                .ops()
+                .iter()
+                .any(|op| matches!(op, RenderOp::Text { text: drawn, .. } if drawn.as_str() == text))
+        }
+
+        /// Whether a label containing `needle` starts inside `rect`.
+        fn label_inside(&self, needle: &str, rect: Rect) -> bool {
+            self.backend.find_text(needle).iter().any(|op| {
+                matches!(op, RenderOp::Text { position, .. } if rect.contains(*position))
+            })
+        }
+
+        fn filled(&self, rect: Rect, color: Color) -> bool {
+            self.backend.ops().iter().any(|op| {
+                matches!(op, RenderOp::FillRect { rect: r, color: c, .. } if *r == rect && *c == color)
+            })
+        }
+    }
+
+    fn centre(rect: Rect) -> Position {
+        Position::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0)
+    }
+
+    fn window() -> Window {
+        Window::new(App::with_dialogs(Box::new(Scripted::default())))
+    }
+
+    fn windowed(dialogs: Scripted) -> Window {
+        Window::new(App::with_dialogs(Box::new(dialogs)))
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "irondoc-g15-{name}-{}-{}",
+            std::process::id(),
+            RecoveryStore::new_id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    /// A saved, empty document on disk, to open from a dialog or the command line.
+    fn saved_document(path: &Path) {
+        Session::create("document")
+            .unwrap()
+            .save_file(Some(path))
+            .unwrap();
+    }
+
+    fn edit_active(app: &mut App, text: &str) {
+        app.session_mut()
+            .unwrap()
+            .insert_block(ACTOR_USER, None, Block::paragraph(text))
+            .unwrap();
+    }
+
+    fn new_document(window: &mut Window) {
+        window.click(Msg::OpenMenu("Insert"));
+        window.click(Msg::Run("new_document"));
+    }
+
+    #[test]
+    fn a_menu_title_opens_its_dropdown_and_a_second_click_closes_it() {
+        let mut w = window();
+        let title = w.rect_of(&Msg::OpenMenu("File"));
+        assert!(w.label_inside("File", title), "the File label is drawn inside its control");
+        assert!(!w.drawn("Save As..."));
+
+        w.click(Msg::OpenMenu("File"));
+        assert_eq!(w.app.open_menu, Some("File"));
+        assert!(w.drawn("Save As..."), "the dropdown is drawn");
+
+        w.click(Msg::OpenMenu("File"));
+        assert_eq!(w.app.open_menu, None);
+        assert!(!w.drawn("Save As..."), "the dropdown is gone");
+    }
+
+    #[test]
+    fn escape_closes_an_open_dropdown_and_another_title_switches_it() {
+        let mut w = window();
+        w.click(Msg::OpenMenu("Edit"));
+        assert!(w.drawn("Undo"));
+        w.press(KeyCode::Esc, KeyModifiers::empty());
+        assert_eq!(w.app.open_menu, None);
+        assert!(!w.drawn("Undo"));
+
+        w.click(Msg::OpenMenu("File"));
+        w.click(Msg::OpenMenu("View"));
+        assert_eq!(w.app.open_menu, Some("View"));
+        assert!(w.drawn("Zoom in"));
+        assert!(!w.drawn("Save As..."));
+    }
+
+    #[test]
+    fn a_file_item_runs_its_command_through_the_dialog() {
+        let dir = scratch("file-items");
+        let saved = dir.join("saved.adf");
+        let existing = dir.join("existing.adf");
+        saved_document(&existing);
+        let mut w = windowed(Scripted {
+            opens: vec![Some(existing.clone())],
+            saves: vec![Some(saved.clone())],
+            ..Scripted::default()
+        });
+        new_document(&mut w);
+        assert_eq!(w.app.tabs.len(), 1);
+
+        w.click(Msg::OpenMenu("File"));
+        w.click(Msg::Run("save_as"));
+        assert!(saved.exists(), "Save As wrote the path the dialog chose: {}", w.app.status);
+        assert!(w.app.status.starts_with("Saved"), "{}", w.app.status);
+
+        w.click(Msg::OpenMenu("File"));
+        w.click(Msg::Run("open"));
+        assert_eq!(w.app.tabs.len(), 2, "Open added the chosen file: {}", w.app.status);
+        assert_eq!(w.app.tabs.active_index(), Some(1));
+
+        // A cancelled dialog changes nothing.
+        w.click(Msg::OpenMenu("File"));
+        w.click(Msg::Run("open"));
+        assert_eq!(w.app.tabs.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_command_box_opens_the_palette_typing_filters_it_and_escape_closes_it() {
+        let mut w = window();
+        let bar = w.rect_of(&Msg::OpenPalette);
+        assert!(w.label_inside("Find or run a command", bar));
+
+        w.click(Msg::OpenPalette);
+        assert!(w.app.command_palette.is_some());
+        assert!(w.drawn("Type a command"));
+
+        w.type_text("undo");
+        assert_eq!(w.app.command_palette.as_ref().unwrap().query, "undo");
+        assert!(w.drawn("> undo"));
+        assert!(w.drawn("Undo"));
+        assert!(!w.drawn("Save As..."), "entries that do not match are not drawn");
+
+        w.type_text("zzz");
+        assert!(w.drawn("No command matches"));
+
+        w.press(KeyCode::Esc, KeyModifiers::empty());
+        assert!(w.app.command_palette.is_none());
+    }
+
+    #[test]
+    fn enter_runs_the_selected_palette_entry_and_down_moves_the_selection() {
+        let mut w = window();
+        w.click(Msg::OpenPalette);
+        w.type_text("new");
+        // The three "New" entries match in menu order.
+        w.press(KeyCode::Down, KeyModifiers::empty());
+        assert_eq!(w.app.command_palette.as_ref().unwrap().selected, 1);
+        w.press(KeyCode::Enter, KeyModifiers::empty());
+
+        assert!(w.app.command_palette.is_none(), "running an entry closes the palette");
+        assert_eq!(w.app.tabs.len(), 1);
+        assert!(
+            w.app.session().unwrap().workbook().is_some(),
+            "the second entry, New spreadsheet, is the one that ran"
+        );
+    }
+
+    #[test]
+    fn a_rail_icon_switches_workspace_only_when_it_is_enabled() {
+        let mut w = window();
+        let rail = chrome::shell(w.backend.area(), w.app.inspector_open).rail;
+        assert_eq!(
+            w.rect_of(&Msg::Run("ws_spreadsheets")),
+            chrome::rail_button(rail, 1),
+            "the control is drawn where the layout puts it"
+        );
+
+        w.click_at(centre(chrome::rail_button(rail, 1)));
+        assert_eq!(w.app.workspace, Workspace::Spreadsheets);
+
+        let status = w.app.status.clone();
+        w.click_at(centre(chrome::rail_button(rail, 2)));
+        assert_eq!(w.app.workspace, Workspace::Spreadsheets, "disabled Notes does nothing");
+        assert_eq!(w.app.status, status);
+    }
+
+    #[test]
+    fn hovering_a_rail_icon_names_it_and_disabled_icons_say_why_not() {
+        let mut w = window();
+        let rail = chrome::shell(w.backend.area(), w.app.inspector_open).rail;
+
+        w.move_to(centre(chrome::rail_button(rail, 1)));
+        assert!(w.drawn_exactly("Spreadsheets"), "an enabled icon shows its workspace name");
+
+        w.move_to(centre(chrome::rail_button(rail, 2)));
+        assert!(w.drawn_exactly("Notes is not available yet"));
+
+        w.move_to(Position::new(800.0, 400.0));
+        assert!(!w.drawn_exactly("Spreadsheets"), "the tip goes when the pointer leaves");
+    }
+
+    #[test]
+    fn clicking_a_tab_activates_it() {
+        let mut w = window();
+        new_document(&mut w);
+        new_document(&mut w);
+        assert_eq!(w.app.tabs.active_index(), Some(1));
+        w.click(Msg::ActivateTab(0));
+        assert_eq!(w.app.tabs.active_index(), Some(0));
+    }
+
+    #[test]
+    fn a_clean_tabs_close_control_closes_it_without_asking() {
+        let mut w = window();
+        new_document(&mut w);
+        new_document(&mut w);
+        w.click(Msg::CloseTabAt(0));
+        assert_eq!(w.app.tabs.len(), 1);
+        assert!(w.app.confirm_close.is_none());
+    }
+
+    #[test]
+    fn a_dirty_tabs_close_control_asks_and_discard_drops_it() {
+        let dir = scratch("discard");
+        let mut w = windowed(Scripted::default());
+        new_document(&mut w);
+        edit_active(&mut w.app, "Unsaved.");
+        new_document(&mut w);
+        w.draw();
+
+        w.click(Msg::CloseTabAt(0));
+        assert_eq!(w.app.confirm_close, Some(0));
+        assert!(w.drawn("Save changes to"), "the Save / Discard / Cancel prompt is drawn");
+        assert_eq!(w.app.tabs.len(), 2, "nothing closes before the answer");
+
+        w.click(Msg::ConfirmClose(CloseChoice::Discard));
+        assert!(w.app.confirm_close.is_none());
+        assert_eq!(w.app.tabs.len(), 1);
+        assert!(!w.drawn("Save changes to"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cancel_keeps_a_dirty_tab_open_with_its_edits() {
+        let mut w = window();
+        new_document(&mut w);
+        edit_active(&mut w.app, "Kept.");
+        new_document(&mut w);
+        w.draw();
+
+        w.click(Msg::CloseTabAt(0));
+        w.click(Msg::ConfirmClose(CloseChoice::Cancel));
+        assert!(w.app.confirm_close.is_none());
+        assert_eq!(w.app.tabs.len(), 2);
+        assert!(w.app.tabs.get(0).unwrap().is_dirty());
+    }
+
+    #[test]
+    fn save_in_the_prompt_writes_the_tab_then_closes_it_and_a_cancelled_save_keeps_it() {
+        let dir = scratch("save-prompt");
+        let path = dir.join("saved.adf");
+        let mut w = windowed(Scripted {
+            saves: vec![Some(path.clone())],
+            ..Scripted::default()
+        });
+        new_document(&mut w);
+        edit_active(&mut w.app, "To be saved.");
+        new_document(&mut w);
+        w.draw();
+        w.click(Msg::CloseTabAt(0));
+        w.click(Msg::ConfirmClose(CloseChoice::Save));
+        assert!(path.exists(), "{}", w.app.status);
+        assert_eq!(w.app.tabs.len(), 1);
+
+        // No path is chosen (the dialog is cancelled): the tab stays open, dirty.
+        let mut w = windowed(Scripted::default());
+        new_document(&mut w);
+        edit_active(&mut w.app, "Not saved.");
+        new_document(&mut w);
+        w.draw();
+        w.click(Msg::CloseTabAt(0));
+        w.click(Msg::ConfirmClose(CloseChoice::Save));
+        assert_eq!(w.app.tabs.len(), 2, "a cancelled Save As closes nothing");
+        assert!(w.app.tabs.get(0).unwrap().is_dirty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_shortcuts_work_from_key_presses_and_not_from_their_releases() {
+        let dir = scratch("shortcuts");
+        let existing = dir.join("existing.adf");
+        saved_document(&existing);
+        let mut w = windowed(Scripted {
+            opens: vec![Some(existing)],
+            ..Scripted::default()
+        });
+        let ctrl = KeyModifiers::CONTROL;
+
+        w.press(KeyCode::Char('k'), ctrl);
+        assert!(w.app.command_palette.is_some(), "Ctrl+K opens the palette");
+        w.press(KeyCode::Char('k'), ctrl);
+        assert!(w.app.command_palette.is_none(), "and again closes it");
+
+        w.send(Event::Key(KeyEvent {
+            code: KeyCode::Char('k'),
+            modifiers: ctrl,
+            kind: KeyEventKind::Release,
+        }));
+        assert!(w.app.command_palette.is_none(), "a release runs nothing");
+
+        w.press(KeyCode::Char('o'), ctrl);
+        assert_eq!(w.app.tabs.len(), 1, "Ctrl+O opens the chosen file");
+
+        new_document(&mut w);
+        assert_eq!(w.app.tabs.active_index(), Some(1));
+        w.press(KeyCode::Tab, ctrl);
+        assert_eq!(w.app.tabs.active_index(), Some(0), "Ctrl+Tab moves on, wrapping");
+
+        w.press(KeyCode::Char('w'), ctrl);
+        assert_eq!(w.app.tabs.len(), 1, "Ctrl+W closes a clean tab");
+
+        edit_active(&mut w.app, "Dirty now.");
+        w.draw();
+        w.press(KeyCode::Char('w'), ctrl);
+        assert_eq!(w.app.confirm_close, Some(0), "Ctrl+W on a dirty tab asks first");
+        w.press(KeyCode::Esc, KeyModifiers::empty());
+        assert!(w.app.confirm_close.is_none());
+        assert_eq!(w.app.tabs.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hovering_a_control_lightens_it_and_the_selected_one_keeps_its_colour() {
+        let mut w = window();
+        let palette = w.app.palette();
+        let edit = w.rect_of(&Msg::OpenMenu("Edit"));
+        assert!(!w.filled(edit, palette.hover));
+
+        w.move_to(centre(edit));
+        assert!(w.filled(edit, palette.hover), "a hovered title is drawn in the hover colour");
+
+        w.click(Msg::OpenMenu("Edit"));
+        assert!(w.filled(edit, palette.selection), "an open title keeps the selection colour");
+        assert!(!w.filled(edit, palette.hover));
+
+        w.move_to(Position::new(800.0, 400.0));
+        w.click_at(Position::new(800.0, 400.0));
+        assert!(!w.filled(edit, palette.selection), "closing the menu clears the open state");
+    }
+
+    #[test]
+    fn a_click_needs_no_earlier_pointer_movement() {
+        // The window receives a click with its position and nothing else, so
+        // no hover state is required for a control to answer.
+        let mut w = window();
+        let file = w.rect_of(&Msg::OpenMenu("File"));
+        w.click_at(centre(file));
+        assert_eq!(w.app.open_menu, Some("File"));
+    }
+
+    #[test]
+    fn every_file_on_the_command_line_opens_in_its_own_tab_and_the_first_is_shown() {
+        let dir = scratch("cli");
+        let first = dir.join("first.adf");
+        let second = dir.join("second.adf");
+        saved_document(&first);
+        saved_document(&second);
+        let names: Vec<String> = [&first, &second]
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+
+        let mut app = App::with_dialogs(Box::new(Scripted::default()));
+        app.open_paths(&names);
+        assert_eq!(app.tabs.len(), 2, "one tab per file");
+        assert_eq!(app.tabs.active_index(), Some(0), "the first file is the one shown");
+
+        let mut single = App::with_dialogs(Box::new(Scripted::default()));
+        single.open_paths(&names[..1]);
+        assert_eq!(single.tabs.len(), 1);
+        assert_eq!(single.tabs.active_index(), Some(0), "a single file behaves as it always did");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn command_line_flags_are_not_files() {
+        let paths = paths_from_arguments(
+            ["--capabilities-check", "a.adf", "b.pdf"].iter().map(|s| s.to_string()),
+        );
+        assert_eq!(paths, ["a.adf", "b.pdf"]);
+    }
+
+    #[test]
+    fn dropped_files_each_open_in_a_tab() {
+        let dir = scratch("drop");
+        let first = dir.join("first.adf");
+        let second = dir.join("second.adf");
+        saved_document(&first);
+        saved_document(&second);
+        let mut w = window();
+        w.send(Event::FileDrop(vec![
+            first.to_string_lossy().into_owned(),
+            second.to_string_lossy().into_owned(),
+        ]));
+        assert_eq!(w.app.tabs.len(), 2, "every dropped file opens: {}", w.app.status);
+        assert_eq!(w.app.tabs.active_index(), Some(0));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

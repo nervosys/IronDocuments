@@ -32,6 +32,7 @@ pub mod glyphs;
 pub mod mobile;
 pub mod ontology;
 pub mod palette;
+pub mod ribbon;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod recovery;
 pub mod session;

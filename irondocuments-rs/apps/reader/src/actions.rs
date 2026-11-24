@@ -75,6 +75,13 @@ pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> V
     execute_as(session, action, params, ACTOR_AGENT)
 }
 
+/// Run an action as the person at the window. The ribbon's buttons come here:
+/// the same dispatcher an agent uses, attributed to the person, so a human
+/// write is recorded as theirs. Agents keep [`execute`], which proposes.
+pub fn execute_for_person(session: &mut Option<Session>, action: &str, params: &Value) -> Value {
+    execute_as(session, action, params, crate::session::ACTOR_USER)
+}
+
 /// Actor selection is supplied by the host, never by request parameters.
 pub(crate) fn execute_as(
     session: &mut Option<Session>,

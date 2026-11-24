@@ -61,6 +61,7 @@ pub fn capabilities() -> serde_json::Value {
             .collect::<Vec<_>>(),
         "writes": ["adf", "markdown", "html", "text", "csv", "xlsx", "ods", "docx"],
         "chrome": chrome_commands_json(),
+        "ribbon": crate::ribbon::ribbon_json(),
         // Taken from the dispatcher's own list, so this cannot advertise an
         // action the app does not implement.
         "actions": crate::actions::ACTIONS,
@@ -205,6 +206,14 @@ pub enum Binding {
     /// Changes only window state (view, display, workspace selection). Carries
     /// the reason it has no agent equivalent.
     GuiOnly(&'static str),
+    /// Drawn, disabled, and never run. `action` is the capability the control
+    /// will call once the engine has it. It must be listed in [`PLANNED`] and
+    /// must not be in `actions::ACTIONS` yet. `reason` says what it waits for.
+    /// The palette does not offer it.
+    Planned {
+        action: &'static str,
+        reason: &'static str,
+    },
 }
 
 /// One entry in the window's command registry: a menu item, a rail button or a
@@ -230,8 +239,33 @@ pub const NATIVE_RECOVERY_ACTIONS: [&str; 4] = [
     "discard_checkpoint",
 ];
 
-const VIEW_STATE: &str = "changes only which view the window shows; no document state";
-const DISPLAY: &str = "a display preference; no document state";
+/// The reason most view controls give for having no agent action.
+pub const VIEW_STATE: &str = "changes only which view the window shows; no document state";
+/// The reason display preferences give.
+pub const DISPLAY: &str = "a display preference; no document state";
+
+/// Capabilities that ribbon buttons are drawn for before the engine has them.
+/// Each name is a [`Binding::Planned`] action. The list is the reviewable
+/// backlog: a name leaves it when it joins `actions::ACTIONS`.
+pub const PLANNED: &[&str] = &[
+    "clipboard_cut", "clipboard_copy", "clipboard_paste", "copy_range", "format_painter",
+    "format_text", "clear_format", "format_list", "format_paragraph", "set_line_spacing",
+    "set_block_style", "find_replace", "select_all", "insert_page_break", "insert_table",
+    "insert_picture", "insert_link", "set_header_footer", "insert_field", "insert_text",
+    "insert_text_box", "insert_footnote", "add_comment", "delete_comment", "list_comments",
+    "track_changes", "review_next_change", "spell_check", "thesaurus", "word_count",
+    "set_page_setup", "set_print_area", "set_print_titles", "print", "set_font_family", "set_font_size", "set_script",
+    "set_border_style", "set_vertical_align", "set_indent", "merge_cells",
+    "set_number_format", "define_cell_style", "insert_cells", "delete_cells",
+    "set_row_height", "set_column_width", "set_hidden", "insert_formula", "sort_range",
+    "filter_range", "freeze_panes", "format_as_table", "insert_chart", "create_pivot_table",
+    "insert_function", "define_name", "trace_precedents", "trace_dependents",
+    "show_formulas", "set_data_validation", "group_rows", "protect_sheet",
+    "set_gridlines_visible", "new_slide", "duplicate_slide", "delete_slide", "move_slide",
+    "set_slide_layout", "insert_shape", "set_theme", "set_background", "set_transition",
+    "set_animation", "preview_animation", "start_presentation", "record_timings",
+    "set_speaker_notes", "show_slide_sorter", "new_page", "new_section", "add_tag", "add_ink",
+];
 
 /// Every command the window offers. Order is the order items appear in menus.
 pub const CHROME_COMMANDS: &[ChromeCommand] = &[
@@ -248,7 +282,7 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
     ChromeCommand { id: "redo", menu: "Edit", label: "Redo", shortcut: "Ctrl+Shift+Z", binding: Binding::Action("redo") },
     ChromeCommand { id: "delete_block", menu: "Edit", label: "Delete selected block", shortcut: "", binding: Binding::Action("delete_block") },
 
-    ChromeCommand { id: "new_document", menu: "Insert", label: "New document", shortcut: "", binding: Binding::Action("create") },
+    ChromeCommand { id: "new_document", menu: "Insert", label: "New document", shortcut: "Ctrl+N", binding: Binding::Action("create") },
     ChromeCommand { id: "new_spreadsheet", menu: "Insert", label: "New spreadsheet", shortcut: "", binding: Binding::Action("create") },
     ChromeCommand { id: "new_presentation", menu: "Insert", label: "New slides", shortcut: "", binding: Binding::Action("create") },
 
@@ -261,8 +295,9 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
     ChromeCommand { id: "zoom_out", menu: "View", label: "Zoom out", shortcut: "-", binding: Binding::GuiOnly("viewport zoom; no document state") },
     ChromeCommand { id: "toggle_inspector", menu: "View", label: "Inspector", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },
     ChromeCommand { id: "theme_dark", menu: "View", label: "Dark theme", shortcut: "", binding: Binding::GuiOnly(DISPLAY) },
+    ChromeCommand { id: "ribbon_pin", menu: "View", label: "Ribbon always open", shortcut: "Ctrl+F1", binding: Binding::GuiOnly(VIEW_STATE) },
 
-    ChromeCommand { id: "find", menu: "Tools", label: "Find", shortcut: "/", binding: Binding::Action("search") },
+    ChromeCommand { id: "find", menu: "Tools", label: "Find", shortcut: "Ctrl+F", binding: Binding::Action("search") },
     ChromeCommand { id: "previous_page", menu: "Tools", label: "Previous page", shortcut: "Left", binding: Binding::Action("goto_page") },
     ChromeCommand { id: "next_page", menu: "Tools", label: "Next page", shortcut: "Right", binding: Binding::Action("goto_page") },
 
@@ -274,6 +309,14 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
     ChromeCommand { id: "tab_close", menu: "Tabs", label: "Close this tab", shortcut: "", binding: Binding::GuiOnly("the close control on each tab; an agent closes a tab with close(index), which Close tab also offers") },
 ];
 
+/// A planned binding is honest only when its capability is on the backlog,
+/// is not yet an action, and says what it is waiting for.
+pub fn planned_is_declared(action: &str, reason: &str) -> bool {
+    PLANNED.contains(&action)
+        && !crate::actions::ACTIONS.contains(&action)
+        && !reason.trim().is_empty()
+}
+
 /// The chrome commands as data for `capabilities`: each one names its action or
 /// its reason for having none.
 pub fn chrome_commands_json() -> serde_json::Value {
@@ -284,6 +327,9 @@ pub fn chrome_commands_json() -> serde_json::Value {
                 let binding = match command.binding {
                     Binding::Action(action) => serde_json::json!({"action": action}),
                     Binding::GuiOnly(reason) => serde_json::json!({"gui_only": reason}),
+                    Binding::Planned { action, reason } => {
+                        serde_json::json!({"planned": action, "reason": reason})
+                    }
                 };
                 serde_json::json!({
                     "id": command.id,
@@ -316,6 +362,11 @@ mod tests {
                 Binding::GuiOnly(reason) => assert!(
                     !reason.trim().is_empty(),
                     "{} is GUI-only without a reason",
+                    command.id
+                ),
+                Binding::Planned { action, reason } => assert!(
+                    planned_is_declared(action, reason),
+                    "{} is planned as {action} without a listed capability and reason",
                     command.id
                 ),
             }

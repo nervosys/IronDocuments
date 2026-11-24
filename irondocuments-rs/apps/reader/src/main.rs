@@ -17,14 +17,15 @@
 
 use irondoc_reader::chrome::{self, Workspace};
 use irondoc_reader::dialogs::FileDialogs;
-use irondoc_reader::ontology::CHROME_COMMANDS;
+use irondoc_reader::ontology::{Binding, CHROME_COMMANDS};
 use irondoc_reader::palette::{self, Target};
 use irondoc_reader::recovery::RecoveryStore;
+use irondoc_reader::ribbon;
 use irondoc_reader::tabs::{DIRTY_CLOSE_REFUSAL, Tab, TabStrip};
 use irondoc_reader::theme::{Mode, Palette};
 use irondoc_reader::{actions, canvas, ontology, session};
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 
 use dewey::event::KeyModifiers;
@@ -54,6 +55,21 @@ const TAB_MIN_WIDTH: f32 = 120.0;
 const PALETTE_ROWS: usize = 8;
 /// Width of the command palette.
 const PALETTE_WIDTH: f32 = 460.0;
+/// The cell the spreadsheet ribbon writes to, as (row, column). The grid has no
+/// selection yet (GUI_RIBBON R2), so the cell-formatting buttons act on A1.
+const ACTIVE_CELL: (u32, u32) = (0, 0);
+/// The same cell in the A1 notation a `set_style` scope takes.
+const ACTIVE_RANGE: &str = "A1";
+/// The fixed swatches the Red font and Yellow fill buttons apply. A colour
+/// picker is a later control; these two keep the buttons honest about what
+/// they do.
+const RED_FONT: &str = "#C00000";
+const YELLOW_FILL: &str = "#FFEE00";
+/// Stable agent ids for the ribbon's tabs.
+const RIBBON_TAB_IDS: [&str; 8] = [
+    "ribbon_tab_0", "ribbon_tab_1", "ribbon_tab_2", "ribbon_tab_3", "ribbon_tab_4",
+    "ribbon_tab_5", "ribbon_tab_6", "ribbon_tab_7",
+];
 
 /// Stable agent ids for the tab and palette controls. Dewey wants a `'static`
 /// id per control, so the controls take their id from these by position.
@@ -181,6 +197,20 @@ struct App {
     /// Where the pointer was last seen over the window. Drives hover
     /// backgrounds and the rail's tooltips; a click does not need it.
     pointer: Option<Position>,
+    /// The ribbon tab shown, as an index into the workspace's tabs.
+    ribbon_tab: usize,
+    /// Keeps the ribbon's groups open even where the window would collapse them.
+    ribbon_pinned: bool,
+    /// A collapsed ribbon's groups, opened by clicking its tab.
+    ribbon_peek: bool,
+    /// How far the group band is scrolled, in pixels. The view clamps it.
+    ribbon_scroll: f32,
+    /// The window's size as last drawn. The ribbon's collapse rule reads it,
+    /// because an update arrives without a frame.
+    last_area: Cell<Rect>,
+    /// What each drawn toolbar and ribbon control says on hover, by its
+    /// rectangle. Rebuilt every frame with the controls.
+    tips: RefCell<Vec<(Rect, String)>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -242,6 +272,14 @@ enum Msg {
     PaletteMove(isize),
     /// Run the entry at this index of what the query matches.
     PaletteRun(usize),
+    /// Show a ribbon tab. In a collapsed ribbon the active tab toggles its groups.
+    RibbonTab(usize),
+    /// Run a ribbon button that has no menu item of its own, by id.
+    Ribbon(&'static str),
+    /// Scroll the ribbon's group band by this many pixels.
+    RibbonScroll(f32),
+    /// Keep the ribbon's groups open at every size, or let them collapse.
+    ToggleRibbonPin,
 }
 
 impl App {
@@ -271,7 +309,29 @@ impl App {
             command_palette: None,
             confirm_close: None,
             pointer: None,
+            ribbon_tab: 0,
+            ribbon_pinned: false,
+            ribbon_peek: false,
+            ribbon_scroll: 0.0,
+            last_area: Cell::new(Rect::new(0.0, 0.0, 1400.0, 800.0)),
+            tips: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Whether the ribbon's groups are drawn in place, from the last window size.
+    fn ribbon_expanded(&self) -> bool {
+        let content = chrome::shell(self.last_area.get(), self.inspector_open).content;
+        chrome::ribbon_expanded(content, self.ribbon_pinned)
+    }
+
+    /// The tab shown, clamped to the current workspace's tabs.
+    fn ribbon_tab_index(&self) -> usize {
+        self.ribbon_tab
+            .min(ribbon::tabs(self.workspace).len().saturating_sub(1))
+    }
+
+    fn ribbon_tab_name(&self) -> &'static str {
+        ribbon::tabs(self.workspace)[self.ribbon_tab_index()]
     }
 
     fn palette(&self) -> Palette {
@@ -349,7 +409,9 @@ impl App {
             "ws_spreadsheets" => Msg::ShowWorkspace(Workspace::Spreadsheets),
             "ws_notes" => Msg::ShowWorkspace(Workspace::Notes),
             "ws_slides" => Msg::ShowWorkspace(Workspace::Slides),
-            _ => return None,
+            "ribbon_pin" => Msg::ToggleRibbonPin,
+            // A ribbon button with no menu item of its own runs through the ribbon.
+            _ => return ribbon::find_button(id).map(|button| Msg::Ribbon(button.id)),
         })
     }
 
@@ -870,8 +932,39 @@ impl Model for App {
             Msg::BackspaceQuery => {
                 self.query.pop();
             }
+            Msg::RibbonTab(index) => {
+                self.open_menu = None;
+                let index = index.min(ribbon::tabs(self.workspace).len().saturating_sub(1));
+                if index == self.ribbon_tab_index() && !self.ribbon_expanded() {
+                    // A collapsed ribbon: the active tab's groups open and close.
+                    self.ribbon_peek = !self.ribbon_peek;
+                } else {
+                    if index != self.ribbon_tab {
+                        self.ribbon_scroll = 0.0;
+                    }
+                    self.ribbon_tab = index;
+                    self.ribbon_peek = !self.ribbon_expanded();
+                }
+            }
+            Msg::RibbonScroll(delta) => {
+                self.ribbon_scroll = (self.ribbon_scroll + delta).max(0.0);
+            }
+            Msg::ToggleRibbonPin => {
+                self.ribbon_pinned = !self.ribbon_pinned;
+                self.ribbon_peek = false;
+                self.status = if self.ribbon_pinned {
+                    "The ribbon stays open.".into()
+                } else {
+                    "The ribbon collapses in a small window.".into()
+                };
+            }
+            Msg::Ribbon(id) => {
+                self.ribbon_peek = false;
+                self.run_ribbon(id);
+            }
             Msg::Run(id) => {
                 self.open_menu = None;
+                self.ribbon_peek = false;
                 return match self.command_msg(id) {
                     Some(command) => self.update(command),
                     None => {
@@ -1048,7 +1141,9 @@ impl Model for App {
         // it. A later entry is drawn on top, so `handle_event` tries the last
         // registered control first.
         self.buttons.borrow_mut().clear();
+        self.tips.borrow_mut().clear();
         let area = frame.area;
+        self.last_area.set(area);
         let palette = self.palette();
         frame.painter().fill_rect(area, palette.window, 0.0);
         let shell = chrome::shell(area, self.inspector_open);
@@ -1056,12 +1151,13 @@ impl Model for App {
         self.view_menu_bar(shell.menu, frame);
         self.view_tabs(shell.tabs, frame);
         self.view_rail(shell.rail, frame);
-        self.view_content(shell.content, frame);
+        self.view_ribbon(shell.content, frame);
         if self.inspector_open {
             self.view_inspector(shell.inspector, frame);
         }
         self.view_status(shell.status, frame);
         self.view_rail_tooltip(shell.rail, frame);
+        self.view_tip(frame);
         if let Some(menu) = self.open_menu {
             self.view_dropdown(menu, frame);
         }
@@ -1351,6 +1447,7 @@ impl App {
         // While the palette is open the bar shows the selection colour, so it
         // reads as the control that opened what is on screen.
         let bar = Rect::new(area.right() - 16.0 - 280.0, area.y + 5.0, 280.0, area.height - 10.0);
+        self.view_quick_access(bar.x - 8.0, area, frame);
         let bar_background = if self.command_palette.is_some() {
             palette.selection
         } else {
@@ -1365,6 +1462,366 @@ impl App {
             palette.text,
             frame,
         );
+    }
+
+    /// The Quick Access Toolbar: the five standard buttons, in the menu bar just
+    /// before the command bar. Each is a registry command, so the menu item and
+    /// the toolbar button run the same message.
+    fn view_quick_access(&self, right: f32, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let rects = ribbon::quick_access_rects(right, area.y, area.height);
+        for (&(id, glyph), rect) in ribbon::QUICK_ACCESS.iter().zip(rects) {
+            let Some(command) = ribbon::registry_entry(id) else {
+                continue;
+            };
+            self.chip("", id, Msg::Run(id), rect, palette.surface, palette.text, frame);
+            ribbon::draw_glyph(frame.painter(), glyph, rect, palette.text);
+            self.tips
+                .borrow_mut()
+                .push((rect, ribbon::command_tooltip(command)));
+        }
+    }
+
+    /// The ribbon: the tab row, and the group band under it when it is open.
+    /// A collapsed ribbon draws its band over the canvas when its tab is opened,
+    /// so the page does not move.
+    fn view_ribbon(&self, content: Rect, frame: &mut Frame<'_>) {
+        let expanded = self.ribbon_expanded();
+        let (_, canvas) = chrome::ribbon_band(content, expanded);
+        self.view_content(canvas, frame);
+
+        let palette = self.palette();
+        let row = Rect::new(content.x, content.y, content.width, chrome::RIBBON_TAB_ROW.min(content.height));
+        frame.painter().fill_rect(row, palette.surface, 0.0);
+        frame.painter().line(
+            Position::new(row.x, row.bottom() - 0.5),
+            Position::new(row.right(), row.bottom() - 0.5),
+            palette.border,
+            1.0,
+        );
+        self.view_ribbon_tabs(row, frame);
+        if expanded || self.ribbon_peek {
+            self.view_ribbon_groups(chrome::ribbon_group_band(content), frame);
+        }
+    }
+
+    fn view_ribbon_tabs(&self, row: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let active = self.ribbon_tab_index();
+        let rects = ribbon::tab_rects(self.workspace, row);
+        for (index, (name, rect)) in ribbon::tabs(self.workspace).iter().zip(rects).enumerate() {
+            let selected = index == active;
+            let background = if selected { palette.raised } else { palette.surface };
+            let agent = RIBBON_TAB_IDS[index.min(RIBBON_TAB_IDS.len() - 1)];
+            self.chip(name, agent, Msg::RibbonTab(index), rect, background, palette.text, frame);
+            if selected {
+                frame.painter().fill_rect(
+                    Rect::new(rect.x, rect.bottom() - 2.0, rect.width, 2.0),
+                    palette.accent,
+                    0.0,
+                );
+            }
+        }
+    }
+
+    /// The group band of the active tab: each group's buttons, its name under
+    /// them, and scroll arrows when the groups are wider than the band.
+    fn view_ribbon_groups(&self, band: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        frame.painter().fill_rect(band, palette.panel, 0.0);
+        frame.painter().line(
+            Position::new(band.x, band.bottom() - 0.5),
+            Position::new(band.right(), band.bottom() - 0.5),
+            palette.border,
+            1.0,
+        );
+        let layout = ribbon::layout(self.workspace, self.ribbon_tab_name(), band, self.ribbon_scroll);
+        frame.painter().push_clip(layout.viewport);
+        for (name, group) in &layout.groups {
+            Label::new(*name)
+                .fg(palette.text_muted)
+                .text_size(11.0)
+                .render(Rect::new(group.x + 8.0, band.y + 50.0, (group.width - 16.0).max(0.0), 16.0), frame);
+        }
+        for placed in layout.visible() {
+            self.view_ribbon_button(&placed, frame);
+        }
+        frame.painter().pop_clip();
+        if layout.overflow {
+            let left = Rect::new(band.x, band.y, ribbon::ARROW_WIDTH, band.height);
+            let right = Rect::new(band.right() - ribbon::ARROW_WIDTH, band.y, ribbon::ARROW_WIDTH, band.height);
+            self.chip("<", "ribbon_scroll_left", Msg::RibbonScroll(-ribbon::SCROLL_STEP), left, palette.surface, palette.text, frame);
+            self.chip(">", "ribbon_scroll_right", Msg::RibbonScroll(ribbon::SCROLL_STEP), right, palette.surface, palette.text, frame);
+        }
+    }
+
+    /// One ribbon button: an icon over its label. A planned button is drawn
+    /// disabled and registers for agents, but has no hit area, so a click
+    /// does nothing, as the rail's disabled icons do.
+    fn view_ribbon_button(&self, placed: &ribbon::Placed, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let button = placed.button;
+        let rect = placed.rect;
+        let planned = matches!(button.binding, Binding::Planned { .. });
+        let colour = if planned { palette.disabled } else { palette.text };
+        let tip = ribbon::button_tooltip(button);
+        self.tips.borrow_mut().push((rect, tip.clone()));
+        if planned {
+            Tooltip::hover_only(tip)
+                .agent_id(button.id)
+                .fg(palette.surface)
+                .render(rect, frame);
+        } else {
+            self.chip("", button.id, Msg::Run(button.id), rect, palette.panel, palette.text, frame);
+        }
+        ribbon::draw_glyph(
+            frame.painter(),
+            button.glyph,
+            Rect::new(rect.x, rect.y + 2.0, rect.width, 22.0),
+            colour,
+        );
+        let style = Style::new().text_size(11.0).resolved_text();
+        let text = fit_title(frame.painter(), button.label, rect.width - 4.0);
+        let width = frame.painter().measure_text(&text, &style).width;
+        Label::new(text)
+            .fg(colour)
+            .text_size(11.0)
+            .render(
+                Rect::new(rect.x + (rect.width - width) / 2.0, rect.y + 26.0, width + 2.0, 16.0),
+                frame,
+            );
+    }
+
+    /// The hover text of the toolbar or ribbon control under the pointer, drawn
+    /// last so nothing covers it.
+    fn view_tip(&self, frame: &mut Frame<'_>) {
+        let Some(pointer) = self.pointer else {
+            return;
+        };
+        let tips = self.tips.borrow();
+        let Some((rect, text)) = tips.iter().rev().find(|(rect, _)| rect.contains(pointer)) else {
+            return;
+        };
+        let palette = self.palette();
+        let style = Style::new().text_size(BODY_TEXT).resolved_text();
+        let width = frame.painter().measure_text(text, &style).width + 20.0;
+        let window = self.last_area.get();
+        let x = rect.x.min(window.right() - width).max(window.x);
+        let panel = Rect::new(x, rect.bottom() + 4.0, width, 24.0);
+        frame.painter().fill_rect(panel, palette.raised, 6.0);
+        frame.painter().stroke_rect(panel, palette.border, 1.0, 6.0);
+        Label::new(text.as_str())
+            .fg(palette.text)
+            .text_size(BODY_TEXT)
+            .render(Rect::new(panel.x + 6.0, panel.y, panel.width - 6.0, panel.height), frame);
+    }
+
+    /// Run a ribbon button. Each one calls the same action a menu item or an
+    /// agent would, attributed to the person at the window. A planned button
+    /// says what it waits for and changes nothing.
+    fn run_ribbon(&mut self, id: &'static str) {
+        let Some(button) = ribbon::find_button(id) else {
+            self.status = format!("No command {id}.");
+            return;
+        };
+        let label = button.label;
+        if let Binding::Planned { reason, .. } = button.binding {
+            self.status = format!("{label} is not available yet: {reason}.");
+            return;
+        }
+        match id {
+            "cell_bold" => self.restyle(label, |look| flip(look, "bold")),
+            "cell_italic" => self.restyle(label, |look| flip(look, "italic")),
+            "cell_strike" => self.restyle(label, |look| flip(look, "strike")),
+            "cell_underline" => self.restyle(label, |look| {
+                let none = look["font"]["underline"].as_str().is_some_and(|value| value.eq_ignore_ascii_case("none"));
+                look["font"]["underline"] = serde_json::json!(if none { "single" } else { "none" });
+            }),
+            "cell_red_font" => self.restyle(label, |look| look["font"]["color"] = serde_json::json!(RED_FONT)),
+            "cell_yellow_fill" => self.restyle(label, |look| {
+                look["fill"] = serde_json::json!({"pattern": 1, "fg": YELLOW_FILL, "bg": "auto"});
+            }),
+            "cell_border_all" => self.restyle(label, |look| {
+                for edge in ["left", "right", "top", "bottom"] {
+                    look["border"][edge] = serde_json::json!({"style": "thin", "color": "auto"});
+                }
+            }),
+            "cell_border_bottom" => self.restyle(label, |look| {
+                look["border"]["bottom"] = serde_json::json!({"style": "thin", "color": "auto"});
+            }),
+            "cell_border_none" => self.restyle(label, |look| {
+                for edge in ["left", "right", "top", "bottom"] {
+                    look["border"][edge] = serde_json::json!({"style": "none", "color": "auto"});
+                }
+            }),
+            "cell_align_left" => self.restyle(label, |look| look["align"]["horizontal"] = serde_json::json!("left")),
+            "cell_align_centre" => self.restyle(label, |look| look["align"]["horizontal"] = serde_json::json!("center")),
+            "cell_align_right" => self.restyle(label, |look| look["align"]["horizontal"] = serde_json::json!("right")),
+            "cell_wrap" => self.restyle(label, |look| flip_in(look, "align", "wrap")),
+            "cell_num_general" => self.number_format(label, None),
+            "cell_num_number" => self.number_format(label, Some("0.00")),
+            "cell_num_percent" => self.number_format(label, Some("0%")),
+            "cell_num_date" => self.number_format(label, Some("yyyy-mm-dd")),
+            "cell_clear" => self.spreadsheet_write(
+                label,
+                serde_json::json!({"command": "clear_cell", "sheet": 0, "row": ACTIVE_CELL.0, "column": ACTIVE_CELL.1}),
+            ),
+            "cell_recalc" => self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"})),
+            "doc_style_normal" => self.set_block_style(label, 0),
+            "doc_style_heading_1" => self.set_block_style(label, 1),
+            "doc_style_heading_2" => self.set_block_style(label, 2),
+            "doc_style_heading_3" => self.set_block_style(label, 3),
+            "doc_accept" | "cell_accept" => self.decide_proposal(label, true),
+            "doc_reject" | "cell_reject" => self.decide_proposal(label, false),
+            "cell_find" | "slide_find" | "notes_find" => self.pane = Pane::Search,
+            _ => self.status = format!("{label} is not wired yet."),
+        }
+    }
+
+    /// Apply a change to the active cell's look as the person. The look is the
+    /// cell's current look with `change` applied, so a toggle toggles.
+    fn restyle(&mut self, label: &str, change: impl FnOnce(&mut serde_json::Value)) {
+        let mut look = self.active_look();
+        change(&mut look);
+        let Some(base) = self.base_revision() else {
+            self.status = "Open a spreadsheet first.".into();
+            return;
+        };
+        // A person's edit is applied directly, as `irondoc style` applies it:
+        // the same set_style command the agent proposes, in an execute_transaction
+        // as the person, so it is revision-checked and undoable.
+        let params = serde_json::json!({
+            "base_revision": base,
+            "commands": [{
+                "command": "set_style",
+                "sheet": 0,
+                "scope": {"scope": "cells", "range": ACTIVE_RANGE},
+                "look": look,
+            }],
+        });
+        let result = self.run_for_person("execute_transaction", &params);
+        self.status = outcome(&result, format!("{label} applied to {ACTIVE_RANGE}. Undo reverts it."));
+    }
+
+    /// Set the active cell's number format, by writing the cell's own value back
+    /// with the new format, through `execute_transaction`.
+    fn number_format(&mut self, label: &str, code: Option<&str>) {
+        let cell = self
+            .session()
+            .and_then(Session::workbook)
+            .and_then(|book| {
+                let sheet = book.sheets.first()?;
+                let cell = sheet.cells.iter().find(|cell| (cell.row, cell.column) == ACTIVE_CELL)?;
+                serde_json::to_value(cell).ok()
+            })
+            .unwrap_or_else(|| {
+                serde_json::json!({"row": ACTIVE_CELL.0, "column": ACTIVE_CELL.1, "value": {"type": "empty"}})
+            });
+        let mut cell = cell;
+        cell["number_format"] = match code {
+            Some(code) => serde_json::json!(code),
+            None => serde_json::Value::Null,
+        };
+        self.spreadsheet_write(label, serde_json::json!({"command": "set_cell", "sheet": 0, "cell": cell}));
+    }
+
+    /// Apply one spreadsheet command as the person, at the revision on screen.
+    fn spreadsheet_write(&mut self, label: &str, command: serde_json::Value) {
+        let Some(base) = self.base_revision() else {
+            self.status = "Open a spreadsheet first.".into();
+            return;
+        };
+        let params = serde_json::json!({"base_revision": base, "commands": [command]});
+        let result = self.run_for_person("execute_transaction", &params);
+        self.status = outcome(&result, format!("{label} applied to {ACTIVE_RANGE}."));
+    }
+
+    /// Restyle the outline's selected block, as Normal or a heading, through
+    /// `replace_block`, as the person.
+    fn set_block_style(&mut self, label: &str, level: usize) {
+        let Some(index) = self.selected() else {
+            self.status = format!("{label}: select a block in the outline first.");
+            return;
+        };
+        let Some((id, block)) = self.session().and_then(|session| session.blocks().into_iter().nth(index)) else {
+            self.status = format!("{label}: the selected block is gone.");
+            return;
+        };
+        let mut text = String::new();
+        irondocuments::doc::block_text_into(&block, &mut text);
+        let text = text.trim();
+        let markdown = if level == 0 {
+            text.to_string()
+        } else {
+            format!("{} {text}", "#".repeat(level))
+        };
+        let target = serde_json::json!({"counter": id.counter, "actor": id.actor});
+        let result = self.run_for_person("replace_block", &serde_json::json!({"target": target, "markdown": markdown}));
+        self.status = outcome(&result, format!("{label} applied to the selected block."));
+    }
+
+    /// Accept or reject the oldest proposal waiting for review, as the person.
+    fn decide_proposal(&mut self, label: &str, accept: bool) {
+        let listed = self.run_for_person("list_proposals", &serde_json::json!({}));
+        let pending = listed["proposals"]
+            .as_array()
+            .and_then(|list| list.iter().find(|proposal| proposal["state"] == "pending"))
+            .map(|proposal| proposal["id"].clone());
+        let Some(id) = pending else {
+            self.status = "No proposal is waiting for review.".into();
+            return;
+        };
+        let (action, params, done) = if accept {
+            ("accept_proposal", serde_json::json!({"proposal": id}), "accepted")
+        } else {
+            (
+                "reject_proposal",
+                serde_json::json!({"proposal": id, "reason": "Rejected from the ribbon."}),
+                "rejected",
+            )
+        };
+        let result = self.run_for_person(action, &params);
+        self.status = outcome(&result, format!("{label}: the proposal is {done}."));
+    }
+
+    /// Run an action as the person at the window, on the active tab's session.
+    fn run_for_person(&mut self, action: &str, params: &serde_json::Value) -> serde_json::Value {
+        let Some(tab) = self.tabs.active_mut() else {
+            let mut none = None;
+            return actions::execute_for_person(&mut none, action, params);
+        };
+        let mut slot = tab.take_session();
+        let result = actions::execute_for_person(&mut slot, action, params);
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.put_session(slot);
+        }
+        result
+    }
+
+    /// The look of the active cell, whole, as `set_style` takes it. A cell with
+    /// no look of its own has the default look.
+    fn active_look(&self) -> serde_json::Value {
+        let style = self
+            .session()
+            .and_then(Session::workbook)
+            .and_then(|book| {
+                let cell = book
+                    .sheets
+                    .first()?
+                    .cells
+                    .iter()
+                    .find(|cell| (cell.row, cell.column) == ACTIVE_CELL)?;
+                book.styles.style(cell.style)
+            })
+            .unwrap_or_default();
+        serde_json::to_value(style).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// The revision on screen, as a token an edit can be checked against.
+    fn base_revision(&self) -> Option<serde_json::Value> {
+        self.session().map(|session| {
+            serde_json::to_value(irondocuments::command::revision(session.log())).unwrap_or_default()
+        })
     }
 
     /// The strip of open documents under the menu bar. The active tab is the
@@ -2004,10 +2461,32 @@ fn ctrl_message(code: KeyCode, modifiers: KeyModifiers) -> Option<Msg> {
             'z' => Some(Msg::Undo),
             'y' => Some(Msg::Redo),
             'k' => Some(Msg::OpenPalette),
+            'n' => Some(Msg::Run("new_document")),
+            'f' => Some(Msg::Run("find")),
             _ => None,
         },
+        KeyCode::F(1) => Some(Msg::Run("ribbon_pin")),
         KeyCode::Tab => Some(Msg::NextTab),
         _ => None,
+    }
+}
+
+/// Flip a boolean in the font part of a look.
+fn flip(look: &mut serde_json::Value, key: &str) {
+    flip_in(look, "font", key);
+}
+
+/// Flip a boolean in one part of a look.
+fn flip_in(look: &mut serde_json::Value, group: &str, key: &str) {
+    let current = look[group][key].as_bool().unwrap_or(false);
+    look[group][key] = serde_json::json!(!current);
+}
+
+/// The status line for a result: its refusal, or the text of what was done.
+fn outcome(result: &serde_json::Value, done: String) -> String {
+    match result.get("error").and_then(serde_json::Value::as_str) {
+        Some(error) => error.to_string(),
+        None => done,
     }
 }
 
@@ -2777,10 +3256,15 @@ mod interaction_tests {
 
     impl Window {
         fn new(app: App) -> Window {
+            Window::sized(app, WIDTH, HEIGHT)
+        }
+
+        /// A window of any size, for the sizes the ribbon must fit.
+        fn sized(app: App, width: f32, height: f32) -> Window {
             let mut window = Window {
                 app,
                 hits: HitMap::new(),
-                backend: TestBackend::new(WIDTH, HEIGHT),
+                backend: TestBackend::new(width, height),
             };
             window.draw();
             window
@@ -3206,6 +3690,325 @@ mod interaction_tests {
         w.move_to(Position::new(800.0, 400.0));
         w.click_at(Position::new(800.0, 400.0));
         assert!(!w.filled(edit, palette.selection), "closing the menu clears the open state");
+    }
+
+    /// The window at the smaller held size, where the ribbon collapses.
+    fn small() -> Window {
+        Window::sized(App::with_dialogs(Box::new(Scripted::default())), 900.0, 600.0)
+    }
+
+    /// A new spreadsheet, made from the Insert menu as a person would.
+    fn new_spreadsheet(window: &mut Window) {
+        window.click(Msg::OpenMenu("Insert"));
+        window.click(Msg::Run("new_spreadsheet"));
+    }
+
+    /// Where a ribbon button is drawn on the active tab, scrolled as it is now.
+    /// A planned button has no hit area, so a test finds it by its layout.
+    fn ribbon_button_rect(w: &Window, id: &str) -> Rect {
+        let content = chrome::shell(w.backend.area(), w.app.inspector_open).content;
+        let band = chrome::ribbon_group_band(content);
+        let layout = ribbon::layout(w.app.workspace, w.app.ribbon_tab_name(), band, w.app.ribbon_scroll);
+        layout
+            .buttons
+            .iter()
+            .find(|placed| placed.button.id == id)
+            .map(|placed| placed.rect)
+            .unwrap_or_else(|| panic!("{id} is not on the active ribbon tab"))
+    }
+
+    /// Scroll the group band until a control is registered, as a person would
+    /// with the arrow.
+    fn reveal(w: &mut Window, id: &'static str) {
+        for _ in 0..40 {
+            if w.app.buttons.borrow().iter().any(|(_, msg)| *msg == Msg::Run(id)) {
+                return;
+            }
+            w.click(Msg::RibbonScroll(ribbon::SCROLL_STEP));
+        }
+        panic!("{id} can never be scrolled into view");
+    }
+
+    #[test]
+    fn a_ribbon_tab_click_switches_the_tab_and_its_groups() {
+        let mut w = window();
+        assert_eq!(w.app.ribbon_tab_name(), "Home");
+        assert!(w.drawn_exactly("Clipboard"), "the Home groups are drawn");
+
+        w.click(Msg::RibbonTab(3));
+        assert_eq!(w.app.ribbon_tab_name(), "Review");
+        assert!(w.drawn_exactly("Proofing"), "the Review groups replace Home's");
+        assert!(!w.drawn_exactly("Clipboard"));
+        assert!(w.app.buttons.borrow().iter().any(|(_, msg)| *msg == Msg::Run("doc_accept")));
+    }
+
+    #[test]
+    fn a_collapsed_ribbon_is_its_tabs_and_a_tab_opens_its_groups_as_a_drop_down() {
+        let mut w = small();
+        assert!(!w.app.ribbon_expanded(), "900 by 600 collapses the ribbon");
+        assert!(!w.drawn_exactly("Clipboard"), "no group band while collapsed");
+        assert!(w.drawn_exactly("Home"), "the tab row is still drawn");
+
+        w.click(Msg::RibbonTab(0));
+        assert!(w.drawn_exactly("Clipboard"), "the active tab opens its groups");
+        w.click(Msg::RibbonTab(0));
+        assert!(!w.drawn_exactly("Clipboard"), "clicking the open tab closes its groups");
+
+        w.click(Msg::RibbonTab(1));
+        assert_eq!(w.app.ribbon_tab_name(), "Insert");
+        assert!(w.drawn_exactly("Pages"), "another tab opens its own groups");
+    }
+
+    #[test]
+    fn pinning_the_ribbon_keeps_it_open_in_a_small_window() {
+        let mut w = small();
+        assert!(!w.drawn_exactly("Clipboard"));
+        w.press(KeyCode::F(1), KeyModifiers::CONTROL);
+        assert!(w.app.ribbon_pinned);
+        assert!(w.drawn_exactly("Clipboard"), "a pinned ribbon is open at any size");
+    }
+
+    #[test]
+    fn the_group_band_scrolls_so_every_group_is_reachable() {
+        let mut w = small();
+        w.click(Msg::RibbonTab(0));
+        let before = w.app.buttons.borrow().iter().any(|(_, msg)| *msg == Msg::Run("delete_block"));
+        assert!(!before, "the Editing group starts off screen at 900 wide");
+        reveal(&mut w, "delete_block");
+        assert!(w.app.ribbon_scroll > 0.0);
+    }
+
+    #[test]
+    fn the_quick_access_toolbar_has_the_five_standard_buttons_and_runs_them() {
+        let mut w = window();
+        for id in ["save", "undo", "redo", "open", "new_document"] {
+            let _ = w.rect_of(&Msg::Run(id));
+        }
+        w.click(Msg::Run("new_document"));
+        assert_eq!(w.app.tabs.len(), 1, "the New button makes a document");
+        assert!(w.app.status.contains("Created"), "{}", w.app.status);
+        w.click(Msg::Run("new_document"));
+        assert_eq!(w.app.tabs.len(), 2);
+    }
+
+    /// A1 gets content, so the cell window lists it with its look.
+    fn type_a1(w: &mut Window) {
+        let base = w.app.base_revision().unwrap();
+        let typed = w.app.run_for_person(
+            "execute_transaction",
+            &serde_json::json!({"base_revision": base, "commands": [
+                {"command": "set_cell", "sheet": 0,
+                 "cell": {"row": 0, "column": 0, "value": {"type": "text", "value": "Label"}}}
+            ]}),
+        );
+        assert!(typed.get("receipt").is_some(), "{typed}");
+    }
+
+    /// A1's style as the reader's own cell window reports it; `Null` when A1 is unstyled.
+    fn a1_style(w: &mut Window) -> serde_json::Value {
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let region = actions::execute(&mut slot, "get_cell_region", &serde_json::json!({"rows": 1, "columns": 1}));
+        tab.put_session(slot);
+        region["cells"][0]["style"].clone()
+    }
+
+    /// The agent's proposal of bold at A1, through the reader's set_style action.
+    fn agent_proposes_bold(w: &mut Window) -> serde_json::Value {
+        let base = w.app.base_revision().unwrap();
+        let mut look = w.app.active_look();
+        look["font"]["bold"] = serde_json::json!(true);
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let proposed = actions::execute(
+            &mut slot,
+            "set_style",
+            &serde_json::json!({
+                "base_revision": base,
+                "sheet": 0,
+                "scope": {"scope": "cells", "range": ACTIVE_RANGE},
+                "look": look,
+                "rationale": "Bold the label"
+            }),
+        );
+        tab.put_session(slot);
+        proposed
+    }
+
+    #[test]
+    fn a_person_bold_is_applied_directly_and_reads_back_bold() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        type_a1(&mut w);
+        w.click(Msg::Run("cell_bold"));
+        assert_eq!(w.app.status, "Bold applied to A1. Undo reverts it.");
+        assert_eq!(a1_style(&mut w)["font"]["bold"], true);
+        // A person's edit is not a proposal, so nothing waits for review.
+        let listed = w.app.run_for_person("list_proposals", &serde_json::json!({}));
+        assert!(listed["proposals"].as_array().unwrap().is_empty(), "{listed}");
+    }
+
+    #[test]
+    fn undo_after_a_ribbon_bold_restores_the_default_look() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        type_a1(&mut w);
+        w.click(Msg::Run("cell_bold"));
+        assert_eq!(a1_style(&mut w)["font"]["bold"], true);
+        // The Quick Access Undo control, which sends Run("undo").
+        w.click(Msg::Run("undo"));
+        assert!(a1_style(&mut w).is_null(), "{:?}", a1_style(&mut w));
+    }
+
+    #[test]
+    fn an_agent_bold_accepted_by_the_person_reads_back_bold() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        type_a1(&mut w);
+        let proposed = agent_proposes_bold(&mut w);
+        assert!(proposed.get("proposal").is_some(), "{proposed}");
+        assert!(a1_style(&mut w).is_null(), "a proposal changes no content");
+
+        w.click(Msg::RibbonTab(5));
+        assert_eq!(w.app.ribbon_tab_name(), "Review");
+        w.click(Msg::Run("cell_accept"));
+        assert_eq!(w.app.status, "Accept: the proposal is accepted.");
+        assert_eq!(a1_style(&mut w)["font"]["bold"], true);
+    }
+
+    #[test]
+    fn a_ribbon_bold_and_an_accepted_agent_bold_read_back_the_same_style() {
+        let mut ribbon = window();
+        new_spreadsheet(&mut ribbon);
+        type_a1(&mut ribbon);
+        ribbon.click(Msg::Run("cell_bold"));
+        let from_ribbon = a1_style(&mut ribbon);
+
+        let mut agent = window();
+        new_spreadsheet(&mut agent);
+        type_a1(&mut agent);
+        agent_proposes_bold(&mut agent);
+        agent.click(Msg::RibbonTab(5));
+        agent.click(Msg::Run("cell_accept"));
+        let from_agent = a1_style(&mut agent);
+
+        assert!(!from_ribbon.is_null(), "the ribbon bold is styled");
+        assert_eq!(from_ribbon, from_agent);
+    }
+
+    #[test]
+    fn the_number_format_buttons_write_the_active_cell_as_the_person() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        reveal(&mut w, "cell_num_percent");
+        w.click(Msg::Run("cell_num_percent"));
+        assert!(!w.app.status.contains("error"), "{}", w.app.status);
+        let cell = w
+            .app
+            .session()
+            .unwrap()
+            .workbook()
+            .unwrap()
+            .sheets[0]
+            .cells
+            .iter()
+            .find(|cell| (cell.row, cell.column) == (0, 0))
+            .unwrap();
+        assert_eq!(cell.number_format.as_deref(), Some("0%"));
+    }
+
+    #[test]
+    fn a_heading_button_restyles_the_selected_block_as_the_person() {
+        let mut w = window();
+        new_document(&mut w);
+        edit_active(&mut w.app, "Quarterly plan");
+        let _ = w.app.update(Msg::SelectBlock(0));
+        w.draw();
+        reveal(&mut w, "doc_style_heading_1");
+        w.click(Msg::Run("doc_style_heading_1"));
+        let block = w.app.session().unwrap().blocks().into_iter().next().unwrap().1;
+        assert!(matches!(block, Block::Heading { level: 1, .. }), "{block:?}");
+    }
+
+    #[test]
+    fn a_planned_button_does_nothing_and_says_what_it_waits_for() {
+        let mut w = window();
+        new_document(&mut w);
+        w.click(Msg::RibbonTab(3));
+        let status = w.app.status.clone();
+        let dirty = w.app.active_dirty();
+        let rect = ribbon_button_rect(&w, "doc_thesaurus");
+
+        assert!(
+            !w.app.buttons.borrow().iter().any(|(_, msg)| *msg == Msg::Run("doc_thesaurus")),
+            "a planned button has no hit area"
+        );
+        w.click_at(centre(rect));
+        assert_eq!(w.app.status, status, "a disabled button changes nothing");
+        assert_eq!(w.app.active_dirty(), dirty);
+
+        w.move_to(centre(rect));
+        assert!(
+            w.drawn_exactly("Thesaurus (Shift+F7) - not available yet: needs a spellcheck engine (Q3, R3)"),
+            "the hover names what the button waits for"
+        );
+    }
+
+    #[test]
+    fn a_planned_button_run_directly_says_why_it_is_not_available() {
+        let mut app = App::new();
+        let _ = app.update(Msg::Ribbon("doc_thesaurus"));
+        assert!(app.status.contains("not available yet"), "{}", app.status);
+    }
+
+    #[test]
+    fn hovering_a_working_button_names_its_shortcut_and_agent_action() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        let rect = w.rect_of(&Msg::Run("cell_bold"));
+        w.move_to(centre(rect));
+        assert!(w.drawn_exactly("Bold (Ctrl+B) - agent: set_style"));
+    }
+
+    #[test]
+    fn the_registry_resolves_every_ribbon_button_to_a_message_and_every_action_runs() {
+        let app = App::new();
+        for button in ribbon::all_buttons() {
+            assert!(app.command_msg(button.id).is_some(), "{} resolves to no message", button.id);
+            if let Binding::Action(_) = button.binding {
+                let mut app = App::new();
+                let _ = app.update(Msg::Ribbon(button.id));
+                if matches!(app.command_msg(button.id), Some(Msg::Ribbon(_))) {
+                    assert!(!app.status.contains("not wired"), "{} has no handler: {}", button.id, app.status);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_n_and_ctrl_f_and_ctrl_f1_reach_their_commands() {
+        let press = |code: KeyCode, modifiers: KeyModifiers| {
+            Event::Key(KeyEvent { code, modifiers, kind: KeyEventKind::Press })
+        };
+        let app = App::new();
+        let ctrl = KeyModifiers::CONTROL;
+        assert_eq!(app.handle_event(press(KeyCode::Char('n'), ctrl)), Some(Msg::Run("new_document")));
+        assert_eq!(app.handle_event(press(KeyCode::Char('f'), ctrl)), Some(Msg::Run("find")));
+        assert_eq!(app.handle_event(press(KeyCode::F(1), ctrl)), Some(Msg::Run("ribbon_pin")));
+        assert_eq!(app.handle_event(press(KeyCode::Char('k'), ctrl)), Some(Msg::OpenPalette));
+    }
+
+    #[test]
+    fn a_tab_row_and_its_quick_access_stay_inside_the_window_at_both_sizes() {
+        for w in [window(), small()] {
+            let shell = chrome::shell(w.backend.area(), w.app.inspector_open);
+            let row = w.rect_of(&Msg::RibbonTab(0));
+            assert!(ribbon::inside(row, shell.content), "{row:?} leaves {:?}", shell.content);
+            let save = w.rect_of(&Msg::Run("save"));
+            assert!(ribbon::inside(save, shell.menu), "{save:?} leaves the menu bar");
+            // The command bar is 280 px wide, 16 px from the right edge.
+            assert!(save.right() <= shell.menu.right() - 296.0 + 1e-3, "{save:?} runs into the command bar");
+        }
     }
 
     #[test]

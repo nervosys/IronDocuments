@@ -311,6 +311,15 @@ border, align) through `set_style` (`actions.rs:954`, MCP `set_style` at
 `mcp.rs:117`). A human GUI write applies `Command::SetStyle` directly, which is
 the same path `apply_commands` takes. Agents propose.
 
+**As built (R0).** A person's ribbon write applies directly, as the person:
+`execute_transaction` with one `set_style` command, actor user. It is
+revision-checked and undoable from the Quick Access Undo. Agent `set_style`
+still proposes, and the person accepts or rejects it on the Review tab; a
+proposer cannot accept its own proposal. Cells act on A1 only (`ACTIVE_RANGE`)
+until a grid selection exists, which R2 adds. Colours are fixed swatches
+(red font `#C00000`, yellow fill `#FFEE00`), not pickers; pickers wait for the
+R2 value picker.
+
 | Button | Shortcut | Engine capability | Status | Ontology action | Pri |
 |---|---|---|---|---|---|
 | Font family | none | `Font.name` via `set_style` | Action | `set_style` | P0 |
@@ -557,6 +566,52 @@ R0 scope in one place:
 - Tests: the geometry tests in 1.1, the registry test that every `RIBBON` id
   resolves, and one cross-surface check that a Spreadsheets `set_style` from the
   ribbon and from MCP gives the same revision.
+
+**As built (R0), deviations from the bullets above.**
+
+- `set_block_style` and `find_replace` were not added to `ACTIONS`. Heading 1 to
+  3 and Normal write through the existing `replace_block` on the outline-selected
+  block. Replace is Planned.
+- Ctrl+N and Ctrl+F were bound (Ctrl+F was `/`). Ctrl+F1 pins the ribbon.
+  Ctrl+Y, Ctrl+H and Ctrl+G were not added.
+- Groups that do not fit scroll with arrow chips. There is no "More" drop-down.
+- The "Missing rows are visible and disabled" rule is not met for the rows in
+  the reconciliation below. They are not drawn. Adding them as Planned entries
+  needs a tab placement for each and a backlog name, which is R1 work.
+
+**R0 reconciliation with section 2.6.** The inventory has 218 rows. The `RIBBON`
+table has 200 entries: Action 34, Planned 150, GUI-only 16. The two do not
+match one to one, so each inventory row is classified against the table by
+label.
+
+| Inventory section | Rows | Exact label on the ribbon | Covered by a variant or partial entry | Omitted, not drawn | Menu or QAT only |
+|---|---|---|---|---|---|
+| 2.1 Shared | 39 | 14 | 0 | 0 | 25 |
+| 2.2 Documents | 76 | 38 | 12 | 26 | 0 |
+| 2.3 Spreadsheets | 50 | 14 | 30 | 6 | 0 |
+| 2.4 Slides | 35 | 9 | 21 | 5 | 0 |
+| 2.5 Notes | 18 | 2 | 6 | 10 | 0 |
+| **Total** | **218** | **77** | **69** | **47** | **25** |
+
+The 25 menu or QAT rows are not ribbon-tab buttons. They are not verified
+against `CHROME_COMMANDS` in this pass. The 47 omitted rows are:
+
+- Documents (26): Grow font, Shrink font, Subscript, Superscript, Change case,
+  Multilevel list, Sort paragraphs, Show marks (GUI-only), Shading, Borders,
+  Named styles, Dictate, Add row or column, Shapes, Icons and 3D models, Chart,
+  SmartArt, Bookmark, Cross-reference, Equation, Endnote, Line numbers,
+  Watermark, page colour and page borders, Show markup (GUI-only), Compare,
+  Check accessibility.
+- Spreadsheets (6): Unmerge, Conditional formatting, Cell styles (define new),
+  AutoFit, Average, Count, Min and Max, Paste values.
+- Slides (5): Reset slide, Section, Arrange, Shape fill, outline and effects,
+  Quick styles.
+- Notes (10): New section group, Page list and section navigator, Tag:
+  important and question, Find tags, Eraser and lasso, Ink to text, Page
+  templates, Quick note, Page version history, Export notebook.
+
+Final R0 button counts, as built: 200 ribbon entries (Action 34, Planned 150,
+GUI-only 16). Plus 47 inventory rows not drawn and 25 menu or QAT rows.
 
 ---
 

@@ -12,6 +12,7 @@
 
 use crate::actions::ACTIONS;
 use crate::ontology::{Binding, CHROME_COMMANDS};
+use crate::ribbon;
 
 /// What choosing an entry does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,16 +60,30 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ("capabilities", "returns the full ontology for an agent to read"),
 ];
 
-/// Every entry the palette offers, in menu order, then the agent-only actions.
+/// Every entry the palette offers, in menu order, then the ribbon-only buttons,
+/// then the agent-only actions. A planned control is never offered: it is drawn
+/// disabled on the ribbon and runs nothing.
 pub fn entries() -> Vec<Entry> {
     let mut entries: Vec<Entry> = CHROME_COMMANDS
         .iter()
+        .filter(|command| !matches!(command.binding, Binding::Planned { .. }))
         .map(|command| Entry {
             label: command.label.to_string(),
             shortcut: command.shortcut,
             target: Target::Command(command.id),
         })
         .collect();
+    for button in ribbon::runnable_buttons() {
+        let known = CHROME_COMMANDS.iter().any(|command| command.id == button.id)
+            || entries.iter().any(|entry| entry.target == Target::Command(button.id));
+        if !known {
+            entries.push(Entry {
+                label: button.label.to_string(),
+                shortcut: button.shortcut,
+                target: Target::Command(button.id),
+            });
+        }
+    }
     for action in ACTIONS {
         if bound_by_a_command(action) || EXCLUDED.iter().any(|(name, _)| name == action) {
             continue;
@@ -155,11 +170,51 @@ mod tests {
     fn every_window_command_is_in_the_palette() {
         let offered = entries();
         for command in CHROME_COMMANDS {
+            if matches!(command.binding, Binding::Planned { .. }) {
+                continue;
+            }
             assert!(
                 offered.iter().any(|e| e.target == Target::Command(command.id)),
                 "{} is missing from the palette",
                 command.id
             );
+        }
+    }
+
+    #[test]
+    fn planned_controls_are_skipped_by_the_palette() {
+        let offered = entries();
+        for command in CHROME_COMMANDS {
+            if matches!(command.binding, Binding::Planned { .. }) {
+                assert!(
+                    !offered.iter().any(|e| e.target == Target::Command(command.id)),
+                    "planned {} is offered",
+                    command.id
+                );
+            }
+        }
+        for button in ribbon::all_buttons() {
+            if matches!(button.binding, Binding::Planned { .. }) {
+                assert!(
+                    !offered.iter().any(|e| e.target == Target::Command(button.id)),
+                    "planned ribbon button {} is offered",
+                    button.id
+                );
+            }
+        }
+        assert!(filter("thesaurus").is_empty(), "a planned control is found by search");
+        assert!(filter("insert table").is_empty());
+    }
+
+    #[test]
+    fn runnable_ribbon_buttons_are_offered_once_under_their_own_id() {
+        let offered = entries();
+        for button in ribbon::runnable_buttons() {
+            let count = offered
+                .iter()
+                .filter(|e| e.target == Target::Command(button.id))
+                .count();
+            assert_eq!(count, 1, "{} is offered {count} times", button.id);
         }
     }
 

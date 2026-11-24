@@ -92,6 +92,47 @@ pub fn rail_button(rail: Rect, index: usize) -> Rect {
     )
 }
 
+/// Height of the ribbon's tab row. Collapsed, the tab row is the whole ribbon.
+pub const RIBBON_TAB_ROW: f32 = 24.0;
+/// Height of the group band under the tab row, shown when the ribbon is open.
+pub const RIBBON_GROUP_BAND: f32 = 72.0;
+/// At or below this body height the ribbon collapses unless it is pinned.
+pub const RIBBON_COLLAPSE_HEIGHT: f32 = 540.0;
+/// Narrower than this content width the ribbon collapses unless it is pinned.
+pub const RIBBON_COLLAPSE_WIDTH: f32 = 700.0;
+
+/// Whether the ribbon's group band is shown by default for a content region.
+/// A pure function of the rectangle, so a test can check both held sizes.
+pub fn ribbon_expanded(content: Rect, pinned: bool) -> bool {
+    pinned || (content.height > RIBBON_COLLAPSE_HEIGHT && content.width >= RIBBON_COLLAPSE_WIDTH)
+}
+
+/// Split the content region into the ribbon at its top and the canvas below.
+/// The ribbon is the tab row, plus the group band when it is expanded.
+pub fn ribbon_band(content: Rect, expanded: bool) -> (Rect, Rect) {
+    let wanted = RIBBON_TAB_ROW + if expanded { RIBBON_GROUP_BAND } else { 0.0 };
+    let height = wanted.min(content.height.max(0.0));
+    let ribbon = Rect::new(content.x, content.y, content.width, height);
+    let canvas = Rect::new(
+        content.x,
+        content.y + height,
+        content.width,
+        (content.height - height).max(0.0),
+    );
+    (ribbon, canvas)
+}
+
+/// The group band under the tab row. An expanded ribbon draws it in place; a
+/// collapsed one draws it over the canvas when its tab is opened.
+pub fn ribbon_group_band(content: Rect) -> Rect {
+    Rect::new(
+        content.x,
+        content.y + RIBBON_TAB_ROW,
+        content.width,
+        RIBBON_GROUP_BAND.min((content.height - RIBBON_TAB_ROW).max(0.0)),
+    )
+}
+
 /// The four workspaces the app is becoming. Only those the engine has a model
 /// for are enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +274,77 @@ mod tests {
         let closed = shell(Rect::new(0.0, 0.0, 1400.0, 800.0), false);
         assert_eq!(closed.inspector.width, 0.0);
         assert!((closed.content.width - open.content.width - INSPECTOR_WIDTH).abs() < 1e-3);
+    }
+
+    fn inside(inner: Rect, outer: Rect) -> bool {
+        inner.x >= outer.x - 1e-3
+            && inner.y >= outer.y - 1e-3
+            && inner.right() <= outer.right() + 1e-3
+            && inner.bottom() <= outer.bottom() + 1e-3
+    }
+
+    #[test]
+    fn ribbon_stays_inside_content_at_both_held_sizes() {
+        for (w, h) in [(1400.0, 800.0), (900.0, 600.0)] {
+            for inspector_open in [true, false] {
+                let content = shell(Rect::new(0.0, 0.0, w, h), inspector_open).content;
+                for expanded in [true, false] {
+                    let (ribbon, canvas) = ribbon_band(content, expanded);
+                    assert!(inside(ribbon, content), "{ribbon:?} leaves {content:?}");
+                    assert!(inside(canvas, content), "{canvas:?} leaves {content:?}");
+                    let group = ribbon_group_band(content);
+                    assert!(inside(group, content), "{group:?} leaves {content:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ribbon_and_canvas_tile_content_without_overlap() {
+        for (w, h) in [(1400.0, 800.0), (900.0, 600.0)] {
+            for inspector_open in [true, false] {
+                let content = shell(Rect::new(0.0, 0.0, w, h), inspector_open).content;
+                for expanded in [true, false] {
+                    let (ribbon, canvas) = ribbon_band(content, expanded);
+                    assert!(
+                        (ribbon.height + canvas.height - content.height).abs() < 1e-3,
+                        "ribbon {} + canvas {} != content {}",
+                        ribbon.height,
+                        canvas.height,
+                        content.height
+                    );
+                    assert!((canvas.y - ribbon.bottom()).abs() < 1e-3);
+                    assert!(!overlaps(ribbon, canvas));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn collapsed_ribbon_is_only_the_tab_row() {
+        let content = shell(Rect::new(0.0, 0.0, 900.0, 600.0), true).content;
+        let (ribbon, _) = ribbon_band(content, false);
+        assert_eq!(ribbon.height, RIBBON_TAB_ROW);
+        let (open, _) = ribbon_band(content, true);
+        assert_eq!(open.height, RIBBON_TAB_ROW + RIBBON_GROUP_BAND);
+    }
+
+    #[test]
+    fn the_ribbon_collapses_at_900_by_600_and_opens_at_1400_by_800() {
+        let wide = shell(Rect::new(0.0, 0.0, 1400.0, 800.0), true).content;
+        assert!(ribbon_expanded(wide, false), "{wide:?}");
+        let (ribbon, canvas) = ribbon_band(wide, ribbon_expanded(wide, false));
+        assert_eq!(ribbon.height, RIBBON_TAB_ROW + RIBBON_GROUP_BAND);
+        assert_eq!(canvas.height, wide.height - 96.0);
+
+        for inspector_open in [true, false] {
+            let narrow = shell(Rect::new(0.0, 0.0, 900.0, 600.0), inspector_open).content;
+            assert!(!ribbon_expanded(narrow, false), "{narrow:?} opened by default");
+            assert!(ribbon_expanded(narrow, true), "a pinned ribbon stays open");
+        }
+        let narrow = shell(Rect::new(0.0, 0.0, 900.0, 600.0), true).content;
+        let (ribbon, _) = ribbon_band(narrow, ribbon_expanded(narrow, false));
+        assert_eq!(ribbon.height, RIBBON_TAB_ROW);
     }
 
     #[test]

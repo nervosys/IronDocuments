@@ -106,7 +106,7 @@ fn capabilities() -> Vec<Capability> {
             .reachable(Invocation::machine("edit_state")),
         Capability::cli_read("document.transaction_preview","preview_transaction","Preview typed prose, cell, structural_edit (insert/delete rows or columns), merge_cells/unmerge_cells and add_sheet/remove_sheet/rename_sheet commands and full before/after modeled block/cell diffs without writing; validates authority and revisions using the commit executor.")
             .on_surface(SurfaceKind::Machine).requiring(local()),
-        Capability::cli_read("document.transaction_apply","transaction","Apply typed prose, cell, structural_edit (insert/delete rows or columns), merge_cells/unmerge_cells and add_sheet/remove_sheet/rename_sheet commands and atomically write native ADF to an explicit authorized path. Optional idempotency keys recognize persisted retries; invalid or stale new batches leave files unchanged.")
+        Capability::cli_read("document.transaction_apply","transaction","Apply typed prose, cell, structural_edit (insert/delete rows or columns), merge_cells/unmerge_cells and add_sheet/remove_sheet/rename_sheet commands and atomically write native ADF to an explicit authorized path. Optional idempotency keys recognize persisted retries; invalid or stale new batches leave files unchanged. This is also the guarded write the reader's Save and Save As use for a document's own file, so the same bytes come out of either surface.")
             .mutating(local(),false)
             .reachable(Invocation::machine("execute_transaction")),
         read(
@@ -564,6 +564,14 @@ fn unmapped() -> Vec<Unmapped> {
             why: "the evaluator implements the functions a document pipeline meets; anything \
                   else answers #NAME?. The set is deliberately small and is not enumerated here, \
                   because a list that drifts is worse than a stated boundary.",
+        },
+        Unmapped {
+            area: "document session lifecycle (new document, close, tabs, unsaved-close prompt)",
+            why: "the command line and MCP are stateless: each call reads a file, applies one \
+                  request and writes it, so there is no open session to create, hold, close \
+                  or hold unsaved work in. Opening a file and writing one are declared above. \
+                  The reader declares new, close and the tab operations in its own ontology, \
+                  answered by the window; nothing here can refuse a close it does not hold.",
         },
         Unmapped {
             area: "VBA execution",

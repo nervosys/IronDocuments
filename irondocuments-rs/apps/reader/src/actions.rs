@@ -62,6 +62,9 @@ pub const ACTIONS: &[&str] = &[
     "withdraw_proposal",
     "history_conflicts",
     "capabilities",
+    "list_tabs",
+    "switch_tab",
+    "close",
 ];
 
 /// Run an action against the session, returning the agent's result.
@@ -85,6 +88,12 @@ pub(crate) fn execute_as(
     ) && session.as_ref().is_some_and(Session::is_dirty)
     {
         return error("save the current changes before opening or creating another document");
+    }
+    // Tabs are the window's: the strip holds every open document, and a call
+    // that reaches here has no strip to act on. The window answers these
+    // before it gets this far.
+    if matches!(action, "list_tabs" | "switch_tab" | "close") {
+        return error("tabs belong to the reader window; run this action in the reader");
     }
     // Recovery salvages a file that did not open, so it needs no session and
     // leaves the open one exactly as it is.

@@ -1031,10 +1031,16 @@ impl Session {
         requested: Option<&std::path::Path>,
     ) -> Result<(std::path::PathBuf, usize), PdfError> {
         use irondocuments::file_io::{FileVersion, WriteGuard};
+        // A document with no target has nowhere to go until a person or an
+        // agent names one; it is never written to a fixed name.
         let path = requested
             .map(std::path::Path::to_path_buf)
             .or_else(|| self.save_target.as_ref().map(|(path, _)| path.clone()))
-            .unwrap_or_else(|| std::path::PathBuf::from("document.adf"));
+            .ok_or_else(|| {
+                PdfError::Unsupported(
+                    "this document has no file yet; choose where to save it".into(),
+                )
+            })?;
         let name = path
             .file_name()
             .ok_or_else(|| PdfError::Unsupported("save path has no file name".into()))?;

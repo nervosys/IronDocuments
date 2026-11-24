@@ -72,6 +72,9 @@ pub fn capabilities() -> serde_json::Value {
             { "name": "get_blocks", "summary": "Read the blocks with their stable IDs, attribution and edit history, plus the complete revision to pass as base_revision. `blocks` is the first prose section; `sections` lists every prose section in document order with `editable` and, when false, the `reason` it is read-only (a section the history does not address; a section empty at import is editable). Only editable blocks have an id.", "returns": "history, revision, blocks (section 0) and sections: [{section, editable, reason, blocks}]" },
             { "name": "goto_page", "summary": "Move the viewport to a page. Changes view state only; never the document.", "arguments": { "page": "required page number" }, "returns": "the page now shown and the page count" },
             { "name": "capabilities", "summary": "Describe this application: formats read and written, every operation, and the concurrency model.", "returns": "this description" },
+            { "name": "list_tabs", "summary": "List the open documents in the window: index, title, format, whether each is edited and unsaved, and which is active. Answered by the window, which owns the tabs.", "returns": "tabs and active index" },
+            { "name": "switch_tab", "summary": "Make another open document the active tab. Answered by the window, which owns the tabs.", "arguments": { "index": "zero-based tab index, as list_tabs reports it" } },
+            { "name": "close", "summary": "Close a tab. A document with unsaved changes is refused with the same message the window shows, unless the call saves it first (path) or discards it (discard: true). Answered by the window, which owns the tabs.", "arguments": { "index": "optional tab index; default the active tab", "path": "optional native save destination written before closing; must not already exist", "discard": "optional boolean; true drops unsaved changes" }, "refusal": "This document has unsaved changes. Save it, or discard the changes, before closing it." },
             { "name": "get_workbook", "summary": "Read the current typed workbook and revision; unavailable for documents without a cell model." },
             { "name":"get_revision", "summary":"Read the complete history revision and dirty flag without serializing blocks or workbook content." },
             {
@@ -232,21 +235,25 @@ const DISPLAY: &str = "a display preference; no document state";
 
 /// Every command the window offers. Order is the order items appear in menus.
 pub const CHROME_COMMANDS: &[ChromeCommand] = &[
-    ChromeCommand { id: "save", menu: "File", label: "Save", shortcut: "S", binding: Binding::Action("save") },
+    ChromeCommand { id: "open", menu: "File", label: "Open...", shortcut: "Ctrl+O", binding: Binding::Action("open") },
+    ChromeCommand { id: "save", menu: "File", label: "Save", shortcut: "Ctrl+S", binding: Binding::Action("save") },
+    ChromeCommand { id: "save_as", menu: "File", label: "Save As...", shortcut: "Ctrl+Shift+S", binding: Binding::Action("save") },
+    ChromeCommand { id: "close_tab", menu: "File", label: "Close tab", shortcut: "Ctrl+W", binding: Binding::Action("close") },
     ChromeCommand { id: "export", menu: "File", label: "Export...", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "export_markdown", menu: "File", label: "Export as Markdown", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "recover_latest", menu: "File", label: "Restore last session", shortcut: "", binding: Binding::Action("restore_latest_recovery") },
     ChromeCommand { id: "recover_file", menu: "File", label: "Repair damaged file", shortcut: "", binding: Binding::Action("recover_file") },
-    ChromeCommand { id: "open", menu: "File", label: "Open...", shortcut: "", binding: Binding::GuiOnly("no file dialog yet; drop a file on the window or pass it on the command line") },
 
-    ChromeCommand { id: "undo", menu: "Edit", label: "Undo", shortcut: "", binding: Binding::Action("undo") },
-    ChromeCommand { id: "redo", menu: "Edit", label: "Redo", shortcut: "", binding: Binding::Action("redo") },
+    ChromeCommand { id: "undo", menu: "Edit", label: "Undo", shortcut: "Ctrl+Z", binding: Binding::Action("undo") },
+    ChromeCommand { id: "redo", menu: "Edit", label: "Redo", shortcut: "Ctrl+Shift+Z", binding: Binding::Action("redo") },
     ChromeCommand { id: "delete_block", menu: "Edit", label: "Delete selected block", shortcut: "", binding: Binding::Action("delete_block") },
 
     ChromeCommand { id: "new_document", menu: "Insert", label: "New document", shortcut: "", binding: Binding::Action("create") },
     ChromeCommand { id: "new_spreadsheet", menu: "Insert", label: "New spreadsheet", shortcut: "", binding: Binding::Action("create") },
     ChromeCommand { id: "new_presentation", menu: "Insert", label: "New slides", shortcut: "", binding: Binding::Action("create") },
 
+    ChromeCommand { id: "next_tab", menu: "View", label: "Next tab", shortcut: "Ctrl+Tab", binding: Binding::Action("switch_tab") },
+    ChromeCommand { id: "command_palette", menu: "Tools", label: "Command palette", shortcut: "Ctrl+K", binding: Binding::GuiOnly("opens the command palette; window state, and every entry it runs is itself a command") },
     ChromeCommand { id: "show_page", menu: "View", label: "Page", shortcut: "P", binding: Binding::GuiOnly(VIEW_STATE) },
     ChromeCommand { id: "show_outline", menu: "View", label: "Outline", shortcut: "O", binding: Binding::GuiOnly(VIEW_STATE) },
     ChromeCommand { id: "show_search", menu: "View", label: "Search results", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },

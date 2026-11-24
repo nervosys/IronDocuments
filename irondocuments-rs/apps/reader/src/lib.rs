@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#![recursion_limit = "256"]
 //! The portable core of the document reader.
 //!
 //! Everything here compiles for desktop, Android, iOS and the browser. The
@@ -26,12 +27,15 @@ pub mod actions;
 pub mod autosave;
 pub mod canvas;
 pub mod chrome;
+pub mod dialogs;
 pub mod glyphs;
 pub mod mobile;
 pub mod ontology;
+pub mod palette;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod recovery;
 pub mod session;
+pub mod tabs;
 pub mod theme;
 mod workbook_view;
 

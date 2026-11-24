@@ -9,6 +9,8 @@ use dewey::prelude::{Color, Painter, Position, Rect};
 
 /// Height of the menu bar along the top.
 pub const MENU_HEIGHT: f32 = 36.0;
+/// Height of the tab strip under the menu bar, one tab per open document.
+pub const TAB_HEIGHT: f32 = 30.0;
 /// Height of the status bar along the bottom.
 pub const STATUS_HEIGHT: f32 = 24.0;
 /// Width of the workspace rail on the left.
@@ -20,6 +22,8 @@ pub const INSPECTOR_WIDTH: f32 = 280.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shell {
     pub menu: Rect,
+    /// The row of open-document tabs under the menu bar.
+    pub tabs: Rect,
     pub rail: Rect,
     pub content: Rect,
     /// Zero-width when the inspector is closed.
@@ -29,16 +33,16 @@ pub struct Shell {
 
 impl Shell {
     /// The regions in drawing order, for partition checks.
-    pub fn regions(&self) -> [Rect; 5] {
-        [self.menu, self.rail, self.content, self.inspector, self.status]
+    pub fn regions(&self) -> [Rect; 6] {
+        [self.menu, self.tabs, self.rail, self.content, self.inspector, self.status]
     }
 }
 
 /// Lay out the window. The menu bar and status bar span the full width; the
 /// rail, content and inspector share the body between them.
 pub fn shell(window: Rect, inspector_open: bool) -> Shell {
-    let body_y = window.y + MENU_HEIGHT;
-    let body_height = (window.height - MENU_HEIGHT - STATUS_HEIGHT).max(0.0);
+    let body_y = window.y + MENU_HEIGHT + TAB_HEIGHT;
+    let body_height = (window.height - MENU_HEIGHT - TAB_HEIGHT - STATUS_HEIGHT).max(0.0);
     let inspector_width = if inspector_open {
         // Never more than 40% of the window, so a narrow window keeps its
         // document readable.
@@ -49,6 +53,7 @@ pub fn shell(window: Rect, inspector_open: bool) -> Shell {
     let content_width = (window.width - RAIL_WIDTH - inspector_width).max(0.0);
     Shell {
         menu: Rect::new(window.x, window.y, window.width, MENU_HEIGHT),
+        tabs: Rect::new(window.x, window.y + MENU_HEIGHT, window.width, TAB_HEIGHT),
         rail: Rect::new(window.x, body_y, RAIL_WIDTH, body_height),
         content: Rect::new(
             window.x + RAIL_WIDTH,

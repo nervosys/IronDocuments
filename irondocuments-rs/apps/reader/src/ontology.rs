@@ -258,7 +258,7 @@ pub const PLANNED: &[&str] = &[
     "insert_text_box", "insert_footnote", "add_comment", "delete_comment", "list_comments",
     "track_changes", "review_next_change", "spell_check", "thesaurus", "word_count",
     "set_page_setup", "set_print_area", "set_print_titles", "print", "set_font_family", "set_font_size", "set_script",
-    "set_border_style", "set_vertical_align", "set_indent", "merge_cells",
+    "set_border_style", "set_vertical_align", "set_indent",
     "set_number_format", "define_cell_style", "insert_cells", "delete_cells",
     "set_row_height", "set_column_width", "set_hidden", "insert_formula", "sort_range",
     "filter_range", "freeze_panes", "format_as_table", "insert_chart", "create_pivot_table",

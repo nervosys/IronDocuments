@@ -46,6 +46,8 @@ pub struct Tab {
     /// The worksheet and cell selected in the desktop grid.
     pub worksheet: usize,
     pub cell: (u32, u32),
+    /// The far corner of a range selection; `cell` is the other corner.
+    pub extent: Option<(u32, u32)>,
     /// Autosave timing for this document alone.
     pub autosave: Autosave<Option<OpId>>,
     /// The recovery checkpoint identity this tab writes to.
@@ -66,6 +68,7 @@ impl Tab {
             preview_title: None,
             worksheet: 0,
             cell: (0, 0),
+            extent: None,
             autosave: Autosave::default(),
             recovery_id,
             checkpoint_revision: None,

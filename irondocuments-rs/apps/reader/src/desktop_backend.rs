@@ -754,6 +754,31 @@ Two
     }
 
     #[test]
+    fn shift_arrows_select_a_range_and_merge_is_one_undo_step() {
+        let mut app = app();
+        let merges = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].merges.len();
+        // A single cell is not a merge.
+        app.update(Msg::Ribbon("cell_merge"));
+        assert!(app.status.starts_with("Select two or more"), "{}", app.status);
+        app.update(Msg::ExtendCell(0, 2));
+        app.update(Msg::ExtendCell(1, 0));
+        let (_, range) = app.selection_range().unwrap();
+        assert_eq!((range.first_row, range.first_column, range.last_row, range.last_column), (0, 0, 1, 2));
+        app.update(Msg::Ribbon("cell_merge"));
+        finish(&mut app);
+        assert_eq!(merges(&app), 1, "{}", app.status);
+        app.update(Msg::Ribbon("cell_unmerge"));
+        finish(&mut app);
+        assert_eq!(merges(&app), 0, "{}", app.status);
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_eq!(merges(&app), 1);
+        // Picking a single cell drops the range.
+        app.update(Msg::SelectCell(4, 4));
+        assert_eq!(app.tabs.active().unwrap().extent, None);
+    }
+
+    #[test]
     fn row_column_and_sheet_buttons_are_one_undo_step_each() {
         let mut app = app();
         app.update(Msg::WorkbookCommands);

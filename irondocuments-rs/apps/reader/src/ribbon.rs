@@ -325,9 +325,9 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("cell_align_middle", "Middle", "", G::Generic, plan("set_vertical_align", P1)),
         b("cell_align_bottom", "Bottom", "", G::Generic, plan("set_vertical_align", P1)),
         b("cell_wrap", "Wrap text", "", G::Wrap, act("set_style")),
-        b("cell_merge", "Merge and center", "", G::Grid, plan("merge_cells", GRID)),
+        b("cell_merge", "Merge cells", "", G::Grid, act("execute_transaction")),
         b("cell_indent", "Increase indent", "", G::Generic, plan("set_indent", P1)),
-        b("cell_unmerge", "Unmerge cells", "", G::Grid, plan("merge_cells", GRID)),
+        b("cell_unmerge", "Unmerge cells", "", G::Grid, act("execute_transaction")),
     ]},
     RibbonGroup { workspace: SHEET, tab: "Home", name: "Number", buttons: &[
         b("cell_num_general", "General", "", G::Text("123"), act("execute_transaction")),

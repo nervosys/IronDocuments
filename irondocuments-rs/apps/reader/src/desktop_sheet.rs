@@ -66,12 +66,46 @@ impl App {
         {
             tab.worksheet = index;
             tab.cell = (0, 0);
+            tab.extent = None;
         }
     }
 
     pub(super) fn select_cell(&mut self, row: u32, column: u32) {
         if let Some(tab) = self.tabs.active_mut() {
             tab.cell = (row, column);
+            tab.extent = None;
+        }
+    }
+
+    /// The selected block of cells, corners ordered, on the active sheet.
+    pub(super) fn selection_range(&self) -> Option<(usize, irondocuments::sheet::Range)> {
+        let (index, row, column) = self.active_cell()?;
+        let (far_row, far_column) = self.tabs.active()?.extent.unwrap_or((row, column));
+        Some((
+            index,
+            irondocuments::sheet::Range {
+                first_row: row.min(far_row),
+                first_column: column.min(far_column),
+                last_row: row.max(far_row),
+                last_column: column.max(far_column),
+            },
+        ))
+    }
+
+    /// Grow or shrink the selection from its anchor, as Shift+arrow does.
+    pub(super) fn extend_cell(&mut self, down: i32, right: i32) {
+        let Some((index, row, column)) = self.active_cell() else {
+            return;
+        };
+        let Some(book) = self.session().and_then(|session| session.workbook()) else {
+            return;
+        };
+        let sheet = &book.sheets[index];
+        let (far_row, far_column) = self.tabs.active().and_then(|tab| tab.extent).unwrap_or((row, column));
+        let far_row = step_visible(far_row, down, ROW_LIMIT, &sheet.hidden_rows);
+        let far_column = step_visible(far_column, right, COLUMN_LIMIT, &sheet.hidden_columns);
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.extent = ((far_row, far_column) != (row, column)).then_some((far_row, far_column));
         }
     }
 
@@ -114,6 +148,7 @@ impl App {
             return;
         };
         let sheet = &book.sheets[index];
+        let range = self.selection_range().map(|(_, range)| range);
         let title = sheet::a1(selected_row, selected_column);
         let input = sheet
             .cell(selected_row, selected_column)
@@ -219,7 +254,8 @@ impl App {
                 let x = grid.x + ROW_HEADER + c as f32 * column_width;
                 let rect = Rect::new(x, y, column_width, ROW_HEIGHT);
                 let cell_anchor = anchor(sheet, row, column);
-                let selected = cell_anchor == (selected_row, selected_column);
+                let selected = cell_anchor == (selected_row, selected_column)
+                    || range.is_some_and(|range| range.contains(row, column));
                 let label = sheet
                     .cell(row, column)
                     .map_or_else(String::new, |cell| cell.value.to_text());

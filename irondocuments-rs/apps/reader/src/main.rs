@@ -309,6 +309,8 @@ enum Msg {
     SelectSheet(usize),
     SelectCell(u32, u32),
     MoveCell(i32, i32),
+    /// Shift+arrow: extend the selection by this many rows and columns.
+    ExtendCell(i32, i32),
     EditCell(Option<String>),
     FormulaCalculator,
     WorkbookCommands,
@@ -1256,6 +1258,7 @@ impl Model for App {
             Msg::SelectSheet(index) => self.select_sheet(index),
             Msg::SelectCell(row, column) => self.select_cell(row, column),
             Msg::MoveCell(down, right) => self.move_cell(down, right),
+            Msg::ExtendCell(down, right) => self.extend_cell(down, right),
             Msg::EditCell(typed) => self.begin_cell_edit(typed.as_deref()),
             Msg::FormulaCalculator => self.begin_calculator(),
             Msg::WorkbookCommands => self.begin_workbook_commands(),
@@ -1619,6 +1622,18 @@ impl App {
         }
         let searching = self.pane == Pane::Search;
         if self.pane == Pane::Page && self.active_cell().is_some() && self.open_menu.is_none() {
+            if modifiers.contains(KeyModifiers::SHIFT) {
+                let extend = match code {
+                    KeyCode::Up => Some((-1, 0)),
+                    KeyCode::Down => Some((1, 0)),
+                    KeyCode::Left => Some((0, -1)),
+                    KeyCode::Right => Some((0, 1)),
+                    _ => None,
+                };
+                if let Some((down, right)) = extend {
+                    return Some(Msg::ExtendCell(down, right));
+                }
+            }
             return match code {
                 KeyCode::Up => Some(Msg::MoveCell(-1, 0)),
                 KeyCode::Down => Some(Msg::MoveCell(1, 0)),
@@ -2032,6 +2047,25 @@ impl App {
                         "edit": {"axis": axis, "delete": delete, "at": at, "count": 1},
                     }));
                 }
+            }
+            "cell_merge" | "cell_unmerge" => {
+                let Some((sheet, range)) = self.selection_range() else {
+                    self.status = "Open a visible worksheet first.".into();
+                    return;
+                };
+                let name = format!(
+                    "{}:{}",
+                    irondocuments::sheet::a1(range.first_row, range.first_column),
+                    irondocuments::sheet::a1(range.last_row, range.last_column),
+                );
+                if id == "cell_merge" && name.split_once(':').is_some_and(|(a, b)| a == b) {
+                    self.status = "Select two or more cells to merge (Shift+arrows).".into();
+                    return;
+                }
+                let command = if id == "cell_merge" { "merge_cells" } else { "unmerge_cells" };
+                self.spreadsheet_write(label, serde_json::json!({
+                    "command": command, "sheet": sheet, "range": name,
+                }));
             }
             "cell_add_sheet" => {
                 let names: Vec<String> = self.tabs.active()

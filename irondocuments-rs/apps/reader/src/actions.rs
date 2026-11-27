@@ -687,14 +687,27 @@ pub(crate) fn execute_as(
         }
 
         "insert_block" => {
-            let Some(markdown) = params.get("markdown").and_then(Value::as_str) else {
-                return error("insert_block requires a 'markdown' parameter");
-            };
             let after = params.get("after").and_then(op_id_from_json);
             // Blocks arrive as Markdown because that is what a model writes
             // fluently; parsing it here means an agent gets real headings,
-            // lists and tables rather than one flat paragraph.
-            let blocks = parse_markdown_blocks(markdown);
+            // lists and tables rather than one flat paragraph. A typed `block`
+            // covers what Markdown cannot say, such as a page break.
+            let blocks = match (
+                params.get("markdown").and_then(Value::as_str),
+                params.get("block"),
+            ) {
+                (Some(_), Some(_)) => {
+                    return error("insert_block takes 'markdown' or 'block', not both")
+                }
+                (Some(markdown), None) => parse_markdown_blocks(markdown),
+                (None, Some(block)) => match serde_json::from_value::<Block>(block.clone()) {
+                    Ok(block) => vec![block],
+                    Err(why) => return error(&format!("'block' is not a block: {why}")),
+                },
+                (None, None) => {
+                    return error("insert_block requires a 'markdown' or 'block' parameter")
+                }
+            };
             if blocks.is_empty() {
                 return error("'markdown' parsed to no blocks");
             }
@@ -2282,6 +2295,28 @@ Body text.
         assert!(execute(&mut None, "find_replace", &json!({"find": "a", "replace": "b"}))
             .get("error")
             .is_some());
+    }
+
+    #[test]
+    fn insert_block_takes_a_typed_block_such_as_a_page_break() {
+        let mut session = opened();
+        let result = execute_for_person(
+            &mut session,
+            "insert_block",
+            &json!({"after": null, "block": {"block": "page_break"}}),
+        );
+        assert!(result.get("error").is_none(), "{result}");
+        let first = session.as_ref().unwrap().blocks().into_iter().next().unwrap().1;
+        assert!(matches!(first, Block::PageBreak), "{first:?}");
+        for params in [
+            json!({"markdown": "x", "block": {"block": "divider"}}),
+            json!({"block": {"block": "nonsense"}}),
+            json!({}),
+        ] {
+            assert!(execute_for_person(&mut session, "insert_block", &params)
+                .get("error")
+                .is_some());
+        }
     }
 
     #[test]

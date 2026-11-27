@@ -81,6 +81,7 @@ const fn gui(reason: &'static str) -> Binding {
 const CLIPBOARD: &str = "needs a clipboard model (GUI_RIBBON gap 2)";
 const CLIPBOARD_RANGE: &str = "needs range copy and paste (gap 2, R2)";
 const RUN: &str = "needs run-range formatting (gap 1, R1)";
+const BREAK: &str = "needs section and column breaks in the model; page breaks use insert_block (R1)";
 const BLOCK: &str = "needs paragraph formatting in the model (R1)";
 const PICKER: &str = "needs a value picker; R0 has no pickers";
 const NUMBER_PICKER: &str = "needs a number-format picker (R2)";
@@ -90,7 +91,6 @@ const ROWS: &str = "needs row height and column width commands (R2)";
 const SORT: &str = "needs sort and filter commands (gap 7, R2)";
 const FREEZE: &str = "freeze panes are not imported or modelled (gap 7, R2)";
 const REPLACE: &str = "needs a cell-range replace; find_replace covers document prose only (R2)";
-const BREAK: &str = "needs a page-break command; insert_block takes Markdown only (R1)";
 const TABLE: &str = "needs a table-cell command (R1)";
 const PICTURE: &str = "needs an image insert path (R1)";
 const LINK: &str = "needs inline links in prose (gap 13, R4)";
@@ -196,7 +196,7 @@ pub const RIBBON: &[RibbonGroup] = &[
     ]},
     // Documents: Insert
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Pages", buttons: &[
-        b("doc_page_break", "Page break", "Ctrl+Enter", G::Break, plan("insert_page_break", BREAK)),
+        b("doc_page_break", "Page break", "Ctrl+Enter", G::Break, act("insert_block")),
     ]},
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Tables and figures", buttons: &[
         b("doc_table", "Table", "", G::Grid, plan("insert_table", TABLE)),
@@ -244,7 +244,7 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("doc_spacing", "Spacing", "", G::Generic, plan("set_line_spacing", BLOCK)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Layout", name: "Breaks", buttons: &[
-        b("doc_breaks", "Breaks", "", G::Break, plan("insert_page_break", BREAK)),
+        b("doc_breaks", "Breaks", "", G::Break, plan("insert_break", BREAK)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Layout", name: "Export", buttons: &[
         b("doc_print", "Print", "Ctrl+P", G::Print, plan("print", PRINT)),

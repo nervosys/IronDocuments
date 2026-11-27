@@ -2032,6 +2032,7 @@ impl App {
             "doc_reject" | "cell_reject" => self.decide_proposal(label, false),
             "cell_find" | "slide_find" | "notes_find" => self.pane = Pane::Search,
             "doc_replace" | "slide_replace" => self.begin_find_replace(),
+            "doc_page_break" => self.insert_typed_block(label, serde_json::json!({"block": "page_break"})),
             _ => self.status = format!("{label} is not wired yet."),
         }
     }
@@ -2151,6 +2152,25 @@ impl App {
         let target = serde_json::json!({"counter": id.counter, "actor": id.actor});
         let result = self.run_for_person("replace_block", &serde_json::json!({"target": target, "markdown": markdown}));
         self.status = outcome(&result, format!("{label} applied to the selected block."));
+    }
+
+    /// Insert a typed block after the selected block, or at the start when
+    /// nothing is selected, as the person.
+    fn insert_typed_block(&mut self, label: &str, block: serde_json::Value) {
+        let after = self
+            .selected()
+            .and_then(|index| {
+                self.session()?
+                    .editable_blocks(self.prose_section())?
+                    .into_iter()
+                    .nth(index)
+            })
+            .map(|(id, _)| serde_json::json!({"counter": id.counter, "actor": id.actor}));
+        let result = self.run_for_person(
+            "insert_block",
+            &serde_json::json!({"after": after, "block": block}),
+        );
+        self.status = outcome(&result, format!("{label} inserted."));
     }
 
     /// Accept or reject the oldest proposal waiting for review, as the person.

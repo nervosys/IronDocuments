@@ -130,7 +130,7 @@ pub fn capabilities() -> serde_json::Value {
             {
                 "name": "insert_block",
                 "summary": "Insert blocks after an anchor block, or at the start of a prose section. An after anchor decides the section and a disagreeing section is refused. With no anchor, `section` (default 0) names the section to open; that section must be one the history addresses, which includes a section empty at import.",
-                "arguments": { "after": "op id or null", "markdown": "string", "section": "optional prose section number, default 0; with an after anchor it must match the anchor's section" },
+                "arguments": { "after": "op id or null", "markdown": "string; or instead a typed block such as {\"block\":\"page_break\"} or {\"block\":\"divider\"} (exactly one of markdown or block)", "block": "typed block object, alternative to markdown", "section": "optional prose section number, default 0; with an after anchor it must match the anchor's section" },
                 "attribution": "recorded against the agent actor"
             },
             {
@@ -253,7 +253,7 @@ pub const DISPLAY: &str = "a display preference; no document state";
 pub const PLANNED: &[&str] = &[
     "clipboard_cut", "clipboard_copy", "clipboard_paste", "copy_range", "format_painter",
     "format_text", "clear_format", "format_list", "format_paragraph", "set_line_spacing",
-    "set_block_style", "replace_cells", "select_all", "insert_page_break", "insert_table",
+    "set_block_style", "replace_cells", "select_all", "insert_break", "insert_table",
     "insert_picture", "insert_link", "set_header_footer", "insert_field", "insert_text",
     "insert_text_box", "insert_footnote", "add_comment", "delete_comment", "list_comments",
     "track_changes", "review_next_change", "spell_check", "thesaurus", "word_count",

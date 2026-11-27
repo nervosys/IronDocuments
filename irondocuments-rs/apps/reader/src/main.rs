@@ -2033,6 +2033,14 @@ impl App {
             "cell_find" | "slide_find" | "notes_find" => self.pane = Pane::Search,
             "doc_replace" | "slide_replace" => self.begin_find_replace(),
             "doc_page_break" => self.insert_typed_block(label, serde_json::json!({"block": "page_break"})),
+            "doc_divider" => self.insert_typed_block(label, serde_json::json!({"block": "divider"})),
+            "doc_insert_quote" => self.insert_typed_block(label, serde_json::json!({
+                "block": "quote",
+                "blocks": [irondocuments::doc::Block::paragraph("Quotation")],
+            })),
+            "doc_insert_code" => self.insert_typed_block(label, serde_json::json!({
+                "block": "code", "language": null, "text": "code",
+            })),
             _ => self.status = format!("{label} is not wired yet."),
         }
     }

@@ -715,6 +715,45 @@ mod tests {
     }
 
     #[test]
+    fn insert_buttons_add_real_blocks_after_the_selection_and_undo_one_at_a_time() {
+        use irondocuments::doc::Block;
+        let mut app = app();
+        app.open_session(
+            Session::open_with_hint(b"One
+
+Two
+".to_vec(), Some("a.md")).unwrap(),
+        );
+        let kinds = |app: &App| -> Vec<&'static str> {
+            app.session()
+                .unwrap()
+                .blocks()
+                .into_iter()
+                .map(|(_, block)| match block {
+                    Block::Paragraph { .. } => "p",
+                    Block::Divider => "divider",
+                    Block::Quote { .. } => "quote",
+                    Block::Code { .. } => "code",
+                    Block::PageBreak => "break",
+                    _ => "other",
+                })
+                .collect()
+        };
+        for id in ["doc_divider", "doc_insert_quote", "doc_insert_code", "doc_page_break"] {
+            app.update(Msg::Ribbon(id));
+            assert!(app.status.ends_with("inserted."), "{id}: {}", app.status);
+        }
+        let all = kinds(&app);
+        assert_eq!(all.len(), 6, "{all:?}");
+        for kind in ["divider", "quote", "code", "break"] {
+            assert!(all.contains(&kind), "{kind} missing from {all:?}");
+        }
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_eq!(kinds(&app).len(), 5);
+    }
+
+    #[test]
     fn calculator_reads_formulas_without_editing_and_workbook_code_undoes_as_one_change() {
         let mut app = app();
         app.update(Msg::WorkbookCommands);

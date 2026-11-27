@@ -197,6 +197,9 @@ pub const RIBBON: &[RibbonGroup] = &[
     // Documents: Insert
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Pages", buttons: &[
         b("doc_page_break", "Page break", "Ctrl+Enter", G::Break, act("insert_block")),
+        b("doc_divider", "Divider", "", G::Break, act("insert_block")),
+        b("doc_insert_quote", "Quote block", "", G::Text("\u{201C}"), act("insert_block")),
+        b("doc_insert_code", "Code block", "", G::Text("</>"), act("insert_block")),
     ]},
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Tables and figures", buttons: &[
         b("doc_table", "Table", "", G::Grid, plan("insert_table", TABLE)),

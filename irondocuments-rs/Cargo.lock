@@ -1830,12 +1830,16 @@ dependencies = [
 name = "irondoc-reader"
 version = "1.0.0"
 dependencies = [
+ "arboard",
  "deweygui",
  "eframe",
  "irondocuments",
+ "jiff",
  "jni 0.21.1",
  "rfd",
  "serde_json",
+ "tempfile",
+ "tokio",
  "wasm-bindgen",
 ]
 

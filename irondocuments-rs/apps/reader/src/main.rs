@@ -35,31 +35,29 @@ use dewey::widget::list::ListState;
 
 use session::{ACTOR_USER, Hit, Session};
 
+mod desktop_backend;
+mod desktop_chrome;
+mod desktop_details;
+mod desktop_edit;
+mod desktop_live;
+use desktop_backend::{Activity, Backend};
+use desktop_edit::{EditorRow, InlineCaret, InlineTarget};
+use desktop_live::{InlineExit, InlineMetrics, InlinePageMove, InlineRow, LivePage};
+mod desktop_sheet;
+mod desktop_source;
+
 /// Height of one outline row, matching what the list widget draws.
 const OUTLINE_ROW_HEIGHT: f32 = 24.0;
 /// Height of one dropdown row in the menu bar.
 const MENU_ROW_HEIGHT: f32 = 30.0;
-/// Width of each menu label in the menu bar.
-const MENU_LABEL_WIDTH: f32 = 64.0;
-/// Where the menu labels start, after the application name.
-const MENU_LABELS_X: f32 = 140.0;
 /// Width of a dropdown menu.
 const DROPDOWN_WIDTH: f32 = 264.0;
 /// Body text size. Chrome labels use it; document text uses its own fonts.
 const BODY_TEXT: f32 = 13.0;
-/// Widest a tab is drawn. Tabs share the strip when there are several.
-const TAB_WIDTH: f32 = 208.0;
-/// Narrowest a tab is drawn before the strip stops shrinking it.
-const TAB_MIN_WIDTH: f32 = 120.0;
 /// Rows the palette shows at once.
 const PALETTE_ROWS: usize = 8;
 /// Width of the command palette.
 const PALETTE_WIDTH: f32 = 460.0;
-/// The cell the spreadsheet ribbon writes to, as (row, column). The grid has no
-/// selection yet (GUI_RIBBON R2), so the cell-formatting buttons act on A1.
-const ACTIVE_CELL: (u32, u32) = (0, 0);
-/// The same cell in the A1 notation a `set_style` scope takes.
-const ACTIVE_RANGE: &str = "A1";
 /// The fixed swatches the Red font and Yellow fill buttons apply. A colour
 /// picker is a later control; these two keep the buttons honest about what
 /// they do.
@@ -89,6 +87,8 @@ const PALETTE_IDS: [&str; PALETTE_ROWS] = [
 fn workspace_for(session: &Session) -> Workspace {
     if session.workbook().is_some() {
         Workspace::Spreadsheets
+    } else if session.is_presentation() {
+        Workspace::Slides
     } else {
         Workspace::Documents
     }
@@ -105,8 +105,9 @@ const MENUS: [(&str, &str); 5] = [
 
 /// The file types the open dialog offers first.
 const OPENABLE: &[&str] = &[
-    "adf", "pdf", "docx", "doc", "odt", "rtf", "xlsx", "ods", "xls", "pptx", "odp", "md",
-    "markdown", "html", "htm", "txt", "csv", "epub",
+    "adf", "pdf", "docx", "docm", "doc", "odt", "rtf", "xlsx", "xlsm", "ods", "xls",
+    "pptx", "pptm", "ppsx", "ppt", "odp", "md", "markdown", "html", "htm", "txt", "csv",
+    "tsv", "epub", "typ", "tex", "latex",
 ];
 
 /// The operating system's dialogs, through `rfd`. Only the desktop binary has
@@ -211,6 +212,19 @@ struct App {
     /// What each drawn toolbar and ribbon control says on hover, by its
     /// rectangle. Rebuilt every frame with the controls.
     tips: RefCell<Vec<(Rect, String)>>,
+    draft: Option<desktop_edit::Draft>,
+    editor_rows: RefCell<Vec<EditorRow>>,
+    inline_rows: RefCell<Vec<InlineRow>>,
+    inline_rows_page: Cell<usize>,
+    inline_page_move: Option<InlinePageMove>,
+    caret_blink_started: std::time::Instant,
+    inline_metrics: RefCell<InlineMetrics>,
+    window_chrome: RefCell<Option<desktop_chrome::WindowChrome>>,
+    page_view: desktop_details::PageView,
+    live_page: RefCell<Option<LivePage>>,
+    inline_exit: Option<InlineExit>,
+    backend: Option<Backend>,
+    failed_drafts: std::collections::HashMap<String, desktop_edit::Draft>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -222,6 +236,7 @@ enum Msg {
     PreviousPage,
     ZoomIn,
     ZoomOut,
+    FitPage,
     ShowPane(Pane),
     /// Typed text, appended to the search query.
     AppendQuery(String),
@@ -233,7 +248,12 @@ enum Msg {
     CloseMenu,
     ShowWorkspace(Workspace),
     ToggleInspector,
+    TogglePageNumbers,
+    ToggleMarginGuides,
+    ToggleDocumentDetails,
     ToggleDark,
+    ShowThemes,
+    ChooseTheme(Mode),
     RunSearch,
     SelectBlock(usize),
     DeleteSelected,
@@ -280,6 +300,29 @@ enum Msg {
     RibbonScroll(f32),
     /// Keep the ribbon's groups open at every size, or let them collapse.
     ToggleRibbonPin,
+    SelectSection(u32),
+    EditBlock(bool),
+    EditInline(InlineTarget),
+    EditInlineAt(InlineTarget, InlineCaret),
+    EditPageText,
+    EditSource,
+    PreviewSource,
+    SelectSheet(usize),
+    SelectCell(u32, u32),
+    MoveCell(i32, i32),
+    EditCell(Option<String>),
+    FormulaCalculator,
+    WorkbookCommands,
+    PasteDraft,
+    DraftKey(KeyCode),
+    DraftText(String),
+    CommitDraft,
+    FinishInline(Option<Box<Msg>>),
+    EditCaret(usize),
+    MoveInlineCaret(InlineCaret),
+    MoveInlineTo(InlineTarget, InlineCaret, Option<f32>),
+    MoveInlinePage(bool, Option<f32>),
+    CancelDraft,
 }
 
 impl App {
@@ -293,7 +336,7 @@ impl App {
             dialogs,
             recovery: None,
             refused_open: None,
-            status: "No document open. Pass a path on the command line.".into(),
+            status: "No document open.".into(),
             pane: Pane::Page,
             query: String::new(),
             hits: Vec::new(),
@@ -315,6 +358,19 @@ impl App {
             ribbon_scroll: 0.0,
             last_area: Cell::new(Rect::new(0.0, 0.0, 1400.0, 800.0)),
             tips: RefCell::new(Vec::new()),
+            draft: None,
+            editor_rows: RefCell::new(Vec::new()),
+            inline_rows: RefCell::new(Vec::new()),
+            inline_rows_page: Cell::new(0),
+            inline_page_move: None,
+            caret_blink_started: std::time::Instant::now(),
+            inline_metrics: RefCell::new(InlineMetrics::default()),
+            window_chrome: RefCell::new(None),
+            page_view: desktop_details::PageView::default(),
+            live_page: RefCell::new(None),
+            inline_exit: None,
+            backend: None,
+            failed_drafts: Default::default(),
         }
     }
 
@@ -361,6 +417,10 @@ impl App {
         self.tabs.active().and_then(|tab| tab.selected)
     }
 
+    fn prose_section(&self) -> u32 {
+        self.tabs.active().map_or(0, |tab| tab.prose_section)
+    }
+
     fn active_dirty(&self) -> bool {
         self.tabs.active().is_some_and(Tab::is_dirty)
     }
@@ -368,10 +428,28 @@ impl App {
     /// Add a document as a new tab and make it the one shown. Nothing already
     /// open is touched, so a dirty document never has to be saved first.
     fn open_session(&mut self, session: Session) {
-        self.workspace = workspace_for(&session);
         self.refused_open = None;
-        self.hits.clear();
         self.tabs.push(Tab::new(session, RecoveryStore::new_id()));
+        self.sync_active_tab();
+    }
+
+    fn sync_active_tab(&mut self) {
+        self.workspace = self.session().map_or_else(
+            || match self.tabs.active().and_then(Tab::background_kind) {
+                Some((true, _)) => Workspace::Spreadsheets,
+                Some((_, true)) => Workspace::Slides,
+                _ => Workspace::Documents,
+            },
+            workspace_for,
+        );
+        if self.draft.is_none() && let Some(tab) = self.tabs.active() {
+            self.draft = self.failed_drafts.remove(tab.recovery_id());
+        }
+        self.hits.clear();
+        self.pane = Pane::Page;
+        self.ribbon_tab = 0;
+        self.ribbon_peek = false;
+        self.ribbon_scroll = 0.0;
     }
 
     /// The message a registry command sends. Commands that need a document
@@ -390,6 +468,13 @@ impl App {
             "command_palette" => Msg::OpenPalette,
             "export" => Msg::Export(self.export_target().into()),
             "export_markdown" => Msg::Export("markdown".into()),
+            "export_xlsx" => Msg::Export("xlsx".into()),
+            "export_ods" => Msg::Export("ods".into()),
+            "export_docx" => Msg::Export("docx".into()),
+            "sheet_calculate" => Msg::FormulaCalculator,
+            "sheet_commands" => Msg::WorkbookCommands,
+            "edit_source" => Msg::EditSource,
+            "preview_source" => Msg::PreviewSource,
             "recover_latest" => Msg::Recover,
             "recover_file" => Msg::RecoverFile,
             "undo" => Msg::Undo,
@@ -403,8 +488,13 @@ impl App {
             "show_search" => Msg::ShowPane(Pane::Search),
             "zoom_in" => Msg::ZoomIn,
             "zoom_out" => Msg::ZoomOut,
+            "fit_page" => Msg::FitPage,
             "toggle_inspector" => Msg::ToggleInspector,
+            "toggle_page_numbers" => Msg::TogglePageNumbers,
+            "toggle_margin_guides" => Msg::ToggleMarginGuides,
+            "toggle_document_details" => Msg::ToggleDocumentDetails,
             "theme_dark" => Msg::ToggleDark,
+            "choose_color_theme" => Msg::ShowThemes,
             "ws_documents" => Msg::ShowWorkspace(Workspace::Documents),
             "ws_spreadsheets" => Msg::ShowWorkspace(Workspace::Spreadsheets),
             "ws_notes" => Msg::ShowWorkspace(Workspace::Notes),
@@ -415,22 +505,33 @@ impl App {
         })
     }
 
-    /// `xlsx` for a workbook, `docx` otherwise: the format the Export control
-    /// offers for what is open.
     fn export_target(&self) -> &'static str {
-        if self.session().and_then(Session::workbook).is_some() {
-            "xlsx"
-        } else {
-            "docx"
+        use irondocuments::detect::Format;
+        if self.tabs.active().is_some_and(|tab| tab.preview_title.is_some()) {
+            return "pdf";
+        }
+        if let Some(format) = self.session().and_then(Session::typesetting_source) {
+            return format.extensions()[0];
+        }
+        match self.session().map(Session::format) {
+            Some(Format::Ods) => "ods",
+            Some(Format::Markdown) => "markdown",
+            Some(Format::Text) => "text",
+            Some(Format::Html) => "html",
+            Some(Format::Ppt | Format::Pptx | Format::Odp | Format::Pdf) => "markdown",
+            _ if self.session().and_then(Session::workbook).is_some() => "xlsx",
+            _ => "docx",
         }
     }
 
     /// A file name for a save dialog: the tab's title with characters a file
     /// name cannot hold replaced.
     fn suggested_name(&self, extension: &str) -> String {
-        let title = self
-            .tabs
-            .active()
+        self.suggested_tab_name(self.tabs.active_index(), extension)
+    }
+
+    fn suggested_tab_name(&self, index: Option<usize>, extension: &str) -> String {
+        let title = index.and_then(|index| self.tabs.get(index))
             .map_or_else(|| "Untitled".to_string(), Tab::title);
         let stem: String = title
             .chars()
@@ -441,18 +542,22 @@ impl App {
 
     /// Save the active tab to its own target, or ask for one if it has none or
     /// the person chose Save As. Returns whether the document is now saved.
-    fn save_active(&mut self, save_as: bool) -> bool {
+    fn save_active(&mut self, save_as: bool, close_after: bool) -> bool {
         let Some(index) = self.tabs.active_index() else {
             self.status = "No document is open.".into();
             return false;
         };
-        let has_target = self
-            .tabs
-            .get(index)
-            .and_then(Tab::session)
-            .is_some_and(|session| session.save_path().is_some());
+        self.save_tab(index, save_as, close_after)
+    }
+
+    fn save_tab(&mut self, index: usize, save_as: bool, close_after: bool) -> bool {
+        if self.tabs.get(index).is_some_and(Tab::is_busy) {
+            self.status = "This tab is working. Try again shortly.".into();
+            return false;
+        }
+        let has_target = self.tabs.get(index).and_then(Tab::save_path).is_some();
         let target = if save_as || !has_target {
-            let suggested = self.suggested_name("adf");
+            let suggested = self.suggested_tab_name(Some(index), "adf");
             match self.dialogs.pick_save(&suggested, "adf") {
                 Some(path) => Some(path),
                 None => {
@@ -463,6 +568,13 @@ impl App {
         } else {
             None
         };
+        if self.backend.is_some() {
+            return self.submit_tab(index, Activity::Save { close_after }, None, move |session, _| {
+                session.save_file(target.as_deref())
+                    .map(|(path, length)| format!("Saved {length} bytes to {}", path.display()))
+                    .map_err(|why| format!("Could not save: {why}"))
+            });
+        }
         let outcome = match self.tabs.get_mut(index).and_then(Tab::session_mut) {
             Some(session) => session.save_file(target.as_deref()),
             None => return false,
@@ -474,6 +586,9 @@ impl App {
                 }
                 self.status = format!("Saved {length} bytes to {}", path.display());
                 self.checkpoint_current();
+                if close_after {
+                    self.close_clean(index);
+                }
                 true
             }
             Err(why) => {
@@ -489,6 +604,10 @@ impl App {
             self.status = "No document is open.".into();
             return;
         };
+        if self.tabs.get(index).is_some_and(Tab::is_busy) {
+            self.status = "This tab is working. Try again shortly.".into();
+            return;
+        }
         if self.tabs.get(index).is_some_and(Tab::is_dirty) {
             self.confirm_close = Some(index);
             self.status = DIRTY_CLOSE_REFUSAL.into();
@@ -499,10 +618,13 @@ impl App {
 
     /// Close a tab with no unsaved work, and forget its recovery checkpoint.
     fn close_clean(&mut self, index: usize) {
+        let was_active = self.tabs.active_index() == Some(index);
         match self.tabs.close(index) {
             Ok(tab) => {
                 self.forget_checkpoint(&tab);
-                self.hits.clear();
+                if was_active {
+                    self.sync_active_tab();
+                }
                 self.status = "Closed.".into();
             }
             Err(why) => self.status = why.into(),
@@ -513,21 +635,29 @@ impl App {
         let Some(index) = self.confirm_close.take() else {
             return;
         };
+        if choice != CloseChoice::Cancel && self.tabs.get(index).is_some_and(Tab::is_busy) {
+            self.confirm_close = Some(index);
+            self.status = "This tab is working. Try again shortly.".into();
+            return;
+        }
         match choice {
             CloseChoice::Cancel => self.status = "Close cancelled.".into(),
             CloseChoice::Discard => {
+                let was_active = self.tabs.active_index() == Some(index);
                 if let Some(tab) = self.tabs.discard(index) {
                     self.forget_checkpoint(&tab);
                 }
-                self.hits.clear();
+                if was_active {
+                    self.sync_active_tab();
+                }
                 self.status = "Closed without saving.".into();
             }
             CloseChoice::Save => {
-                self.tabs.activate(index);
-                // A cancelled Save As leaves the tab open with its edits.
-                if self.save_active(false) {
-                    self.close_clean(index);
+                if self.tabs.activate(index) {
+                    self.sync_active_tab();
                 }
+                // A cancelled Save As leaves the tab open with its edits.
+                self.save_active(false, true);
             }
         }
     }
@@ -546,6 +676,9 @@ impl App {
         if index >= self.tabs.len() {
             return serde_json::json!({"error":"no such tab"});
         }
+        if self.tabs.get(index).is_some_and(Tab::is_busy) {
+            return serde_json::json!({"error":"this tab is working"});
+        }
         if self.tabs.get(index).is_some_and(Tab::is_dirty) {
             if let Some(path) = params.get("path").and_then(serde_json::Value::as_str) {
                 let saved = match self.tabs.get_mut(index).and_then(Tab::session_mut) {
@@ -559,11 +692,14 @@ impl App {
                 return serde_json::json!({"error": DIRTY_CLOSE_REFUSAL});
             }
         }
+        let was_active = self.tabs.active_index() == Some(index);
         let tab = self.tabs.discard(index);
         if let Some(tab) = &tab {
             self.forget_checkpoint(tab);
         }
-        self.hits.clear();
+        if was_active {
+            self.sync_active_tab();
+        }
         self.status = format!("Agent: closed tab {index}");
         serde_json::json!({"closed": index, "remaining": self.tabs.len()})
     }
@@ -582,6 +718,7 @@ impl App {
                             "title": tab.title(),
                             "format": tab.session().map(|s| s.format().label().to_string()),
                             "dirty": tab.is_dirty(),
+                            "working": tab.is_busy(),
                         })
                     })
                     .collect();
@@ -592,7 +729,7 @@ impl App {
                     return serde_json::json!({"error":"switch_tab requires an 'index'"});
                 };
                 if self.tabs.activate(index as usize) {
-                    self.hits.clear();
+                    self.sync_active_tab();
                     serde_json::json!({"active": index})
                 } else {
                     serde_json::json!({"error":"no such tab"})
@@ -617,6 +754,9 @@ impl App {
             let mut none = None;
             return actions::execute(&mut none, action, params);
         };
+        if tab.is_busy() {
+            return serde_json::json!({"error":"this tab is working"});
+        }
         let mut slot = tab.take_session();
         let result = actions::execute(&mut slot, action, params);
         if let Some(tab) = self.tabs.active_mut() {
@@ -626,7 +766,8 @@ impl App {
     }
 
     /// Forget the checkpoint a tab was writing, once the tab is gone.
-    fn forget_checkpoint(&self, tab: &Tab) {
+    fn forget_checkpoint(&mut self, tab: &Tab) {
+        self.failed_drafts.remove(tab.recovery_id());
         if let Some(store) = &self.recovery {
             let _ = store.remove(&tab.recovery_id);
         }
@@ -639,20 +780,14 @@ impl App {
         let Some(tab) = self.tabs.active_mut() else {
             return;
         };
-        let (dirty, revision) = match tab.session() {
-            Some(session) => (
-                session.is_dirty(),
-                serde_json::json!(irondocuments::command::revision(session.log())),
-            ),
-            None => return,
+        let Some(session) = tab.session() else {
+            return;
         };
-        let result = if dirty {
+        let result = if session.is_dirty() {
+            let revision = serde_json::json!(irondocuments::command::revision(session.log()));
             if tab.checkpoint_revision.as_ref() == Some(&revision) {
                 return;
             }
-            let Some(session) = tab.session() else {
-                return;
-            };
             match store.checkpoint(&tab.recovery_id, session) {
                 Ok(()) => {
                     tab.checkpoint_revision = Some(revision);
@@ -686,6 +821,9 @@ impl App {
                 .ok_or("Native recovery is unavailable")?;
             if action == "discard_checkpoint" {
                 let id = params["id"].as_str().ok_or("A recovery ID is required")?;
+                if self.tabs.iter().any(|tab| tab.recovery_id == id && tab.is_busy()) {
+                    return Err("This tab is working. Try again shortly.".into());
+                }
                 store.remove(id).map_err(|e| e.to_string())?;
                 for tab in self.tabs.iter_mut().filter(|tab| tab.recovery_id == id) {
                     tab.checkpoint_revision = None;
@@ -723,18 +861,28 @@ impl App {
     /// twice; anything else is added as a new tab.
     fn open_path(&mut self, path: &str) {
         let canonical = Path::new(path).canonicalize().ok();
-        let existing = canonical.as_ref().and_then(|canonical| {
-            self.tabs.iter().position(|tab| {
-                tab.session().and_then(Session::save_path) == Some(canonical.as_path())
-            })
+        if !self.activate_open_file(canonical.as_deref(), path) {
+            self.finish_open(path, Session::open_file(Path::new(path)).map_err(|e| e.to_string()));
+        }
+    }
+
+    fn activate_open_file(&mut self, canonical: Option<&Path>, path: &str) -> bool {
+        let existing = canonical.and_then(|canonical| {
+            self.tabs.iter().position(|tab| tab.save_path() == Some(canonical))
         });
         if let Some(index) = existing {
-            self.tabs.activate(index);
-            self.hits.clear();
+            if self.tabs.activate(index) {
+                self.sync_active_tab();
+            }
             self.status = format!("Already open: {path}");
-            return;
+            true
+        } else {
+            false
         }
-        match Session::open_file(Path::new(path)).map_err(|e| e.to_string()) {
+    }
+
+    fn finish_open(&mut self, path: &str, result: std::result::Result<Session, String>) {
+        match result {
             Ok(session) => {
                 self.status = format!(
                     "{} — {}, {} page(s)",
@@ -762,12 +910,15 @@ impl App {
     /// Open each file in its own tab, in the order given. The first one opened
     /// is the one shown, so a list of files reads from its start.
     fn open_paths(&mut self, paths: &[String]) {
+        if self.queue_open(paths) {
+            return;
+        }
         let first_new = self.tabs.len();
         for path in paths {
             self.open_path(path);
         }
-        if self.tabs.len() > first_new {
-            self.tabs.activate(first_new);
+        if self.tabs.len() > first_new && self.tabs.activate(first_new) {
+            self.sync_active_tab();
         }
     }
 
@@ -776,7 +927,13 @@ impl App {
     /// their first write is an explicit Save.
     fn autosave_tick(&mut self, now: std::time::Instant) {
         let mut saved_any = false;
-        for tab in self.tabs.iter_mut() {
+        for index in 0..self.tabs.len() {
+            if self.confirm_close == Some(index)
+                || (self.draft.is_some() && self.tabs.active_index() == Some(index))
+            {
+                continue;
+            }
+            let Some(tab) = self.tabs.get_mut(index) else { continue; };
             let (ready, head, dirty) = match tab.session() {
                 Some(session) => (
                     session.autosave_target_ready(),
@@ -791,6 +948,14 @@ impl App {
             }
             tab.autosave.observe(now, dirty, head);
             if !tab.autosave.is_due(now) {
+                continue;
+            }
+            if self.backend.is_some() {
+                self.submit_tab(index, Activity::Autosave, None, |session, _| {
+                    session.save_file(None)
+                        .map(|(path, _)| format!("Autosaved to {}", path.display()))
+                        .map_err(|why| format!("Autosave failed: {why}."))
+                });
                 continue;
             }
             let Some(session) = tab.session_mut() else {
@@ -847,35 +1012,40 @@ impl App {
 
     /// Write an export to a path the person picks.
     fn export_to_dialog(&mut self, to: &str) {
+        let Some(index) = self.tabs.active_index() else { return };
         let Some(session) = self.session() else {
+            self.status = "This tab is working. Try again shortly.".into();
             return;
         };
-        let output = if to == "xlsx" {
-            session.export_xlsx()
-        } else if to == "ods" {
-            session.export_ods()
-        } else if to == "docx" {
-            session.export_docx()
-        } else {
-            session.export(to).map(String::into_bytes)
-        };
-        let bytes = match output {
-            Ok(bytes) => bytes,
-            Err(why) => {
-                self.status = format!("Could not export: {why}");
-                return;
+        let sync_output = if self.backend.is_none() {
+            match export_bytes(session, to) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
             }
+        } else {
+            None
         };
-        let extension = if to == "markdown" { "md" } else { to };
+        let extension = match to {
+            "markdown" => "md",
+            "text" => "txt",
+            other => other,
+        };
         let suggested = self.suggested_name(extension);
         let Some(path) = self.dialogs.pick_save(&suggested, extension) else {
             self.status = "Export cancelled.".into();
             return;
         };
-        self.status = match irondocuments::file_io::write_atomic(&path, &bytes) {
-            Ok(()) => format!("Exported {}.", path.display()),
-            Err(why) => format!("Could not write {}: {why}", path.display()),
-        };
+        if let Some(bytes) = sync_output {
+            self.status = write_export(&path, &bytes).unwrap_or_else(|error| error);
+        } else {
+            let to = to.to_owned();
+            self.submit_tab(index, Activity::Read, None, move |session, _| {
+                write_export(&path, &export_bytes(session, &to)?)
+            });
+        }
     }
 
     /// Run an agent action from the palette, with no arguments, through the
@@ -892,7 +1062,13 @@ impl Model for App {
         // A tick arrives many times a second and must stay cheap: it does not
         // checkpoint, since nothing it does changes what a checkpoint holds.
         if msg == Msg::AutosaveTick {
-            self.autosave_tick(std::time::Instant::now());
+            self.poll_backend();
+            self.finish_inline_page_move();
+            self.flush_inline();
+            self.update_file_details();
+            let now = std::time::Instant::now();
+            self.checkpoint_due_tabs(now);
+            self.autosave_tick(now);
             return Command::None;
         }
         // The pointer moves many times a second; it changes no document, so it
@@ -901,10 +1077,24 @@ impl Model for App {
             self.pointer = position;
             return Command::None;
         }
+        self.inline_page_move = None;
+        if matches!(msg, Msg::DraftKey(_) | Msg::DraftText(_) | Msg::PasteDraft | Msg::MoveInlineCaret(_) | Msg::EditCaret(_)) {
+            self.caret_blink_started = std::time::Instant::now();
+        }
+        if self.inline_active()
+            && self.inline_exit.is_none()
+            && matches!(msg, Msg::DraftText(_) | Msg::PasteDraft)
+        {
+            self.poll_backend();
+        }
         match msg {
             // Handled above, before any checkpoint.
             Msg::AutosaveTick | Msg::Pointer(_) => {}
-            Msg::OpenPaths(paths) => self.open_paths(&paths),
+            Msg::OpenPaths(paths) => {
+                if self.draft.is_none() {
+                    self.open_paths(&paths);
+                }
+            }
             Msg::CloseTabAt(index) => self.request_close(Some(index)),
             Msg::RecoverFile => self.recover_refused(),
             Msg::New(kind) => match Session::create(kind) {
@@ -922,7 +1112,7 @@ impl Model for App {
             }
             Msg::OpenDialog => {
                 if let Some(path) = self.dialogs.pick_open() {
-                    self.open_path(&path.to_string_lossy());
+                    self.open_paths(&[path.to_string_lossy().into_owned()]);
                 }
             }
             Msg::ShowPane(pane) => self.pane = pane,
@@ -990,12 +1180,22 @@ impl Model for App {
                     self.status = format!("{} is not available yet.", workspace.label());
                 }
             }
+            Msg::FitPage => {
+                if let Some(session) = self.session_mut() {
+                    session.set_zoom(1.0);
+                }
+            }
             Msg::ToggleInspector => self.inspector_open = !self.inspector_open,
+            Msg::TogglePageNumbers => self.page_view.numbers = !self.page_view.numbers,
+            Msg::ToggleMarginGuides => self.page_view.margins = !self.page_view.margins,
+            Msg::ToggleDocumentDetails => self.toggle_document_details(),
             Msg::ToggleDark => {
-                self.mode = match self.mode {
-                    Mode::Light => Mode::Dark,
-                    Mode::Dark => Mode::Light,
-                };
+                self.mode = if self.mode == Mode::Dark { Mode::Light } else { Mode::Dark };
+            }
+            Msg::ShowThemes => self.open_menu = Some("Themes"),
+            Msg::ChooseTheme(mode) => {
+                self.mode = mode;
+                self.open_menu = None;
             }
             Msg::NextPage => {
                 if let Some(session) = self.session_mut() {
@@ -1031,11 +1231,77 @@ impl Model for App {
                     tab.selected = Some(index);
                 }
             }
+            Msg::SelectSection(section) => {
+                if let Some(tab) = self.tabs.active_mut() {
+                    tab.prose_section = section;
+                    tab.selected = None;
+                    if let Some(session) = tab.session_mut() && session.is_presentation() {
+                        session.go_to_page(section as usize + 1);
+                    }
+                }
+            }
+            Msg::EditBlock(insert) => self.begin_block_edit(insert),
+            Msg::EditInline(target) => self.begin_inline_edit(target),
+            Msg::EditInlineAt(target, caret) => self.begin_inline_edit_at(target, Some(caret)),
+            Msg::EditPageText => {
+                if let Some(session) = self.session() {
+                    let target = session.edit_regions().first().map_or_else(
+                        || InlineTarget { section: self.prose_section(), block: None },
+                        |region| InlineTarget { section: region.section, block: Some(region.block) },
+                    );
+                    self.begin_inline_edit(target);
+                }
+            }
+            Msg::EditSource => self.begin_source_edit(),
+            Msg::PreviewSource => self.queue_source_preview(),
+            Msg::SelectSheet(index) => self.select_sheet(index),
+            Msg::SelectCell(row, column) => self.select_cell(row, column),
+            Msg::MoveCell(down, right) => self.move_cell(down, right),
+            Msg::EditCell(typed) => self.begin_cell_edit(typed.as_deref()),
+            Msg::FormulaCalculator => self.begin_calculator(),
+            Msg::WorkbookCommands => self.begin_workbook_commands(),
+            Msg::PasteDraft => self.paste_draft(),
+            Msg::DraftKey(key) => {
+                let moved = self.move_inline_cursor(key);
+                if !moved && let Some(draft) = &mut self.draft {
+                    draft.key(key);
+                }
+            }
+            Msg::DraftText(text) => {
+                if let Some(draft) = &mut self.draft {
+                    draft.insert(&text);
+                }
+            }
+            Msg::CommitDraft if self.inline_active() => self.leave_inline(None),
+            Msg::CommitDraft => self.commit_draft(),
+            Msg::FinishInline(next) => self.leave_inline(next),
+            Msg::EditCaret(offset) => {
+                if let Some(draft) = &mut self.draft {
+                    draft.move_caret(offset);
+                }
+            }
+            Msg::MoveInlineCaret(caret) => {
+                if let Some(draft) = &mut self.draft {
+                    draft.move_inline_caret(caret);
+                }
+            }
+            Msg::MoveInlineTo(target, caret, column) => {
+                self.begin_inline_edit_at(target, Some(caret));
+                if let Some(draft) = &mut self.draft {
+                    draft.line_column = column;
+                }
+            }
+            Msg::MoveInlinePage(down, column) => self.move_inline_page(down, column),
+            Msg::CancelDraft if self.inline_active() => self.cancel_inline(),
+            Msg::CancelDraft => self.draft = None,
             Msg::DeleteSelected => {
                 if let Some(tab) = self.tabs.active_mut()
                     && let Some(index) = tab.selected
+                    && let section = tab.prose_section
                     && let Some(session) = tab.session_mut()
-                    && let Some(id) = session.blocks().get(index).map(|(id, _)| *id)
+                    && session.format() != irondocuments::detect::Format::Pdf
+                    && session.typesetting_source().is_none()
+                    && let Some(id) = session.editable_blocks(section).and_then(|blocks| blocks.get(index).map(|(id, _)| *id))
                 {
                     match session.delete_block(ACTOR_USER, id) {
                         Ok(_) => {
@@ -1050,6 +1316,16 @@ impl Model for App {
             }
             Msg::Undo | Msg::Redo => {
                 let redo = msg == Msg::Redo;
+                if self.backend.is_some() && let Some(index) = self.tabs.active_index() {
+                    if self.submit_tab(index, Activity::Edit, None, move |session, _| {
+                        session.undo_or_redo(ACTOR_USER, redo)
+                            .map(|_| if redo { "Redid a transaction.".into() } else { "Undid a transaction.".into() })
+                            .map_err(|why| why.because)
+                    }) && let Some(tab) = self.tabs.get_mut(index) {
+                        tab.selected = None;
+                    }
+                    return Command::None;
+                }
                 if let Some(tab) = self.tabs.active_mut()
                     && let Some(session) = tab.session_mut()
                 {
@@ -1067,22 +1343,22 @@ impl Model for App {
                 }
             }
             Msg::Save => {
-                self.save_active(false);
+                self.save_active(false, false);
             }
             Msg::SaveAs => {
-                self.save_active(true);
+                self.save_active(true, false);
             }
             Msg::CloseTab => self.request_close(self.tabs.active_index()),
             Msg::ConfirmClose(choice) => self.resolve_close(choice),
             Msg::ActivateTab(index) => {
                 if self.tabs.activate(index) {
-                    self.hits.clear();
+                    self.sync_active_tab();
                 }
             }
             Msg::NextTab => {
                 self.open_menu = None;
                 self.tabs.next();
-                self.hits.clear();
+                self.sync_active_tab();
             }
             Msg::OpenPalette => {
                 self.open_menu = None;
@@ -1132,41 +1408,36 @@ impl Model for App {
             }
             Msg::Export(to) => self.export_to_dialog(&to),
         }
-        self.checkpoint_current();
+        if self.inline_active() {
+            if self.live_page.borrow().is_none() {
+                self.prepare_inline_page();
+            }
+            self.flush_inline();
+        } else {
+            self.checkpoint_current();
+        }
         Command::None
     }
 
     fn view(&self, frame: &mut Frame<'_>) {
-        // Rebuilt every frame, so a control that moves takes its hit area with
-        // it. A later entry is drawn on top, so `handle_event` tries the last
-        // registered control first.
+        // Later entries are drawn on top and get first refusal of a click.
         self.buttons.borrow_mut().clear();
         self.tips.borrow_mut().clear();
+        self.editor_rows.borrow_mut().clear();
+        self.inline_rows.borrow_mut().clear();
+        self.inline_rows_page.set(0);
         let area = frame.area;
         self.last_area.set(area);
-        let palette = self.palette();
-        frame.painter().fill_rect(area, palette.window, 0.0);
+        if self.view_editable_workspace(frame) {
+            return;
+        }
+        if !self.inline_active() {
+            self.window_chrome.borrow_mut().take();
+        }
         let shell = chrome::shell(area, self.inspector_open);
-
-        self.view_menu_bar(shell.menu, frame);
-        self.view_tabs(shell.tabs, frame);
-        self.view_rail(shell.rail, frame);
+        self.view_window_base(shell, frame);
         self.view_ribbon(shell.content, frame);
-        if self.inspector_open {
-            self.view_inspector(shell.inspector, frame);
-        }
-        self.view_status(shell.status, frame);
-        self.view_rail_tooltip(shell.rail, frame);
-        self.view_tip(frame);
-        if let Some(menu) = self.open_menu {
-            self.view_dropdown(menu, frame);
-        }
-        if let Some(state) = &self.command_palette {
-            self.view_palette(state, area, frame);
-        }
-        if let Some(index) = self.confirm_close {
-            self.view_close_prompt(index, area, frame);
-        }
+        self.view_window_overlays(shell, frame);
     }
 
     fn handle_event(&self, event: Event) -> Option<Msg> {
@@ -1189,6 +1460,31 @@ impl Model for App {
                     .rev()
                     .find(|(rect, _)| rect.contains(mouse.position))
                     .map(|(_, msg)| msg.clone());
+                let hit = match hit {
+                    Some(Msg::EditInline(target)) => Some(
+                        self.inline_caret_at(target, mouse.position, true)
+                            .map_or(Msg::EditInline(target), |caret| Msg::EditInlineAt(target, caret))
+                    ),
+                    hit => hit,
+                };
+                if self.draft.is_some() {
+                    if let Some(target) = self.draft.as_ref().and_then(|draft| draft.inline) {
+                        match hit {
+                            Some(Msg::EditInlineAt(clicked, caret)) if clicked == target => {
+                                return Some(Msg::MoveInlineCaret(caret));
+                            }
+                            None => {
+                                if let Some(caret) = self.inline_caret_at(target, mouse.position, false) {
+                                    return Some(Msg::MoveInlineCaret(caret));
+                                }
+                            }
+                            _ => {}
+                        }
+                        return Some(Msg::FinishInline(hit.map(Box::new)));
+                    }
+                    return hit.filter(|msg| matches!(msg, Msg::CommitDraft | Msg::CancelDraft))
+                        .or_else(|| self.editor_rows.borrow().iter().find_map(|row| row.caret(mouse.position)).map(Msg::EditCaret));
+                }
                 if hit.is_some() {
                     return hit;
                 }
@@ -1220,6 +1516,14 @@ impl Model for App {
             Event::Mouse(mouse) if matches!(mouse.kind, dewey::event::MouseEventKind::Move) => {
                 Some(Msg::Pointer(Some(mouse.position)))
             }
+            Event::Mouse(mouse) if self.draft.is_none() && self.pane == Pane::Page && self.active_cell().is_some() => {
+                let dewey::event::MouseEventKind::Scroll { delta_x, delta_y } = mouse.kind else {
+                    return None;
+                };
+                let content = chrome::shell(self.last_area.get(), self.inspector_open).content;
+                self.pointer.filter(|&position| content.contains(position))?;
+                Some(Msg::MoveCell((-delta_y.signum() * 3.0) as i32, (-delta_x.signum()) as i32))
+            }
             // Dropping files onto the window opens each in its own tab. Dewey's
             // egui backend does not convert file drops yet, so on the desktop
             // this arm is reached only from a backend that does.
@@ -1249,6 +1553,11 @@ impl Model for App {
         action: &str,
         params: &serde_json::Value,
     ) -> serde_json::Value {
+        if self.draft.is_some()
+            && matches!(action, "create" | "open" | "open_bytes" | "switch_tab" | "close" | "restore_latest_recovery" | "restore_checkpoint")
+        {
+            return serde_json::json!({"error":"Apply or cancel the active desktop edit first."});
+        }
         // Straight into the same session the buttons drive — see `actions`.
         let result = if action == "capabilities" {
             native_capabilities()
@@ -1284,6 +1593,9 @@ impl App {
     /// search box too; letters are shortcuts everywhere except the search box,
     /// where they are text: typing "store" must not save the file.
     fn key_message(&self, code: KeyCode, modifiers: KeyModifiers) -> Option<Msg> {
+        if self.draft.is_some() {
+            return self.draft_key(code, modifiers.contains(KeyModifiers::CONTROL));
+        }
         // The close prompt takes only Escape; its buttons answer the rest.
         if self.confirm_close.is_some() {
             return (code == KeyCode::Esc).then_some(Msg::ConfirmClose(CloseChoice::Cancel));
@@ -1307,6 +1619,19 @@ impl App {
             };
         }
         let searching = self.pane == Pane::Search;
+        if self.pane == Pane::Page && self.active_cell().is_some() && self.open_menu.is_none() {
+            return match code {
+                KeyCode::Up => Some(Msg::MoveCell(-1, 0)),
+                KeyCode::Down => Some(Msg::MoveCell(1, 0)),
+                KeyCode::Left => Some(Msg::MoveCell(0, -1)),
+                KeyCode::Right | KeyCode::Tab => Some(Msg::MoveCell(0, 1)),
+                KeyCode::PageUp => Some(Msg::MoveCell(-20, 0)),
+                KeyCode::PageDown => Some(Msg::MoveCell(20, 0)),
+                KeyCode::Enter => Some(Msg::EditCell(None)),
+                KeyCode::Delete => Some(Msg::Run("cell_clear")),
+                _ => None,
+            };
+        }
         match code {
             KeyCode::Esc if self.open_menu.is_some() => return Some(Msg::CloseMenu),
             KeyCode::Esc if searching => return Some(Msg::ShowPane(Pane::Page)),
@@ -1340,10 +1665,16 @@ impl App {
         if text.chars().any(char::is_control) {
             return None;
         }
+        if self.draft.is_some() {
+            return Some(Msg::DraftText(text.to_owned()));
+        }
         if self.command_palette.is_some() {
             return Some(Msg::PaletteText(text.to_string()));
         }
         if self.pane != Pane::Search {
+            if self.pane == Pane::Page && self.active_cell().is_some() && self.open_menu.is_none() && self.confirm_close.is_none() {
+                return Some(Msg::EditCell(Some(text.to_owned())));
+            }
             return None;
         }
         if text == "/" && self.query.is_empty() {
@@ -1400,6 +1731,34 @@ impl App {
         self.buttons.borrow_mut().push((area, msg));
     }
 
+    fn view_window_base(&self, shell: chrome::Shell, frame: &mut Frame<'_>) {
+        let area = frame.area;
+        frame.painter().fill_rect(area, self.palette().window, 0.0);
+        self.view_menu_bar(shell.menu, frame);
+        self.view_tabs(shell.tabs, frame);
+        self.view_rail(shell.rail, frame);
+    }
+
+    fn view_window_overlays(&self, shell: chrome::Shell, frame: &mut Frame<'_>) {
+        let area = frame.area;
+        if self.inspector_open {
+            self.view_inspector(shell.inspector, frame);
+        }
+        self.view_status(shell.status, frame);
+        self.view_rail_tooltip(shell.rail, frame);
+        self.view_tip(frame);
+        if let Some(menu) = self.open_menu {
+            self.view_dropdown(menu, frame);
+        }
+        if let Some(state) = &self.command_palette {
+            self.view_palette(state, area, frame);
+        }
+        if let Some(index) = self.confirm_close {
+            self.view_close_prompt(index, area, frame);
+        }
+        self.view_draft(area, frame);
+    }
+
     fn view_menu_bar(&self, area: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
         frame.painter().fill_rect(area, palette.surface, 0.0);
@@ -1410,26 +1769,20 @@ impl App {
             1.0,
         );
 
-        // The label is drawn from x + 4 (the label's own padding), so a box
-        // ending 8 px short of the first menu title keeps the gap even.
-        Label::new("IronDocuments")
-            .agent_id("app_name")
-            .fg(palette.text)
-            .text_size(BODY_TEXT)
-            .bold()
-            .render(
-                Rect::new(area.x + 12.0, area.y, MENU_LABELS_X - 20.0, area.height),
-                frame,
-            );
+        let layout = chrome::MenuLayout::new(area, MENUS.len());
+        if let Some(brand) = layout.brand {
+            Label::new("IronDocuments")
+                .agent_id("app_name")
+                .fg(palette.text)
+                .text_size(BODY_TEXT)
+                .bold()
+                .render(brand, frame);
+        }
 
         for (i, &(menu, agent_id)) in MENUS.iter().enumerate() {
-            let label = Rect::new(
-                area.x + MENU_LABELS_X + i as f32 * MENU_LABEL_WIDTH,
-                area.y + 4.0,
-                MENU_LABEL_WIDTH,
-                area.height - 8.0,
-            );
-            let active = self.open_menu == Some(menu);
+            let label = layout.menu(i);
+            let active = self.open_menu == Some(menu)
+                || (menu == "View" && self.open_menu == Some("Themes"));
             let background = if active { palette.selection } else { palette.surface };
             self.chip(
                 menu,
@@ -1446,30 +1799,30 @@ impl App {
         // Ctrl+K.
         // While the palette is open the bar shows the selection colour, so it
         // reads as the control that opened what is on screen.
-        let bar = Rect::new(area.right() - 16.0 - 280.0, area.y + 5.0, 280.0, area.height - 10.0);
-        self.view_quick_access(bar.x - 8.0, area, frame);
-        let bar_background = if self.command_palette.is_some() {
-            palette.selection
-        } else {
-            palette.panel
-        };
-        self.chip(
-            "Find or run a command  (Ctrl+K)",
-            "command_bar",
-            Msg::OpenPalette,
-            bar,
-            bar_background,
-            palette.text,
-            frame,
-        );
+        if let Some(bar) = layout.command {
+            self.view_quick_access(layout.menu(MENUS.len() - 1).right() + 8.0, bar.x - 8.0, area, frame);
+            let background = if self.command_palette.is_some() { palette.selection } else { palette.panel };
+            let label = if bar.width >= 250.0 {
+                "Find or run a command  (Ctrl+K)"
+            } else if bar.width >= 96.0 {
+                "Commands"
+            } else {
+                "Ctrl+K"
+            };
+            self.chip(label, "command_bar", Msg::OpenPalette, bar, background, palette.text, frame);
+            self.tips.borrow_mut().push((bar, "Find a command (Ctrl+K)".into()));
+        }
     }
 
     /// The Quick Access Toolbar: the five standard buttons, in the menu bar just
     /// before the command bar. Each is a registry command, so the menu item and
     /// the toolbar button run the same message.
-    fn view_quick_access(&self, right: f32, area: Rect, frame: &mut Frame<'_>) {
+    fn view_quick_access(&self, left: f32, right: f32, area: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
         let rects = ribbon::quick_access_rects(right, area.y, area.height);
+        if rects.iter().any(|rect| rect.x < left) {
+            return;
+        }
         for (&(id, glyph), rect) in ribbon::QUICK_ACCESS.iter().zip(rects) {
             let Some(command) = ribbon::registry_entry(id) else {
                 continue;
@@ -1486,10 +1839,12 @@ impl App {
     /// A collapsed ribbon draws its band over the canvas when its tab is opened,
     /// so the page does not move.
     fn view_ribbon(&self, content: Rect, frame: &mut Frame<'_>) {
-        let expanded = self.ribbon_expanded();
-        let (_, canvas) = chrome::ribbon_band(content, expanded);
+        let (_, canvas) = chrome::ribbon_band(content, self.ribbon_expanded());
         self.view_content(canvas, frame);
+        self.view_ribbon_controls(content, frame);
+    }
 
+    fn view_ribbon_controls(&self, content: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
         let row = Rect::new(content.x, content.y, content.width, chrome::RIBBON_TAB_ROW.min(content.height));
         frame.painter().fill_rect(row, palette.surface, 0.0);
@@ -1500,7 +1855,7 @@ impl App {
             1.0,
         );
         self.view_ribbon_tabs(row, frame);
-        if expanded || self.ribbon_peek {
+        if self.ribbon_expanded() || self.ribbon_peek {
             self.view_ribbon_groups(chrome::ribbon_group_band(content), frame);
         }
     }
@@ -1662,10 +2017,13 @@ impl App {
             "cell_num_number" => self.number_format(label, Some("0.00")),
             "cell_num_percent" => self.number_format(label, Some("0%")),
             "cell_num_date" => self.number_format(label, Some("yyyy-mm-dd")),
-            "cell_clear" => self.spreadsheet_write(
-                label,
-                serde_json::json!({"command": "clear_cell", "sheet": 0, "row": ACTIVE_CELL.0, "column": ACTIVE_CELL.1}),
-            ),
+            "cell_clear" => {
+                if let Some((sheet, row, column)) = self.active_cell() {
+                    self.spreadsheet_write(label, serde_json::json!({
+                        "command": "clear_cell", "sheet": sheet, "row": row, "column": column,
+                    }));
+                }
+            }
             "cell_recalc" => self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"})),
             "doc_style_normal" => self.set_block_style(label, 0),
             "doc_style_heading_1" => self.set_block_style(label, 1),
@@ -1681,6 +2039,11 @@ impl App {
     /// Apply a change to the active cell's look as the person. The look is the
     /// cell's current look with `change` applied, so a toggle toggles.
     fn restyle(&mut self, label: &str, change: impl FnOnce(&mut serde_json::Value)) {
+        let Some((sheet, row, column)) = self.active_cell() else {
+            self.status = "Open a visible worksheet first.".into();
+            return;
+        };
+        let range = irondocuments::sheet::a1(row, column);
         let mut look = self.active_look();
         change(&mut look);
         let Some(base) = self.base_revision() else {
@@ -1690,50 +2053,77 @@ impl App {
         // A person's edit is applied directly, as `irondoc style` applies it:
         // the same set_style command the agent proposes, in an execute_transaction
         // as the person, so it is revision-checked and undoable.
-        let params = serde_json::json!({
-            "base_revision": base,
-            "commands": [{
-                "command": "set_style",
-                "sheet": 0,
-                "scope": {"scope": "cells", "range": ACTIVE_RANGE},
-                "look": look,
-            }],
-        });
-        let result = self.run_for_person("execute_transaction", &params);
-        self.status = outcome(&result, format!("{label} applied to {ACTIVE_RANGE}. Undo reverts it."));
+        let commands = serde_json::json!([{
+            "command": "set_style",
+            "sheet": sheet,
+            "scope": {"scope": "cells", "range": range},
+            "look": look,
+        }]);
+        self.workbook_transaction(base, commands, format!("{label} applied to {range}. Undo reverts it."));
     }
 
     /// Set the active cell's number format, by writing the cell's own value back
     /// with the new format, through `execute_transaction`.
     fn number_format(&mut self, label: &str, code: Option<&str>) {
+        let Some((sheet, row, column)) = self.active_cell() else {
+            self.status = "Open a visible worksheet first.".into();
+            return;
+        };
         let cell = self
             .session()
             .and_then(Session::workbook)
             .and_then(|book| {
-                let sheet = book.sheets.first()?;
-                let cell = sheet.cells.iter().find(|cell| (cell.row, cell.column) == ACTIVE_CELL)?;
+                let cell = book.sheets.get(sheet)?.cell(row, column)?;
                 serde_json::to_value(cell).ok()
             })
             .unwrap_or_else(|| {
-                serde_json::json!({"row": ACTIVE_CELL.0, "column": ACTIVE_CELL.1, "value": {"type": "empty"}})
+                serde_json::json!({"row": row, "column": column, "value": {"type": "empty"}})
             });
         let mut cell = cell;
         cell["number_format"] = match code {
             Some(code) => serde_json::json!(code),
             None => serde_json::Value::Null,
         };
-        self.spreadsheet_write(label, serde_json::json!({"command": "set_cell", "sheet": 0, "cell": cell}));
+        self.spreadsheet_write(label, serde_json::json!({"command": "set_cell", "sheet": sheet, "cell": cell}));
     }
 
     /// Apply one spreadsheet command as the person, at the revision on screen.
     fn spreadsheet_write(&mut self, label: &str, command: serde_json::Value) {
+        let Some((_, row, column)) = self.active_cell() else {
+            self.status = "Open a visible worksheet first.".into();
+            return;
+        };
         let Some(base) = self.base_revision() else {
             self.status = "Open a spreadsheet first.".into();
             return;
         };
-        let params = serde_json::json!({"base_revision": base, "commands": [command]});
-        let result = self.run_for_person("execute_transaction", &params);
-        self.status = outcome(&result, format!("{label} applied to {ACTIVE_RANGE}."));
+        let recalculate = command["command"] == "clear_cell";
+        let mut commands = vec![command];
+        if recalculate {
+            commands.push(serde_json::json!({"command":"recalculate"}));
+        }
+        let done = if commands[0]["command"] == "recalculate" {
+            "Recalculated the workbook.".into()
+        } else {
+            format!("{label} applied to {}.", irondocuments::sheet::a1(row, column))
+        };
+        self.workbook_transaction(base, serde_json::json!(commands), done);
+    }
+
+    fn workbook_transaction(&mut self, base: serde_json::Value, commands: serde_json::Value, done: String) {
+        if self.backend.is_some() && let Some(index) = self.tabs.active_index() {
+            self.submit_tab(index, Activity::Edit, None, move |session, _| {
+                let commands = serde_json::from_value(commands).map_err(|error| error.to_string())?;
+                session.apply_commands(ACTOR_USER, commands)
+                    .map(|_| done)
+                    .map_err(|why| why.because)
+            });
+        } else {
+            let result = self.run_for_person("execute_transaction", &serde_json::json!({
+                "base_revision": base, "commands": commands,
+            }));
+            self.status = outcome(&result, done);
+        }
     }
 
     /// Restyle the outline's selected block, as Normal or a heading, through
@@ -1743,7 +2133,10 @@ impl App {
             self.status = format!("{label}: select a block in the outline first.");
             return;
         };
-        let Some((id, block)) = self.session().and_then(|session| session.blocks().into_iter().nth(index)) else {
+        let Some((id, block)) = self.session()
+            .filter(|session| session.format() != irondocuments::detect::Format::Pdf && session.typesetting_source().is_none())
+            .and_then(|session| session.editable_blocks(self.prose_section()))
+            .and_then(|blocks| blocks.into_iter().nth(index)) else {
             self.status = format!("{label}: the selected block is gone.");
             return;
         };
@@ -1801,18 +2194,13 @@ impl App {
     /// The look of the active cell, whole, as `set_style` takes it. A cell with
     /// no look of its own has the default look.
     fn active_look(&self) -> serde_json::Value {
+        let Some((sheet, row, column)) = self.active_cell() else {
+            return serde_json::Value::Null;
+        };
         let style = self
             .session()
             .and_then(Session::workbook)
-            .and_then(|book| {
-                let cell = book
-                    .sheets
-                    .first()?
-                    .cells
-                    .iter()
-                    .find(|cell| (cell.row, cell.column) == ACTIVE_CELL)?;
-                book.styles.style(cell.style)
-            })
+            .and_then(|book| book.effective_style(sheet, row, column))
             .unwrap_or_default();
         serde_json::to_value(style).unwrap_or(serde_json::Value::Null)
     }
@@ -1836,40 +2224,29 @@ impl App {
             1.0,
         );
         if self.tabs.is_empty() {
-            Label::new("No document open")
-                .agent_id("tab_empty")
-                .fg(palette.text_muted)
-                .text_size(12.0)
-                .render(Rect::new(area.x + 12.0, area.y, 240.0, area.height), frame);
             return;
         }
-        // Tabs share the strip when there are several, down to a floor; past
-        // that the strip is simply full and later tabs are not drawn.
-        let shown = self.tabs.len().min(TAB_IDS.len());
-        let tab_width = (area.width / shown as f32).clamp(TAB_MIN_WIDTH, TAB_WIDTH);
         let active = self.tabs.active_index();
-        for (index, tab) in self.tabs.iter().enumerate().take(TAB_IDS.len()) {
-            let rect = Rect::new(
-                area.x + 4.0 + index as f32 * tab_width,
-                area.y + 3.0,
-                tab_width - 4.0,
-                area.height - 6.0,
-            );
+        let layout = chrome::TabLayout::new(area, self.tabs.len(), active.unwrap_or(0), TAB_IDS.len());
+        for (index, tab) in self.tabs.iter().enumerate().take(layout.end).skip(layout.first) {
+            let rect = layout.tab(index);
+            let slot = index % TAB_IDS.len();
             let selected = active == Some(index);
             let background = if selected { palette.raised } else { palette.panel };
-            self.chip("", TAB_IDS[index], Msg::ActivateTab(index), rect, background, palette.text, frame);
+            self.chip("", TAB_IDS[slot], Msg::ActivateTab(index), rect, background, palette.text, frame);
 
             // The title is left-aligned and cut with an ellipsis to the room
             // that is left, after the dirty dot and the close control.
             let close = Rect::new(rect.right() - 22.0, rect.y + 4.0, 18.0, rect.height - 8.0);
             let dot_x = close.x - 10.0;
-            let title_room = (dot_x - rect.x - 14.0 - 6.0).max(0.0);
+            let close_visible = rect.width >= 64.0;
+            let title_room = if close_visible { (dot_x - rect.x - 20.0).max(0.0) } else { (rect.width - 12.0).max(0.0) };
             let title = fit_title(frame.painter(), &tab.title(), title_room);
             Label::new(title)
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
                 .render(Rect::new(rect.x + 6.0, rect.y, title_room + 4.0, rect.height), frame);
-            if tab.is_dirty() {
+            if tab.is_dirty() && close_visible {
                 frame.painter().fill_circle(
                     Position::new(dot_x, rect.y + rect.height / 2.0),
                     3.0,
@@ -1877,21 +2254,28 @@ impl App {
                 );
             }
             // Registered after the tab, so over the tab's own area it wins.
-            self.chip(
-                "×",
-                TAB_CLOSE_IDS[index],
-                Msg::CloseTabAt(index),
-                close,
-                background,
-                palette.text_muted,
-                frame,
-            );
+            if close_visible {
+                self.chip("×", TAB_CLOSE_IDS[slot], Msg::CloseTabAt(index), close, background, palette.text_muted, frame);
+            }
             if selected {
                 frame.painter().fill_rect(
                     Rect::new(rect.x, rect.bottom() - 2.0, rect.width, 2.0),
                     palette.accent,
                     0.0,
                 );
+            }
+        }
+        if let Some([earlier, later]) = layout.arrows {
+            for (glyph, id, tip, target, rect) in [
+                ("‹", "tabs_earlier", "Switch to an earlier tab", layout.first.checked_sub(1), earlier),
+                ("›", "tabs_later", "Switch to a later tab", (layout.end < self.tabs.len()).then_some(layout.end), later),
+            ] {
+                if let Some(target) = target {
+                    self.button(glyph, id, Msg::ActivateTab(target), rect, frame);
+                    self.tips.borrow_mut().push((rect, tip.into()));
+                } else {
+                    Label::new(glyph).fg(palette.disabled).render(rect, frame);
+                }
             }
         }
     }
@@ -1901,12 +2285,16 @@ impl App {
     fn view_palette(&self, state: &PaletteState, window: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
         let entries = palette::filter(&state.query);
-        let shown = entries.len().min(PALETTE_ROWS);
-        let x = (window.x + (window.width - PALETTE_WIDTH) / 2.0).max(window.x);
+        let width = (window.width - 24.0).clamp(0.0, PALETTE_WIDTH);
+        let top = window.y + chrome::MENU_HEIGHT + chrome::TAB_HEIGHT + 12.0;
+        let capacity = ((window.bottom() - top - 60.0) / MENU_ROW_HEIGHT).floor().max(1.0) as usize;
+        let count = entries.len().min(PALETTE_ROWS);
+        let shown = count.min(capacity);
+        let first = state.selected.min(count.saturating_sub(1)).saturating_sub(shown.saturating_sub(1));
         let panel = Rect::new(
-            x,
-            window.y + chrome::MENU_HEIGHT + chrome::TAB_HEIGHT + 12.0,
-            PALETTE_WIDTH,
+            window.x + (window.width - width) / 2.0,
+            top,
+            width,
             36.0 + shown.max(1) as f32 * MENU_ROW_HEIGHT + 12.0,
         );
         frame.painter().fill_rect(panel, palette.raised, 8.0);
@@ -1917,6 +2305,7 @@ impl App {
         } else {
             format!("> {}", state.query)
         };
+        let query_text = fit_title(frame.painter(), &query_text, (panel.width - 28.0).max(0.0));
         Label::new(query_text)
             .agent_id("palette_query")
             .fg(if state.query.is_empty() {
@@ -1941,11 +2330,11 @@ impl App {
                 );
             return;
         }
-        for (index, entry) in entries.iter().take(shown).enumerate() {
+        for (index, entry) in entries.iter().enumerate().skip(first).take(shown) {
             let row = Rect::new(
                 panel.x + 6.0,
-                panel.y + 36.0 + index as f32 * MENU_ROW_HEIGHT,
-                PALETTE_WIDTH - 12.0,
+                panel.y + 36.0 + (index - first) as f32 * MENU_ROW_HEIGHT,
+                (panel.width - 12.0).max(0.0),
                 MENU_ROW_HEIGHT - 2.0,
             );
             let background = if index == state.selected {
@@ -1962,7 +2351,7 @@ impl App {
                 palette.text,
                 frame,
             );
-            if !entry.shortcut.is_empty() {
+            if !entry.shortcut.is_empty() && row.width >= 280.0 {
                 Label::new(entry.shortcut)
                     .fg(palette.text_muted)
                     .text_size(12.0)
@@ -2015,6 +2404,10 @@ impl App {
     /// The dropdown under the open menu. Drawn last, so it sits on top of the
     /// content and wins a click where they overlap.
     fn view_dropdown(&self, menu: &'static str, frame: &mut Frame<'_>) {
+        if menu == "Themes" {
+            self.view_theme_menu(frame);
+            return;
+        }
         let palette = self.palette();
         let index = MENUS
             .iter()
@@ -2024,24 +2417,43 @@ impl App {
             .iter()
             .filter(|command| command.menu == menu)
             .collect();
+        if items.is_empty() {
+            return;
+        }
+        let area = frame.area;
+        let capacity = ((area.height - chrome::MENU_HEIGHT - 12.0) / MENU_ROW_HEIGHT)
+            .floor()
+            .max(1.0) as usize;
+        let columns = items.len().div_ceil(capacity);
+        let rows = items.len().div_ceil(columns);
+        let column_width = DROPDOWN_WIDTH.min(area.width / columns as f32);
+        let width = column_width * columns as f32;
+        let anchor = chrome::MenuLayout::new(area, MENUS.len()).menu(index).x;
         let panel = Rect::new(
-            MENU_LABELS_X + index as f32 * MENU_LABEL_WIDTH,
-            chrome::MENU_HEIGHT,
-            DROPDOWN_WIDTH,
-            items.len() as f32 * MENU_ROW_HEIGHT + 12.0,
+            anchor.min(area.right() - width),
+            area.y + chrome::MENU_HEIGHT,
+            width,
+            rows as f32 * MENU_ROW_HEIGHT + 12.0,
         );
         frame.painter().fill_rect(panel, palette.raised, 8.0);
         frame.painter().stroke_rect(panel, palette.border, 1.0, 8.0);
 
         for (i, command) in items.iter().enumerate() {
             let row = Rect::new(
-                panel.x + 6.0,
-                panel.y + 6.0 + i as f32 * MENU_ROW_HEIGHT,
-                DROPDOWN_WIDTH - 12.0,
+                panel.x + 6.0 + (i / rows) as f32 * column_width,
+                panel.y + 6.0 + (i % rows) as f32 * MENU_ROW_HEIGHT,
+                (column_width - 12.0).max(0.0),
                 MENU_ROW_HEIGHT - 2.0,
             );
+            let checked = match command.id {
+                "toggle_page_numbers" => self.page_view.numbers,
+                "toggle_margin_guides" => self.page_view.margins,
+                "toggle_document_details" => self.page_view.details,
+                _ => false,
+            };
+            let label = checked.then(|| format!("✓ {}", command.label));
             self.chip(
-                command.label,
+                label.as_deref().unwrap_or(command.label),
                 command.id,
                 Msg::Run(command.id),
                 row,
@@ -2049,7 +2461,7 @@ impl App {
                 palette.text,
                 frame,
             );
-            if !command.shortcut.is_empty() {
+            if !command.shortcut.is_empty() && row.width >= 230.0 {
                 Label::new(command.shortcut)
                     .fg(palette.text_muted)
                     .text_size(12.0)
@@ -2057,6 +2469,42 @@ impl App {
                         Rect::new(row.right() - 120.0, row.y, 110.0, row.height),
                         frame,
                     );
+            }
+        }
+    }
+
+    fn view_theme_menu(&self, frame: &mut Frame<'_>) {
+        let choices: Vec<_> = Mode::choices().collect();
+        let area = frame.area;
+        let capacity = ((area.height - chrome::MENU_HEIGHT - 12.0) / MENU_ROW_HEIGHT)
+            .floor().max(1.0) as usize;
+        let columns = choices.len().div_ceil(capacity);
+        let rows = choices.len().div_ceil(columns);
+        let cell = DROPDOWN_WIDTH.min((area.width - 12.0).max(1.0) / columns as f32);
+        let width = columns as f32 * cell + 12.0;
+        let anchor = chrome::MenuLayout::new(area, MENUS.len()).menu(2).x;
+        let panel = Rect::new(
+            anchor.min((area.right() - width).max(area.x)),
+            area.y + chrome::MENU_HEIGHT,
+            width,
+            rows as f32 * MENU_ROW_HEIGHT + 12.0,
+        );
+        let palette = self.palette();
+        frame.painter().fill_rect(panel, palette.raised, 8.0);
+        frame.painter().stroke_rect(panel, palette.border, 1.0, 8.0);
+        for (index, theme) in choices.into_iter().enumerate() {
+            let position = Rect::new(
+                panel.x + 6.0 + (index / rows) as f32 * cell,
+                panel.y + 6.0 + (index % rows) as f32 * MENU_ROW_HEIGHT,
+                cell - 2.0,
+                MENU_ROW_HEIGHT - 2.0,
+            );
+            let selected = theme == self.mode;
+            let background = if selected { palette.selection } else { palette.raised };
+            self.chip(theme.name(), theme.control_id(), Msg::ChooseTheme(theme), position, background, palette.text, frame);
+            if position.width >= 190.0 {
+                let swatch = Rect::new(position.x + 8.0, position.y + 8.0, 12.0, 12.0);
+                frame.painter().fill_rect(swatch, Palette::for_mode(theme).accent, 3.0);
             }
         }
     }
@@ -2075,6 +2523,9 @@ impl App {
 
         for (i, workspace) in Workspace::ALL.iter().enumerate() {
             let button = chrome::rail_button(area, i);
+            if button.width < 12.0 {
+                continue;
+            }
             let selected = self.workspace == *workspace;
             let color = if !workspace.available() {
                 palette.disabled
@@ -2151,6 +2602,14 @@ impl App {
 
     /// The page, list or search results, inside the content region.
     fn view_content(&self, area: Rect, frame: &mut Frame<'_>) {
+        if self.pane == Pane::Page
+            && let Some(session) = self.session()
+            && session.workbook().is_none()
+        {
+            let page = self.view_document_toolbar(area, session, frame);
+            self.view_page(page, frame);
+            return;
+        }
         let palette = self.palette();
         // The page sits on the canvas colour so its edges read as paper;
         // lists sit on the window colour.
@@ -2161,11 +2620,87 @@ impl App {
         };
         frame.painter().fill_rect(area, background, 0.0);
         let inner = area.inner(&Margin::uniform(16.0));
+        if self.tabs.active().is_some_and(Tab::is_busy) {
+            if self.inline_active() && self.draw_pending_inline_page(frame, None) {
+                return;
+            }
+            Label::new("Working…")
+                .agent_id("background_activity")
+                .fg(palette.text_muted)
+                .render(Rect::new(inner.x, inner.y, inner.width, 36.0), frame);
+            return;
+        }
         match self.pane {
+            Pane::Page if self.session().and_then(Session::workbook).is_some() => self.view_sheet(inner, frame),
             Pane::Page => self.view_page(inner, frame),
             Pane::Outline => self.view_outline(inner, frame),
             Pane::Search => self.view_search(inner, frame),
         }
+    }
+
+    fn view_document_toolbar(
+        &self,
+        area: Rect,
+        session: &Session,
+        frame: &mut Frame<'_>,
+    ) -> Rect {
+        frame.painter().fill_rect(area, self.palette().canvas, 0.0);
+        let inner = area.inner(&Margin::uniform(16.0));
+        let left = if let Some(format) = session.typesetting_source() {
+            self.view_source_toolbar(inner, format, frame)
+        } else if session.format() != irondocuments::detect::Format::Pdf && inner.width >= 94.0 {
+            let button = Rect::new(inner.x, inner.y, 94.0, 28.0);
+            self.button("Edit text", "show_text_editor", Msg::EditPageText, button, frame);
+            94.0
+        } else {
+            0.0
+        };
+        let start = inner.x + left + if left > 0.0 { 8.0 } else { 0.0 };
+        let mut right = inner.right();
+        let page = session.page();
+        let count = session.page_count();
+        let nav_width = 144.0;
+        let zoom_width = 128.0;
+        let show_pages = count > 1 && right - start >= nav_width;
+        let zoom_room = right - start - if show_pages { nav_width + 8.0 } else { 0.0 };
+        if zoom_room >= zoom_width {
+            let x = right - zoom_width;
+            let zoom = session.zoom();
+            let fit = if (zoom - 1.0).abs() < 0.001 { "Fit page".into() } else { format!("{:.0}%", zoom * 100.0) };
+            for (label, id, message, tip, offset, width) in [
+                ("−", "page_zoom_out", Msg::ZoomOut, "Zoom out", 0.0, 28.0),
+                (fit.as_str(), "page_fit", Msg::FitPage, "Fit page to the viewport", 30.0, 68.0),
+                ("+", "page_zoom_in", Msg::ZoomIn, "Zoom in", 100.0, 28.0),
+            ] {
+                let button = Rect::new(x + offset, inner.y, width, 28.0);
+                self.button(label, id, message, button, frame);
+                self.tips.borrow_mut().push((button, tip.into()));
+            }
+            right = x - 8.0;
+        }
+        if show_pages {
+            let centered = inner.x + (inner.width - nav_width) / 2.0;
+            let x = centered.clamp(start, (right - nav_width).max(start));
+            for (glyph, id, message, tip, enabled, offset) in [
+                ("‹", "page_previous", Msg::PreviousPage, "Previous page", page > 1, 0.0),
+                ("›", "page_next", Msg::NextPage, "Next page", page < count, 116.0),
+            ] {
+                let button = Rect::new(x + offset, inner.y, 28.0, 28.0);
+                if enabled {
+                    self.button(glyph, id, message, button, frame);
+                    self.tips.borrow_mut().push((button, tip.into()));
+                } else {
+                    Label::new(glyph).fg(self.palette().disabled).render(button, frame);
+                }
+            }
+            let text = format!("{page} / {count}");
+            let style = Style::new().text_size(12.0).resolved_text();
+            let width = frame.painter().measure_text(&text, &style).width;
+            let label = Rect::new(x + 72.0 - width / 2.0 - 4.0, inner.y, width + 8.0, 28.0);
+            Label::new(text).agent_id("page_toolbar_position").fg(self.palette().text_muted)
+                .text_size(12.0).render(label, frame);
+        }
+        Rect::new(inner.x, inner.y + 36.0, inner.width, (inner.height - 36.0).max(0.0))
     }
 
     /// The right-hand inspector: what is open, and whether it is saved.
@@ -2209,12 +2744,18 @@ impl App {
         } else {
             "Saved"
         };
-        let rows = [
+        let mut rows = vec![
             ("Title", session.display_title()),
             ("Format", session.format().label().to_string()),
             ("Pages", session.page_count().to_string()),
             ("State", state.to_string()),
         ];
+        let row_height = if self.page_view.details {
+            rows.extend(self.document_detail_rows(session));
+            38.0
+        } else {
+            48.0
+        };
         for (name, value) in rows {
             Label::new(name)
                 .fg(palette.text_muted)
@@ -2224,7 +2765,7 @@ impl App {
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
                 .render(Rect::new(inner.x, y + 18.0, inner.width, 20.0), frame);
-            y += 48.0;
+            y += row_height;
         }
     }
 
@@ -2239,15 +2780,19 @@ impl App {
             palette.border,
             1.0,
         );
-        Label::new(&self.status)
-            .agent_id("status")
-            .fg(palette.text)
-            .text_size(12.0)
-            .render(
-                Rect::new(area.x + 12.0, area.y, area.width - 380.0, area.height),
-                frame,
-            );
         let position = match self.session() {
+            Some(session) if self.active_cell().is_some() => {
+                let (sheet, row, column) = self.active_cell().unwrap();
+                let name = &session.workbook().unwrap().sheets[sheet].name;
+                format!("{}   {}   {}", name, irondocuments::sheet::a1(row, column), if session.is_dirty() { "Edited" } else { "Saved" })
+            }
+            Some(session) if area.width < 580.0 => format!(
+                "{}/{} · {:.0}% · {}",
+                session.page(),
+                session.page_count(),
+                session.zoom() * 100.0,
+                if session.is_dirty() { "Edited" } else { "Saved" }
+            ),
             Some(session) => format!(
                 "Page {} of {}   {:.0}%   {}",
                 session.page(),
@@ -2257,49 +2802,115 @@ impl App {
             ),
             None => String::new(),
         };
-        Label::new(position)
-            .agent_id("page_position")
-            .fg(palette.text_muted)
-            .text_size(12.0)
-            .render(
-                Rect::new(area.right() - 360.0, area.y, 348.0, area.height),
-                frame,
-            );
+        let right_width = if position.is_empty() { 0.0 } else { (area.width * 0.48).min(348.0) };
+        let status = Rect::new(area.x + 12.0, area.y, (area.width - right_width - 32.0).max(0.0), area.height);
+        let text = fit_title(frame.painter(), &self.status, (status.width - 8.0).max(0.0));
+        Label::new(text).agent_id("status").fg(palette.text).text_size(12.0).render(status, frame);
+        if right_width > 0.0 {
+            let information = Rect::new(area.right() - 12.0 - right_width, area.y, right_width, area.height);
+            let text = fit_title(frame.painter(), &position, (right_width - 8.0).max(0.0));
+            Label::new(text).agent_id("page_position").fg(palette.text_muted).text_size(12.0).render(information, frame);
+        }
+    }
+
+    fn view_start(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let width = (area.width - 16.0).clamp(0.0, 480.0);
+        let horizontal = width >= 332.0;
+        let compact = area.height < if horizontal { 172.0 } else { 218.0 };
+        let padding_y = if compact { 12.0 } else { 18.0 };
+        let icon_height = if compact { 0.0 } else { 48.0 };
+        let heading_height = if compact { 38.0 } else { 42.0 };
+        let button_height = if compact { 30.0 } else { 36.0 };
+        let controls_height = if horizontal { button_height } else { button_height * 2.0 + 8.0 };
+        let height = padding_y * 2.0 + icon_height + heading_height + controls_height;
+        let card = Rect::new(
+            area.x + (area.width - width) / 2.0,
+            area.y + ((area.height - height) * 0.42).max(0.0),
+            width,
+            height,
+        );
+        frame.painter().push_clip(area);
+        frame.painter().fill_rect(card, palette.panel, 12.0);
+        frame.painter().stroke_rect(card, palette.border, 1.0, 12.0);
+        let padding = if width >= 280.0 { 24.0 } else { 12.0 };
+        let left = card.x + padding;
+        let top = card.y + padding_y;
+        if !compact {
+            let icon = Rect::new(left, top, 42.0, 42.0);
+            frame.painter().fill_rect(icon, palette.selection, 10.0);
+            chrome::draw_workspace_icon(frame.painter(), self.workspace, icon, palette.accent_ink);
+        }
+        let title = Rect::new(left - 4.0, top + icon_height, (width - padding * 2.0 + 8.0).max(0.0), 31.0);
+        Label::new("No files open")
+            .agent_id("empty_state")
+            .fg(palette.text)
+            .text_size(if compact { 18.0 } else { 22.0 })
+            .bold()
+            .render(title, frame);
+        let (kind, new_label) = match self.workspace {
+            Workspace::Spreadsheets => ("spreadsheet", "New spreadsheet"),
+            Workspace::Slides => ("presentation", "New presentation"),
+            _ => ("document", "New document"),
+        };
+        let room = (card.right() - padding - left).max(0.0);
+        let open = Rect::new(
+            left,
+            top + icon_height + heading_height,
+            if horizontal { 130.0 } else { room },
+            button_height,
+        );
+        let create = if horizontal {
+            Rect::new(open.right() + 8.0, open.y, (room - 138.0).min(170.0), button_height)
+        } else {
+            Rect::new(left, open.bottom() + 8.0, room, button_height)
+        };
+        if let Some(open) = open.intersection(&area) {
+            let (fill, ink) = if self.pointer.is_some_and(|point| open.contains(point)) {
+                (palette.selection, palette.text)
+            } else {
+                (palette.accent, palette.accent_text)
+            };
+            self.chip("Open file", "empty_open", Msg::OpenDialog, open, fill, ink, frame);
+            self.tips.borrow_mut().push((open, "Open a file (Ctrl+O)".into()));
+        }
+        if let Some(create) = create.intersection(&area) {
+            self.button(new_label, "empty_new", Msg::New(kind), create, frame);
+        }
+        frame.painter().pop_clip();
     }
 
     fn view_page(&self, area: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
         let Some(session) = self.session() else {
-            Label::new("Open a document to begin.")
-                .agent_id("empty_state")
-                .fg(palette.text_muted)
-                .text_size(BODY_TEXT)
-                .render(area, frame);
+            self.view_start(area, frame);
             return;
         };
 
-        match session.display_list() {
+        match session.display_list_view() {
             Ok(list) => {
-                let transform = canvas::Transform::fit(&list, area, session.zoom());
+                let transform = Self::document_transform(&list, area, session.zoom(), frame);
                 // Registered before painting so the page is addressable by an
                 // agent even while its pixels are still being produced.
-                frame.register_widget(
-                    UiNode::new("DocumentCanvas", SemanticRole::Display)
-                        .with_id("page_canvas")
-                        .with_bounds(area.into())
-                        .with_property("page", serde_json::json!(session.page()))
-                        .with_property("ops", serde_json::json!(list.ops.len())),
-                );
+                Self::register_page_canvas(area, session.page(), list.ops.len(), frame);
                 // Only as many pixels as the page area can show.
                 let budget = (area.width as f64 * area.height as f64).max(1.0) as usize;
                 let textures = session.textures(budget);
-                canvas::paint_page(
+                canvas::paint_page_in(
                     frame.painter(),
                     &list,
                     transform,
                     &textures,
                     session.fonts(),
+                    area,
                 );
+                self.draw_page_marks(&list, transform, area, (session.page(), session.page_count()), session.page_layout(), frame);
+                if self.pane == Pane::Page && session.format() != irondocuments::detect::Format::Pdf {
+                    self.view_page_editing(session, &list, transform, area, frame);
+                    if self.inline_active() {
+                        self.update_inline_view(session, area, list, textures);
+                    }
+                }
             }
             // Formats with no geometry are not a failure — the crate's standing
             // rule is to say so rather than invent coordinates.
@@ -2311,12 +2922,101 @@ impl App {
         }
     }
 
+    fn document_transform(
+        list: &irondocuments::engine::DisplayList,
+        area: Rect,
+        zoom: f32,
+        frame: &mut Frame<'_>,
+    ) -> canvas::Transform {
+        let transform = canvas::Transform::fit(list, area.inner(&Margin::uniform(6.0)), zoom);
+        let paper = transform.page_rect(list);
+        if paper.x >= area.x && paper.y >= area.y && paper.right() <= area.right() && paper.bottom() <= area.bottom() {
+            let shadow = Rect::new(paper.x + 2.0, paper.y + 3.0, paper.width, paper.height);
+            if let Some(visible) = shadow.intersection(&area) {
+                let mut colour = Color::BLACK;
+                colour.a = 0.16;
+                frame.painter().fill_rect(visible, colour, 2.0);
+            }
+        }
+        transform
+    }
+
+    fn register_page_canvas(area: Rect, page: usize, ops: usize, frame: &mut Frame<'_>) {
+        frame.register_widget(
+            UiNode::new("DocumentCanvas", SemanticRole::Display)
+                .with_id("page_canvas")
+                .with_bounds(area.into())
+                .with_property("page", serde_json::json!(page))
+                .with_property("ops", serde_json::json!(ops)),
+        );
+    }
+
+    fn view_page_editing(
+        &self,
+        session: &Session,
+        list: &irondocuments::engine::DisplayList,
+        transform: canvas::Transform,
+        area: Rect,
+        frame: &mut Frame<'_>,
+    ) {
+        let Some(page) = area.intersection(&transform.page_rect(list)) else { return };
+        let is_source = session.typesetting_source().is_some();
+        let regions = session.edit_regions().iter().filter_map(|region| {
+            let [left, bottom, right, top] = region.bounds;
+            let a = transform.point(left, top);
+            let b = transform.point(right, bottom);
+            let rect = Rect::new(a.x, a.y, b.x - a.x, b.y - a.y);
+            rect.intersection(&area).map(|rect| (
+                rect, InlineTarget { section: region.section, block: Some(region.block) }
+            ))
+        });
+        self.layout_inline_rows(session.edit_regions(), list, transform, area, frame, false);
+        self.inline_rows_page.set(session.page());
+        if self.inline_active() {
+            self.draw_inline_caret(list, transform, area, frame, false);
+        }
+        let mut buttons = self.buttons.borrow_mut();
+        if is_source {
+            buttons.push((page, Msg::EditInline(InlineTarget { section: 0, block: Some(0) })));
+        } else if session.edit_regions().is_empty() && session.editable_blocks(self.prose_section()).is_some_and(|blocks| blocks.is_empty()) {
+            buttons.push((page, Msg::EditInline(InlineTarget { section: self.prose_section(), block: None })));
+        } else {
+            buttons.extend(regions.map(|(rect, target)| (rect, Msg::EditInline(target))));
+            buttons.extend(self.inline_rows.borrow().iter().map(|row| {
+                (row.area, Msg::EditInline(row.target))
+            }));
+        }
+    }
+
+    fn view_source_toolbar(&self, area: Rect, format: irondocuments::detect::Format, frame: &mut Frame<'_>) -> f32 {
+        let extension = format.extensions()[0];
+        let mut used = 0.0;
+        for (index, (label, id, message)) in [
+            ("Edit source".into(), "edit_source", Msg::EditSource),
+            ("Preview PDF".into(), "preview_source", Msg::PreviewSource),
+            (format!("Export .{extension}"), "export_source", Msg::Export(extension.into())),
+        ].into_iter().enumerate() {
+            let x = area.x + index as f32 * 112.0;
+            if x + 104.0 <= area.right() {
+                self.button(&label, id, message, Rect::new(x, area.y, 104.0, 28.0), frame);
+                used = x + 104.0 - area.x;
+            }
+        }
+        used
+    }
+
     /// The outline's own controls, shown only where they apply.
     fn view_outline_actions(&self, area: Rect, frame: &mut Frame<'_>) {
+        if let Some(format) = self.session().and_then(Session::typesetting_source) {
+            self.view_source_toolbar(area, format, frame);
+            return;
+        }
         let palette = self.palette();
         let columns = Layout::new(
             Direction::Horizontal,
             [
+                Constraint::Length(120.0),
+                Constraint::Length(120.0),
                 Constraint::Length(120.0),
                 Constraint::Length(120.0),
                 Constraint::Fill(1.0),
@@ -2324,18 +3024,16 @@ impl App {
         )
         .split(area);
 
-        self.button(
-            "Delete block",
-            "delete_block",
-            Msg::DeleteSelected,
-            columns[0],
-            frame,
-        );
+        if self.session().is_some_and(|session| session.workbook().is_none() && session.format() != irondocuments::detect::Format::Pdf) {
+            self.button("Edit text", "edit_block", Msg::EditBlock(false), columns[0], frame);
+            self.button("Add paragraph", "add_paragraph", Msg::EditBlock(true), columns[1], frame);
+            self.button("Delete block", "delete_block", Msg::DeleteSelected, columns[2], frame);
+        }
         self.button(
             "Export .md",
             "export_markdown",
             Msg::Export("markdown".into()),
-            columns[1],
+            columns[3],
             frame,
         );
 
@@ -2347,7 +3045,7 @@ impl App {
             .agent_id("outline_selection")
             .fg(palette.text_muted)
             .text_size(BODY_TEXT)
-            .render(columns[2], frame);
+            .render(columns[4], frame);
     }
 
     fn view_outline(&self, area: Rect, frame: &mut Frame<'_>) {
@@ -2355,20 +3053,36 @@ impl App {
         let Some(session) = self.session() else {
             return;
         };
-        let rows = Layout::new(
-            Direction::Vertical,
-            [Constraint::Length(36.0), Constraint::Fill(1.0)],
-        )
-        .split(area);
-        self.view_outline_actions(rows[0], frame);
-        let area = rows[1];
+        let preview = area.width >= 720.0;
+        let outline_width = if preview { area.width * 0.56 } else { area.width };
+        let toolbar = Rect::new(area.x, area.y, area.width, 36.0);
+        self.view_outline_actions(toolbar, frame);
+        let mut body = Rect::new(area.x, area.y + 40.0, area.width, (area.height - 40.0).max(0.0));
+        let section = self.prose_section();
+        if session.section_count() > 1 {
+            let name = if session.is_presentation() { "Slide" } else { "Section" };
+            let info = format!("{name} {} of {}", section + 1, session.section_count());
+            Label::new(info).fg(palette.text).render(Rect::new(body.x + 40.0, body.y, 144.0, 28.0), frame);
+            if section > 0 {
+                self.button("‹", "prev_section", Msg::SelectSection(section - 1), Rect::new(body.x, body.y, 32.0, 28.0), frame);
+            }
+            if (section as usize + 1) < session.section_count() {
+                self.button("›", "next_section", Msg::SelectSection(section + 1), Rect::new(body.x + 184.0, body.y, 32.0, 28.0), frame);
+            }
+            body.y += 36.0;
+            body.height = (body.height - 36.0).max(0.0);
+        }
+        if preview {
+            self.view_page(Rect::new(body.x + outline_width + 12.0, body.y, body.width - outline_width - 12.0, body.height), frame);
+        }
+        let area = Rect::new(body.x, body.y, outline_width, body.height);
 
         // Recorded so a click can be turned into a selection, the same way the
         // toolbar buttons are.
         *self.outline_rect.borrow_mut() = area;
 
-        let items: Vec<String> = session
-            .blocks()
+        let blocks = session.editable_blocks(section).unwrap_or_default();
+        let items: Vec<String> = blocks
             .iter()
             .map(|(id, block)| {
                 let mut text = String::new();
@@ -2383,6 +3097,7 @@ impl App {
             })
             .collect();
 
+        self.outline_state.borrow_mut().selected = self.selected();
         List::new(items)
             .agent_id("outline")
             .bg(palette.panel)
@@ -2532,6 +3247,25 @@ fn native_capabilities() -> serde_json::Value {
 
 /// The paths named on the command line: every argument after the program, but
 /// not the `--flags` the window answers itself (such as `--capabilities`).
+fn export_bytes(session: &Session, to: &str) -> std::result::Result<Vec<u8>, String> {
+    if to == "pdf" {
+        return session.original_pdf().map(<[u8]>::to_vec)
+            .ok_or_else(|| "PDF export requires a PDF document or compiled preview.".into());
+    }
+    match to {
+        "xlsx" => session.export_xlsx(),
+        "ods" => session.export_ods(),
+        "docx" => session.export_docx(),
+        _ => session.export(to).map(String::into_bytes),
+    }.map_err(|why| format!("Could not export: {why}"))
+}
+
+fn write_export(path: &Path, bytes: &[u8]) -> std::result::Result<String, String> {
+    irondocuments::file_io::write_atomic(path, bytes)
+        .map(|()| format!("Exported {}.", path.display()))
+        .map_err(|why| format!("Could not write {}: {why}", path.display()))
+}
+
 fn paths_from_arguments(arguments: impl Iterator<Item = String>) -> Vec<String> {
     arguments.filter(|arg| !arg.starts_with("--")).collect()
 }
@@ -2545,6 +3279,10 @@ fn main() -> std::result::Result<(), eframe::Error> {
     }
 
     let mut app = App::new();
+    match Backend::start() {
+        Ok(backend) => app.backend = Some(backend),
+        Err(error) => app.status = format!("Background backend unavailable: {error}"),
+    }
     match RecoveryStore::user_default() {
         Ok(store) => app.recovery = Some(store),
         Err(error) => app.status = format!("Recovery unavailable: {error}"),
@@ -2555,6 +3293,7 @@ fn main() -> std::result::Result<(), eframe::Error> {
         .with_options(ProgramOptions {
             width: 1400.0,
             height: 800.0,
+            tick_rate: Some(std::time::Duration::from_millis(32)),
             ..Default::default()
         })
         .run()
@@ -3247,6 +3986,448 @@ mod interaction_tests {
     const WIDTH: f32 = 1400.0;
     const HEIGHT: f32 = 800.0;
 
+    #[test]
+    fn compact_window_keeps_menus_commands_and_open_tabs_reachable() {
+        let mut window = Window::sized(App::with_dialogs(Box::new(Scripted::default())), 420.0, 272.0);
+        for (menu, id) in MENUS {
+            let control = window.rect_of(&Msg::OpenMenu(menu));
+            assert_eq!(window.hits.hit_test(centre(control)), Some(id));
+        }
+        let new_file = window.rect_of(&Msg::New("document"));
+        assert!(new_file.bottom() <= 272.0 - chrome::STATUS_HEIGHT);
+        let slides = window.rect_of(&Msg::Run("ws_slides"));
+        assert!(slides.bottom() <= 272.0 - chrome::STATUS_HEIGHT);
+        window.click(Msg::OpenMenu("View"));
+        let themes = window.rect_of(&Msg::Run("choose_color_theme"));
+        assert!(themes.right() <= 420.0 && themes.bottom() <= 272.0);
+        window.press(KeyCode::Esc, KeyModifiers::empty());
+        window.click(Msg::OpenPalette);
+        for _ in 0..6 {
+            window.press(KeyCode::Down, KeyModifiers::empty());
+        }
+        let selected = window.app.command_palette.as_ref().unwrap().selected;
+        let result = window.rect_of(&Msg::PaletteRun(selected));
+        assert!(result.x >= 0.0 && result.right() <= 420.0 && result.bottom() <= 272.0);
+        window.press(KeyCode::Esc, KeyModifiers::empty());
+
+        for _ in 0..8 {
+            window.app.update(Msg::New("document"));
+        }
+        window.draw();
+        let active = window.app.tabs.active_index().unwrap();
+        let tab = window.rect_of(&Msg::ActivateTab(active));
+        assert!(tab.right() <= 420.0);
+        let strip = chrome::shell(window.backend.area(), false).tabs;
+        let layout = chrome::TabLayout::new(strip, window.app.tabs.len(), active, TAB_IDS.len());
+        let previous = layout.first - 1;
+        let arrow = window.rect_of(&Msg::ActivateTab(previous));
+        assert_eq!(window.hits.hit_test(centre(arrow)), Some("tabs_earlier"));
+        window.click_at(centre(arrow));
+        assert_eq!(window.app.tabs.active_index(), Some(previous));
+        assert!(window.rect_of(&Msg::CloseTabAt(previous)).right() <= 420.0);
+    }
+
+    #[test]
+    fn start_screen_creates_a_file_for_the_selected_workspace() {
+        let mut window = window();
+        assert!(window.drawn_exactly("No files open"));
+        window.click(Msg::Run("ws_spreadsheets"));
+        assert!(window.drawn_exactly("New spreadsheet"));
+        window.click(Msg::New("spreadsheet"));
+        assert!(window.app.session().unwrap().workbook().is_some());
+    }
+
+    #[test]
+    fn document_toolbar_turns_pages_and_returns_to_fit_zoom() {
+        let mut window = window();
+        let text = "wide ".repeat(2000);
+        window.app.open_session(
+            Session::open_with_hint(text.into_bytes(), Some("story.md")).unwrap(),
+        );
+        window.draw();
+        assert!(matches!(
+            window.app.session().unwrap().display_list_view().unwrap(),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        let count = window.app.session().unwrap().page_count();
+        assert!(window.drawn_exactly(&format!("1 / {count}")));
+        window.click(Msg::NextPage);
+        assert_eq!(window.app.session().unwrap().page(), 2);
+        window.click(Msg::ZoomIn);
+        assert!(window.app.session().unwrap().zoom() > 1.0);
+        window.click(Msg::FitPage);
+        assert_eq!(window.app.session().unwrap().zoom(), 1.0);
+        window.click(Msg::PreviousPage);
+        assert_eq!(window.app.session().unwrap().page(), 1);
+    }
+
+    #[test]
+    fn clicking_the_page_edits_the_chosen_block_in_place() {
+        let mut window = window();
+        window.app.open_session(
+            Session::open_with_hint(b"# Title\n\nRepeated.\n\nRepeated.\n".to_vec(), Some("story.md")).unwrap(),
+        );
+        window.draw();
+        let target = InlineTarget { section: 0, block: Some(2) };
+        let hit = window.app.buttons.borrow().iter()
+            .find(|(_, message)| *message == Msg::EditInline(target)).unwrap().0;
+
+        window.click_at(centre(hit));
+        assert_eq!(window.app.draft.as_ref().unwrap().inline, Some(target));
+        window.press(KeyCode::End, KeyModifiers::empty());
+        window.type_text(" Edited.");
+        window.type_text(" More.");
+        assert!(!window.drawn_exactly("Apply"));
+        let export = window.app.session().unwrap().export("markdown").unwrap();
+        assert!(export.contains("Repeated.\n\nRepeated. Edited. More."));
+        assert!(window.app.draft.is_some());
+        window.press(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert!(!window.app.session().unwrap().export("markdown").unwrap().contains("Edited."));
+    }
+
+    #[test]
+    fn clicking_and_typing_follow_the_painted_text() {
+        let mut window = window();
+        window.app.open_session(
+            Session::open_with_hint(b"WWWWiiii\n".to_vec(), Some("story.md")).unwrap(),
+        );
+        window.draw();
+
+        let Some(RenderOp::Text { position, size, .. }) =
+            window.backend.find_text("WWWWiiii").first().copied()
+        else {
+            panic!("paragraph was not painted");
+        };
+        let click = Position::new(position.x + size * 0.6 * 4.0, position.y + size * 0.5);
+        window.click_at(click);
+        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, 4);
+        window.type_text("X");
+        assert!(
+            window.app.session().unwrap().export("markdown").unwrap().contains("WWWWXiiii")
+        );
+
+        let Some(RenderOp::Text { position, size, .. }) =
+            window.backend.find_text("WWWWXiiii").first().copied()
+        else {
+            panic!("edited paragraph was not painted");
+        };
+        let expected_x = position.x + size * 0.6 * 5.0;
+        assert!(window.backend.ops().iter().any(|op| matches!(
+            op,
+            RenderOp::FillRect { rect, color, .. }
+                if *color == window.app.palette().accent
+                    && rect.width <= 1.5
+                    && (rect.x - expected_x).abs() < 0.1
+                    && rect.y <= position.y + size * 0.5
+                    && rect.bottom() >= position.y + size * 0.5
+        )));
+    }
+
+    #[test]
+    fn a_click_on_a_wrapped_line_edits_that_occurrence() {
+        let mut window = window();
+        let text = vec!["wide"; 64].join(" ");
+        window.app.open_session(
+            Session::open_with_hint(text.as_bytes().to_vec(), Some("story.md")).unwrap(),
+        );
+        window.draw();
+
+        let lines = window.backend.find_text("wide wide");
+        let [RenderOp::Text { text: first_line, .. }, RenderOp::Text { position, size, .. }, ..] =
+            lines.as_slice()
+        else {
+            panic!("expected at least two rendered lines");
+        };
+        let first_end = first_line.len();
+        let offset = first_end + 1 + "wide".len();
+        let click = Position::new(position.x + size * 0.6 * 4.0, position.y + size * 0.5);
+        window.click_at(click);
+        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, offset);
+        window.press(KeyCode::Up, KeyModifiers::empty());
+        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, 4);
+        window.press(KeyCode::Down, KeyModifiers::empty());
+        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, offset);
+        window.press(KeyCode::Home, KeyModifiers::empty());
+        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, first_end + 1);
+        window.press(KeyCode::Left, KeyModifiers::empty());
+        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, first_end);
+        window.press(KeyCode::Right, KeyModifiers::empty());
+        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, first_end + 1);
+        for _ in 0.."wide".len() {
+            window.press(KeyCode::Right, KeyModifiers::empty());
+        }
+        window.type_text("X");
+        let mut expected = text;
+        expected.insert(offset, 'X');
+        assert!(
+            window.app.session().unwrap().export("markdown").unwrap().contains(&expected)
+        );
+    }
+
+    #[test]
+    fn vertical_arrows_keep_the_column_through_shorter_paragraphs() {
+        let mut window = window();
+        window.app.open_session(Session::open_with_hint(
+            b"WWWWWWWW\n\nHi\n\nWWWWWWWW".to_vec(), Some("story.md"),
+        ).unwrap());
+        window.draw();
+        let Some(RenderOp::Text { position, size, .. }) =
+            window.backend.find_text("WWWWWWWW").first().copied()
+        else { panic!("first paragraph was not painted"); };
+        let click = Position::new(position.x + size * 0.6 * 6.0, position.y + size * 0.5);
+        window.click_at(click);
+        window.press(KeyCode::Down, KeyModifiers::empty());
+        let draft = window.app.draft.as_ref().unwrap();
+        assert_eq!(draft.inline.unwrap().block, Some(1));
+        assert_eq!(draft.base_caret().1.offset, 2);
+        window.press(KeyCode::Down, KeyModifiers::empty());
+        let draft = window.app.draft.as_ref().unwrap();
+        assert_eq!(draft.inline.unwrap().block, Some(2));
+        assert_eq!(draft.base_caret().1.offset, 6);
+        window.type_text("X");
+        let export = window.app.session().unwrap().export("markdown").unwrap();
+        assert!(export.contains("Hi\n\nWWWWWWXWW"));
+    }
+
+    #[test]
+    fn vertical_arrows_continue_into_the_neighboring_page() {
+        let mut window = window();
+        let text = "wide ".repeat(2000);
+        window.app.open_session(Session::open_with_hint(text.into_bytes(), Some("story.md")).unwrap());
+        window.draw();
+        assert!(window.app.session().unwrap().page_count() > 1);
+        let Some(RenderOp::Text { position, size, .. }) =
+            window.backend.find_text("wide wide").last().copied()
+        else { panic!("first page was not painted"); };
+        let click = Position::new(position.x + size * 0.15, position.y + size * 0.5);
+        window.click_at(click);
+        let first_offset = window.app.draft.as_ref().unwrap().base_caret().1.offset;
+        window.press(KeyCode::Down, KeyModifiers::empty());
+        window.send(Event::Tick);
+        assert_eq!(window.app.session().unwrap().page(), 2);
+        assert!(window.app.draft.as_ref().unwrap().base_caret().1.offset > first_offset);
+        window.press(KeyCode::Up, KeyModifiers::empty());
+        window.send(Event::Tick);
+        assert_eq!(window.app.session().unwrap().page(), 1);
+        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, first_offset);
+        window.press(KeyCode::End, KeyModifiers::empty());
+        window.press(KeyCode::Right, KeyModifiers::empty());
+        window.send(Event::Tick);
+        assert_eq!(window.app.session().unwrap().page(), 2);
+        window.press(KeyCode::Left, KeyModifiers::empty());
+        window.send(Event::Tick);
+        assert_eq!(window.app.session().unwrap().page(), 1);
+    }
+
+    #[test]
+    fn the_inline_caret_blinks_and_shows_again_after_input() {
+        use std::time::{Duration, Instant};
+        let mut window = window();
+        window.app.open_session(Session::open_with_hint(b"A paragraph.".to_vec(), Some("story.md")).unwrap());
+        window.draw();
+        window.click(Msg::EditPageText);
+        let caret_drawn = |window: &Window| {
+            window.backend.ops().iter().any(|op| matches!(
+                op, RenderOp::FillRect { rect, color, .. }
+                    if rect.width == 1.5 && *color == window.app.palette().accent
+            ))
+        };
+        assert!(caret_drawn(&window));
+        window.app.caret_blink_started = Instant::now() - Duration::from_millis(600);
+        window.draw();
+        assert!(!caret_drawn(&window));
+        window.app.caret_blink_started = Instant::now() - Duration::from_millis(1100);
+        window.draw();
+        assert!(caret_drawn(&window));
+        window.app.caret_blink_started = Instant::now() - Duration::from_millis(600);
+        window.press(KeyCode::Left, KeyModifiers::empty());
+        assert!(caret_drawn(&window));
+    }
+
+    #[test]
+    fn the_theme_picker_offers_the_rodeo_and_office_palettes() {
+        let mut window = window();
+        window.app.update(Msg::Run("choose_color_theme"));
+        window.draw();
+        assert_eq!(Mode::choices().count(), 18);
+        for theme in Mode::choices() {
+            assert!(window.drawn_exactly(theme.name()), "missing {}", theme.name());
+        }
+        let tokyo = Mode::choices().find(|theme| theme.name() == "Tokyo Night").unwrap();
+        window.click(Msg::ChooseTheme(tokyo));
+        assert_eq!(window.app.palette().window, Color::hex("#1a1b26"));
+        assert_eq!(window.app.palette().accent, Color::hex("#7aa2f7"));
+    }
+
+    #[test]
+    fn view_options_show_pagination_margins_and_page_size_on_request() {
+        let mut window = window();
+        window.app.open_session(Session::open_with_hint(b"A paragraph.".to_vec(), Some("story.md")).unwrap());
+        window.draw();
+        assert!(!window.drawn_exactly("Page 1 of 1"));
+        assert!(!window.drawn_exactly("Page size"));
+
+        for id in ["toggle_page_numbers", "toggle_margin_guides", "toggle_document_details"] {
+            window.app.update(Msg::Run(id));
+        }
+        window.draw();
+        assert!(window.drawn_exactly("Page 1 of 1"));
+        assert!(window.drawn_exactly("Page size"));
+        assert!(window.drawn("612.0 × 792.0 pt"));
+        assert!(window.backend.ops().iter().any(|op| matches!(
+            op, RenderOp::StrokeRect { color, .. } if color.a == 0.42
+        )));
+    }
+
+    #[test]
+    fn direct_typing_paints_before_the_worker_finishes() {
+        use std::{sync::mpsc, time::Duration};
+
+        let mut window = window();
+        window.app.update(Msg::New("document"));
+        window.app.open_session(
+            Session::open_with_hint(b"First paragraph.\n\nSecond paragraph.".to_vec(), Some("story.md")).unwrap(),
+        );
+        window.app.backend = Some(Backend::start().unwrap());
+        window.app.inspector_open = true;
+        window.draw();
+        let toolbar = window.rect_of(&Msg::EditPageText);
+        let shell = chrome::shell(window.backend.area(), true);
+        let chrome_labels = |window: &Window| {
+            window.backend.ops().iter().filter_map(|op| match op {
+                RenderOp::Text { position, text, .. }
+                    if position.y < toolbar.bottom() + 8.0
+                        || position.y >= shell.status.y
+                        || position.x >= shell.inspector.x =>
+                {
+                    Some((text.clone(), *position))
+                }
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let (started, waiting) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        assert!(window.app.submit_tab(0, Activity::LiveEdit, None, move |_, _| {
+            started.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(String::new())
+        }));
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        window.click(Msg::EditInline(InlineTarget { section: 0, block: Some(0) }));
+        window.press(KeyCode::End, KeyModifiers::empty());
+        let chrome_before = chrome_labels(&window);
+        window.type_text(" Live.");
+        window.type_text(" Buffered.");
+        let busy = window.app.tabs.active().unwrap().is_busy();
+        let visible = window.drawn_exactly("First paragraph. Live. Buffered.");
+        let surrounding = window.drawn_exactly("Second paragraph.");
+        let old = window.drawn_exactly("First paragraph.");
+        let next_paragraph_y = |window: &Window| {
+            window.backend.find_text("Second paragraph.").into_iter().find_map(|op| {
+                match op {
+                    RenderOp::Text { position, .. } => Some(position.y),
+                    _ => None,
+                }
+            })
+        };
+        let before_wrap = next_paragraph_y(&window);
+        window.type_text(&(" wrapping test".repeat(24) + " tail marker."));
+        let wrapped = window.drawn("tail marker.")
+            && next_paragraph_y(&window).zip(before_wrap).is_some_and(|(after, before)| after > before);
+        let chrome_after = chrome_labels(&window);
+        let toolbar_hit = window.hits.hit_test(centre(toolbar)).map(str::to_owned);
+        release.send(()).unwrap();
+
+        assert!(busy);
+        assert!(visible);
+        assert!(surrounding);
+        assert!(!old);
+        assert!(wrapped);
+        assert!(chrome_before.iter().any(|(label, _)| label == "Inspector"));
+        assert!(chrome_before.iter().any(|(label, _)| label.starts_with("Page 1 of ")));
+        assert_eq!(chrome_before, chrome_after);
+        assert_eq!(toolbar_hit.as_deref(), Some("show_text_editor"));
+    }
+
+    #[test]
+    fn the_source_editor_preserves_format_after_an_adf_save_and_reopen() {
+        let mut window = window();
+        let source = "= Original\r\n\r\nUnicode: λ\r\n";
+        let session = Session::open_with_hint(source.as_bytes().to_vec(), Some("example.typ")).unwrap();
+        window.app.open_session(session);
+        assert_eq!(window.app.export_target(), "typ");
+        assert_eq!(window.app.session().unwrap().export("typ").unwrap(), source);
+
+        window.app.update(Msg::EditSource);
+        window.press(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        window.type_text("= Edited λ");
+        window.press(KeyCode::Enter, KeyModifiers::CONTROL);
+        assert_eq!(window.app.session().unwrap().export("typ").unwrap(), "= Edited λ");
+
+        let snapshot = window.app.session_mut().unwrap().save().unwrap();
+        let reopened = Session::open(snapshot).unwrap();
+        assert_eq!(reopened.typesetting_source(), Some(irondocuments::detect::Format::Typst));
+        assert_eq!(reopened.export("typ").unwrap(), "= Edited λ");
+    }
+
+    #[test]
+    fn keyboard_edit_in_the_grid_recalculates_and_exports_the_selected_cell() {
+        let mut window = window();
+        window.app.update(Msg::New("spreadsheet"));
+        window.draw();
+        window.press(KeyCode::Right, KeyModifiers::empty());
+        window.press(KeyCode::Down, KeyModifiers::empty());
+        window.type_text("=6*7");
+        window.press(KeyCode::Enter, KeyModifiers::empty());
+
+        let session = window.app.session().unwrap();
+        let xlsx = session.export_xlsx().unwrap();
+        let reopened = Session::open(xlsx).unwrap();
+        let sheet = &reopened.workbook().unwrap().sheets[0];
+        assert!(sheet.cell(0, 0).is_none());
+        let cell = sheet.cell(1, 1).unwrap();
+        assert_eq!(cell.value, irondocuments::sheet::Value::Number(42.0));
+        assert_eq!(cell.formula.as_deref(), Some("6*7"));
+    }
+
+    #[test]
+    fn editing_a_heading_preserves_structure_and_undo_restores_its_text() {
+        let mut window = window();
+        window.app.open_session(
+            Session::open_with_hint(b"# Before\n".to_vec(), Some("sample.md")).unwrap(),
+        );
+        window.app.update(Msg::ShowPane(Pane::Outline));
+        window.app.update(Msg::SelectBlock(0));
+        window.app.update(Msg::EditBlock(false));
+        window.type_text("After");
+        window.press(KeyCode::Enter, KeyModifiers::CONTROL);
+
+        let session = window.app.session().unwrap();
+        assert_eq!(session.export("markdown").unwrap().trim(), "# After");
+        let docx = session.export_docx().unwrap();
+        let reopened = Session::open(docx).unwrap();
+        let blocks = reopened.blocks();
+        assert!(matches!(&blocks[0].1, Block::Heading { level: 1, .. }));
+        let mut text = String::new();
+        irondocuments::doc::block_text_into(&blocks[0].1, &mut text);
+        assert_eq!(text.trim(), "After");
+        window.press(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(window.app.session().unwrap().export("markdown").unwrap().trim(), "# Before");
+    }
+
+    #[test]
+    fn the_active_tab_drives_the_workbook_and_slide_ribbons() {
+        let mut window = window();
+        window.app.update(Msg::New("spreadsheet"));
+        window.app.update(Msg::New("presentation"));
+        assert_eq!(window.app.workspace, Workspace::Slides);
+        window.app.update(Msg::ActivateTab(0));
+        assert_eq!(window.app.workspace, Workspace::Spreadsheets);
+        window.app.update(Msg::NextTab);
+        assert_eq!(window.app.workspace, Workspace::Slides);
+    }
+
     /// The window as a person sees it: the app, and what its last frame drew.
     struct Window {
         app: App,
@@ -3826,7 +5007,7 @@ mod interaction_tests {
             &serde_json::json!({
                 "base_revision": base,
                 "sheet": 0,
-                "scope": {"scope": "cells", "range": ACTIVE_RANGE},
+                "scope": {"scope": "cells", "range": "A1"},
                 "look": look,
                 "rationale": "Bold the label"
             }),
@@ -4006,8 +5187,8 @@ mod interaction_tests {
             assert!(ribbon::inside(row, shell.content), "{row:?} leaves {:?}", shell.content);
             let save = w.rect_of(&Msg::Run("save"));
             assert!(ribbon::inside(save, shell.menu), "{save:?} leaves the menu bar");
-            // The command bar is 280 px wide, 16 px from the right edge.
-            assert!(save.right() <= shell.menu.right() - 296.0 + 1e-3, "{save:?} runs into the command bar");
+            let commands = w.rect_of(&Msg::OpenPalette);
+            assert!(save.right() <= commands.x + 1e-3, "{save:?} runs into {commands:?}");
         }
     }
 

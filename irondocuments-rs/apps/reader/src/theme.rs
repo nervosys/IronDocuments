@@ -1,24 +1,70 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Colour tokens for the reader's chrome: light and dark.
+//! Office palettes and the palettes in Rodeo's desktop theme picker.
 //!
 //! The chrome is the menu bar, workspace rail, inspector, status bar and the
 //! controls inside them. The document page is never tinted by these tokens; it
 //! is painted in its own colours so what the reader sees matches the typeset
 //! output.
 //!
-//! One accent colour (a calm blue) is used for the active workspace, focus,
-//! and selection emphasis. Everything else is neutral.
+//! The accent follows the selected palette. The reader's text tokens also
+//! account for its own control backgrounds.
 //!
 //! Every text token must pass WCAG AA (4.5:1) on the surface it is drawn on.
 //! That is checked by a test over [`Palette::text_pairs`], not by eye.
 
 use dewey::prelude::Color;
 
+mod rodeo;
+use rodeo::RODEO_PALETTES;
+
 /// Which token set is in use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Light,
     Dark,
+    Rodeo(RodeoTheme),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RodeoTheme(usize);
+
+impl Mode {
+    pub fn choices() -> impl Iterator<Item = Self> {
+        [Self::Light, Self::Dark]
+            .into_iter()
+            .chain((0..RODEO_PALETTES.len()).map(|index| Self::Rodeo(RodeoTheme(index))))
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Light => "Office Light",
+            Self::Dark => "Office Dark",
+            Self::Rodeo(RodeoTheme(index)) => RODEO_PALETTES[index].name,
+        }
+    }
+
+    pub fn control_id(self) -> &'static str {
+        match self {
+            Self::Light => "theme-office-light",
+            Self::Dark => "theme-office-dark",
+            Self::Rodeo(RodeoTheme(index)) => RODEO_PALETTES[index].control_id,
+        }
+    }
+}
+
+struct RodeoPalette {
+    name: &'static str,
+    control_id: &'static str,
+    palette: Palette,
+}
+
+const fn rgb(value: u32) -> Color {
+    Color {
+        r: ((value >> 16) & 0xff) as f32 / 255.0,
+        g: ((value >> 8) & 0xff) as f32 / 255.0,
+        b: (value & 0xff) as f32 / 255.0,
+        a: 1.0,
+    }
 }
 
 /// The colours of the chrome in one mode.
@@ -46,6 +92,8 @@ pub struct Palette {
     pub disabled: Color,
     /// The one accent: active workspace, focus ring, emphasis.
     pub accent: Color,
+    /// Accent-colored text on the app's backgrounds.
+    pub accent_ink: Color,
     /// Text drawn on the accent.
     pub accent_text: Color,
     /// Selected rows and the active menu.
@@ -64,50 +112,53 @@ impl Palette {
         match mode {
             Mode::Light => Palette::light(),
             Mode::Dark => Palette::dark(),
+            Mode::Rodeo(RodeoTheme(index)) => RODEO_PALETTES[index].palette,
         }
     }
 
-    pub fn light() -> Palette {
+    pub const fn light() -> Palette {
         Palette {
-            window: Color::hex("#F4F5F7"),
-            surface: Color::hex("#FFFFFF"),
-            panel: Color::hex("#F7F8FA"),
-            raised: Color::hex("#FFFFFF"),
-            canvas: Color::hex("#E4E7EC"),
-            border: Color::hex("#D5DAE1"),
-            text: Color::hex("#1A1F28"),
-            text_muted: Color::hex("#5B6573"),
-            disabled: Color::hex("#B4BCC8"),
-            accent: Color::hex("#2563EB"),
-            accent_text: Color::hex("#FFFFFF"),
-            selection: Color::hex("#DCE8FB"),
-            hover: Color::hex("#EEF2F8"),
-            danger: Color::hex("#B42318"),
-            success: Color::hex("#067647"),
-            warn: Color::hex("#93370D"),
-            focus_ring: Color::hex("#2563EB"),
+            window: rgb(0xF4F5F7),
+            surface: rgb(0xFFFFFF),
+            panel: rgb(0xF7F8FA),
+            raised: rgb(0xFFFFFF),
+            canvas: rgb(0xE4E7EC),
+            border: rgb(0xD5DAE1),
+            text: rgb(0x1A1F28),
+            text_muted: rgb(0x5B6573),
+            disabled: rgb(0xB4BCC8),
+            accent: rgb(0x2563EB),
+            accent_ink: rgb(0x2563EB),
+            accent_text: rgb(0xFFFFFF),
+            selection: rgb(0xDCE8FB),
+            hover: rgb(0xEEF2F8),
+            danger: rgb(0xB42318),
+            success: rgb(0x067647),
+            warn: rgb(0x93370D),
+            focus_ring: rgb(0x2563EB),
         }
     }
 
-    pub fn dark() -> Palette {
+    pub const fn dark() -> Palette {
         Palette {
-            window: Color::hex("#16181D"),
-            surface: Color::hex("#1B1E25"),
-            panel: Color::hex("#1E2129"),
-            raised: Color::hex("#262A34"),
-            canvas: Color::hex("#101216"),
-            border: Color::hex("#2F3541"),
-            text: Color::hex("#E6E9EF"),
-            text_muted: Color::hex("#A3ACBA"),
-            disabled: Color::hex("#4B5365"),
-            accent: Color::hex("#7AAEFF"),
-            accent_text: Color::hex("#0B1220"),
-            selection: Color::hex("#22344F"),
-            hover: Color::hex("#2A2F3B"),
-            danger: Color::hex("#FF8A80"),
-            success: Color::hex("#6CD39B"),
-            warn: Color::hex("#F5B85C"),
-            focus_ring: Color::hex("#7AAEFF"),
+            window: rgb(0x16181D),
+            surface: rgb(0x1B1E25),
+            panel: rgb(0x1E2129),
+            raised: rgb(0x262A34),
+            canvas: rgb(0x101216),
+            border: rgb(0x2F3541),
+            text: rgb(0xE6E9EF),
+            text_muted: rgb(0xA3ACBA),
+            disabled: rgb(0x4B5365),
+            accent: rgb(0x7AAEFF),
+            accent_ink: rgb(0x7AAEFF),
+            accent_text: rgb(0x0B1220),
+            selection: rgb(0x22344F),
+            hover: rgb(0x2A2F3B),
+            danger: rgb(0xFF8A80),
+            success: rgb(0x6CD39B),
+            warn: rgb(0xF5B85C),
+            focus_ring: rgb(0x7AAEFF),
         }
     }
 
@@ -129,8 +180,8 @@ impl Palette {
             ("muted on raised", self.text_muted, self.raised),
             ("muted on canvas", self.text_muted, self.canvas),
             ("accent text on accent", self.accent_text, self.accent),
-            ("accent as text on surface", self.accent, self.surface),
-            ("accent as text on panel", self.accent, self.panel),
+            ("accent as text on surface", self.accent_ink, self.surface),
+            ("accent as text on panel", self.accent_ink, self.panel),
             ("danger on surface", self.danger, self.surface),
             ("success on surface", self.success, self.surface),
             ("warn on surface", self.warn, self.surface),
@@ -163,13 +214,12 @@ mod tests {
 
     #[test]
     fn every_text_token_passes_aa_on_its_surface() {
-        for (name, palette) in [("light", Palette::light()), ("dark", Palette::dark())] {
+        for mode in Mode::choices() {
+            let name = mode.name();
+            let palette = Palette::for_mode(mode);
             for (pair, fg, bg) in palette.text_pairs() {
                 let ratio = contrast_ratio(fg, bg);
-                assert!(
-                    ratio >= 4.5,
-                    "{name} {pair}: {ratio:.2}:1 is below 4.5:1"
-                );
+                assert!(ratio >= 4.5, "{name} {pair}: {ratio:.2}:1 is below 4.5:1");
             }
         }
     }
@@ -186,7 +236,10 @@ mod tests {
         for (name, palette) in [("light", Palette::light()), ("dark", Palette::dark())] {
             let disabled = contrast_ratio(palette.disabled, palette.surface);
             let muted = contrast_ratio(palette.text_muted, palette.surface);
-            assert!(disabled > 1.5, "{name} disabled icon is invisible: {disabled:.2}:1");
+            assert!(
+                disabled > 1.5,
+                "{name} disabled icon is invisible: {disabled:.2}:1"
+            );
             assert!(
                 disabled < muted,
                 "{name} disabled icon ({disabled:.2}:1) is not quieter than muted text ({muted:.2}:1)"

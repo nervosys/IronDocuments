@@ -76,6 +76,100 @@ pub fn shell(window: Rect, inspector_open: bool) -> Shell {
     }
 }
 
+/// The top row keeps the menus usable before allocating room for quick
+/// access and the command search.
+pub struct MenuLayout {
+    pub brand: Option<Rect>,
+    pub command: Option<Rect>,
+    area: Rect,
+    first_menu: f32,
+    menu_width: f32,
+}
+
+impl MenuLayout {
+    pub fn new(area: Rect, count: usize) -> Self {
+        let available = (area.width - 16.0).max(0.0);
+        let brand = if available >= 540.0 { 132.0 } else { 0.0 };
+        let command = if available >= 900.0 {
+            280.0
+        } else if available >= 400.0 {
+            104.0
+        } else if available >= 310.0 {
+            62.0
+        } else {
+            0.0
+        };
+        let gap = if command > 0.0 { 12.0 } else { 0.0 };
+        let right_inset = if command >= 280.0 { 16.0 } else { 8.0 };
+        let menu_width = ((available - brand - command - gap) / count.max(1) as f32)
+            .clamp(0.0, 64.0);
+        let first_menu = area.x + 8.0 + brand;
+        Self {
+            brand: (brand > 0.0).then(|| Rect::new(area.x + 12.0, area.y, brand - 12.0, area.height)),
+            command: (command > 0.0).then(|| Rect::new(
+                area.right() - right_inset - command,
+                area.y + 5.0,
+                command,
+                (area.height - 10.0).max(0.0),
+            )),
+            area,
+            first_menu,
+            menu_width,
+        }
+    }
+
+    pub fn menu(&self, index: usize) -> Rect {
+        Rect::new(
+            self.first_menu + index as f32 * self.menu_width,
+            self.area.y + 4.0,
+            self.menu_width,
+            (self.area.height - 8.0).max(0.0),
+        )
+    }
+}
+
+/// In a crowded tab strip the active document always belongs to the visible
+/// range. The end controls reach the neighboring tabs outside that range.
+pub struct TabLayout {
+    pub first: usize,
+    pub end: usize,
+    pub arrows: Option<[Rect; 2]>,
+    area: Rect,
+    width: f32,
+}
+
+impl TabLayout {
+    pub fn new(area: Rect, count: usize, active: usize, max_visible: usize) -> Self {
+        const MIN_TAB: f32 = 120.0;
+        const MAX_TAB: f32 = 208.0;
+        let max_visible = max_visible.max(1);
+        let available = (area.width - 8.0).max(0.0);
+        let full_capacity = ((available / MIN_TAB).floor() as usize).clamp(1, max_visible);
+        let overflow = count > full_capacity && area.width >= 116.0;
+        let tab_space = (available - if overflow { 58.0 } else { 0.0 }).max(0.0);
+        let capacity = ((tab_space / MIN_TAB).floor() as usize).clamp(1, max_visible);
+        let visible = count.min(capacity);
+        let first = active.min(count.saturating_sub(1)).saturating_sub(visible.saturating_sub(1));
+        let button = |x| Rect::new(x, area.y + 3.0, 24.0, (area.height - 6.0).max(0.0));
+        Self {
+            first,
+            end: (first + visible).min(count),
+            arrows: overflow.then(|| [button(area.right() - 56.0), button(area.right() - 28.0)]),
+            area,
+            width: (tab_space / visible.max(1) as f32).min(MAX_TAB),
+        }
+    }
+
+    pub fn tab(&self, index: usize) -> Rect {
+        Rect::new(
+            self.area.x + 4.0 + (index - self.first) as f32 * self.width,
+            self.area.y + 3.0,
+            (self.width - 4.0).max(0.0),
+            (self.area.height - 6.0).max(0.0),
+        )
+    }
+}
+
 /// Side of one workspace button on the rail.
 pub const RAIL_BUTTON_SIZE: f32 = 40.0;
 /// Distance from one workspace button to the next.
@@ -84,11 +178,16 @@ pub const RAIL_BUTTON_STEP: f32 = 52.0;
 /// Where the workspace button at `index` sits on the rail. Drawing and
 /// hit-testing both take their rectangle from here.
 pub fn rail_button(rail: Rect, index: usize) -> Rect {
+    let count = Workspace::ALL.len() as f32;
+    let padding = 8.0_f32.min(rail.height * 0.1);
+    let available = (rail.height - padding * 2.0).max(0.0);
+    let size = RAIL_BUTTON_SIZE.min(rail.width).min(available / count);
+    let step = RAIL_BUTTON_STEP.min((available - size) / (count - 1.0));
     Rect::new(
-        rail.x + 4.0,
-        rail.y + 8.0 + index as f32 * RAIL_BUTTON_STEP,
-        RAIL_BUTTON_SIZE,
-        RAIL_BUTTON_SIZE,
+        rail.x + (rail.width - size) / 2.0,
+        rail.y + padding + index as f32 * step,
+        size,
+        size,
     )
 }
 

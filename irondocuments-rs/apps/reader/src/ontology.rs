@@ -19,7 +19,7 @@ use dewey::prelude::SemanticRole;
 pub fn register(registry: &mut OntologyRegistry) {
     registry.register_schema(WidgetSchema::new(
         "DocumentReader",
-        "Reads 17 document formats and edits its own (ADF). Open a file, \
+        "Opens documents, workbooks, slides and typesetting source, and keeps edit history in ADF. Open a file, \
          navigate pages, search, edit blocks, and save or export.",
         SemanticRole::Container,
     ));
@@ -173,7 +173,7 @@ pub fn capabilities() -> serde_json::Value {
             },
             {
                 "name": "export",
-                "arguments": { "to": "markdown | html | text | csv | xlsx | ods | docx", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
+                "arguments": { "to": "markdown | html | text | csv | xlsx | ods | docx | typst | latex", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
                 "limitations": "ODS writes literal typed cells, links, visibility, validated merge ranges and number formats built from digit places, grouping, percent, literal, currency and date or time codes; unsupported modeled fields are refused and literal ODS reimport is supported; unsupported features retain document reading only. XLSX writes typed workbook fields only; CSV supports a single visible sheet and uses cached formula results. DOCX supports prose runs, headings, simple lists and tables; unsupported modeled content is refused. Binary exports return bytes with fidelity warnings."
             }
         ],
@@ -269,12 +269,19 @@ pub const PLANNED: &[&str] = &[
 
 /// Every command the window offers. Order is the order items appear in menus.
 pub const CHROME_COMMANDS: &[ChromeCommand] = &[
+    ChromeCommand { id: "edit_source", menu: "Edit", label: "Edit typesetting source", shortcut: "", binding: Binding::Action("replace_block") },
+    ChromeCommand { id: "preview_source", menu: "View", label: "Preview typesetting source as PDF", shortcut: "", binding: Binding::GuiOnly("Run the native typesetting toolchain and open a PDF preview tab.") },
+    ChromeCommand { id: "sheet_calculate", menu: "Tools", label: "Formula calculator", shortcut: "", binding: Binding::GuiOnly("Evaluate a worksheet expression without editing the workbook.") },
+    ChromeCommand { id: "sheet_commands", menu: "Tools", label: "Run workbook commands", shortcut: "", binding: Binding::Action("execute_transaction") },
     ChromeCommand { id: "open", menu: "File", label: "Open...", shortcut: "Ctrl+O", binding: Binding::Action("open") },
     ChromeCommand { id: "save", menu: "File", label: "Save", shortcut: "Ctrl+S", binding: Binding::Action("save") },
     ChromeCommand { id: "save_as", menu: "File", label: "Save As...", shortcut: "Ctrl+Shift+S", binding: Binding::Action("save") },
     ChromeCommand { id: "close_tab", menu: "File", label: "Close tab", shortcut: "Ctrl+W", binding: Binding::Action("close") },
     ChromeCommand { id: "export", menu: "File", label: "Export...", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "export_markdown", menu: "File", label: "Export as Markdown", shortcut: "", binding: Binding::Action("export") },
+    ChromeCommand { id: "export_xlsx", menu: "File", label: "Export as Excel (.xlsx)", shortcut: "", binding: Binding::Action("export") },
+    ChromeCommand { id: "export_ods", menu: "File", label: "Export as OpenDocument (.ods)", shortcut: "", binding: Binding::Action("export") },
+    ChromeCommand { id: "export_docx", menu: "File", label: "Export as Word (.docx)", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "recover_latest", menu: "File", label: "Restore last session", shortcut: "", binding: Binding::Action("restore_latest_recovery") },
     ChromeCommand { id: "recover_file", menu: "File", label: "Repair damaged file", shortcut: "", binding: Binding::Action("recover_file") },
 
@@ -293,8 +300,13 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
     ChromeCommand { id: "show_search", menu: "View", label: "Search results", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },
     ChromeCommand { id: "zoom_in", menu: "View", label: "Zoom in", shortcut: "+", binding: Binding::GuiOnly("viewport zoom; no document state") },
     ChromeCommand { id: "zoom_out", menu: "View", label: "Zoom out", shortcut: "-", binding: Binding::GuiOnly("viewport zoom; no document state") },
+    ChromeCommand { id: "fit_page", menu: "View", label: "Fit page", shortcut: "", binding: Binding::GuiOnly("viewport zoom; no document state") },
     ChromeCommand { id: "toggle_inspector", menu: "View", label: "Inspector", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },
+    ChromeCommand { id: "toggle_page_numbers", menu: "View", label: "Page numbers", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },
+    ChromeCommand { id: "toggle_margin_guides", menu: "View", label: "Margin guides", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },
+    ChromeCommand { id: "toggle_document_details", menu: "View", label: "Page and file details", shortcut: "", binding: Binding::GuiOnly(VIEW_STATE) },
     ChromeCommand { id: "theme_dark", menu: "View", label: "Dark theme", shortcut: "", binding: Binding::GuiOnly(DISPLAY) },
+    ChromeCommand { id: "choose_color_theme", menu: "View", label: "Color themes…", shortcut: "", binding: Binding::GuiOnly(DISPLAY) },
     ChromeCommand { id: "ribbon_pin", menu: "View", label: "Ribbon always open", shortcut: "Ctrl+F1", binding: Binding::GuiOnly(VIEW_STATE) },
 
     ChromeCommand { id: "find", menu: "Tools", label: "Find", shortcut: "Ctrl+F", binding: Binding::Action("search") },

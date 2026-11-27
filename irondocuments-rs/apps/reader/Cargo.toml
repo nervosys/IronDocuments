@@ -49,6 +49,10 @@ wasm-bindgen = "0.2"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 eframe = "0.31"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+arboard = { version = "3", default-features = false }
+tempfile = "3"
 # The operating system's open and save dialogs. Desktop only, with eframe: the
 # portable core asks for a path through `dialogs::FileDialogs` and never links
 # this.

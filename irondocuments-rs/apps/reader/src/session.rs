@@ -85,14 +85,17 @@ pub struct Session {
     document: Document,
     /// The document's own embedded fonts, so text is drawn with the glyphs
     /// the file carries rather than a substitute whose advances differ.
-    fonts: crate::glyphs::FontSet,
+    fonts: Arc<crate::glyphs::FontSet>,
     /// Original bytes, kept so a save can append to an ADF file rather than
     /// rewriting it, and so re-detection never has to guess.
     source: Vec<u8>,
+    typesetting_source: Option<Format>,
     pending_delivery: Option<PendingDelivery>,
     last_delivery: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     save_target: Option<(std::path::PathBuf, irondocuments::file_io::FileVersion)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    source_path: Option<std::path::PathBuf>,
     log: OpLog,
     workbook: Option<irondocuments::sheet::Workbook>,
     /// Highest operation present when the file was opened, so a save writes
@@ -169,7 +172,7 @@ impl Session {
         // Parsed once per document: a charstring is a small program, and
         // interpreting one per glyph per frame would be paid sixty times a
         // second for an answer that never changes.
-        let fonts = crate::glyphs::FontSet::load(&bytes);
+        let fonts = Arc::new(crate::glyphs::FontSet::load(&bytes));
         let workbook = irondocuments::agent_ops::workbook_of(&bytes, &document).ok();
 
         // An ADF file brings its own history; anything else is seeded from its
@@ -185,15 +188,27 @@ impl Session {
             log.ops().next_back().map(|op| op.id)
         };
         let saved_mark = persisted_mark;
+        let typesetting_source = match document.format() {
+            format if format.is_typesetting_source() => Some(format),
+            Format::Adf => AdfDoc::open(&bytes)
+                .and_then(|adf| adf.meta())
+                .ok()
+                .and_then(|meta| Format::from_id(&meta.source_format))
+                .filter(|format| format.is_typesetting_source()),
+            _ => None,
+        };
 
         Ok(Session {
             document,
             fonts,
             source: bytes,
+            typesetting_source,
             pending_delivery: None,
             last_delivery: None,
             #[cfg(not(target_arch = "wasm32"))]
             save_target: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            source_path: None,
             log,
             workbook,
             saved_mark,
@@ -211,6 +226,37 @@ impl Session {
 
     pub fn format(&self) -> Format {
         self.document.format()
+    }
+
+    pub fn original_pdf(&self) -> Option<&[u8]> {
+        (self.format() == Format::Pdf).then_some(&self.source)
+    }
+
+    pub fn typesetting_source(&self) -> Option<Format> {
+        self.typesetting_source
+    }
+
+    pub fn is_presentation(&self) -> bool {
+        matches!(self.format(), Format::Ppt | Format::Pptx | Format::Odp)
+            || (self.format() == Format::Adf
+                && self
+                    .document
+                    .semantic_view()
+                    .sections
+                    .first()
+                    .is_some_and(|section| section.kind == irondocuments::doc::SectionKind::Slide))
+    }
+
+    /// The block list for one logged section, including an empty editable section.
+    pub fn editable_blocks(&self, section: u32) -> Option<Vec<(OpId, Block)>> {
+        self.log.section_is_logged(section).then(|| {
+            self.log
+                .materialize_with_ids(irondocuments::adf::oplog::section_parent(section))
+        })
+    }
+
+    pub fn section_count(&self) -> usize {
+        self.document.section_count().max(1)
     }
 
     pub fn page_count(&self) -> usize {
@@ -287,7 +333,37 @@ impl Session {
         self.document.display_list(self.page)
     }
 
+    /// Paint from the current layout without copying cached page operations.
+    pub fn display_list_view(&self) -> Result<std::borrow::Cow<'_, DisplayList>, PdfError> {
+        self.document.display_list_view(self.page)
+    }
+
     /// The blocks as the edit log currently has them.
+    pub fn edit_regions(&self) -> &[irondocuments::typeset::EditRegion] {
+        self.document.edit_regions(self.page)
+    }
+
+    /// Geometry used to lay out a block in this section.
+    pub fn edit_page_size(&self, section: u32) -> irondocuments::doc::PageSize {
+        self.document.semantic()
+            .and_then(|doc| doc.sections.get(section as usize))
+            .and_then(|section| section.page_size)
+            .unwrap_or_default()
+    }
+
+    pub fn page_layout(&self) -> Option<irondocuments::doc::PageSize> {
+        self.document.page_layout(self.page)
+    }
+
+    pub fn page_dimensions(&self) -> Option<(f64, f64)> {
+        let page = self.document.geometric().pages.get(self.page.checked_sub(1)?)?;
+        Some((page.width, page.height))
+    }
+
+    pub fn metadata(&self) -> &irondocuments::PdfMetadata {
+        self.document.metadata()
+    }
+
     pub fn blocks(&self) -> Vec<(OpId, Block)> {
         self.log.materialize_with_ids(OpId::ROOT)
     }
@@ -295,6 +371,10 @@ impl Session {
     /// The document's embedded fonts, for the painter.
     pub fn fonts(&self) -> &crate::glyphs::FontSet {
         &self.fonts
+    }
+
+    pub fn shared_fonts(&self) -> Arc<crate::glyphs::FontSet> {
+        Arc::clone(&self.fonts)
     }
 
     /// The current page's images, decoded to pixels and kept.
@@ -787,6 +867,15 @@ impl Session {
         id: u64,
         commands: Vec<Command>,
     ) -> Result<irondocuments::command::ChangeSet, Refusal> {
+        self.apply_commands_grouped(id, commands, None)
+    }
+
+    pub fn apply_commands_grouped(
+        &mut self,
+        id: u64,
+        commands: Vec<Command>,
+        coalesce: Option<irondocuments::command::Coalesce>,
+    ) -> Result<irondocuments::command::ChangeSet, Refusal> {
         let actor = self.log.actor(id).cloned().unwrap_or_else(|| Actor {
             id,
             name: if id == ACTOR_AGENT {
@@ -800,7 +889,7 @@ impl Session {
             idempotency_key: None,
             actor: id,
             base_revision: irondocuments::command::revision(&self.log),
-            coalesce: None,
+            coalesce,
             timestamp: crate::now_millis(),
             commands,
         };
@@ -907,6 +996,12 @@ impl Session {
         self.save_target.as_ref().map(|(path, _)| path.as_path())
     }
 
+    /// The file that supplied the current document, including unsaved imports.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn source_path(&self) -> Option<&std::path::Path> {
+        self.source_path.as_deref()
+    }
+
     /// Checkpoint durable history without preparing or acknowledging a save.
     pub fn recovery_snapshot(&self) -> Result<RecoverySnapshot, PdfError> {
         let bytes = self.save_bytes()?;
@@ -1011,6 +1106,7 @@ impl Session {
         let baseline = irondocuments::file_io::FileVersion::from_bytes(&bytes);
         let hint = path.file_name().and_then(|name| name.to_str());
         let mut session = Session::open_with_hint(bytes, hint)?;
+        session.source_path = Some(path.clone());
         session.autosave_target = session.format() == Format::Adf;
         session.save_target = Some(if session.format() == Format::Adf {
             (path, baseline)
@@ -1064,6 +1160,7 @@ impl Session {
         guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
         self.accept_save(bytes, reopened);
         self.save_target = Some((path.clone(), baseline));
+        self.source_path = Some(path.clone());
         self.autosave_target = true;
         Ok((path, length))
     }
@@ -1164,9 +1261,11 @@ impl Session {
             "markdown" | "md" => irondocuments::doc::to_markdown(&semantic),
             "html" => irondocuments::doc::to_html(&semantic),
             "text" | "txt" => semantic.text(),
+            "typ" | "typst" => irondocuments::formats::source::text(&semantic, Format::Typst)?.to_owned(),
+            "tex" | "latex" => irondocuments::formats::source::text(&semantic, Format::Latex)?.to_owned(),
             other => {
                 return Err(PdfError::Unsupported(format!(
-                    "export target '{other}' (expected markdown, html or text)"
+                    "export target '{other}' (expected markdown, html, text, typst or latex)"
                 )));
             }
         })

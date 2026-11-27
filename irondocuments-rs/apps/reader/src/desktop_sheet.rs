@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! A bounded viewport over the workbook's sparse cells.
+use super::{App, BODY_TEXT, Msg};
+use dewey::prelude::*;
+use irondocuments::sheet::{self, Sheet};
+
+const ROW_LIMIT: u32 = 1_048_576;
+const COLUMN_LIMIT: u32 = 16_384;
+const ROW_HEIGHT: f32 = 26.0;
+const ROW_HEADER: f32 = 52.0;
+const COLUMN_WIDTH: f32 = 108.0;
+
+fn visible_at(index: u32, count: u32, limit: u32, hidden: &[u32]) -> Vec<u32> {
+    let start = (index / count) * count;
+    (start..limit)
+        .filter(|i| !hidden.contains(i))
+        .take(count as usize)
+        .collect()
+}
+
+fn step_visible(index: u32, delta: i32, limit: u32, hidden: &[u32]) -> u32 {
+    let candidate = index.saturating_add_signed(delta).min(limit - 1);
+    let direction = if delta >= 0 { 1 } else { -1 };
+    let next = std::iter::successors(Some(candidate), |value| {
+        value.checked_add_signed(direction).filter(|&i| i < limit)
+    });
+    next.into_iter()
+        .find(|i| !hidden.contains(i))
+        .unwrap_or(index)
+}
+
+fn anchor(sheet: &Sheet, row: u32, column: u32) -> (u32, u32) {
+    sheet
+        .merges
+        .iter()
+        .find(|range| range.contains(row, column))
+        .map_or((row, column), |range| (range.first_row, range.first_column))
+}
+
+impl App {
+    pub(super) fn active_cell(&self) -> Option<(usize, u32, u32)> {
+        let tab = self.tabs.active()?;
+        let book = tab.session()?.workbook()?;
+        let index = book
+            .sheets
+            .get(tab.worksheet)
+            .filter(|sheet| !sheet.hidden)
+            .map(|_| tab.worksheet)
+            .or_else(|| book.sheets.iter().position(|sheet| !sheet.hidden))?;
+        let sheet = &book.sheets[index];
+        let row = step_visible(tab.cell.0, 0, ROW_LIMIT, &sheet.hidden_rows);
+        let column = step_visible(tab.cell.1, 0, COLUMN_LIMIT, &sheet.hidden_columns);
+        let (row, column) = anchor(sheet, row, column);
+        Some((index, row, column))
+    }
+
+    pub(super) fn select_sheet(&mut self, index: usize) {
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        if tab
+            .session()
+            .and_then(|session| session.workbook())
+            .and_then(|book| book.sheets.get(index))
+            .is_some_and(|sheet| !sheet.hidden)
+        {
+            tab.worksheet = index;
+            tab.cell = (0, 0);
+        }
+    }
+
+    pub(super) fn select_cell(&mut self, row: u32, column: u32) {
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.cell = (row, column);
+        }
+    }
+
+    pub(super) fn move_cell(&mut self, down: i32, right: i32) {
+        let Some((index, row, column)) = self.active_cell() else {
+            return;
+        };
+        let Some(book) = self.session().and_then(|session| session.workbook()) else {
+            return;
+        };
+        let sheet = &book.sheets[index];
+        let merge = sheet
+            .merges
+            .iter()
+            .find(|range| range.contains(row, column));
+        let row = if down > 0 {
+            merge.map_or(row, |range| range.last_row)
+        } else {
+            row
+        };
+        let column = if right > 0 {
+            merge.map_or(column, |range| range.last_column)
+        } else {
+            column
+        };
+        let row = step_visible(row, down, ROW_LIMIT, &sheet.hidden_rows);
+        let column = step_visible(column, right, COLUMN_LIMIT, &sheet.hidden_columns);
+        self.select_cell(row, column);
+    }
+
+    pub(super) fn view_sheet(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let Some(book) = self.session().and_then(|session| session.workbook()) else {
+            return;
+        };
+        let Some((index, selected_row, selected_column)) = self.active_cell() else {
+            Label::new("This workbook has no visible worksheets.")
+                .fg(palette.text_muted)
+                .render(area, frame);
+            return;
+        };
+        let sheet = &book.sheets[index];
+        let title = sheet::a1(selected_row, selected_column);
+        let input = sheet
+            .cell(selected_row, selected_column)
+            .map_or_else(String::new, |cell| {
+                cell.formula.as_ref().map_or_else(
+                    || cell.value.to_text(),
+                    |formula| format!("={}", formula.trim_start_matches('=')),
+                )
+            });
+        let header = Rect::new(area.x, area.y, area.width, 32.0);
+        self.button(
+            &title,
+            "active_cell",
+            Msg::EditCell(None),
+            Rect::new(header.x, header.y, 74.0, 27.0),
+            frame,
+        );
+        self.button(
+            "Edit cell",
+            "edit_cell",
+            Msg::EditCell(None),
+            Rect::new(header.right() - 82.0, header.y, 82.0, 27.0),
+            frame,
+        );
+        let tools_width = if header.width >= 370.0 {
+            self.button(
+                "Calculator",
+                "worksheet_calculator",
+                Msg::FormulaCalculator,
+                Rect::new(header.right() - 246.0, header.y, 92.0, 27.0),
+                frame,
+            );
+            self.button(
+                "Code",
+                "worksheet_commands",
+                Msg::WorkbookCommands,
+                Rect::new(header.right() - 146.0, header.y, 56.0, 27.0),
+                frame,
+            );
+            164.0
+        } else {
+            0.0
+        };
+        let input_area = Rect::new(
+            header.x + 82.0,
+            header.y,
+            (header.width - 172.0 - tools_width).max(0.0),
+            27.0,
+        );
+        self.sheet_label(&input, input_area, palette.raised, palette.text, frame);
+
+        let row_count = ((area.height - 92.0) / ROW_HEIGHT).floor().max(1.0) as u32;
+        let column_count = ((area.width - ROW_HEADER) / COLUMN_WIDTH).floor().max(1.0) as u32;
+        let rows = visible_at(selected_row, row_count, ROW_LIMIT, &sheet.hidden_rows);
+        let columns = visible_at(
+            selected_column,
+            column_count,
+            COLUMN_LIMIT,
+            &sheet.hidden_columns,
+        );
+        let grid = Rect::new(
+            area.x,
+            area.y + 38.0,
+            area.width.max(0.0),
+            (area.height - 74.0).max(0.0),
+        );
+        let column_width = ((grid.width - ROW_HEADER) / columns.len().max(1) as f32).max(0.0);
+        frame.register_widget(
+            UiNode::new("Workbook", SemanticRole::Display)
+                .with_id("worksheet_grid")
+                .with_bounds(grid.into())
+                .with_property("sheet", serde_json::json!(index))
+                .with_property("active_cell", serde_json::json!(title)),
+        );
+        frame.painter().push_clip(grid);
+        self.sheet_label(
+            "",
+            Rect::new(grid.x, grid.y, ROW_HEADER, ROW_HEIGHT),
+            palette.panel,
+            palette.text,
+            frame,
+        );
+        for (c, &column) in columns.iter().enumerate() {
+            let x = grid.x + ROW_HEADER + c as f32 * column_width;
+            self.sheet_label(
+                &sheet::column_name(column),
+                Rect::new(x, grid.y, column_width, ROW_HEIGHT),
+                palette.panel,
+                palette.text_muted,
+                frame,
+            );
+        }
+        for (r, &row) in rows.iter().enumerate() {
+            let y = grid.y + (r + 1) as f32 * ROW_HEIGHT;
+            self.sheet_label(
+                &(row + 1).to_string(),
+                Rect::new(grid.x, y, ROW_HEADER, ROW_HEIGHT),
+                palette.panel,
+                palette.text_muted,
+                frame,
+            );
+            for (c, &column) in columns.iter().enumerate() {
+                let x = grid.x + ROW_HEADER + c as f32 * column_width;
+                let rect = Rect::new(x, y, column_width, ROW_HEIGHT);
+                let cell_anchor = anchor(sheet, row, column);
+                let selected = cell_anchor == (selected_row, selected_column);
+                let label = sheet
+                    .cell(row, column)
+                    .map_or_else(String::new, |cell| cell.value.to_text());
+                let background = if selected {
+                    palette.selection
+                } else {
+                    palette.surface
+                };
+                self.sheet_label(&label, rect, background, palette.text, frame);
+                if selected && cell_anchor == (row, column) {
+                    frame.painter().stroke_rect(rect, palette.accent, 1.5, 0.0);
+                }
+                if let Some(hit) = rect.intersection(&grid) {
+                    self.buttons
+                        .borrow_mut()
+                        .push((hit, Msg::SelectCell(row, column)));
+                }
+            }
+        }
+        frame.painter().pop_clip();
+
+        let y = area.bottom() - 28.0;
+        let mut x = area.x;
+        for (i, sheet) in book
+            .sheets
+            .iter()
+            .enumerate()
+            .filter(|(_, sheet)| !sheet.hidden)
+        {
+            let width = (area.right() - x).min(118.0);
+            if width < 44.0 {
+                break;
+            }
+            let label = super::fit_title(frame.painter(), &sheet.name, width - 10.0);
+            let background = if i == index {
+                palette.selection
+            } else {
+                palette.surface
+            };
+            let rect = Rect::new(x, y, width, 26.0);
+            self.sheet_label(&label, rect, background, palette.text, frame);
+            self.buttons.borrow_mut().push((rect, Msg::SelectSheet(i)));
+            x += width + 3.0;
+        }
+    }
+
+    fn sheet_label(&self, text: &str, rect: Rect, bg: Color, fg: Color, frame: &mut Frame<'_>) {
+        frame.painter().fill_rect(rect, bg, 0.0);
+        frame
+            .painter()
+            .stroke_rect(rect, self.palette().border, 0.5, 0.0);
+        if !text.is_empty() {
+            frame.painter().push_clip(rect);
+            let style = Style::new().fg(fg).text_size(BODY_TEXT).resolved_text();
+            frame
+                .painter()
+                .text(Position::new(rect.x + 6.0, rect.y + 5.0), text, &style);
+            frame.painter().pop_clip();
+        }
+    }
+}

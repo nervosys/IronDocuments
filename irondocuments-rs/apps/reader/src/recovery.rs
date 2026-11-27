@@ -11,6 +11,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 const HEADER_LIMIT: usize = 16 * 1024;
 const STORE_LIMIT: u64 = 128 * 1024 * 1024;
 
+#[derive(Clone)]
 pub struct RecoveryStore {
     root: PathBuf,
 }

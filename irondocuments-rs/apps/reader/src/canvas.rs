@@ -62,6 +62,22 @@ impl Transform {
     }
 }
 
+/// The fallback style used to draw a horizontal text run. The editable page
+/// uses the same style to measure the cursor positions on that run.
+pub fn fit_horizontal_text(
+    painter: &dyn Painter,
+    text: &str,
+    target: f32,
+    mut style: dewey::core::TextStyle,
+) -> dewey::core::TextStyle {
+    let natural = painter.measure_text(text, &style).width;
+    if target > 0.0 && natural > target {
+        let fit = (target / natural).max(0.6);
+        style.font_size = (style.font_size * fit).max(1.0);
+    }
+    style
+}
+
 /// The letters a ligature stands for, for a face that lacks the ligature
 /// itself. Only the Latin f-ligatures, which are the ones documents actually
 /// use and the ones system faces commonly omit.
@@ -527,7 +543,34 @@ pub fn paint_page(
     textures: &[Texture],
     fonts: &crate::glyphs::FontSet,
 ) {
-    let page = transform.page_rect(list);
+    paint_page_in(painter, list, transform, textures, fonts, transform.page_rect(list));
+}
+
+/// Paint only where the page is visible within its document viewport.
+pub fn paint_page_in(
+    painter: &mut dyn Painter,
+    list: &DisplayList,
+    transform: Transform,
+    textures: &[Texture],
+    fonts: &crate::glyphs::FontSet,
+    viewport: Rect,
+) {
+    paint_page_ops_in(painter, list, transform, textures, fonts, viewport, &list.ops);
+}
+
+/// Paint a page whose operations can be borrowed from more than one buffer.
+pub fn paint_page_ops_in<'a>(
+    painter: &mut dyn Painter,
+    list: &DisplayList,
+    transform: Transform,
+    textures: &[Texture],
+    fonts: &crate::glyphs::FontSet,
+    viewport: Rect,
+    ops: impl IntoIterator<Item = &'a RenderOp>,
+) {
+    let Some(page) = transform.page_rect(list).intersection(&viewport) else {
+        return;
+    };
     painter.fill_rect(page, Color::WHITE, 0.0);
     painter.push_clip(page);
 
@@ -568,7 +611,7 @@ pub fn paint_page(
     // spans; an image cannot, so its pixels are masked by the shape instead.
     let mut clip_shapes: Vec<Vec<Vec<Vec<Position>>>> = vec![Vec::new()];
 
-    for op in &list.ops {
+    for op in ops {
         match op {
             RenderOp::Fill {
                 subpaths,
@@ -624,7 +667,7 @@ pub fn paint_page(
                 if text.trim().is_empty() {
                     continue;
                 }
-                let mut style = dewey::core::TextStyle {
+                let style = dewey::core::TextStyle {
                     font_size: (*size as f32 * transform.scale).max(1.0),
                     color: to_color(*color),
                     ..Default::default()
@@ -647,15 +690,8 @@ pub fn paint_page(
                 // them. Lay the run out with the painter's own font and fit it
                 // to the width the document reserved, so at least runs keep
                 // their slots and do not overlap.
-                let target = *width as f32 * transform.scale;
-                let natural = painter.measure_text(text, &style).width;
                 if *rot == 0.0 {
-                    if target > 0.0 && natural > target {
-                        // Floored: a run whose slot is very narrow for this
-                        // font should be cramped rather than unreadable.
-                        let fit = (target / natural).max(0.6);
-                        style.font_size = (style.font_size * fit).max(1.0);
-                    }
+                    let style = fit_horizontal_text(painter, text, *width as f32 * transform.scale, style);
                     let at = transform.point(*x, *y);
                     painter.text(Position::new(at.x, at.y - style.font_size), text, &style);
                     continue;

@@ -22,29 +22,54 @@ use irondocuments::adf::oplog::OpId;
 pub const DIRTY_CLOSE_REFUSAL: &str =
     "This document has unsaved changes. Save it, or discard the changes, before closing it.";
 
+struct BackgroundTab {
+    title: String,
+    dirty: bool,
+    workbook: bool,
+    presentation: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    save_path: Option<std::path::PathBuf>,
+}
+
 /// One open document.
 pub struct Tab {
     /// `None` only while an action has the session out of the tab; every other
     /// caller sees a tab that holds its document.
     session: Option<Session>,
+    background: Option<BackgroundTab>,
     /// The outline row the user selected in this document.
     pub selected: Option<usize>,
+    /// The prose section selected in the desktop outline.
+    pub prose_section: u32,
+    /// The caption of a compiled preview tab.
+    pub preview_title: Option<String>,
+    /// The worksheet and cell selected in the desktop grid.
+    pub worksheet: usize,
+    pub cell: (u32, u32),
     /// Autosave timing for this document alone.
     pub autosave: Autosave<Option<OpId>>,
     /// The recovery checkpoint identity this tab writes to.
     pub recovery_id: String,
     /// The revision last checkpointed, so an unchanged tab is not rewritten.
     pub checkpoint_revision: Option<serde_json::Value>,
+    /// Recovery writes for live typing are collected into one idle job.
+    pub recovery_due: Option<std::time::Instant>,
 }
 
 impl Tab {
     pub fn new(session: Session, recovery_id: String) -> Tab {
         Tab {
             session: Some(session),
+            background: None,
             selected: None,
+            prose_section: 0,
+            preview_title: None,
+            worksheet: 0,
+            cell: (0, 0),
             autosave: Autosave::default(),
             recovery_id,
             checkpoint_revision: None,
+            recovery_due: None,
         }
     }
 
@@ -61,9 +86,47 @@ impl Tab {
         self.session.as_mut()
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.background.is_some()
+    }
+
+    pub fn begin_background(&mut self) -> Option<Session> {
+        let session = self.session.take()?;
+        self.background = Some(BackgroundTab {
+            title: session.display_title(),
+            dirty: session.is_dirty(),
+            workbook: session.workbook().is_some(),
+            presentation: session.is_presentation(),
+            #[cfg(not(target_arch = "wasm32"))]
+            save_path: session.save_path().map(std::path::Path::to_path_buf),
+        });
+        Some(session)
+    }
+
+    pub fn finish_background(&mut self, session: Session) {
+        self.background = None;
+        self.put_session(Some(session));
+    }
+
+    pub fn background_kind(&self) -> Option<(bool, bool)> {
+        self.background
+            .as_ref()
+            .map(|tab| (tab.workbook, tab.presentation))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn save_path(&self) -> Option<&std::path::Path> {
+        self.session().and_then(Session::save_path).or_else(|| {
+            self.background
+                .as_ref()
+                .and_then(|tab| tab.save_path.as_deref())
+        })
+    }
+
     /// Whether this document has changes nobody has saved.
     pub fn is_dirty(&self) -> bool {
         self.session.as_ref().is_some_and(Session::is_dirty)
+            || self.background.as_ref().is_some_and(|tab| tab.dirty)
     }
 
     /// Move the session out so an action can run on it. Pair it with
@@ -78,9 +141,17 @@ impl Tab {
 
     /// The name a person sees for this tab.
     pub fn title(&self) -> String {
-        self.session
-            .as_ref()
-            .map_or_else(|| "Untitled".to_string(), Session::display_title)
+        if let Some(title) = &self.preview_title {
+            return title.clone();
+        }
+        self.session.as_ref().map_or_else(
+            || {
+                self.background
+                    .as_ref()
+                    .map_or_else(|| "Untitled".into(), |tab| tab.title.clone())
+            },
+            Session::display_title,
+        )
     }
 }
 
@@ -164,6 +235,7 @@ impl TabStrip {
     pub fn close(&mut self, index: usize) -> Result<Tab, &'static str> {
         match self.tabs.get(index) {
             None => Err("No such tab."),
+            Some(tab) if tab.is_busy() => Err("This tab is working. Try again shortly."),
             Some(tab) if tab.is_dirty() => Err(DIRTY_CLOSE_REFUSAL),
             Some(_) => Ok(self.remove(index)),
         }
@@ -172,7 +244,10 @@ impl TabStrip {
     /// Close `index` and drop its unsaved changes. Only call this once a person
     /// has chosen Discard, or an agent has passed `discard`.
     pub fn discard(&mut self, index: usize) -> Option<Tab> {
-        (index < self.tabs.len()).then(|| self.remove(index))
+        self.tabs
+            .get(index)
+            .is_some_and(|tab| !tab.is_busy())
+            .then(|| self.remove(index))
     }
 
     fn remove(&mut self, index: usize) -> Tab {
@@ -198,7 +273,12 @@ mod tests {
     }
 
     fn dirty(strip: &mut TabStrip, index: usize) {
-        strip.get_mut(index).unwrap().session_mut().unwrap().mark_unsaved();
+        strip
+            .get_mut(index)
+            .unwrap()
+            .session_mut()
+            .unwrap()
+            .mark_unsaved();
     }
 
     #[test]

@@ -466,3 +466,60 @@ fn propose_shows_the_same_change_applies_nothing_and_accepts_to_the_same_text() 
     assert_eq!(editor_texts, reader_texts);
     assert_eq!(editor_texts, ["Title", "Proposed.", "Extra.", "Beta."]);
 }
+
+#[test]
+fn a_formula_batch_recalculates_to_the_same_workbook_on_both_surfaces() {
+    let csv: &[u8] = include_bytes!("../web/fixtures/merged.ods");
+    let mut editor = Editor::open(csv, Some("merged.ods")).unwrap();
+    let mut session = Some(Session::open_with_hint(csv.to_vec(), Some("merged.ods")).unwrap());
+    // Two batches: a formula that depends on a value, then a column insert
+    // that moves both, so the formula must follow its inputs.
+    let batches = [
+        json!([
+            {"command":"set_cell","sheet":0,"cell":{"row":20,"column":0,"value":{"type":"number","value":5.0}}},
+            {"command":"set_cell","sheet":0,"cell":{"row":20,"column":1,"value":{"type":"empty"},"formula":"A21*3"}},
+            {"command":"recalculate"}
+        ]),
+        json!([
+            {"command":"structural_edit","sheet":0,"edit":{"axis":"column","delete":false,"at":0,"count":1}},
+            {"command":"recalculate"}
+        ]),
+    ];
+    for (n, commands) in batches.into_iter().enumerate() {
+        let editor_rev = editor.state()["revision"].clone();
+        let reader_rev =
+            execute_as(&mut session, "get_revision", &json!({}), ACTOR_AGENT)["revision"].clone();
+        let editor_result =
+            match editing::request(&commands_request(&editor_rev, commands.clone()), editing::AGENT_ACTOR, 1) {
+                Ok(transaction) => match editor.execute(editing::agent(), authority(), transaction) {
+                    Ok(receipt) => json!({"receipt": receipt}),
+                    Err(refusal) => json!({"error": refusal.because}),
+                },
+                Err(refusal) => json!({"error": refusal.because}),
+            };
+        let reader_result = execute_as(
+            &mut session,
+            "execute_transaction",
+            &commands_request(&reader_rev, commands),
+            ACTOR_AGENT,
+        );
+        let (editor_outcome, reader_outcome) = (outcome(&editor_result), outcome(&reader_result));
+        assert_eq!(editor_outcome["status"], "applied", "batch {n}: {editor_outcome}");
+        assert_same_outcome(&editor_outcome, &reader_outcome);
+        let reader_workbook = execute_as(&mut session, "get_workbook", &json!({}), ACTOR_AGENT);
+        assert_eq!(
+            editor.state()["workbook"], reader_workbook["workbook"],
+            "batch {n}: the recalculated workbooks differ"
+        );
+    }
+    // The formula's result is the recalculated number, and it followed the
+    // inserted column from B to C.
+    let region = execute_as(
+        &mut session,
+        "get_cell_region",
+        &json!({"sheet":0,"range":"B21:C21"}),
+        ACTOR_AGENT,
+    );
+    let text = region.to_string();
+    assert!(text.contains("15"), "expected 15 in {text}");
+}

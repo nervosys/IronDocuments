@@ -28,6 +28,8 @@ pub mod autosave;
 pub mod canvas;
 pub mod chrome;
 pub mod dialogs;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub mod desktop_source;
 pub mod glyphs;
 pub mod mobile;
 pub mod ontology;

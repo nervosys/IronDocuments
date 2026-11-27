@@ -364,7 +364,7 @@ impl App {
                 origin,
                 revision,
                 name,
-                pdf: super::desktop_source::compile(&text, format),
+                pdf: irondoc_reader::desktop_source::compile(&text, format),
             }))
         }));
         self.status = "Compiling PDF preview…".into();

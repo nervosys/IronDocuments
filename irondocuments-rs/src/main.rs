@@ -252,6 +252,19 @@ enum Commands {
         #[arg(short, long, default_value = "text")]
         format: String,
     },
+    /// Evaluate one formula in worksheet context; nothing is written (spreadsheets only)
+    Eval {
+        /// Path to the spreadsheet (.xlsx, supported literal .ods, or .adf under the spreadsheet profile)
+        file: String,
+        /// The formula, with or without a leading `=`
+        formula: String,
+        /// Sheet name or zero-based index the formula is evaluated on (default: the first)
+        #[arg(long)]
+        sheet: Option<String>,
+        /// A1 cell the formula is evaluated as if it were in (default: A1)
+        #[arg(long)]
+        cell: Option<String>,
+    },
     /// Show document metadata
     Meta {
         /// Path to the PDF file
@@ -643,6 +656,12 @@ fn run_cli() {
                 output,
             } => cmd_sheet(&file, sheet.as_deref(), &format, output.as_deref()),
             Commands::Recalc { file, format } => cmd_recalc(&file, &format),
+            Commands::Eval {
+                file,
+                formula,
+                sheet,
+                cell,
+            } => cmd_eval(&file, &formula, sheet.as_deref(), cell.as_deref()),
             Commands::Scan { file, format } => cmd_scan(&file, &format),
             Commands::Structure { file, format } => cmd_structure(&file, &format),
             Commands::Forms { file, format } => cmd_forms(&file, &format),
@@ -2221,6 +2240,24 @@ fn cmd_sheet(
         Some(path) => write_output(path, rendered.as_bytes())?,
         None => println!("{rendered}"),
     }
+    Ok(())
+}
+
+/// Evaluate one expression against a workbook and print the typed result as
+/// JSON. Nothing is written back.
+#[cfg(feature = "cli")]
+fn cmd_eval(
+    file: &str,
+    formula: &str,
+    sheet: Option<&str>,
+    cell: Option<&str>,
+) -> Result<(), PdfError> {
+    let document = load_document(file)?;
+    let answer = irondocuments::agent_ops::eval(document.data(), &document, formula, sheet, cell)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&answer).map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
     Ok(())
 }
 

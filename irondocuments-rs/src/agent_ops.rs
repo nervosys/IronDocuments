@@ -482,6 +482,47 @@ pub fn sheet(data: &[u8], document: &Document, wanted: Option<&str>) -> Result<V
     Ok(crate::cell_style::workbook_json(&selected))
 }
 
+/// Evaluate one expression in worksheet context and return it as a typed
+/// value. Nothing is written: the workbook is only read.
+pub fn eval(
+    data: &[u8],
+    document: &Document,
+    formula: &str,
+    sheet: Option<&str>,
+    cell: Option<&str>,
+) -> Result<Value, PdfError> {
+    let workbook = workbook_of(data, document)?;
+    let index = match sheet {
+        None => 0,
+        Some(name) => {
+            let by_index = name
+                .parse::<usize>()
+                .ok()
+                .filter(|index| *index < workbook.sheets.len());
+            workbook
+                .sheets
+                .iter()
+                .position(|candidate| candidate.name == name)
+                .or(by_index)
+                .ok_or_else(|| PdfError::MissingPart(format!("no sheet named or numbered '{name}'")))?
+        }
+    };
+    let (row, column) = match cell {
+        None => (0, 0),
+        Some(reference) => crate::sheet::parse_a1(reference)
+            .ok_or_else(|| PdfError::MissingPart(format!("'{reference}' is not an A1 cell reference")))?,
+    };
+    let value = crate::calc::evaluate(&workbook, index, row, column, formula)
+        .map_err(|error| PdfError::MissingPart(format!("formula error: {error}")))?;
+    Ok(json!({
+        "formula": formula,
+        "sheet": workbook.sheets.get(index).map(|s| s.name.clone()),
+        "cell": crate::sheet::a1(row, column),
+        "result": value,
+        "text": value.to_text(),
+    }))
+}
+
 /// Where a stored result no longer follows from its own formula.
 pub fn recalc(data: &[u8], document: &Document) -> Result<Value, PdfError> {
     let workbook = workbook_of(data, document)?;

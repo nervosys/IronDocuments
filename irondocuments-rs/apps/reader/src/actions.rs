@@ -35,6 +35,7 @@ pub const ACTIONS: &[&str] = &[
     "get_revision",
     "get_workbook",
     "get_cell_region",
+    "evaluate_formula",
     "execute_transaction",
     "preview_transaction",
     "preview_block_edit",
@@ -53,6 +54,7 @@ pub const ACTIONS: &[&str] = &[
     "recover_file",
     "compact",
     "export",
+    "preview_source",
     "list_proposals",
     "preview_proposal",
     "propose_transaction",
@@ -212,6 +214,63 @@ pub(crate) fn execute_as(
     match action {
         "get_cell_region" => {
             crate::workbook_view::query(session, params).unwrap_or_else(|reason| error(&reason))
+        }
+        "preview_source" => {
+            let Some(format) = session.typesetting_source() else {
+                return error("preview_source needs a Typst or LaTeX source document");
+            };
+            #[cfg_attr(any(target_arch = "wasm32", target_os = "android", target_os = "ios"), allow(unused_variables))]
+            let source = match session.export(format.id()) {
+                Ok(text) => text,
+                Err(why) => return error(&why.to_string()),
+            };
+            #[cfg(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))]
+            return error("preview_source needs the desktop typesetting toolchain");
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+            match crate::desktop_source::compile(&source, format) {
+                Ok(pdf) => {
+                    let text = pdf.export("text").unwrap_or_default();
+                    json!({
+                        "format": format.id(),
+                        "pages": pdf.page_count(),
+                        "text": text,
+                        "revision": irondocuments::command::revision(session.log()),
+                    })
+                }
+                Err(why) => error(&why),
+            }
+        }
+        "evaluate_formula" => {
+            let Some(workbook) = session.workbook() else {
+                return error("this document has no typed workbook");
+            };
+            let Some(formula) = params.get("formula").and_then(Value::as_str) else {
+                return error("formula is required");
+            };
+            let sheet = params.get("sheet").map_or(Some(0), |v| {
+                v.as_u64().and_then(|n| usize::try_from(n).ok())
+            });
+            let Some(sheet) = sheet.filter(|index| *index < workbook.sheets.len()) else {
+                return error("sheet must be a zero-based index of an existing worksheet");
+            };
+            let (row, column) = match params.get("cell").and_then(Value::as_str) {
+                None => (0, 0),
+                Some(reference) => match irondocuments::sheet::parse_a1(reference) {
+                    Some(position) => position,
+                    None => return error("cell must be an A1 reference"),
+                },
+            };
+            match irondocuments::calc::evaluate(workbook, sheet, row, column, formula) {
+                Ok(value) => json!({
+                    "formula": formula,
+                    "sheet": workbook.sheets[sheet].name,
+                    "cell": irondocuments::sheet::a1(row, column),
+                    "result": value,
+                    "text": value.to_text(),
+                    "revision": irondocuments::command::revision(session.log()),
+                }),
+                Err(why) => error(&format!("formula error: {why}")),
+            }
         }
         "get_workbook" => match session.workbook() {
             Some(workbook) => {
@@ -1969,6 +2028,72 @@ Body text.
         assert!(docx["bytes"].as_array().is_some());
         let bad = execute(&mut session, "export", &json!({ "to": "pptx" }));
         assert!(bad.get("error").is_some());
+    }
+
+    #[test]
+    fn preview_source_refuses_a_document_that_is_not_typesetting_source() {
+        let mut session = opened();
+        let refused = execute(&mut session, "preview_source", &json!({}));
+        assert!(refused.get("error").is_some(), "{refused}");
+        let mut none = None;
+        assert!(execute(&mut none, "preview_source", &json!({})).get("error").is_some());
+    }
+
+    #[test]
+    #[ignore = "requires typst on PATH"]
+    fn preview_source_compiles_typst_and_leaves_the_document_alone() {
+        let source = "= Agent Preview
+The equation is $x^2$.";
+        let mut session = Some(
+            Session::open_with_hint(source.as_bytes().to_vec(), Some("example.typ")).unwrap(),
+        );
+        let before = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
+        let answer = execute(&mut session, "preview_source", &json!({}));
+        assert_eq!(answer["format"], "typst", "{answer}");
+        assert_eq!(answer["pages"], 1);
+        assert!(answer["text"].as_str().unwrap().contains("Agent Preview"));
+        assert_eq!(
+            execute(&mut session, "get_revision", &json!({}))["revision"],
+            before
+        );
+    }
+
+    #[test]
+    fn evaluate_formula_reads_the_workbook_and_changes_nothing() {
+        use irondocuments::{
+            adf::write::AdfWriter,
+            doc::SemanticDoc,
+            sheet::{Cell, Sheet, Value as CellValue, Workbook},
+        };
+        let mut sheet = Sheet::new("Ledger");
+        sheet.set(Cell::new(0, 0, CellValue::Number(2.0)));
+        sheet.set(Cell::new(1, 0, CellValue::Number(5.0)));
+        let bytes = AdfWriter::new().write_workbook(
+            &Workbook { sheets: vec![sheet], ..Default::default() },
+            &SemanticDoc::default(),
+            "adf",
+        );
+        let mut session = Some(Session::open(bytes).unwrap());
+        let before = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
+
+        let answer = execute(&mut session, "evaluate_formula", &json!({"formula": "=SUM(A1:A2)*2"}));
+        assert_eq!(answer["result"], json!({"type": "number", "value": 14.0}), "{answer}");
+        assert_eq!(answer["text"], "14");
+        assert_eq!(answer["revision"], before);
+        assert_eq!(
+            execute(&mut session, "get_revision", &json!({}))["revision"],
+            before,
+            "evaluating writes nothing"
+        );
+        assert!(execute(&mut session, "evaluate_formula", &json!({"formula": "=SUM("}))
+            .get("error")
+            .is_some());
+        assert!(execute(&mut session, "evaluate_formula", &json!({"formula": "=1", "sheet": 9}))
+            .get("error")
+            .is_some());
+        assert!(execute(&mut session, "evaluate_formula", &json!({}))
+            .get("error")
+            .is_some());
     }
 
     #[test]

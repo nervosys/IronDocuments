@@ -1285,6 +1285,30 @@ fn build_ontology_inner() -> serde_json::Value {
                 "examples": ["irondoc sheet budget.xlsx", "irondoc sheet budget.xlsx --sheet Ledger --format json", "irondoc sheet imported.adf --sheet 0"]
             },
             {
+                "name": "eval",
+                "description": "Evaluate one formula in worksheet context and print its typed result as JSON. Cell references and defined names resolve against the workbook. Nothing is written back.",
+                "usage": "irondoc eval <FILE> <FORMULA> [--sheet NAME|INDEX] [--cell A1]",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to the spreadsheet" },
+                    { "name": "formula", "type": "string", "required": true, "description": "The expression, with or without a leading =" },
+                    { "name": "--sheet", "type": "string", "required": false, "description": "Sheet name or zero-based index (default: first)" },
+                    { "name": "--cell", "type": "string", "required": false, "description": "A1 cell the formula is evaluated as if located in (default: A1)" }
+                ],
+                "outputSchema": {
+                    "json": {
+                        "type": "EvalResult",
+                        "properties": {
+                            "formula": { "type": "string" },
+                            "sheet": { "type": "string" },
+                            "cell": { "type": "string" },
+                            "result": { "type": "Value", "description": "Typed: {type, value}" },
+                            "text": { "type": "string", "description": "The result as a person reads it" }
+                        }
+                    }
+                },
+                "examples": ["irondoc eval budget.xlsx \"=SUM(A1:A10)*2\"", "irondoc eval budget.xlsx \"=B2+1\" --sheet Ledger --cell C3"]
+            },
+            {
                 "name": "recalc",
                 "description": "Recompute a spreadsheet's formulas and report where the stored result no longer follows from the formula beside it. Nothing is written back; the file is audited rather than repaired. A cell that disagrees is stale or hand-edited, which is what an agent about to quote the number in it needs to know. Cycles and unparseable formulas are reported rather than resolved.",
                 "usage": "irondoc recalc <FILE> [--format text|json]",

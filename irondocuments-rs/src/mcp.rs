@@ -212,6 +212,15 @@ pub fn tool_defs() -> Vec<Value> {
             "inputSchema": path_schema(json!({}), &[])
         }),
         json!({
+            "name": "eval",
+            "description": "Evaluate one formula in worksheet context and return its typed result. Cell references and defined names resolve against the workbook. Nothing is written back.",
+            "inputSchema": path_schema(json!({
+                "formula": { "type": "string", "description": "The expression, with or without a leading =" },
+                "sheet": { "type": "string", "description": "Sheet name or zero-based index to evaluate on (default: first)" },
+                "cell": { "type": "string", "description": "A1 cell to evaluate as if located there (default: A1)" }
+            }), &["formula"])
+        }),
+        json!({
             "name": "structure",
             "description": "Extract the logical structure tree (headings, lists, tables) as JSON. Read from authored markup where the format has it, or from a tagged PDF's StructTreeRoot.",
             "inputSchema": path_schema(json!({}), &[])
@@ -588,6 +597,18 @@ fn run_tool_in(
         }
         "recalc" => {
             to_json(&crate::agent_ops::recalc(&data, &document).map_err(|e| e.to_string())?)
+        }
+        "eval" => {
+            let formula = args
+                .get("formula")
+                .and_then(|s| s.as_str())
+                .ok_or("missing required argument: formula")?;
+            let sheet = args.get("sheet").and_then(|s| s.as_str());
+            let cell = args.get("cell").and_then(|s| s.as_str());
+            to_json(
+                &crate::agent_ops::eval(&data, &document, formula, sheet, cell)
+                    .map_err(|e| e.to_string())?,
+            )
         }
         "structure" => to_json(&document.structure().map_err(|e| e.to_string())?),
         "forms" => {

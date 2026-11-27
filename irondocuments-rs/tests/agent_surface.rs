@@ -137,7 +137,7 @@ fn every_command_either_reads_any_document_or_says_it_is_pdf_only() {
         // These take no document, or take one only in a mode this cannot drive.
         if matches!(
             name.as_str(),
-            "formats" | "describe" | "info" | "mcp" | "verify" | "search" | "displaylist"
+            "formats" | "describe" | "info" | "mcp" | "verify" | "search" | "displaylist" | "eval"
         ) {
             continue;
         }

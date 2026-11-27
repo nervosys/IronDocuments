@@ -44,7 +44,6 @@ use desktop_backend::{Activity, Backend};
 use desktop_edit::{EditorRow, InlineCaret, InlineTarget};
 use desktop_live::{InlineExit, InlineMetrics, InlinePageMove, InlineRow, LivePage};
 mod desktop_sheet;
-mod desktop_source;
 
 /// Height of one outline row, matching what the list widget draws.
 const OUTLINE_ROW_HEIGHT: f32 = 24.0;

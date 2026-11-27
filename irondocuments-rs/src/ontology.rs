@@ -286,6 +286,17 @@ fn capabilities() -> Vec<Capability> {
                       invention for the source's answer.",
         })
         .reachable(Invocation::machine("recalc")),
+        read(
+            "sheet.eval",
+            "eval",
+            "Evaluate one formula in worksheet context and return its typed result, resolving              cell references and defined names against the workbook. Nothing is written back.",
+        )
+        .refusing(Refusal {
+            when: "the formula does not parse, or the sheet or cell given does not exist",
+            response: "exit 1 with the reason",
+            because: "answering an unparseable formula with a zero would invent a number.",
+        })
+        .reachable(Invocation::machine("eval")),
         Capability::cli_read(
             "document.style_apply",
             "style",

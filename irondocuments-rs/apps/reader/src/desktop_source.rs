@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Compile a snapshot of the source without writing into its project directory.
-use super::Session;
+use crate::session::Session;
 use irondocuments::detect::Format;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const PREVIEW_LIMIT: u64 = 64 * 1024 * 1024;
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn compile(source: &str, format: Format) -> Result<Session, String> {
+pub fn compile(source: &str, format: Format) -> Result<Session, String> {
     let scratch = tempfile::Builder::new()
         .prefix("irondoc-preview-")
         .tempdir()

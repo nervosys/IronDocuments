@@ -2031,6 +2031,7 @@ impl App {
             "doc_accept" | "cell_accept" => self.decide_proposal(label, true),
             "doc_reject" | "cell_reject" => self.decide_proposal(label, false),
             "cell_find" | "slide_find" | "notes_find" => self.pane = Pane::Search,
+            "doc_replace" | "slide_replace" => self.begin_find_replace(),
             _ => self.status = format!("{label} is not wired yet."),
         }
     }

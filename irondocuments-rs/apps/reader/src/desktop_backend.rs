@@ -696,6 +696,25 @@ mod tests {
     }
 
     #[test]
+    fn the_replace_button_opens_a_dialog_and_replace_all_is_one_undo_step() {
+        let mut app = app();
+        app.open_session(
+            Session::open_with_hint(b"red fish\n\nblue fish\n".to_vec(), Some("fish.md")).unwrap(),
+        );
+        app.update(Msg::Ribbon("doc_replace"));
+        app.update(Msg::DraftText("fish\ncrab".into()));
+        app.update(Msg::CommitDraft);
+        finish(&mut app);
+        assert!(app.status.starts_with("Replaced 2 match(es) in 2 block(s)"), "{}", app.status);
+        let text = app.session().unwrap().export("markdown").unwrap();
+        assert!(text.contains("red crab") && text.contains("blue crab"), "{text}");
+        app.update(Msg::Undo);
+        finish(&mut app);
+        let text = app.session().unwrap().export("markdown").unwrap();
+        assert!(text.contains("red fish") && text.contains("blue fish"), "{text}");
+    }
+
+    #[test]
     fn calculator_reads_formulas_without_editing_and_workbook_code_undoes_as_one_change() {
         let mut app = app();
         app.update(Msg::WorkbookCommands);

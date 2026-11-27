@@ -89,7 +89,7 @@ const GRID: &str = "needs a cell range selection; R2 adds the grid";
 const ROWS: &str = "needs row height and column width commands (R2)";
 const SORT: &str = "needs sort and filter commands (gap 7, R2)";
 const FREEZE: &str = "freeze panes are not imported or modelled (gap 7, R2)";
-const REPLACE: &str = "needs a find-and-replace action (R3, loops over search and replace_block)";
+const REPLACE: &str = "needs a cell-range replace; find_replace covers document prose only (R2)";
 const BREAK: &str = "needs a page-break command; insert_block takes Markdown only (R1)";
 const TABLE: &str = "needs a table-cell command (R1)";
 const PICTURE: &str = "needs an image insert path (R1)";
@@ -189,7 +189,7 @@ pub const RIBBON: &[RibbonGroup] = &[
     ]},
     RibbonGroup { workspace: DOC, tab: "Home", name: "Editing", buttons: &[
         b("find", "Find", "Ctrl+F", G::Find, act("search")),
-        b("doc_replace", "Replace", "Ctrl+H", G::Find, plan("find_replace", REPLACE)),
+        b("doc_replace", "Replace", "Ctrl+H", G::Find, act("find_replace")),
         b("doc_select_all", "Select all", "Ctrl+A", G::Generic, plan("select_all", SELECTION)),
         b("delete_block", "Delete", "", G::Cross, act("delete_block")),
         b("doc_dictate", "Dictate", "", G::Generic, plan("dictate", DICTATE)),
@@ -355,7 +355,7 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("cell_sort", "Sort A to Z", "", G::Sort, plan("sort_range", SORT)),
         b("cell_filter", "Filter", "Ctrl+Shift+L", G::Filter, plan("filter_range", SORT)),
         b("cell_find", "Find", "Ctrl+F", G::Find, act("search")),
-        b("cell_replace", "Replace", "Ctrl+H", G::Find, plan("find_replace", REPLACE)),
+        b("cell_replace", "Replace", "Ctrl+H", G::Find, plan("replace_cells", REPLACE)),
         b("cell_freeze", "Freeze panes", "", G::Pane, plan("freeze_panes", FREEZE)),
         b("cell_average", "Average", "", G::Sum, plan("insert_formula", GRID)),
         b("cell_count", "Count numbers", "", G::Sum, plan("insert_formula", GRID)),
@@ -454,7 +454,7 @@ pub const RIBBON: &[RibbonGroup] = &[
     ]},
     RibbonGroup { workspace: SLIDES, tab: "Home", name: "Editing", buttons: &[
         b("slide_find", "Find", "Ctrl+F", G::Find, act("search")),
-        b("slide_replace", "Replace", "Ctrl+H", G::Find, plan("find_replace", REPLACE)),
+        b("slide_replace", "Replace", "Ctrl+H", G::Find, act("find_replace")),
     ]},
     RibbonGroup { workspace: SLIDES, tab: "Insert", name: "Images and shapes", buttons: &[
         b("slide_picture", "Picture", "", G::Picture, plan("insert_picture", PICTURE)),

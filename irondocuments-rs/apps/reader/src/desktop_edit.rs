@@ -25,6 +25,8 @@ enum Target {
         column: u32,
     },
     WorkbookCommands,
+    /// First line: the text to find. Second line: its replacement.
+    FindReplace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +85,7 @@ impl Draft {
             Target::Cell { cell, .. } => format!("Edit {}", cell.reference()),
             Target::Calculator { .. } => "Formula calculator".into(),
             Target::WorkbookCommands => "Workbook commands (JSON)".into(),
+            Target::FindReplace => "Find and replace".into(),
         }
     }
 
@@ -357,7 +360,7 @@ impl Draft {
                 };
                 Some(Command::SetCell { sheet, cell })
             }
-            Target::Calculator { .. } | Target::WorkbookCommands => None,
+            Target::Calculator { .. } | Target::WorkbookCommands | Target::FindReplace => None,
         }
     }
 
@@ -386,6 +389,27 @@ impl Draft {
                 let answer = irondocuments::calc::evaluate(book, *sheet, *row, *column, &self.text)
                     .map_err(|error| format!("Formula error: {error}"))?;
                 return Ok(format!("Result: {}", answer.to_text()));
+            }
+            Target::FindReplace => {
+                let (find, replace) = self.text.split_once('\n').unwrap_or((&self.text, ""));
+                let (find, replace) = (find.trim_end_matches('\r'), replace.trim_end_matches('\r'));
+                if find.is_empty() {
+                    return Err("Type the text to find on the first line.".into());
+                }
+                let plan = crate::actions::find_replace_plan(session, find, replace, true);
+                if plan.commands.is_empty() {
+                    return Ok(format!("No matches for \"{find}\"."));
+                }
+                let skipped = match plan.skipped {
+                    0 => String::new(),
+                    n => format!(" {n} split across styles, left alone."),
+                };
+                let label = format!(
+                    "Replaced {} match(es) in {} block(s).{skipped}",
+                    plan.matches,
+                    plan.commands.len()
+                );
+                (plan.commands, label, false)
             }
             Target::WorkbookCommands => {
                 let commands: Vec<Command> = serde_json::from_str(&self.text)
@@ -705,6 +729,18 @@ impl App {
         ));
     }
 
+    pub(super) fn begin_find_replace(&mut self) {
+        let Some(session) = self.session() else {
+            self.status = "Open a document first.".into();
+            return;
+        };
+        self.draft = Some(Draft::new(
+            Target::FindReplace,
+            command::revision(session.log()),
+            String::new(),
+        ));
+    }
+
     pub(super) fn begin_workbook_commands(&mut self) {
         if self.active_cell().is_none() {
             self.status = "Open a visible worksheet first.".into();
@@ -823,6 +859,7 @@ impl App {
         let (hint, button) = match &draft.target {
             Target::Calculator { .. } => ("Enter to calculate", "Calculate"),
             Target::WorkbookCommands => ("Ctrl+Enter to run  ·  Ctrl+V to paste", "Run"),
+            Target::FindReplace => ("Line 1: find  ·  line 2: replace with  ·  Ctrl+Enter", "Replace all"),
             Target::Cell { .. } => ("Enter to apply", "Apply"),
             _ => ("Ctrl+Enter to apply", "Apply"),
         };

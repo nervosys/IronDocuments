@@ -30,6 +30,7 @@ pub const ACTIONS: &[&str] = &[
     "open_bytes",
     "search",
     "search_similar",
+    "find_replace",
     "verify",
     "get_blocks",
     "get_revision",
@@ -68,6 +69,177 @@ pub const ACTIONS: &[&str] = &[
     "switch_tab",
     "close",
 ];
+
+/// Replace `find` with `replace` inside `text`, counting the matches. ASCII
+/// case folding keeps byte offsets stable, so a match never straddles a
+/// multi-byte character.
+fn replace_in(text: &str, find: &str, replace: &str, case_sensitive: bool) -> (String, usize) {
+    let (haystack, needle) = if case_sensitive {
+        (text.to_owned(), find.to_owned())
+    } else {
+        (text.to_ascii_lowercase(), find.to_ascii_lowercase())
+    };
+    let mut out = String::with_capacity(text.len());
+    let (mut from, mut count) = (0, 0);
+    while let Some(at) = haystack[from..].find(&needle) {
+        out.push_str(&text[from..from + at]);
+        out.push_str(replace);
+        from += at + needle.len();
+        count += 1;
+    }
+    out.push_str(&text[from..]);
+    (out, count)
+}
+
+/// Replace inside each run of a block's inlines, returning the match count.
+fn replace_inlines(
+    content: &mut [irondocuments::doc::Inline],
+    find: &str,
+    replace: &str,
+    case_sensitive: bool,
+) -> usize {
+    use irondocuments::doc::Inline;
+    let mut total = 0;
+    for inline in content {
+        let runs: &mut [irondocuments::doc::Run] = match inline {
+            Inline::Run(run) => std::slice::from_mut(run),
+            Inline::Link { runs, .. } => runs,
+            _ => continue,
+        };
+        for run in runs {
+            let (text, count) = replace_in(&run.text, find, replace, case_sensitive);
+            if count > 0 {
+                run.text = text;
+                total += count;
+            }
+        }
+    }
+    total
+}
+
+/// What a find-and-replace would change, computed without changing anything.
+pub struct FindReplacePlan {
+    pub commands: Vec<irondocuments::command::Command>,
+    pub matches: usize,
+    /// Matches split across differently styled runs, which are left alone.
+    pub skipped: usize,
+    pub blocks: Vec<Value>,
+}
+
+/// Plan a find and replace across the prose of a document. Each match must sit
+/// inside one run of one paragraph, heading or code block: a match split across
+/// runs of different styles is counted as skipped, never half-replaced. Every
+/// changed block becomes one `replace_block`, so applying the plan as one
+/// transaction makes "replace all" one undo step for a person and one proposal
+/// for an agent.
+pub fn find_replace_plan(
+    open: &Session,
+    find: &str,
+    replace: &str,
+    case_sensitive: bool,
+) -> FindReplacePlan {
+    let mut commands = Vec::new();
+    let (mut matches, mut skipped) = (0usize, 0usize);
+    let mut changed = Vec::new();
+    for (id, block) in open.blocks() {
+        let mut edited = block.clone();
+        let count = match &mut edited {
+            Block::Code { text, .. } => {
+                let (next, count) = replace_in(text, find, replace, case_sensitive);
+                *text = next;
+                count
+            }
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                replace_inlines(content, find, replace, case_sensitive)
+            }
+            _ => 0,
+        };
+        // A match that spans runs is in the block's text but in no single run.
+        if matches!(block, Block::Paragraph { .. } | Block::Heading { .. }) {
+            let mut whole = String::new();
+            irondocuments::doc::block_text_into(&block, &mut whole);
+            let in_text = replace_in(&whole, find, "", case_sensitive).1;
+            skipped += in_text.saturating_sub(count);
+        }
+        if count > 0 {
+            matches += count;
+            changed.push(op_id_to_json(id));
+            commands.push(irondocuments::command::Command::ReplaceBlock {
+                target: id,
+                block: edited,
+            });
+        }
+    }
+    FindReplacePlan {
+        commands,
+        matches,
+        skipped,
+        blocks: changed,
+    }
+}
+
+fn find_replace(session: &mut Option<Session>, params: &Value, actor_id: u64) -> Value {
+    let Some(open) = session.as_ref() else {
+        return error("open a document first");
+    };
+    let Some(find) = params
+        .get("find")
+        .and_then(Value::as_str)
+        .filter(|f| !f.is_empty())
+    else {
+        return error("find_replace requires a non-empty 'find' string");
+    };
+    let Some(replace) = params.get("replace").and_then(Value::as_str) else {
+        return error("find_replace requires a 'replace' string (use an empty string to delete)");
+    };
+    let case_sensitive = params
+        .get("case_sensitive")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let dry_run = params
+        .get("dry_run")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let FindReplacePlan {
+        commands,
+        matches,
+        skipped,
+        blocks: changed,
+    } = find_replace_plan(open, find, replace, case_sensitive);
+    if dry_run || commands.is_empty() {
+        return json!({
+            "matches": matches,
+            "blocks": changed,
+            "skipped_across_runs": skipped,
+            "applied": false,
+        });
+    }
+    let mut request = json!({
+        "base_revision": irondocuments::command::revision(open.log()),
+        "commands": commands,
+        "rationale": format!("Replace \"{find}\" with \"{replace}\""),
+    });
+    if let Some(key) = params.get("idempotency_key") {
+        request["idempotency_key"] = key.clone();
+    }
+    let inner = if actor_id == crate::session::ACTOR_USER {
+        "execute_transaction"
+    } else {
+        "propose_transaction"
+    };
+    let mut result = execute_as(session, inner, &request, actor_id);
+    let failed = result.get("error").is_some();
+    if let Some(object) = result.as_object_mut() {
+        object.insert("matches".into(), json!(matches));
+        object.insert("blocks".into(), json!(changed));
+        object.insert("skipped_across_runs".into(), json!(skipped));
+        object.insert(
+            "applied".into(),
+            json!(inner == "execute_transaction" && !failed),
+        );
+    }
+    result
+}
 
 /// Run an action against the session, returning the agent's result.
 ///
@@ -111,6 +283,9 @@ pub(crate) fn execute_as(
     }
     if action == "compact" {
         return compact(session.as_ref(), params);
+    }
+    if action == "find_replace" {
+        return find_replace(session, params, actor_id);
     }
     if action == "create" {
         let Some(kind) = params.get("kind").and_then(Value::as_str) else {
@@ -2028,6 +2203,85 @@ Body text.
         assert!(docx["bytes"].as_array().is_some());
         let bad = execute(&mut session, "export", &json!({ "to": "pptx" }));
         assert!(bad.get("error").is_some());
+    }
+
+    fn markdown(session: &Option<Session>) -> String {
+        session.as_ref().unwrap().export("markdown").unwrap()
+    }
+
+    #[test]
+    fn an_agent_find_replace_is_a_proposal_and_changes_nothing_until_accepted() {
+        let mut session = opened();
+        let before = markdown(&session);
+        let revision = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
+
+        let result = execute(
+            &mut session,
+            "find_replace",
+            &json!({"find": "revenue", "replace": "Sales", "case_sensitive": false}),
+        );
+        assert_eq!(result["matches"], 1, "{result}");
+        assert_eq!(result["applied"], false);
+        assert!(result.get("proposal").is_some(), "an agent proposes: {result}");
+        assert_eq!(markdown(&session), before, "the document is untouched");
+        assert_eq!(
+            execute(&mut session, "get_revision", &json!({}))["revision"],
+            revision
+        );
+
+        // A reviewer (the person) accepts it, and only then does the text change.
+        let id = result["proposal"]["id"].clone();
+        let accepted = execute_for_person(&mut session, "accept_proposal", &json!({"proposal": id}));
+        assert!(accepted.get("error").is_none(), "{accepted}");
+        assert!(markdown(&session).contains("Sales grew across EMEA"));
+    }
+
+    #[test]
+    fn a_person_find_replace_is_one_undo_step() {
+        let mut session = Some(
+            Session::open(b"alpha beta\n\nbeta gamma\n\nnothing here\n".to_vec()).unwrap(),
+        );
+        let base = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
+        let result = execute_for_person(
+            &mut session,
+            "find_replace",
+            &json!({"find": "beta", "replace": "BETA"}),
+        );
+        assert_eq!(result["matches"], 2, "{result}");
+        assert_eq!(result["applied"], true, "{result}");
+        let text = markdown(&session);
+        assert!(text.contains("alpha BETA") && text.contains("BETA gamma"));
+
+        // One undo restores both paragraphs.
+        let after = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
+        assert_ne!(after, base);
+        let undone = execute_for_person(&mut session, "undo", &json!({"base_revision": after}));
+        assert!(undone.get("error").is_none(), "{undone}");
+        let text = markdown(&session);
+        assert!(text.contains("alpha beta") && text.contains("beta gamma"), "{text}");
+    }
+
+    #[test]
+    fn find_replace_dry_run_and_refusals_change_nothing() {
+        let mut session = opened();
+        let before = markdown(&session);
+        let dry = execute(
+            &mut session,
+            "find_replace",
+            &json!({"find": "EMEA", "replace": "APAC", "dry_run": true}),
+        );
+        assert_eq!(dry["matches"], 1);
+        assert_eq!(dry["applied"], false);
+        assert!(dry.get("proposal").is_none(), "a dry run proposes nothing: {dry}");
+        for params in [json!({"find": "", "replace": "x"}), json!({"find": "x"}), json!({})] {
+            assert!(execute(&mut session, "find_replace", &params).get("error").is_some());
+        }
+        let miss = execute(&mut session, "find_replace", &json!({"find": "zzz", "replace": "x"}));
+        assert_eq!(miss["matches"], 0);
+        assert_eq!(markdown(&session), before);
+        assert!(execute(&mut None, "find_replace", &json!({"find": "a", "replace": "b"}))
+            .get("error")
+            .is_some());
     }
 
     #[test]

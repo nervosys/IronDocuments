@@ -388,3 +388,81 @@ fn open_bytes_takes_the_name_that_tells_plain_text_formats_apart() {
     assert_ne!(format(&unnamed), format(&named));
     assert_eq!(format(&named), irondocuments::detect::Format::Text);
 }
+
+#[test]
+fn propose_shows_the_same_change_applies_nothing_and_accepts_to_the_same_text() {
+    let mut pair = Pair::markdown();
+    let (target, _) = pair.id_of("Alpha.");
+    let build = |rev: &Value| {
+        commands_request(
+            rev,
+            json!([
+                {"command":"replace_block","target":target,"block":Block::paragraph("Proposed.")},
+                {"command":"insert_block","after":target,"block":Block::paragraph("Extra.")}
+            ]),
+        )
+    };
+    let before = pair.texts();
+    let (editor_rev, reader_rev) = pair.revisions();
+
+    // Propose through the engine (the CLI and MCP path) and the reader action.
+    let transaction = editing::request(&build(&editor_rev), editing::AGENT_ACTOR, 1).unwrap();
+    let editor_receipt = pair
+        .editor
+        .propose(
+            editing::agent(),
+            EditAuthority { actor: editing::AGENT_ACTOR, can_edit: false },
+            transaction,
+            "why",
+        )
+        .unwrap();
+    let editor_preview = serde_json::to_value(&editor_receipt.preview).unwrap();
+    let reader = execute_as(
+        &mut pair.session,
+        "propose_transaction",
+        &build(&reader_rev),
+        ACTOR_AGENT,
+    );
+    assert!(reader.get("error").is_none(), "{reader}");
+    let reader_preview = &reader["proposal"]["preview"];
+
+    // Same modeled change on both surfaces, applied on neither.
+    assert_eq!(editor_preview["diff"], reader_preview["diff"]);
+    assert_eq!(editor_preview["blocks"], reader_preview["blocks"]);
+    assert_eq!(pair.texts(), before, "a proposal must apply nothing");
+    let (after_editor_rev, after_reader_rev) = pair.revisions();
+    assert_eq!((after_editor_rev, after_reader_rev), (editor_rev, reader_rev));
+
+    // The queue lists one pending proposal with the same commands.
+    let listed = execute_as(&mut pair.session, "list_proposals", &json!({}), ACTOR_AGENT);
+    let reader_entry = listed["proposals"][0].clone();
+    let editor_entry = serde_json::to_value(pair.editor.proposals().remove(0)).unwrap();
+    assert_eq!(reader_entry["state"], "pending");
+    assert_eq!(editor_entry["state"], "pending");
+    assert_eq!(reader_entry["commands"], editor_entry["commands"]);
+
+    // The reviewer accepts on each surface and both end at the same text.
+    let editor_id = editor_receipt.id;
+    pair.editor
+        .accept_proposal(
+            irondocuments::adf::oplog::Actor {
+                id: editing::USER_ACTOR,
+                name: "reviewer".into(),
+                is_agent: false,
+            },
+            EditAuthority { actor: editing::USER_ACTOR, can_edit: true },
+            editor_id,
+            2,
+        )
+        .unwrap();
+    let accepted = execute_as(
+        &mut pair.session,
+        "accept_proposal",
+        &json!({"proposal": reader["proposal"]["id"]}),
+        crate::session::ACTOR_USER,
+    );
+    assert!(accepted.get("error").is_none(), "{accepted}");
+    let (editor_texts, reader_texts) = pair.texts();
+    assert_eq!(editor_texts, reader_texts);
+    assert_eq!(editor_texts, ["Title", "Proposed.", "Extra.", "Beta."]);
+}

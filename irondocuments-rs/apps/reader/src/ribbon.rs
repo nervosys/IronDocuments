@@ -353,6 +353,7 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("cell_delete_column", "Delete column", "", G::Cross, act("execute_transaction")),
         b("cell_add_sheet", "Add sheet", "Shift+F11", G::Grid, act("execute_transaction")),
         b("cell_delete_sheet", "Delete sheet", "", G::Cross, act("execute_transaction")),
+        b("cell_rename_sheet", "Rename sheet", "", G::Text("ab"), act("execute_transaction")),
         b("cell_row_height", "Row height", "", G::Generic, plan("set_row_height", ROWS)),
         b("cell_col_width", "Column width", "", G::Generic, plan("set_column_width", ROWS)),
         b("cell_hide", "Hide", "Ctrl+9", G::Generic, plan("set_hidden", P1)),

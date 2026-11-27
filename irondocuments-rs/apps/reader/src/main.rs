@@ -2078,6 +2078,7 @@ impl App {
                     .unwrap_or_default();
                 self.spreadsheet_write(label, serde_json::json!({"command": "add_sheet", "name": name}));
             }
+            "cell_rename_sheet" => self.begin_rename_sheet(),
             "cell_delete_sheet" => {
                 if let Some((sheet, _, _)) = self.active_cell() {
                     self.spreadsheet_write(label, serde_json::json!({"command": "remove_sheet", "sheet": sheet}));
@@ -2146,22 +2147,47 @@ impl App {
             self.status = "Open a visible worksheet first.".into();
             return;
         };
-        let cell = self
-            .session()
-            .and_then(Session::workbook)
-            .and_then(|book| {
-                let cell = book.sheets.get(sheet)?.cell(row, column)?;
-                serde_json::to_value(cell).ok()
-            })
-            .unwrap_or_else(|| {
-                serde_json::json!({"row": row, "column": column, "value": {"type": "empty"}})
-            });
-        let mut cell = cell;
-        cell["number_format"] = match code {
+        // Every filled cell in the selection takes the format, in one
+        // transaction. Empty cells are left empty: a format is a property of
+        // a cell that holds a value.
+        let range = self.selection_range().map(|(_, range)| range);
+        let (first_row, first_column, last_row, last_column) = range.map_or(
+            (row, column, row, column),
+            |r| (r.first_row, r.first_column, r.last_row, r.last_column),
+        );
+        let format = match code {
             Some(code) => serde_json::json!(code),
             None => serde_json::Value::Null,
         };
-        self.spreadsheet_write(label, serde_json::json!({"command": "set_cell", "sheet": sheet, "cell": cell}));
+        let mut commands = Vec::new();
+        if let Some(book) = self.session().and_then(Session::workbook).and_then(|book| book.sheets.get(sheet)) {
+            for cell in book.cells.iter().filter(|c| (first_row..=last_row).contains(&c.row) && (first_column..=last_column).contains(&c.column)) {
+                if let Ok(mut cell) = serde_json::to_value(cell) {
+                    cell["number_format"] = format.clone();
+                    commands.push(serde_json::json!({"command": "set_cell", "sheet": sheet, "cell": cell}));
+                }
+            }
+        }
+        if commands.is_empty() {
+            commands.push(serde_json::json!({
+                "command": "set_cell", "sheet": sheet,
+                "cell": {"row": row, "column": column, "value": {"type": "empty"}, "number_format": format},
+            }));
+        }
+        if commands.len() > 5000 {
+            self.status = "Select fewer than 5000 filled cells to format at once.".into();
+            return;
+        }
+        let Some(base) = self.base_revision() else {
+            self.status = "Open a spreadsheet first.".into();
+            return;
+        };
+        let count = commands.len();
+        self.workbook_transaction(
+            base,
+            serde_json::Value::Array(commands),
+            format!("{label} applied to {count} cell(s). Undo reverts it."),
+        );
     }
 
     /// Apply one spreadsheet command as the person, at the revision on screen.

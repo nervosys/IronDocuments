@@ -27,6 +27,8 @@ enum Target {
     WorkbookCommands,
     /// First line: the text to find. Second line: its replacement.
     FindReplace,
+    /// The new name of the worksheet at this index.
+    RenameSheet(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +88,7 @@ impl Draft {
             Target::Calculator { .. } => "Formula calculator".into(),
             Target::WorkbookCommands => "Workbook commands (JSON)".into(),
             Target::FindReplace => "Find and replace".into(),
+            Target::RenameSheet(_) => "Rename sheet".into(),
         }
     }
 
@@ -360,7 +363,10 @@ impl Draft {
                 };
                 Some(Command::SetCell { sheet, cell })
             }
-            Target::Calculator { .. } | Target::WorkbookCommands | Target::FindReplace => None,
+            Target::Calculator { .. }
+            | Target::WorkbookCommands
+            | Target::FindReplace
+            | Target::RenameSheet(_) => None,
         }
     }
 
@@ -410,6 +416,18 @@ impl Draft {
                     plan.commands.len()
                 );
                 (plan.commands, label, false)
+            }
+            Target::RenameSheet(sheet) => {
+                let name = self.text.trim().to_owned();
+                if name.is_empty() {
+                    return Err("Type a name for the sheet.".into());
+                }
+                let label = format!("Renamed the sheet to {name}.");
+                (
+                    vec![Command::RenameSheet { sheet: *sheet as u32, name, restore: None }],
+                    label,
+                    false,
+                )
             }
             Target::WorkbookCommands => {
                 let commands: Vec<Command> = serde_json::from_str(&self.text)
@@ -729,6 +747,24 @@ impl App {
         ));
     }
 
+    pub(super) fn begin_rename_sheet(&mut self) {
+        let Some((sheet, _, _)) = self.active_cell() else {
+            self.status = "Open a visible worksheet first.".into();
+            return;
+        };
+        let Some(session) = self.session() else { return };
+        let name = session
+            .workbook()
+            .and_then(|book| book.sheets.get(sheet))
+            .map(|sheet| sheet.name.clone())
+            .unwrap_or_default();
+        self.draft = Some(Draft::new(
+            Target::RenameSheet(sheet),
+            command::revision(session.log()),
+            name,
+        ));
+    }
+
     pub(super) fn begin_find_replace(&mut self) {
         let Some(session) = self.session() else {
             self.status = "Open a document first.".into();
@@ -859,6 +895,7 @@ impl App {
         let (hint, button) = match &draft.target {
             Target::Calculator { .. } => ("Enter to calculate", "Calculate"),
             Target::WorkbookCommands => ("Ctrl+Enter to run  ·  Ctrl+V to paste", "Run"),
+            Target::RenameSheet(_) => ("Enter to rename", "Rename"),
             Target::FindReplace => ("Line 1: find  ·  line 2: replace with  ·  Ctrl+Enter", "Replace all"),
             Target::Cell { .. } => ("Enter to apply", "Apply"),
             _ => ("Ctrl+Enter to apply", "Apply"),

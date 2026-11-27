@@ -754,6 +754,42 @@ Two
     }
 
     #[test]
+    fn number_format_covers_the_selection_and_rename_sheet_is_one_undo_step() {
+        let mut app = app();
+        app.update(Msg::WorkbookCommands);
+        app.update(Msg::DraftText(r#"[
+            {"command":"set_cell","sheet":0,"cell":{"row":0,"column":0,"value":{"type":"number","value":0.5}}},
+            {"command":"set_cell","sheet":0,"cell":{"row":1,"column":0,"value":{"type":"number","value":0.25}}}
+        ]"#.into()));
+        app.update(Msg::CommitDraft);
+        finish(&mut app);
+        app.update(Msg::ExtendCell(1, 0));
+        app.update(Msg::Ribbon("cell_num_percent"));
+        finish(&mut app);
+        let format = |app: &App, row: u32| {
+            app.session().unwrap().workbook().unwrap().sheets[0]
+                .cell(row, 0)
+                .and_then(|c| serde_json::to_value(c).ok())
+                .map(|c| c["number_format"].clone())
+        };
+        assert_eq!(format(&app, 0), Some(serde_json::json!("0%")), "{}", app.status);
+        assert_eq!(format(&app, 1), Some(serde_json::json!("0%")));
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_ne!(format(&app, 0), Some(serde_json::json!("0%")));
+
+        app.update(Msg::Ribbon("cell_rename_sheet"));
+        app.update(Msg::DraftText("Budget".into()));
+        app.update(Msg::CommitDraft);
+        finish(&mut app);
+        let name = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].name.clone();
+        assert_eq!(name(&app), "Budget", "{}", app.status);
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_ne!(name(&app), "Budget");
+    }
+
+    #[test]
     fn a_style_button_styles_the_whole_selection_in_one_undo_step() {
         let mut app = app();
         app.update(Msg::ExtendCell(1, 1));

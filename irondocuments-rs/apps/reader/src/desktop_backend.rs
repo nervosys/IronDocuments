@@ -754,6 +754,26 @@ Two
     }
 
     #[test]
+    fn a_style_button_styles_the_whole_selection_in_one_undo_step() {
+        let mut app = app();
+        app.update(Msg::ExtendCell(1, 1));
+        app.update(Msg::Ribbon("cell_bold"));
+        finish(&mut app);
+        let bold = |app: &App, row: u32, column: u32| {
+            let session = app.session().unwrap();
+            let book = session.workbook().unwrap();
+            serde_json::to_value(book.effective_style(0, row, column)).unwrap()["font"]["bold"] == true
+        };
+        for (row, column) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert!(bold(&app, row, column), "{row},{column}: {}", app.status);
+        }
+        assert!(!bold(&app, 2, 2));
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert!(!bold(&app, 0, 0) && !bold(&app, 1, 1));
+    }
+
+    #[test]
     fn shift_arrows_select_a_range_and_merge_is_one_undo_step() {
         let mut app = app();
         let merges = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].merges.len();

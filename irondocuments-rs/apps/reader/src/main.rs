@@ -2112,7 +2112,15 @@ impl App {
             self.status = "Open a visible worksheet first.".into();
             return;
         };
-        let range = irondocuments::sheet::a1(row, column);
+        // The whole selection takes the look; a toggle follows the active cell.
+        let range = match self.selection_range() {
+            Some((_, r)) if (r.first_row, r.first_column) != (r.last_row, r.last_column) => format!(
+                "{}:{}",
+                irondocuments::sheet::a1(r.first_row, r.first_column),
+                irondocuments::sheet::a1(r.last_row, r.last_column),
+            ),
+            _ => irondocuments::sheet::a1(row, column),
+        };
         let mut look = self.active_look();
         change(&mut look);
         let Some(base) = self.base_revision() else {

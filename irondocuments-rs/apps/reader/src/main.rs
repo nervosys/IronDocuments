@@ -2023,6 +2023,32 @@ impl App {
                     }));
                 }
             }
+            "cell_insert_row" | "cell_insert_column" | "cell_delete_row" | "cell_delete_column" => {
+                if let Some((sheet, row, column)) = self.active_cell() {
+                    let (axis, at) = if id.ends_with("row") { ("row", row) } else { ("column", column) };
+                    let delete = id.starts_with("cell_delete");
+                    self.spreadsheet_write(label, serde_json::json!({
+                        "command": "structural_edit", "sheet": sheet,
+                        "edit": {"axis": axis, "delete": delete, "at": at, "count": 1},
+                    }));
+                }
+            }
+            "cell_add_sheet" => {
+                let names: Vec<String> = self.tabs.active()
+                    .and_then(|tab| tab.session()?.workbook())
+                    .map(|book| book.sheets.iter().map(|sheet| sheet.name.to_lowercase()).collect())
+                    .unwrap_or_default();
+                let name = (names.len() + 1..)
+                    .map(|n| format!("Sheet{n}"))
+                    .find(|name| !names.contains(&name.to_lowercase()))
+                    .unwrap_or_default();
+                self.spreadsheet_write(label, serde_json::json!({"command": "add_sheet", "name": name}));
+            }
+            "cell_delete_sheet" => {
+                if let Some((sheet, _, _)) = self.active_cell() {
+                    self.spreadsheet_write(label, serde_json::json!({"command": "remove_sheet", "sheet": sheet}));
+                }
+            }
             "cell_recalc" => self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"})),
             "doc_style_normal" => self.set_block_style(label, 0),
             "doc_style_heading_1" => self.set_block_style(label, 1),

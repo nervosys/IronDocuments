@@ -347,6 +347,12 @@ pub const RIBBON: &[RibbonGroup] = &[
     RibbonGroup { workspace: SHEET, tab: "Home", name: "Cells", buttons: &[
         b("cell_insert", "Insert cells", "Ctrl+Shift+=", G::Grid, plan("insert_cells", GRID)),
         b("cell_delete_cells", "Delete cells", "Ctrl+-", G::Grid, plan("delete_cells", GRID)),
+        b("cell_insert_row", "Insert row", "", G::Grid, act("execute_transaction")),
+        b("cell_insert_column", "Insert column", "", G::Grid, act("execute_transaction")),
+        b("cell_delete_row", "Delete row", "", G::Cross, act("execute_transaction")),
+        b("cell_delete_column", "Delete column", "", G::Cross, act("execute_transaction")),
+        b("cell_add_sheet", "Add sheet", "Shift+F11", G::Grid, act("execute_transaction")),
+        b("cell_delete_sheet", "Delete sheet", "", G::Cross, act("execute_transaction")),
         b("cell_row_height", "Row height", "", G::Generic, plan("set_row_height", ROWS)),
         b("cell_col_width", "Column width", "", G::Generic, plan("set_column_width", ROWS)),
         b("cell_hide", "Hide", "Ctrl+9", G::Generic, plan("set_hidden", P1)),

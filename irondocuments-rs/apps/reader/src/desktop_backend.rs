@@ -754,6 +754,45 @@ Two
     }
 
     #[test]
+    fn row_column_and_sheet_buttons_are_one_undo_step_each() {
+        let mut app = app();
+        app.update(Msg::WorkbookCommands);
+        app.update(Msg::DraftText(r#"[
+            {"command":"set_cell","sheet":0,"cell":{"row":0,"column":0,"value":{"type":"number","value":5}}}
+        ]"#.into()));
+        app.update(Msg::CommitDraft);
+        finish(&mut app);
+        let a1 = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].cell(0, 0).map(|c| c.value.clone());
+        let b1 = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].cell(0, 1).map(|c| c.value.clone());
+        let sheets = |app: &App| app.session().unwrap().workbook().unwrap().sheets.len();
+
+        // Inserting a column at the active cell (A1) pushes its value to B1.
+        app.update(Msg::Ribbon("cell_insert_column"));
+        finish(&mut app);
+        assert!(a1(&app).is_none() && b1(&app) == Some(Value::Number(5.0)), "{}", app.status);
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_eq!(a1(&app), Some(Value::Number(5.0)));
+
+        // Deleting the row removes the value; one undo gives it back.
+        app.update(Msg::Ribbon("cell_delete_row"));
+        finish(&mut app);
+        assert!(a1(&app).is_none(), "{}", app.status);
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_eq!(a1(&app), Some(Value::Number(5.0)));
+
+        // Sheets: add, then delete, each one undo step.
+        let before = sheets(&app);
+        app.update(Msg::Ribbon("cell_add_sheet"));
+        finish(&mut app);
+        assert_eq!(sheets(&app), before + 1, "{}", app.status);
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_eq!(sheets(&app), before);
+    }
+
+    #[test]
     fn calculator_reads_formulas_without_editing_and_workbook_code_undoes_as_one_change() {
         let mut app = app();
         app.update(Msg::WorkbookCommands);

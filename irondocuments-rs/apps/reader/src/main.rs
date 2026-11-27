@@ -3326,6 +3326,21 @@ mod tests {
     use dewey::event::{KeyEventKind, KeyModifiers};
 
     #[test]
+    fn the_export_dialog_names_what_docx_cannot_hold_and_writes_nothing() {
+        let session = Session::open_with_hint(b"Intro
+
+---
+
+Outro
+".to_vec(), Some("a.md")).unwrap();
+        let why = export_bytes(&session, "docx").unwrap_err();
+        assert!(why.contains("dividers") && why.contains("refused"), "{why}");
+        // Formats that can hold it still export.
+        assert!(export_bytes(&session, "markdown").is_ok());
+        assert!(export_bytes(&session, "html").is_ok());
+    }
+
+    #[test]
     fn desktop_checkpoints_agent_edits_restores_and_clears_only_owned_record() {
         use irondoc_reader::recovery::RecoveryStore;
         let root = std::env::temp_dir().join(RecoveryStore::new_id());

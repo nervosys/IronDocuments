@@ -2298,6 +2298,30 @@ Body text.
     }
 
     #[test]
+    fn docx_export_keeps_a_page_break_and_refuses_a_divider_by_name() {
+        let mut session = opened();
+        for block in ["page_break", "divider"] {
+            let inserted = execute_for_person(
+                &mut session,
+                "insert_block",
+                &json!({"after": null, "block": {"block": block}}),
+            );
+            assert!(inserted.get("error").is_none(), "{inserted}");
+            let docx = execute(&mut session, "export", &json!({"to": "docx"}));
+            if block == "page_break" {
+                assert!(docx["bytes"].is_array(), "{docx}");
+            } else {
+                let why = docx["error"].as_str().unwrap_or_default();
+                assert!(why.contains("dividers") && why.contains("refused"), "{docx}");
+            }
+        }
+        // The refusal changed nothing: Markdown still exports.
+        assert!(execute(&mut session, "export", &json!({"to": "markdown"}))
+            .get("error")
+            .is_none());
+    }
+
+    #[test]
     fn insert_block_takes_a_typed_block_such_as_a_page_break() {
         let mut session = opened();
         let result = execute_for_person(

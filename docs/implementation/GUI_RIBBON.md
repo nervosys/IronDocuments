@@ -610,6 +610,8 @@ against `CHROME_COMMANDS` in this pass. The 47 omitted rows are:
   important and question, Find tags, Eraser and lasso, Ink to text, Page
   templates, Quick note, Page version history, Export notebook.
 
+**R0.1 (done).** The omitted rows are now drawn: 53 buttons (the Documents page colour and page borders are two buttons, and "Average, Count, Min and Max" are four), all `Planned` except two `GUI-only` display toggles (Show marks, Show markup). 22 new backlog names were added to `PLANNED`. `every_inventory_row_r0_omitted_is_now_drawn` pins each label. The 25 menu or QAT rows are still not checked against `CHROME_COMMANDS`.
+
 Final R0 button counts, as built: 200 ribbon entries (Action 34, Planned 150,
 GUI-only 16). Plus 47 inventory rows not drawn and 25 menu or QAT rows.
 

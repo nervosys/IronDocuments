@@ -125,6 +125,10 @@ const SLIDE_SORTER: &str = "the slide sorter view is not built (R6)";
 const GRID_VIEW: &str = "the grid view is not built (R2)";
 const FORMULA_VIEW: &str = "the formula display toggle is not built (R2)";
 const PRINT: &str = "needs a PDF writer (gap 12, R5)";
+const DICTATE: &str = "needs a speech-to-text input path (R3)";
+const DIFF: &str = "needs a document comparison action (R3)";
+const ACCESS: &str = "needs an accessibility checker (R3)";
+const CONDITIONAL: &str = "needs a conditional-format model (P2)";
 const SELECTION: &str = "needs a document selection; the outline selects one block (R1)";
 
 const DOC: Workspace = Workspace::Documents;
@@ -153,6 +157,11 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("doc_font_colour", "Font colour", "", G::Text("A"), plan("format_text", RUN)),
         b("doc_highlight", "Highlight", "", G::Fill, plan("format_text", RUN)),
         b("doc_clear_format", "Clear formatting", "Ctrl+Space", G::Generic, plan("clear_format", RUN)),
+        b("doc_grow_font", "Grow font", "Ctrl+Shift+>", G::Text("A\u{25B2}"), plan("format_text", RUN)),
+        b("doc_shrink_font", "Shrink font", "Ctrl+Shift+<", G::Text("A\u{25BC}"), plan("format_text", RUN)),
+        b("doc_subscript", "Subscript", "Ctrl+=", G::Text("x\u{2082}"), plan("set_script", RUN)),
+        b("doc_superscript", "Superscript", "Ctrl+Shift+=", G::Text("x\u{00B2}"), plan("set_script", RUN)),
+        b("doc_change_case", "Change case", "", G::Text("Aa"), plan("change_case", RUN)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Home", name: "Paragraph", buttons: &[
         b("doc_bullets", "Bullets", "", G::List, plan("format_list", BLOCK)),
@@ -163,6 +172,11 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("doc_justify", "Justify", "Ctrl+J", G::AlignJustify, plan("format_paragraph", BLOCK)),
         b("doc_outdent", "Decrease indent", "Ctrl+Shift+M", G::Generic, plan("format_paragraph", BLOCK)),
         b("doc_indent", "Increase indent", "Ctrl+M", G::Generic, plan("format_paragraph", BLOCK)),
+        b("doc_multilevel", "Multilevel list", "", G::List, plan("format_list", BLOCK)),
+        b("doc_sort_paragraphs", "Sort", "", G::Sort, plan("sort_paragraphs", BLOCK)),
+        b("doc_show_marks", "Show marks", "Ctrl+Shift+8", G::Text("\u{00B6}"), gui("formatting-mark display; no document state")),
+        b("doc_shading", "Shading", "", G::Fill, plan("set_shading", BLOCK)),
+        b("doc_borders", "Borders", "", G::Borders, plan("set_border_style", BLOCK)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Home", name: "Styles", buttons: &[
         b("doc_style_normal", "Normal", "Ctrl+Shift+N", G::Text("N"), act("replace_block")),
@@ -171,12 +185,14 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("doc_style_heading_3", "Heading 3", "Ctrl+Alt+3", G::Text("H3"), act("replace_block")),
         b("doc_style_quote", "Quote", "", G::Text("\u{201C}"), plan("set_block_style", BLOCK)),
         b("doc_style_code", "Code", "", G::Text("</>"), plan("set_block_style", BLOCK)),
+        b("doc_named_styles", "Styles gallery", "", G::Generic, plan("set_block_style", BLOCK)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Home", name: "Editing", buttons: &[
         b("find", "Find", "Ctrl+F", G::Find, act("search")),
         b("doc_replace", "Replace", "Ctrl+H", G::Find, plan("find_replace", REPLACE)),
         b("doc_select_all", "Select all", "Ctrl+A", G::Generic, plan("select_all", SELECTION)),
         b("delete_block", "Delete", "", G::Cross, act("delete_block")),
+        b("doc_dictate", "Dictate", "", G::Generic, plan("dictate", DICTATE)),
     ]},
     // Documents: Insert
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Pages", buttons: &[
@@ -185,9 +201,16 @@ pub const RIBBON: &[RibbonGroup] = &[
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Tables and figures", buttons: &[
         b("doc_table", "Table", "", G::Grid, plan("insert_table", TABLE)),
         b("doc_picture", "Picture", "", G::Picture, plan("insert_picture", PICTURE)),
+        b("doc_add_row_column", "Add row or column", "", G::Grid, plan("insert_table_row", TABLE)),
+        b("doc_shapes", "Shapes", "", G::Generic, plan("insert_shape", SHAPE)),
+        b("doc_icons", "Icons and 3D models", "", G::Picture, plan("insert_picture", PICTURE)),
+        b("doc_chart", "Chart", "", G::Chart, plan("insert_chart", CHART)),
+        b("doc_smartart", "SmartArt", "", G::Generic, plan("insert_smartart", SHAPE)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Links", buttons: &[
         b("doc_link", "Link", "", G::Link, plan("insert_link", LINK)),
+        b("doc_bookmark", "Bookmark", "", G::Link, plan("insert_bookmark", LINK)),
+        b("doc_cross_reference", "Cross-reference", "", G::Link, plan("insert_cross_reference", LINK)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Header and footer", buttons: &[
         b("doc_header", "Header", "", G::Header, plan("set_header_footer", HEADER)),
@@ -198,10 +221,12 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("doc_text_box", "Text box", "", G::Generic, plan("insert_text_box", SHAPE)),
         b("doc_date_time", "Date and time", "", G::Generic, plan("insert_text", TEXT)),
         b("doc_symbol", "Symbol", "", G::Text("\u{03A9}"), plan("insert_text", TEXT)),
+        b("doc_equation", "Equation", "", G::Text("\u{03C0}"), plan("insert_equation", TEXT)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Comments and notes", buttons: &[
         b("doc_comment", "Comment", "Ctrl+Alt+M", G::Comment, plan("add_comment", COMMENT)),
         b("doc_footnote", "Footnote", "Ctrl+Alt+F", G::Text("1"), plan("insert_footnote", FOOTNOTE)),
+        b("doc_endnote", "Endnote", "Ctrl+Alt+D", G::Text("i"), plan("insert_footnote", FOOTNOTE)),
     ]},
     // Documents: Layout
     RibbonGroup { workspace: DOC, tab: "Layout", name: "Page setup", buttons: &[
@@ -209,6 +234,10 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("doc_orientation", "Orientation", "", G::Generic, plan("set_page_setup", LAYOUT)),
         b("doc_page_size", "Size", "", G::Generic, plan("set_page_setup", LAYOUT)),
         b("doc_columns", "Columns", "", G::Generic, plan("set_page_setup", LAYOUT)),
+        b("doc_line_numbers", "Line numbers", "", G::List, plan("set_page_setup", LAYOUT)),
+        b("doc_watermark", "Watermark", "", G::Generic, plan("set_page_setup", LAYOUT)),
+        b("doc_page_colour", "Page colour", "", G::Fill, plan("set_page_setup", LAYOUT)),
+        b("doc_page_borders", "Page borders", "", G::Borders, plan("set_page_setup", LAYOUT)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Layout", name: "Paragraph", buttons: &[
         b("doc_layout_indent", "Indent", "", G::Generic, plan("format_paragraph", BLOCK)),
@@ -225,6 +254,7 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("doc_spelling", "Spelling and grammar", "F7", G::Check, plan("spell_check", SPELL)),
         b("doc_thesaurus", "Thesaurus", "Shift+F7", G::Text("Th"), plan("thesaurus", SPELL)),
         b("doc_word_count", "Word count", "", G::Generic, plan("word_count", WORD_COUNT)),
+        b("doc_accessibility", "Check accessibility", "", G::Check, plan("check_accessibility", ACCESS)),
     ]},
     RibbonGroup { workspace: DOC, tab: "Review", name: "Comments", buttons: &[
         b("doc_new_comment", "New comment", "Ctrl+Alt+M", G::Comment, plan("add_comment", COMMENT)),
@@ -234,11 +264,13 @@ pub const RIBBON: &[RibbonGroup] = &[
     ]},
     RibbonGroup { workspace: DOC, tab: "Review", name: "Tracking", buttons: &[
         b("doc_track", "Track changes", "Ctrl+Shift+E", G::Generic, plan("track_changes", TRACK)),
+        b("doc_show_markup", "Show markup", "", G::Pane, gui("markup display; no document state")),
     ]},
     RibbonGroup { workspace: DOC, tab: "Review", name: "Changes", buttons: &[
         b("doc_accept", "Accept", "", G::Check, act("accept_proposal")),
         b("doc_reject", "Reject", "", G::Cross, act("reject_proposal")),
         b("doc_next_change", "Next change", "", G::Generic, plan("review_next_change", PROPOSAL_NAV)),
+        b("doc_compare", "Compare", "", G::Generic, plan("compare_documents", DIFF)),
     ]},
     // Documents: View
     RibbonGroup { workspace: DOC, tab: "View", name: "Views", buttons: &[
@@ -263,6 +295,7 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("cell_cut", "Cut", "Ctrl+X", G::Generic, plan("copy_range", CLIPBOARD_RANGE)),
         b("cell_copy", "Copy", "Ctrl+C", G::Generic, plan("copy_range", CLIPBOARD_RANGE)),
         b("cell_format_painter", "Format painter", "", G::Generic, plan("format_painter", CLIPBOARD)),
+        b("cell_paste_values", "Paste values", "", G::Generic, plan("copy_range", CLIPBOARD_RANGE)),
     ]},
     RibbonGroup { workspace: SHEET, tab: "Home", name: "Font", buttons: &[
         b("cell_font", "Font", "", G::Text("Aa"), plan("set_font_family", PICKER)),
@@ -291,6 +324,7 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("cell_wrap", "Wrap text", "", G::Wrap, act("set_style")),
         b("cell_merge", "Merge and center", "", G::Grid, plan("merge_cells", GRID)),
         b("cell_indent", "Increase indent", "", G::Generic, plan("set_indent", P1)),
+        b("cell_unmerge", "Unmerge cells", "", G::Grid, plan("merge_cells", GRID)),
     ]},
     RibbonGroup { workspace: SHEET, tab: "Home", name: "Number", buttons: &[
         b("cell_num_general", "General", "", G::Text("123"), act("execute_transaction")),
@@ -304,6 +338,8 @@ pub const RIBBON: &[RibbonGroup] = &[
     ]},
     RibbonGroup { workspace: SHEET, tab: "Home", name: "Styles", buttons: &[
         b("cell_styles", "Cell styles", "", G::Generic, plan("define_cell_style", NAMED_STYLE)),
+        b("cell_conditional", "Conditional formatting", "", G::Fill, plan("set_conditional_format", CONDITIONAL)),
+        b("cell_new_style", "New cell style", "", G::Generic, plan("define_cell_style", NAMED_STYLE)),
     ]},
     RibbonGroup { workspace: SHEET, tab: "Home", name: "Cells", buttons: &[
         b("cell_insert", "Insert cells", "Ctrl+Shift+=", G::Grid, plan("insert_cells", GRID)),
@@ -311,6 +347,7 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("cell_row_height", "Row height", "", G::Generic, plan("set_row_height", ROWS)),
         b("cell_col_width", "Column width", "", G::Generic, plan("set_column_width", ROWS)),
         b("cell_hide", "Hide", "Ctrl+9", G::Generic, plan("set_hidden", P1)),
+        b("cell_autofit", "AutoFit", "", G::Generic, plan("set_column_width", ROWS)),
     ]},
     RibbonGroup { workspace: SHEET, tab: "Home", name: "Editing", buttons: &[
         b("cell_autosum", "AutoSum", "Alt+=", G::Sum, plan("insert_formula", GRID)),
@@ -320,6 +357,10 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("cell_find", "Find", "Ctrl+F", G::Find, act("search")),
         b("cell_replace", "Replace", "Ctrl+H", G::Find, plan("find_replace", REPLACE)),
         b("cell_freeze", "Freeze panes", "", G::Pane, plan("freeze_panes", FREEZE)),
+        b("cell_average", "Average", "", G::Sum, plan("insert_formula", GRID)),
+        b("cell_count", "Count numbers", "", G::Sum, plan("insert_formula", GRID)),
+        b("cell_min", "Min", "", G::Sum, plan("insert_formula", GRID)),
+        b("cell_max", "Max", "", G::Sum, plan("insert_formula", GRID)),
     ]},
     // Spreadsheets: Insert
     RibbonGroup { workspace: SHEET, tab: "Insert", name: "Tables and charts", buttons: &[
@@ -398,6 +439,8 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("slide_move_up", "Move up", "", G::Generic, plan("move_slide", SECTION)),
         b("slide_move_down", "Move down", "", G::Generic, plan("move_slide", SECTION)),
         b("slide_layout", "Layout", "", G::Generic, plan("set_slide_layout", SECTION)),
+        b("slide_reset", "Reset slide", "", G::Slide, plan("set_slide_layout", SECTION)),
+        b("slide_section", "Section", "", G::Generic, plan("add_slide_section", SECTION)),
     ]},
     RibbonGroup { workspace: SLIDES, tab: "Home", name: "Font", buttons: &[
         b("slide_bold", "Bold", "Ctrl+B", G::Text("B"), plan("format_text", RUN)),
@@ -417,6 +460,9 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("slide_picture", "Picture", "", G::Picture, plan("insert_picture", PICTURE)),
         b("slide_shapes", "Shapes", "", G::Generic, plan("insert_shape", SHAPE)),
         b("slide_text_box", "Text box", "", G::Generic, plan("insert_text_box", SHAPE)),
+        b("slide_arrange", "Arrange", "", G::Generic, plan("arrange_shapes", SHAPE)),
+        b("slide_shape_format", "Shape fill and outline", "", G::Fill, plan("format_shape", SHAPE)),
+        b("slide_quick_styles", "Quick styles", "", G::Generic, plan("format_shape", SHAPE)),
     ]},
     RibbonGroup { workspace: SLIDES, tab: "Insert", name: "Tables, charts and links", buttons: &[
         b("slide_table", "Table", "", G::Grid, plan("insert_table", TABLE)),
@@ -465,11 +511,22 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("notes_new_section", "New section", "", G::Generic, plan("new_section", NOTEBOOK)),
         b("notes_tag", "To do", "Ctrl+1", G::Check, plan("add_tag", NOTEBOOK)),
         b("notes_find", "Search", "Ctrl+F", G::Find, act("search")),
+        b("notes_section_group", "New section group", "", G::Generic, plan("new_section", NOTEBOOK)),
+        b("notes_page_list", "Page list", "", G::List, plan("navigate_pages", NOTEBOOK)),
+        b("notes_tag_important", "Important", "Ctrl+2", G::Text("!"), plan("add_tag", NOTEBOOK)),
+        b("notes_tag_question", "Question", "Ctrl+3", G::Text("?"), plan("add_tag", NOTEBOOK)),
+        b("notes_find_tags", "Find tags", "", G::Find, plan("find_tags", NOTEBOOK)),
+        b("notes_templates", "Page templates", "", G::Generic, plan("apply_page_template", NOTEBOOK)),
+        b("notes_quick_note", "Quick note", "", G::Slide, plan("new_page", NOTEBOOK)),
+        b("notes_history", "Page versions", "", G::Generic, plan("page_history", NOTEBOOK)),
+        b("notes_export", "Export notebook", "", G::Print, plan("export_notebook", NOTEBOOK)),
     ]},
     RibbonGroup { workspace: NOTEBOOK_WS, tab: "Insert", name: "Content", buttons: &[
         b("notes_picture", "Picture", "", G::Picture, plan("insert_picture", PICTURE)),
         b("notes_table", "Table", "", G::Grid, plan("insert_table", TABLE)),
         b("notes_ink", "Draw", "", G::Generic, plan("add_ink", INK)),
+        b("notes_eraser", "Eraser and lasso", "", G::Cross, plan("edit_ink", INK)),
+        b("notes_ink_to_text", "Ink to text", "", G::Text("T"), plan("ink_to_text", INK)),
     ]},
     RibbonGroup { workspace: NOTEBOOK_WS, tab: "Review", name: "Proofing", buttons: &[
         b("notes_spelling", "Spelling", "F7", G::Check, plan("spell_check", SPELL)),
@@ -994,6 +1051,49 @@ mod tests {
         for action in PLANNED {
             assert!(used.contains(action), "{action} is listed but no button uses it");
         }
+    }
+
+    /// The inventory rows R0 left undrawn (GUI_RIBBON section 4, "R0
+    /// reconciliation"). Each must now be on the ribbon in its own workspace, so
+    /// the "every standard button is visible" rule has no unaccounted row.
+    #[test]
+    fn every_inventory_row_r0_omitted_is_now_drawn() {
+        let omitted: &[(Workspace, &[&str])] = &[
+            (Workspace::Documents, &[
+                "Grow font", "Shrink font", "Subscript", "Superscript", "Change case",
+                "Multilevel list", "Sort", "Show marks", "Shading", "Borders",
+                "Styles gallery", "Dictate", "Add row or column", "Shapes",
+                "Icons and 3D models", "Chart", "SmartArt", "Bookmark", "Cross-reference",
+                "Equation", "Endnote", "Line numbers", "Watermark", "Page colour",
+                "Page borders", "Show markup", "Compare", "Check accessibility",
+            ]),
+            (Workspace::Spreadsheets, &[
+                "Unmerge cells", "Conditional formatting", "New cell style", "AutoFit",
+                "Average", "Count numbers", "Min", "Max", "Paste values",
+            ]),
+            (Workspace::Slides, &[
+                "Reset slide", "Section", "Arrange", "Shape fill and outline", "Quick styles",
+            ]),
+            (Workspace::Notes, &[
+                "New section group", "Page list", "Important", "Question", "Find tags",
+                "Eraser and lasso", "Ink to text", "Page templates", "Quick note",
+                "Page versions", "Export notebook",
+            ]),
+        ];
+        let mut missing = Vec::new();
+        for (workspace, labels) in omitted {
+            for label in *labels {
+                let drawn = RIBBON
+                    .iter()
+                    .filter(|group| group.workspace == *workspace)
+                    .flat_map(|group| group.buttons)
+                    .any(|button| button.label == *label);
+                if !drawn {
+                    missing.push(format!("{workspace:?}: {label}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "undrawn inventory rows: {missing:?}");
     }
 
     #[test]

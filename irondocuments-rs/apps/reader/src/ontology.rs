@@ -267,6 +267,12 @@ pub const PLANNED: &[&str] = &[
     "set_slide_layout", "insert_shape", "set_theme", "set_background", "set_transition",
     "set_animation", "preview_animation", "start_presentation", "record_timings",
     "set_speaker_notes", "show_slide_sorter", "new_page", "new_section", "add_tag", "add_ink",
+    "change_case", "sort_paragraphs", "set_shading", "dictate", "insert_table_row",
+    "insert_smartart", "insert_bookmark", "insert_cross_reference", "insert_equation",
+    "compare_documents", "check_accessibility", "set_conditional_format",
+    "add_slide_section", "arrange_shapes", "format_shape", "find_tags", "edit_ink",
+    "ink_to_text", "apply_page_template", "page_history", "export_notebook",
+    "navigate_pages",
 ];
 
 /// Every command the window offers. Order is the order items appear in menus.

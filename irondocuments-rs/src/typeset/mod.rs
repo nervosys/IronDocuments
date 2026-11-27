@@ -74,6 +74,8 @@ const MAX_PAGES: usize = 20_000;
 /// page number can index any of them.
 #[derive(Debug, Default)]
 pub struct Typeset {
+    pub page_sizes: Vec<PageSize>,
+    pub edit_regions: Vec<Vec<EditRegion>>,
     pub pages: Vec<PdfPage>,
     pub graphics: Vec<PageGraphics>,
     /// Decoded image placements, per page.
@@ -81,6 +83,35 @@ pub struct Typeset {
     pub display: Vec<DisplayList>,
     /// Hyperlinks, as clickable rectangles.
     pub annotations: Vec<PdfAnnotation>,
+}
+
+/// Location of a top-level authored text block on a rendered page. The
+/// bounds use PDF coordinates, ordered left, bottom, right, top.
+#[derive(Debug, Clone)]
+pub struct EditRegion {
+    pub section: u32,
+    pub block: usize,
+    pub bounds: [f64; 4],
+    pub lines: Vec<EditLine>,
+    pub display_ops: std::ops::Range<usize>,
+    pub starts_block: bool,
+    pub ends_block: bool,
+    pub page_remaining: f64,
+}
+
+/// The rendered runs of an authored line. Offsets are UTF-8 byte offsets
+/// within the editable block, including on pages after its first page.
+#[derive(Debug, Clone)]
+pub struct EditLine {
+    pub bounds: [f64; 4],
+    pub offset: usize,
+    pub runs: Vec<EditRun>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EditRun {
+    pub display_op: usize,
+    pub offset: usize,
 }
 
 impl Typeset {
@@ -122,7 +153,7 @@ impl Typeset {
 pub fn typeset(document: &SemanticDoc) -> Typeset {
     let mut output = Typeset::default();
 
-    for section in &document.sections {
+    for (section_index, section) in document.sections.iter().enumerate() {
         let geometry = section.page_size.unwrap_or_default();
         let mut flow = Flow::new(document, geometry.content_width());
 
@@ -139,7 +170,33 @@ pub fn typeset(document: &SemanticDoc) -> Typeset {
         }) {
             flow.heading(2, title);
         }
-        flow.blocks(&section.blocks, 0.0);
+        for (block_index, block) in section.blocks.iter().enumerate() {
+            let first = flow.items.len();
+            flow.block(block, 0.0);
+            let editable = match block {
+                Block::Code { .. } => true,
+                Block::Heading { content, .. } | Block::Paragraph { content, .. } => content
+                    .iter()
+                    .all(|inline| matches!(inline, Inline::Run(run) if !run.style.hidden)),
+                _ => false,
+            };
+            if editable {
+                let mut lines = flow.items[first..].iter_mut().filter_map(|item| match item {
+                    Item::Line(line) => Some(line),
+                    _ => None,
+                }).peekable();
+                let mut first = true;
+                while let Some(line) = lines.next() {
+                    line.source = Some(EditSource {
+                        section: section_index as u32,
+                        block: block_index,
+                        first,
+                        last: lines.peek().is_none(),
+                    });
+                    first = false;
+                }
+            }
+        }
         if !section.notes.is_empty() {
             flow.gap(BODY_SIZE);
             flow.heading(3, "Speaker notes");
@@ -220,6 +277,7 @@ fn flatten_lines(items: Vec<Item>) -> Vec<Line> {
 /// One laid-out line of text.
 #[derive(Debug, Clone)]
 struct Line {
+    source: Option<EditSource>,
     pieces: Vec<Piece>,
     /// Total height of the line box.
     height: f64,
@@ -227,10 +285,19 @@ struct Line {
     ascent: f64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct EditSource {
+    section: u32,
+    block: usize,
+    first: bool,
+    last: bool,
+}
+
 /// A run of characters on a line, sharing one font and style.
 #[derive(Debug, Clone)]
 struct Piece {
     text: String,
+    source_offset: Option<usize>,
     /// Offset from the content box's left edge.
     x: f64,
     width: f64,
@@ -489,6 +556,7 @@ impl<'a> Flow<'a> {
                     0,
                     Piece {
                         text: marker.to_string(),
+                        source_offset: None,
                         x: indent - MARKER_WIDTH,
                         width,
                         advances,
@@ -514,10 +582,18 @@ impl<'a> Flow<'a> {
             bold: false,
             italic: false,
         };
-        for source in text.lines() {
+        let mut offset = 0;
+        let mut lines = text.split('\n').peekable();
+        while let Some(raw) = lines.next() {
+            let source = if lines.peek().is_some() {
+                raw.strip_suffix('\r').unwrap_or(raw)
+            } else {
+                raw
+            };
             let (width, advances) = measure(source, font, CODE_SIZE);
             let piece = Piece {
                 text: source.to_string(),
+                source_offset: Some(offset),
                 x: indent + CELL_PADDING,
                 width,
                 advances,
@@ -531,10 +607,12 @@ impl<'a> Flow<'a> {
                 link: None,
             };
             self.items.push(Item::Line(Line {
+                source: None,
                 pieces: vec![piece],
                 height: font.line_height(CODE_SIZE),
                 ascent: font.ascent(CODE_SIZE),
             }));
+            offset += raw.len() + 1;
         }
     }
 
@@ -653,9 +731,17 @@ impl<'a> Flow<'a> {
     /// Convert inline content into measured tokens.
     fn tokenize(&self, content: &[Inline], style: &ParagraphStyle) -> Vec<Token> {
         let mut tokens = Vec::new();
+        let mut offset = 0;
         for inline in content {
             match inline {
-                Inline::Run(run) => push_run_tokens(run, style, None, &mut tokens),
+                Inline::Run(run) => {
+                    let start = tokens.len();
+                    push_run_tokens(run, style, None, &mut tokens);
+                    for token in &mut tokens[start..] {
+                        token.source_offset = Some(offset);
+                        offset += token.text.len();
+                    }
+                }
                 Inline::Link { href, runs } => {
                     for run in runs {
                         push_run_tokens(run, style, Some(href.as_str()), &mut tokens);
@@ -727,6 +813,7 @@ impl ParagraphStyle {
 #[derive(Debug, Clone)]
 struct Token {
     text: String,
+    source_offset: Option<usize>,
     width: f64,
     font: Font,
     size: f64,
@@ -750,6 +837,7 @@ impl Token {
     fn hard_break() -> Token {
         Token {
             text: String::new(),
+            source_offset: None,
             width: 0.0,
             font: Font::resolve(&TextStyle::default()),
             size: BODY_SIZE,
@@ -805,6 +893,7 @@ fn push_run_tokens_marked(
         let width = fonts::width_of(&text, font, size);
         Token {
             text,
+            source_offset: None,
             width,
             font,
             size,
@@ -827,6 +916,16 @@ fn push_run_tokens_marked(
 
     for ch in run.text.chars() {
         let is_space = ch.is_whitespace();
+        if ch == '\n' {
+            if !current.is_empty() {
+                into.push(make(std::mem::take(&mut current), in_space));
+            }
+            let mut line_break = make(ch.to_string(), true);
+            line_break.is_break = true;
+            into.push(line_break);
+            in_space = false;
+            continue;
+        }
         if fonts::is_wide(ch) {
             if !current.is_empty() {
                 into.push(make(std::mem::take(&mut current), in_space));
@@ -852,7 +951,7 @@ fn break_lines(tokens: &[Token], width: f64, align: Align) -> Vec<Line> {
     let mut current: Vec<Token> = Vec::new();
     let mut used = 0.0f64;
 
-    let mut flush = |current: &mut Vec<Token>, used: &mut f64, last: bool| {
+    let flush = |lines: &mut Vec<Line>, current: &mut Vec<Token>, used: &mut f64, last: bool| {
         // Trailing spaces never affect alignment or justification.
         while current.last().is_some_and(|token| token.is_space) {
             current.pop();
@@ -864,9 +963,26 @@ fn break_lines(tokens: &[Token], width: f64, align: Align) -> Vec<Line> {
         *used = 0.0;
     };
 
+    let blank = |token: &Token, offset| {
+        let mut anchor = token.clone();
+        anchor.text.clear();
+        anchor.width = 0.0;
+        anchor.source_offset = Some(offset);
+        assemble(&[anchor], width, align, true)
+    };
+    let mut last_break = None;
     for token in tokens {
         if token.is_break {
-            flush(&mut current, &mut used, true);
+            let line_count = lines.len();
+            flush(&mut lines, &mut current, &mut used, true);
+            if let Some(offset) = token.source_offset {
+                if lines.len() == line_count {
+                    lines.push(blank(token, offset));
+                }
+                last_break = Some((token, offset + token.text.len()));
+            } else {
+                last_break = None;
+            }
             continue;
         }
         // Leading whitespace on a wrapped line is dropped, not printed.
@@ -875,15 +991,19 @@ fn break_lines(tokens: &[Token], width: f64, align: Align) -> Vec<Line> {
         }
 
         if used + token.width > width && !current.is_empty() {
-            flush(&mut current, &mut used, false);
+            flush(&mut lines, &mut current, &mut used, false);
             if token.is_space {
                 continue;
             }
         }
+        last_break = None;
         used += token.width;
         current.push(token.clone());
     }
-    flush(&mut current, &mut used, true);
+    flush(&mut lines, &mut current, &mut used, true);
+    if let Some((token, offset)) = last_break {
+        lines.push(blank(token, offset));
+    }
 
     lines
 }
@@ -942,6 +1062,7 @@ fn assemble(tokens: &[Token], width: f64, align: Align, last_line: bool) -> Line
         } else {
             pieces.push(Piece {
                 text: token.text.clone(),
+                source_offset: token.source_offset,
                 x,
                 width: advance,
                 advances,
@@ -969,6 +1090,7 @@ fn assemble(tokens: &[Token], width: f64, align: Align, last_line: bool) -> Line
         .unwrap_or_else(|| Font::resolve(&TextStyle::default()));
 
     Line {
+        source: None,
         pieces,
         height: font.line_height(size),
         ascent: font.ascent(size),
@@ -1167,21 +1289,74 @@ fn emit_page(page: Page, document: &SemanticDoc, output: &mut Typeset) {
     let page_number = output.pages.len() + 1;
     let mut text_content: Vec<TextBlock> = Vec::new();
     let mut ops: Vec<RenderOp> = Vec::new();
+    let mut edit_regions = Vec::<EditRegion>::new();
     let mut h_lines: Vec<Seg> = Vec::new();
     let mut v_lines: Vec<Seg> = Vec::new();
     let mut images: Vec<PageImage> = Vec::new();
 
     for placed in &page.placed {
         match &placed.item {
-            Item::Line(line) => emit_line(
-                line,
-                &page,
-                placed.top,
-                page_number,
-                &mut text_content,
-                &mut ops,
-                &mut output.annotations,
-            ),
+            Item::Line(line) => {
+                let first_op = ops.len();
+                emit_line(
+                    line,
+                    &page,
+                    placed.top,
+                    page_number,
+                    &mut text_content,
+                    &mut ops,
+                    &mut output.annotations,
+                );
+                if let Some(EditSource { section, block, first, last }) = line.source
+                    && let Some(offset) = line.pieces.first().and_then(|piece| piece.source_offset)
+                {
+                    let mut left = f64::INFINITY;
+                    let mut right = f64::NEG_INFINITY;
+                    for piece in line.pieces.iter().filter(|piece| !piece.hidden) {
+                        left = left.min(piece.x);
+                        right = right.max(piece.x + piece.width);
+                    }
+                    if left.is_finite() {
+                        let bounds = [
+                            page.left(left),
+                            page.flip(placed.top + line.height),
+                            page.left(right.max(left + 1.0)),
+                            page.flip(placed.top),
+                        ];
+                        let runs = line.pieces.iter()
+                            .filter(|piece| !piece.hidden && !piece.text.trim().is_empty())
+                            .zip(ops[first_op..].iter().enumerate().filter(|(_, op)| matches!(op, RenderOp::Text { .. })))
+                            .filter_map(|(piece, (index, _))| Some(EditRun {
+                                display_op: first_op + index,
+                                offset: piece.source_offset?,
+                            }))
+                            .collect();
+                        let edit_line = EditLine { bounds, offset, runs };
+                        if let Some(region) = edit_regions.last_mut()
+                            && (region.section, region.block) == (section, block)
+                        {
+                            region.bounds[0] = region.bounds[0].min(bounds[0]);
+                            region.bounds[1] = region.bounds[1].min(bounds[1]);
+                            region.bounds[2] = region.bounds[2].max(bounds[2]);
+                            region.bounds[3] = region.bounds[3].max(bounds[3]);
+                            region.lines.push(edit_line);
+                            region.display_ops.end = ops.len();
+                            region.ends_block = last;
+                        } else {
+                            edit_regions.push(EditRegion {
+                                section,
+                                block,
+                                bounds,
+                                lines: vec![edit_line],
+                                display_ops: first_op..ops.len(),
+                                starts_block: first,
+                                ends_block: last,
+                                page_remaining: page.remaining(),
+                            });
+                        }
+                    }
+                }
+            }
             Item::Gap(_) | Item::PageBreak => {}
             Item::Rule => {
                 let y = page.flip(placed.top + RULE_WIDTH * 2.0);
@@ -1278,6 +1453,8 @@ fn emit_page(page: Page, document: &SemanticDoc, output: &mut Typeset) {
         ops,
     });
     output.images.push(images);
+    output.edit_regions.push(edit_regions);
+    output.page_sizes.push(page.geometry);
 }
 
 /// Emit one line's text blocks and draw operations.
@@ -1400,6 +1577,7 @@ fn emit_table(
                 // Cell lines were flowed relative to the cell, so shift them
                 // into the column before emitting.
                 let shifted = Line {
+                    source: None,
                     pieces: line
                         .pieces
                         .iter()

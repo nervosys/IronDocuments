@@ -534,6 +534,8 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
         "markdown" | "md" | "gfm" => document.to_markdown().into_bytes(),
         "html" => document.to_html().into_bytes(),
         "text" | "txt" => document.extract_text().into_bytes(),
+        "typ" | "typst" => crate::formats::source::text(&document.semantic_view(), Format::Typst)?.as_bytes().to_vec(),
+        "tex" | "latex" => crate::formats::source::text(&document.semantic_view(), Format::Latex)?.as_bytes().to_vec(),
         // Derived where the format has no authored structure, so a PDF -- the
         // format most likely to be imported for retrieval -- converts rather
         // than being refused for lacking a model it never had.
@@ -552,7 +554,7 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
         },
         other => {
             return Err(PdfError::Unsupported(format!(
-                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx or docx)"
+                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods, docx, typst or latex)"
             )));
         }
     })

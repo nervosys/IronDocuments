@@ -59,6 +59,10 @@ pub enum Format {
     Csv,
     /// Plain text.
     Text,
+    /// UTF-8 Typst source.
+    Typst,
+    /// UTF-8 LaTeX source.
+    Latex,
     /// The Agentic Document Format — this engine's own, and the only one it
     /// writes as well as reads.
     Adf,
@@ -84,6 +88,8 @@ impl Format {
             Format::Markdown => "markdown",
             Format::Csv => "csv",
             Format::Text => "text",
+            Format::Typst => "typst",
+            Format::Latex => "latex",
             Format::Adf => "adf",
         }
     }
@@ -107,6 +113,8 @@ impl Format {
             Format::Markdown => "Markdown",
             Format::Csv => "Delimited text",
             Format::Text => "Plain text",
+            Format::Typst => "Typst source",
+            Format::Latex => "LaTeX source",
             Format::Adf => "Agentic Document Format",
         }
     }
@@ -133,7 +141,7 @@ impl Format {
             Format::Html => "text/html",
             Format::Markdown => "text/markdown",
             Format::Csv => "text/csv",
-            Format::Text => "text/plain",
+            Format::Text | Format::Typst | Format::Latex => "text/plain",
             Format::Adf => "application/vnd.nervosys.adf",
         }
     }
@@ -157,8 +165,14 @@ impl Format {
             Format::Markdown => &["md", "markdown"],
             Format::Csv => &["csv", "tsv"],
             Format::Text => &["txt", "text"],
+            Format::Typst => &["typ"],
+            Format::Latex => &["tex", "latex"],
             Format::Adf => &["adf"],
         }
+    }
+
+    pub fn is_typesetting_source(self) -> bool {
+        matches!(self, Format::Typst | Format::Latex)
     }
 
     /// Whether the format is laid out by the author into fixed pages (PDF,
@@ -209,6 +223,8 @@ impl Format {
             Format::Markdown,
             Format::Csv,
             Format::Text,
+            Format::Typst,
+            Format::Latex,
             Format::Adf,
         ]
     }
@@ -241,7 +257,9 @@ impl std::fmt::Display for Format {
 /// content is genuinely ambiguous (plain text vs Markdown vs CSV).
 pub fn detect(data: &[u8], hint: Option<&str>) -> Result<Format, PdfError> {
     if data.is_empty() {
-        return Err(PdfError::Unsupported("empty input".into()));
+        return hinted_format(hint)
+            .filter(|format| format.is_typesetting_source())
+            .ok_or_else(|| PdfError::Unsupported("empty input".into()));
     }
 
     // Binary signatures first — these are unambiguous.
@@ -397,8 +415,16 @@ fn detect_known_unsupported(data: &[u8]) -> Option<&'static str> {
     None
 }
 
+fn hinted_format(hint: Option<&str>) -> Option<Format> {
+    hint.and_then(Format::from_path).or_else(|| hint.and_then(Format::from_id))
+}
+
 /// Classify text content that carries no binary signature.
 fn detect_textual(data: &[u8], hint: Option<&str>) -> Format {
+    let hint = hinted_format(hint);
+    if let Some(format) = hint.filter(|format| format.is_typesetting_source()) {
+        return format;
+    }
     let text = String::from_utf8_lossy(window(data));
 
     if looks_like_html(&text) {
@@ -408,8 +434,6 @@ fn detect_textual(data: &[u8], hint: Option<&str>) -> Format {
     // The extension is authoritative for the text family: `.csv`, `.md` and
     // `.txt` are all valid UTF-8 prose and heuristics alone will misfile them.
     if let Some(format) = hint
-        .and_then(Format::from_path)
-        .or_else(|| hint.and_then(Format::from_id))
         && matches!(
             format,
             Format::Csv | Format::Markdown | Format::Text | Format::Html

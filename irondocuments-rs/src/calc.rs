@@ -182,6 +182,31 @@ pub fn parse(source: &str) -> Result<Expr, CalcError> {
     }
 }
 
+/// Evaluate an expression in worksheet context without changing values or
+/// writing a calculation transaction. Cell references use the same evaluator
+/// as recalculation, including the workbook's defined names.
+pub fn evaluate(
+    workbook: &Workbook,
+    sheet: usize,
+    row: u32,
+    column: u32,
+    source: &str,
+) -> Result<Value, CalcError> {
+    let expression = parse(source)?;
+    if sheet >= workbook.sheets.len() {
+        return Ok(Value::Error(CellError::Ref));
+    }
+    let mut engine = Engine::new(workbook);
+    if engine.unsupported_call(&expression, sheet, &mut Vec::new()).is_some() {
+        return Ok(Value::Error(CellError::Name));
+    }
+    engine.here = Some((sheet, row, column));
+    Ok(match engine.eval(&expression, sheet) {
+        Value::Empty => Value::Number(0.0),
+        value => value,
+    })
+}
+
 struct Parser<'a> {
     bytes: &'a [u8],
     at: usize,

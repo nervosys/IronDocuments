@@ -386,14 +386,36 @@ impl Document {
 
     /// A page's device-space display list, ready for a rasterizer.
     pub fn display_list(&self, page_number: usize) -> Result<DisplayList, PdfError> {
+        self.display_list_view(page_number).map(std::borrow::Cow::into_owned)
+    }
+
+    /// Borrow cached layout for a typeset page. PDF extraction produces an
+    /// owned display list.
+    pub fn display_list_view(
+        &self,
+        page_number: usize,
+    ) -> Result<std::borrow::Cow<'_, DisplayList>, PdfError> {
         let Some(laid_out) = &self.layout().typeset else {
-            return engine::extract_display_list(&self.data, page_number);
+            return engine::extract_display_list(&self.data, page_number)
+                .map(std::borrow::Cow::Owned);
         };
         laid_out
             .display
             .get(page_number.saturating_sub(1))
-            .cloned()
+            .map(std::borrow::Cow::Borrowed)
             .ok_or_else(|| self.no_such_page(page_number))
+    }
+
+    /// The actual paper and margins used for a reflowable page.
+    pub fn page_layout(&self, page_number: usize) -> Option<crate::doc::PageSize> {
+        self.layout().typeset.as_ref()?.page_sizes.get(page_number.checked_sub(1)?).copied()
+    }
+
+    /// Authored text regions for a page, using one-based page numbering.
+    pub fn edit_regions(&self, page_number: usize) -> &[crate::typeset::EditRegion] {
+        page_number.checked_sub(1)
+            .and_then(|index| self.layout().typeset.as_ref()?.edit_regions.get(index))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// A page's decoded images, keyed to match its display list.

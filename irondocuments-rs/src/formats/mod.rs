@@ -11,6 +11,7 @@ pub mod legacy;
 pub mod odf;
 pub mod ooxml;
 pub mod rtf;
+pub mod source;
 pub mod text;
 
 use crate::PdfError;
@@ -131,6 +132,7 @@ fn flag_unreadable_text(document: &mut SemanticDoc) {
 fn read(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
     match format {
         Format::Text => Ok(text::parse_text(data)),
+        Format::Typst | Format::Latex => source::parse(data, format),
         Format::Csv => Ok(text::parse_csv(data, None)),
         Format::Markdown => Ok(text::parse_markdown(data)),
         Format::Html => Ok(html::parse_html(data)),

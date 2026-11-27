@@ -232,7 +232,7 @@ implemented at all — ADF remains the only format this engine writes.
 [Dewey](https://github.com/nervosys/Dewey), NERVOSYS's Rust GUI framework, whose
 ontology makes a running program discoverable by agents.
 
-It reads all 17 formats, edits and round-trips ADF, and exports Markdown, HTML
+It opens documents, workbooks, slides, and typesetting source. It edits and round-trips ADF, and exports Markdown, HTML
 and text. **Desktop and Android run; mobile web runs as a wasm bundle; iOS
 compiles but has not been built or run — that needs macOS.**
 
@@ -252,6 +252,34 @@ The two properties that shape it:
 cargo run --release -p irondoc-reader -- report.pdf
 irondoc-reader --capabilities        # the agent-facing ontology, no window opened
 ```
+
+On the desktop, file open, save, autosave, export, and workbook transactions
+run on one background Rust worker. Each tab keeps its own edit history.
+
+In a worksheet, **Calculator** evaluates an expression such as `=SUM(A1:B10)`
+in the selected sheet and shows the result in the status bar. **Code** accepts
+a JSON array of workbook commands. Sheet, row, and column numbers start at
+zero. Use Ctrl+V to paste and Ctrl+Enter to run the batch. The editor
+recalculates the workbook and records the batch as one undo step.
+
+```json
+[
+  {"command":"set_cell","sheet":0,"cell":{"row":0,"column":0,"value":{"type":"number","value":5}}},
+  {"command":"set_cell","sheet":0,"cell":{"row":0,"column":1,"value":{"type":"empty"},"formula":"A1*3"}}
+]
+```
+
+### Typst and LaTeX on the desktop
+
+Open a UTF-8 `.typ` or `.tex` file and click the source pane to start typing. Changes appear on the page
+automatically. **Export .typ** or **Export .tex** writes the source
+as UTF-8. Saving an ADF copy keeps the source and its edit history.
+
+**Preview PDF** uses `typst` from PATH. LaTeX also uses `pandoc` to translate
+the source to Typst, so the PDF can differ from a TeX engine's layout.
+Preview compilation receives the current source file in a temporary folder.
+Project-local includes and assets need a separate compilation in their
+project directory. The output opens in a PDF tab with PDF export.
 
 ## Why this over a JVM/Python pipeline
 

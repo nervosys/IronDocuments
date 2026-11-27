@@ -486,7 +486,7 @@ enum Commands {
     Convert {
         /// Path to the document
         file: String,
-        /// Target format: adf, markdown, html, json, text, csv, xlsx, ods or docx
+        /// Target format: adf, markdown, html, json, text, csv, xlsx, ods, docx, typst or latex
         #[arg(short, long, default_value = "markdown")]
         to: String,
         /// Drop hidden text (prompt-injection defense)
@@ -1531,7 +1531,9 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
             "typed workbook sanitization is not implemented; inspect the workbook before exporting"
                 .into(),
         )),
-        "xlsx" | "ods" | "csv" | "docx" => irondocuments::agent_ops::convert(&document, file, to)?,
+        "xlsx" | "ods" | "csv" | "docx" | "typ" | "typst" | "tex" | "latex" => {
+            irondocuments::agent_ops::convert(&document, file, to)?
+        }
         "markdown" | "md" | "gfm" => document.to_markdown().into_bytes(),
         "html" => document.to_html().into_bytes(),
         "text" | "txt" => document.extract_text().into_bytes(),
@@ -1564,7 +1566,7 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
         }
         other => {
             return Err(PdfError::Unsupported(format!(
-                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods or docx)"
+                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods, docx, typst or latex)"
             )));
         }
     };

@@ -346,7 +346,7 @@ fn capabilities() -> Vec<Capability> {
         Capability::cli_read(
             "document.convert",
             "convert",
-            "Convert a document to ADF, Markdown, HTML, text, JSON or a DOCX prose subset, and typed workbooks to XLSX or single-sheet CSV. DOCX refuses unsupported modeled content. XLSX exports typed model fields; charts, macros, pivots and drawings are not preserved. ADF records provenance per \
+            "Convert a document to ADF, Markdown, HTML, text, JSON or a DOCX prose subset, and typed workbooks to XLSX or single-sheet CSV. Typst and LaTeX export preserve their source block. DOCX refuses unsupported modeled content. XLSX exports typed model fields; charts, macros, pivots and drawings are not preserved. ADF records provenance per \
              block as it imports, and is the only target that can later be searched by index or \
              verified.",
         )

@@ -114,7 +114,8 @@ const OUTLINE: &str = "needs row grouping (P2)";
 const PROTECT: &str = "needs sheet protection (P2)";
 const NAMED_STYLE: &str = "needs named cell styles (gap 14, P2)";
 const TABLE_OBJECT: &str = "needs a table object (P2)";
-const PRESENT: &str = "needs a present mode (R6)";
+const PRESENT: &str = "needs a presenter view with notes and timings (R6)";
+const SHOW: &str = "the show is a view of the window; it changes no document state";
 const SECTION: &str = "needs section commands (gap 3, R6)";
 const THEME: &str = "needs a theme and master model (R7)";
 const TRANSITION: &str = "needs a transition and animation model (gap 10, R7)";
@@ -496,8 +497,8 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("slide_anim_preview", "Preview", "", G::Generic, plan("preview_animation", TRANSITION)),
     ]},
     RibbonGroup { workspace: SLIDES, tab: "Slide Show", name: "Start", buttons: &[
-        b("slide_from_start", "From beginning", "F5", G::Slide, plan("start_presentation", PRESENT)),
-        b("slide_from_current", "From current slide", "Shift+F5", G::Slide, plan("start_presentation", PRESENT)),
+        b("slide_from_start", "From beginning", "F5", G::Slide, gui(SHOW)),
+        b("slide_from_current", "From current slide", "Shift+F5", G::Slide, gui(SHOW)),
         b("slide_presenter", "Presenter view", "", G::Slide, plan("start_presentation", PRESENT)),
         b("slide_rehearse", "Rehearse timings", "", G::Generic, plan("record_timings", PRESENT)),
     ]},

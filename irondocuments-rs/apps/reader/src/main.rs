@@ -190,6 +190,8 @@ struct App {
     workspace: Workspace,
     /// Whether the right-hand inspector is shown.
     inspector_open: bool,
+    /// The slide show is running: the page fills the window, with no chrome.
+    presenting: bool,
     /// Which panel the right-hand side shows.
     side_panel: SidePanel,
     /// Rows the side list is scrolled past, and the proposal opened in it.
@@ -259,6 +261,7 @@ enum Msg {
     SideScroll(isize),
     /// Show one slide of the open deck.
     GoToSlide(usize),
+    EndPresent,
     /// Edit the title (false) or the speaker notes (true) of the slide on screen.
     EditSlide(bool),
     /// Open or close one proposal's preview.
@@ -367,6 +370,7 @@ impl App {
             open_menu: None,
             workspace: Workspace::Documents,
             inspector_open: true,
+            presenting: false,
             side_panel: SidePanel::default(),
             side_scroll: 0,
             selected_proposal: None,
@@ -1216,6 +1220,10 @@ impl Model for App {
                 let result = self.run_for_person("goto_page", &serde_json::json!({"page": page}));
                 self.status = outcome(&result, format!("Slide {page}."));
             }
+            Msg::EndPresent => {
+                self.presenting = false;
+                self.status = "Slide show ended.".into();
+            }
             Msg::EditSlide(notes) => self.begin_slide_edit(notes),
             Msg::SideScroll(by) => self.side_scroll = self.side_scroll.saturating_add_signed(by),
             Msg::SelectProposal(id) => {
@@ -1465,6 +1473,9 @@ impl Model for App {
         self.inline_rows_page.set(0);
         let area = frame.area;
         self.last_area.set(area);
+        if self.presenting && self.view_present(area, frame) {
+            return;
+        }
         if self.view_editable_workspace(frame) {
             return;
         }
@@ -1489,6 +1500,7 @@ impl Model for App {
             }) => self.key_message(code, modifiers),
             // Dewey delivers a tick at about 60 Hz; autosave checks on each.
             Event::Tick => Some(Msg::AutosaveTick),
+            Event::Mouse(ref mouse) if mouse.is_click() && self.presenting => Some(Msg::NextPage),
             Event::Mouse(ref mouse) if mouse.is_click() => {
                 let hit = self
                     .buttons
@@ -1636,6 +1648,24 @@ impl App {
         // The close prompt takes only Escape; its buttons answer the rest.
         if self.confirm_close.is_some() {
             return (code == KeyCode::Esc).then_some(Msg::ConfirmClose(CloseChoice::Cancel));
+        }
+        // A running show takes only its own keys.
+        if self.presenting {
+            return match code {
+                KeyCode::Esc => Some(Msg::EndPresent),
+                KeyCode::Right | KeyCode::Down | KeyCode::PageDown | KeyCode::Enter | KeyCode::Char(' ' | 'n') => {
+                    Some(Msg::NextPage)
+                }
+                KeyCode::Left | KeyCode::Up | KeyCode::PageUp | KeyCode::Backspace | KeyCode::Char('p') => {
+                    Some(Msg::PreviousPage)
+                }
+                _ => None,
+            };
+        }
+        match code {
+            KeyCode::F(5) if modifiers.contains(KeyModifiers::SHIFT) => return Some(Msg::Ribbon("slide_from_current")),
+            KeyCode::F(5) => return Some(Msg::Ribbon("slide_from_start")),
+            _ => {}
         }
         if modifiers.contains(KeyModifiers::CONTROL)
             && let Some(message) = ctrl_message(code, modifiers)
@@ -2121,6 +2151,17 @@ impl App {
             }
             "cell_recalc" => self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"})),
             "slide_notes" => self.begin_slide_edit(true),
+            "slide_from_start" | "slide_from_current" => {
+                let has_slides = self.session().is_some_and(|session| !session.slides().is_empty());
+                if !has_slides {
+                    self.status = "Open a slide deck first.".into();
+                    return;
+                }
+                if id == "slide_from_start" && let Some(session) = self.session_mut() {
+                    session.go_to_page(1);
+                }
+                self.presenting = true;
+            }
             "slide_new" | "slide_delete" | "slide_move_up" | "slide_move_down" => self.slide_structure(id, label),
             "doc_style_normal" => self.set_block_style(label, 0),
             "doc_style_heading_1" => self.set_block_style(label, 1),
@@ -3093,6 +3134,22 @@ impl App {
             self.button(new_label, "empty_new", Msg::New(kind), create, frame);
         }
         frame.painter().pop_clip();
+    }
+
+    /// The slide show: the current page on black, as large as the window
+    /// allows. No chrome, no notes, no editing. False when there is no page to
+    /// show, so the window draws as usual.
+    fn view_present(&self, area: Rect, frame: &mut Frame<'_>) -> bool {
+        let Some(session) = self.session() else { return false };
+        let Ok(list) = session.display_list_view() else { return false };
+        frame.painter().fill_rect(area, Color::rgb(0.0, 0.0, 0.0), 0.0);
+        let transform = canvas::Transform::fit(&list, area, 1.0);
+        canvas::paint_page_in(frame.painter(), &list, transform, &[], session.fonts(), area);
+        Label::new(format!("{} / {}", session.page(), session.page_count()))
+            .fg(Color::rgb(0.47, 0.47, 0.47))
+            .text_size(12.0)
+            .render(Rect::new(area.right() - 80.0, area.bottom() - 20.0, 72.0, 16.0), frame);
+        true
     }
 
     fn view_page(&self, area: Rect, frame: &mut Frame<'_>) {
@@ -5378,6 +5435,36 @@ mod interaction_tests {
         w.app.update(Msg::Undo);
         assert_eq!(w.app.session().unwrap().slides()[0].title.as_deref(), Some("Quarterly Review"));
         assert!(w.app.session().unwrap().slides()[0].notes.contains('X'), "undo reverts only the title");
+    }
+
+    #[test]
+    fn the_slide_show_fills_the_window_and_the_keys_run_it() {
+        let mut w = window();
+        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        w.app.open_path(&path);
+        w.draw();
+        w.press(KeyCode::F(5), KeyModifiers::empty());
+        assert!(w.app.presenting);
+        w.draw();
+        assert!(w.drawn("Quarterly Review"));
+        assert!(!w.drawn("Slides"), "no chrome while presenting");
+        assert!(!w.drawn("Speaker notes"));
+        w.press(KeyCode::Right, KeyModifiers::empty());
+        assert_eq!(w.app.session().unwrap().page(), 2);
+        w.draw();
+        assert!(w.drawn("Outlook"));
+        assert!(!w.drawn("lambda tolerance"), "notes are never shown to the audience");
+        w.press(KeyCode::Left, KeyModifiers::empty());
+        assert_eq!(w.app.session().unwrap().page(), 1);
+        w.press(KeyCode::Esc, KeyModifiers::empty());
+        assert!(!w.app.presenting);
+        w.press(KeyCode::Right, KeyModifiers::empty());
+        w.press(KeyCode::F(5), KeyModifiers::SHIFT);
+        assert!(w.app.presenting);
+        assert_eq!(w.app.session().unwrap().page(), 2, "Shift+F5 starts at the current slide");
+        w.press(KeyCode::Esc, KeyModifiers::empty());
+        w.app.update(Msg::Ribbon("slide_from_start"));
+        assert_eq!(w.app.session().unwrap().page(), 1, "From beginning starts at slide 1");
     }
 
     #[test]

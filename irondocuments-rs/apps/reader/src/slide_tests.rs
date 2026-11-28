@@ -190,3 +190,18 @@ fn an_agent_slide_edit_is_a_proposal_that_applies_only_when_accepted() {
     assert!(accepted.get("error").is_none(), "{accepted}");
     assert_eq!(slides(&mut deck)[0]["title"], "Outlook");
 }
+
+#[test]
+fn an_export_follows_the_new_slide_order_titles_and_notes() {
+    let mut deck = deck();
+    as_person(&mut deck, serde_json::json!({"command":"move_slide","id":0,"to":1}));
+    as_person(&mut deck, serde_json::json!({"command":"set_slide_notes","id":0,"notes":"Open with the outlook"}));
+    let session = deck.as_ref().unwrap();
+    for format in ["markdown", "html", "text"] {
+        let out = session.export(format).unwrap();
+        let outlook = out.find("Outlook").unwrap_or_else(|| panic!("{format}: {out}"));
+        let quarterly = out.find("Quarterly Review").unwrap();
+        assert!(outlook < quarterly, "{format} keeps the old order");
+        assert!(out.contains("Open with the outlook"), "{format} drops the edited notes");
+    }
+}

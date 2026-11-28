@@ -2,6 +2,7 @@
 //! A bounded viewport over the workbook's sparse cells.
 use super::{App, BODY_TEXT, Msg};
 use dewey::prelude::*;
+use irondocuments::cell_style::{self, BorderStyle, Underline};
 use irondocuments::sheet::{self, Sheet};
 
 const ROW_LIMIT: u32 = 1_048_576;
@@ -259,12 +260,21 @@ impl App {
                 let label = sheet
                     .cell(row, column)
                     .map_or_else(String::new, |cell| cell.value.to_text());
-                let background = if selected {
-                    palette.selection
-                } else {
-                    palette.surface
+                let look = book
+                    .effective_style(index, cell_anchor.0, cell_anchor.1)
+                    .unwrap_or_default();
+                let fill = solid_fill(&look).map(|[r, g, b]| rgb(r, g, b));
+                // A selected cell keeps its own fill showing through the tint.
+                let background = match (fill, selected) {
+                    (None, false) => palette.surface,
+                    (None, true) => palette.selection,
+                    (Some(fill), false) => fill,
+                    (Some(fill), true) => mix(fill, palette.selection),
                 };
-                self.sheet_label(&label, rect, background, palette.text, frame);
+                let text_colour = rgb_of(&look.font.color)
+                    .map_or(palette.text, |[r, g, b]| rgb(r, g, b));
+                self.sheet_cell(&label, rect, background, text_colour, &look, frame);
+                draw_borders(&look, rect, frame);
                 if selected && cell_anchor == (row, column) {
                     frame.painter().stroke_rect(rect, palette.accent, 1.5, 0.0);
                 }
@@ -302,6 +312,44 @@ impl App {
         }
     }
 
+    /// A cell: its fill, then its text in the cell's own weight and decoration. Italic is
+    /// not drawn: the pinned Dewey has no slanted text.
+    fn sheet_cell(
+        &self,
+        text: &str,
+        rect: Rect,
+        bg: Color,
+        fg: Color,
+        look: &cell_style::Style,
+        frame: &mut Frame<'_>,
+    ) {
+        frame.painter().fill_rect(rect, bg, 0.0);
+        frame
+            .painter()
+            .stroke_rect(rect, self.palette().border, 0.5, 0.0);
+        if text.is_empty() {
+            return;
+        }
+        frame.painter().push_clip(rect);
+        let mut style = Style::new().fg(fg).text_size(BODY_TEXT);
+        if look.font.bold {
+            style = style.bold();
+        }
+        let style = style.resolved_text();
+        let at = Position::new(rect.x + 6.0, rect.y + 5.0);
+        frame.painter().text(at, text, &style);
+        let width = (text.chars().count() as f32 * BODY_TEXT * 0.55).min(rect.width - 8.0);
+        if look.font.underline != Underline::None {
+            let y = rect.y + rect.height - 5.0;
+            frame.painter().line(Position::new(at.x, y), Position::new(at.x + width, y), fg, 1.0);
+        }
+        if look.font.strike {
+            let y = rect.y + rect.height / 2.0;
+            frame.painter().line(Position::new(at.x, y), Position::new(at.x + width, y), fg, 1.0);
+        }
+        frame.painter().pop_clip();
+    }
+
     fn sheet_label(&self, text: &str, rect: Rect, bg: Color, fg: Color, frame: &mut Frame<'_>) {
         frame.painter().fill_rect(rect, bg, 0.0);
         frame
@@ -315,5 +363,66 @@ impl App {
                 .text(Position::new(rect.x + 6.0, rect.y + 5.0), text, &style);
             frame.painter().pop_clip();
         }
+    }
+}
+
+fn rgb(r: u8, g: u8, b: u8) -> Color {
+    Color::rgba(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0)
+}
+
+/// The RGB a spreadsheet colour resolves to, or `None` for the automatic
+/// colour and for a palette index this build cannot resolve.
+pub(crate) fn rgb_of(colour: &cell_style::Color) -> Option<[u8; 3]> {
+    match colour {
+        cell_style::Color::Rgb(rgb) => Some(*rgb),
+        cell_style::Color::Theme { rgb, .. } => Some(*rgb),
+        cell_style::Color::Auto | cell_style::Color::Indexed(_) => None,
+    }
+}
+
+/// The colour of a solid fill, if the look has one.
+pub(crate) fn solid_fill(look: &cell_style::Style) -> Option<[u8; 3]> {
+    (look.fill.pattern == 1).then(|| rgb_of(&look.fill.fg)).flatten()
+}
+
+fn draw_borders(look: &cell_style::Style, rect: Rect, frame: &mut Frame<'_>) {
+    let edges = [
+        (&look.border.left, Position::new(rect.x, rect.y), Position::new(rect.x, rect.bottom())),
+        (&look.border.right, Position::new(rect.right(), rect.y), Position::new(rect.right(), rect.bottom())),
+        (&look.border.top, Position::new(rect.x, rect.y), Position::new(rect.right(), rect.y)),
+        (&look.border.bottom, Position::new(rect.x, rect.bottom()), Position::new(rect.right(), rect.bottom())),
+    ];
+    for (side, from, to) in edges {
+        let width = match side.style {
+            BorderStyle::None => continue,
+            BorderStyle::Hair | BorderStyle::Thin | BorderStyle::Dotted | BorderStyle::Dashed => 1.0,
+            BorderStyle::Medium | BorderStyle::MediumDashed => 2.0,
+            _ => 3.0,
+        };
+        let [r, g, b] = rgb_of(&side.color).unwrap_or([0, 0, 0]);
+        frame.painter().line(from, to, rgb(r, g, b), width);
+    }
+}
+
+/// Half of each colour, for a selection over a filled cell.
+fn mix(a: Color, b: Color) -> Color {
+    Color::rgba((a.r + b.r) / 2.0, (a.g + b.g) / 2.0, (a.b + b.b) / 2.0, 1.0)
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn colours_resolve_and_only_a_solid_fill_paints() {
+        assert_eq!(rgb_of(&cell_style::Color::Rgb([1, 2, 3])), Some([1, 2, 3]));
+        assert_eq!(rgb_of(&cell_style::Color::Auto), None);
+        assert_eq!(rgb_of(&cell_style::Color::Indexed(5)), None);
+        let mut look = cell_style::Style::default();
+        assert_eq!(solid_fill(&look), None);
+        look.fill = cell_style::Fill { pattern: 1, fg: cell_style::Color::Rgb([255, 255, 0]), bg: cell_style::Color::Auto };
+        assert_eq!(solid_fill(&look), Some([255, 255, 0]));
+        look.fill.pattern = 0;
+        assert_eq!(solid_fill(&look), None, "no pattern means no fill");
     }
 }

@@ -40,6 +40,8 @@ mod desktop_chrome;
 mod desktop_details;
 mod desktop_edit;
 mod desktop_live;
+mod desktop_panels;
+use desktop_panels::SidePanel;
 use desktop_backend::{Activity, Backend};
 use desktop_edit::{EditorRow, InlineCaret, InlineTarget};
 use desktop_live::{InlineExit, InlineMetrics, InlinePageMove, InlineRow, LivePage};
@@ -188,6 +190,8 @@ struct App {
     workspace: Workspace,
     /// Whether the right-hand inspector is shown.
     inspector_open: bool,
+    /// Which panel the right-hand side shows.
+    side_panel: SidePanel,
     /// Light or dark chrome. Light until the owner's system preference is read.
     mode: Mode,
     /// The command palette, while it is open.
@@ -247,6 +251,10 @@ enum Msg {
     CloseMenu,
     ShowWorkspace(Workspace),
     ToggleInspector,
+    /// Show one of the right-hand panels.
+    SidePanel(SidePanel),
+    /// Accept (true) or reject (false) one proposal, as the person.
+    Decide(irondocuments::id::NodeId, bool),
     TogglePageNumbers,
     ToggleMarginGuides,
     ToggleDocumentDetails,
@@ -349,6 +357,7 @@ impl App {
             open_menu: None,
             workspace: Workspace::Documents,
             inspector_open: true,
+            side_panel: SidePanel::default(),
             mode: Mode::Light,
             command_palette: None,
             confirm_close: None,
@@ -1187,6 +1196,8 @@ impl Model for App {
                 }
             }
             Msg::ToggleInspector => self.inspector_open = !self.inspector_open,
+            Msg::SidePanel(panel) => self.side_panel = panel,
+            Msg::Decide(id, accept) => self.decide_one(id, accept),
             Msg::TogglePageNumbers => self.page_view.numbers = !self.page_view.numbers,
             Msg::ToggleMarginGuides => self.page_view.margins = !self.page_view.margins,
             Msg::ToggleDocumentDetails => self.toggle_document_details(),
@@ -2846,13 +2857,15 @@ impl App {
         );
 
         let inner = area.inner(&Margin::uniform(16.0));
-        Label::new("Inspector")
-            .fg(palette.text)
-            .text_size(15.0)
-            .bold()
-            .render(Rect::new(inner.x, inner.y, inner.width, 22.0), frame);
+        self.view_side_tabs(Rect::new(inner.x, inner.y - 6.0, inner.width, 26.0), frame);
+        let body = Rect::new(inner.x, inner.y + 32.0, inner.width, (inner.height - 32.0).max(0.0));
+        match self.side_panel {
+            SidePanel::Proposals => return self.view_proposals(body, frame),
+            SidePanel::History => return self.view_history(body, frame),
+            SidePanel::Details => {}
+        }
 
-        let mut y = inner.y + 36.0;
+        let mut y = inner.y + 40.0;
         let Some(session) = self.session() else {
             Label::new("Open a document to see its details.")
                 .agent_id("inspector_empty")
@@ -5192,6 +5205,43 @@ mod interaction_tests {
         w.click(Msg::Run("cell_accept"));
         assert_eq!(w.app.status, "Accept: the proposal is accepted.");
         assert_eq!(a1_style(&mut w)["font"]["bold"], true);
+    }
+
+    #[test]
+    fn the_proposals_panel_lists_an_agent_edit_and_its_buttons_decide_it() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        type_a1(&mut w);
+        agent_proposes_bold(&mut w);
+        w.click(Msg::SidePanel(SidePanel::Proposals));
+        assert!(w.drawn("waiting for review"));
+        assert!(w.drawn("Bold the label"));
+        let listed = w.app.run_for_person("list_proposals", &serde_json::json!({}));
+        let id: irondocuments::id::NodeId =
+            serde_json::from_value(listed["proposals"][0]["id"].clone()).unwrap();
+        assert!(a1_style(&mut w).is_null(), "a proposal changes no content");
+        w.click(Msg::Decide(id, true));
+        assert_eq!(w.app.status, "The proposal is accepted.");
+        assert_eq!(a1_style(&mut w)["font"]["bold"], true);
+        // The history panel now lists the accepted edit.
+        w.click(Msg::SidePanel(SidePanel::History));
+        assert!(w.drawn("Edit by"));
+    }
+
+    #[test]
+    fn rejecting_in_the_panel_leaves_the_document_unchanged() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        type_a1(&mut w);
+        agent_proposes_bold(&mut w);
+        w.click(Msg::SidePanel(SidePanel::Proposals));
+        let listed = w.app.run_for_person("list_proposals", &serde_json::json!({}));
+        let id: irondocuments::id::NodeId =
+            serde_json::from_value(listed["proposals"][0]["id"].clone()).unwrap();
+        w.click(Msg::Decide(id, false));
+        assert_eq!(w.app.status, "The proposal is rejected.");
+        assert!(a1_style(&mut w).is_null());
+        assert!(w.drawn("rejected"));
     }
 
     #[test]

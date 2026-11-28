@@ -443,11 +443,11 @@ pub const RIBBON: &[RibbonGroup] = &[
     ]},
     // Slides
     RibbonGroup { workspace: SLIDES, tab: "Home", name: "Slides", buttons: &[
-        b("slide_new", "New slide", "Ctrl+M", G::Slide, plan("new_slide", SECTION)),
+        b("slide_new", "New slide", "Ctrl+M", G::Slide, act("execute_transaction")),
         b("slide_duplicate", "Duplicate slide", "Ctrl+D", G::Slide, plan("duplicate_slide", SECTION)),
-        b("slide_delete", "Delete slide", "", G::Cross, plan("delete_slide", SECTION)),
-        b("slide_move_up", "Move up", "", G::Generic, plan("move_slide", SECTION)),
-        b("slide_move_down", "Move down", "", G::Generic, plan("move_slide", SECTION)),
+        b("slide_delete", "Delete slide", "", G::Cross, act("execute_transaction")),
+        b("slide_move_up", "Move up", "", G::Generic, act("execute_transaction")),
+        b("slide_move_down", "Move down", "", G::Generic, act("execute_transaction")),
         b("slide_layout", "Layout", "", G::Generic, plan("set_slide_layout", SECTION)),
         b("slide_reset", "Reset slide", "", G::Slide, plan("set_slide_layout", SECTION)),
         b("slide_section", "Section", "", G::Generic, plan("add_slide_section", SECTION)),

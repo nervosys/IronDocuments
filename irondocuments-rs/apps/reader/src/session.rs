@@ -271,6 +271,10 @@ impl Session {
     }
 
     pub fn page_count(&self) -> usize {
+        if self.log.slide_base().is_some() && self.log.has_slide_structure() {
+            // A deck whose slides were added or removed has one page per slide.
+            return self.log.slides().len().max(1);
+        }
         self.document.page_count().max(1)
     }
 

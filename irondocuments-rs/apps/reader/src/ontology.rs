@@ -265,7 +265,7 @@ pub const PLANNED: &[&str] = &[
     "filter_range", "freeze_panes", "format_as_table", "insert_chart", "create_pivot_table",
     "insert_function", "define_name", "trace_precedents", "trace_dependents",
     "show_formulas", "set_data_validation", "group_rows", "protect_sheet",
-    "set_gridlines_visible", "new_slide", "duplicate_slide", "delete_slide", "move_slide",
+    "set_gridlines_visible", "duplicate_slide",
     "set_slide_layout", "insert_shape", "set_theme", "set_background", "set_transition",
     "set_animation", "preview_animation", "start_presentation", "record_timings",
     "set_speaker_notes", "show_slide_sorter", "new_page", "new_section", "add_tag", "add_ink",

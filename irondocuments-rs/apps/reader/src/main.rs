@@ -2117,6 +2117,7 @@ impl App {
                 }
             }
             "cell_recalc" => self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"})),
+            "slide_new" | "slide_delete" | "slide_move_up" | "slide_move_down" => self.slide_structure(id, label),
             "doc_style_normal" => self.set_block_style(label, 0),
             "doc_style_heading_1" => self.set_block_style(label, 1),
             "doc_style_heading_2" => self.set_block_style(label, 2),
@@ -2220,6 +2221,58 @@ impl App {
             serde_json::Value::Array(commands),
             format!("{label} applied to {count} cell(s). Undo reverts it."),
         );
+    }
+
+    /// New, delete and move for the slide on screen. Each is one
+    /// `execute_transaction` command as the person, so it is one undo step and
+    /// the same call an agent proposes.
+    fn slide_structure(&mut self, id: &str, label: &str) {
+        let Some(session) = self.session() else { return };
+        let slides = session.slides();
+        let Some(base) = self.base_revision() else { return };
+        if slides.is_empty() {
+            self.status = format!("{label}: open a slide deck first.");
+            return;
+        }
+        let index = session.page().clamp(1, slides.len()) - 1;
+        let current = slides[index].id;
+        let (command, page, done) = match id {
+            "slide_new" => (
+                serde_json::json!({"command": "add_slide", "at": index + 1}),
+                index + 2,
+                format!("Added slide {}. Undo removes it.", index + 2),
+            ),
+            "slide_delete" => (
+                serde_json::json!({"command": "remove_slide", "id": current}),
+                index.max(1),
+                format!("Deleted slide {}. Undo brings it back.", index + 1),
+            ),
+            "slide_move_up" if index == 0 => {
+                self.status = "This is already the first slide.".into();
+                return;
+            }
+            "slide_move_down" if index + 1 == slides.len() => {
+                self.status = "This is already the last slide.".into();
+                return;
+            }
+            "slide_move_up" => (
+                serde_json::json!({"command": "move_slide", "id": current, "to": index - 1}),
+                index,
+                format!("Moved slide {} up.", index + 1),
+            ),
+            _ => (
+                serde_json::json!({"command": "move_slide", "id": current, "to": index + 1}),
+                index + 2,
+                format!("Moved slide {} down.", index + 1),
+            ),
+        };
+        let result = self.run_for_person("execute_transaction", &serde_json::json!({
+            "base_revision": base, "commands": [command],
+        }));
+        self.status = outcome(&result, done);
+        if result.get("error").is_none() {
+            self.run_for_person("goto_page", &serde_json::json!({"page": page}));
+        }
     }
 
     /// Apply one spreadsheet command as the person, at the revision on screen.
@@ -5269,6 +5322,31 @@ mod interaction_tests {
         w.click(Msg::GoToSlide(2));
         assert_eq!(w.app.session().unwrap().page(), 2);
         assert_eq!(w.app.status, "Slide 2.");
+    }
+
+    #[test]
+    fn slide_buttons_add_move_and_delete_and_undo_reverts_each() {
+        let mut w = window();
+        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        w.app.open_path(&path);
+        w.draw();
+        let titles = |w: &Window| -> Vec<String> {
+            w.app.session().unwrap().slides().into_iter().map(|slide| slide.title.unwrap_or_default()).collect()
+        };
+        assert_eq!(titles(&w), ["Quarterly Review", "Outlook"]);
+        w.app.update(Msg::Ribbon("slide_move_down"));
+        assert_eq!(titles(&w), ["Outlook", "Quarterly Review"]);
+        assert_eq!(w.app.session().unwrap().page(), 2, "the view follows the slide");
+        w.app.update(Msg::Ribbon("slide_new"));
+        assert_eq!(w.app.session().unwrap().slides().len(), 3);
+        assert_eq!(w.app.session().unwrap().page(), 3);
+        w.draw();
+        w.app.update(Msg::Ribbon("slide_delete"));
+        assert_eq!(titles(&w), ["Outlook", "Quarterly Review"]);
+        w.app.update(Msg::Undo);
+        assert_eq!(w.app.session().unwrap().slides().len(), 3, "undo brings the slide back");
+        w.app.update(Msg::Ribbon("slide_move_up"));
+        assert!(w.app.status.starts_with("Moved slide"), "{}", w.app.status);
     }
 
     #[test]

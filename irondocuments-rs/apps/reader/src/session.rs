@@ -70,6 +70,8 @@ pub struct Hit {
 /// One slide as the reader lists it. See [`Session::slides`].
 #[derive(Debug, Clone)]
 pub struct SlideSummary {
+    /// The slide's stable identity, which edits name. Its position is `page`.
+    pub id: u32,
     pub page: usize,
     pub title: Option<String>,
     pub blocks: usize,
@@ -276,6 +278,32 @@ impl Session {
     /// the slide body holds, and the speaker notes as plain text. Empty for
     /// anything that is not a deck.
     pub fn slides(&self) -> Vec<SlideSummary> {
+        if self.log.slide_base().is_some() && self.log.has_slide_structure() {
+            // The log holds slide edits: order, titles and notes come from it,
+            // and the blocks of each slide from the section it names.
+            let counts: std::collections::HashMap<u32, usize> = self
+                .log
+                .sections_with_ids()
+                .into_iter()
+                .map(|(section, blocks)| (section, blocks.len()))
+                .collect();
+            let snapshot = self.document.semantic_view();
+            return self
+                .log
+                .slides()
+                .into_iter()
+                .enumerate()
+                .map(|(index, slide)| SlideSummary {
+                    id: slide.id,
+                    page: index + 1,
+                    title: slide.title,
+                    blocks: counts.get(&slide.id).copied().unwrap_or_else(|| {
+                        snapshot.sections.get(slide.id as usize).map_or(0, |s| s.blocks.len())
+                    }),
+                    notes: slide.notes,
+                })
+                .collect();
+        }
         let semantic = self.document.semantic_view();
         semantic
             .sections
@@ -288,6 +316,7 @@ impl Session {
                     irondocuments::doc::block_text_into(block, &mut notes);
                 }
                 SlideSummary {
+                    id: index as u32,
                     page: index + 1,
                     title: section.title.clone(),
                     blocks: section.blocks.len(),
@@ -1207,6 +1236,45 @@ impl Session {
         let mut semantic = self.document.semantic_view().into_owned();
         if let Some(workbook) = &self.workbook {
             semantic.sections = workbook.to_semantic().sections;
+            return semantic;
+        }
+        if self.log.slide_base().is_some() && self.log.has_slide_structure() {
+            let mut blocks: std::collections::HashMap<u32, Vec<irondocuments::doc::Block>> = self
+                .log
+                .sections_with_ids()
+                .into_iter()
+                .map(|(section, list)| (section, list.into_iter().map(|(_, block)| block).collect()))
+                .collect();
+            let template = semantic.sections.first().cloned().unwrap_or_default();
+            let mut originals: Vec<Option<irondocuments::doc::Section>> =
+                semantic.sections.drain(..).map(Some).collect();
+            semantic.sections = self
+                .log
+                .slides()
+                .into_iter()
+                .map(|slide| {
+                    let mut section = originals
+                        .get_mut(slide.id as usize)
+                        .and_then(Option::take)
+                        .unwrap_or_else(|| irondocuments::doc::Section {
+                            blocks: Vec::new(),
+                            notes: Vec::new(),
+                            title: None,
+                            ..template.clone()
+                        });
+                    if let Some(list) = blocks.remove(&slide.id) {
+                        section.blocks = list;
+                    }
+                    section.title = slide.title;
+                    section.notes = slide
+                        .notes
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                        .map(irondocuments::doc::Block::paragraph)
+                        .collect();
+                    section
+                })
+                .collect();
             return semantic;
         }
         // Every section the log addresses replaces its snapshot blocks, so an

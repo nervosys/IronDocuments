@@ -515,6 +515,7 @@ impl OpLog {
     pub fn section_is_logged(&self, section: u32) -> bool {
         section == 0
             || self.empty_at_import.contains(&section)
+            || (self.slide_base.is_some() && self.slides().iter().any(|slide| slide.id == section))
             || self.ops.values().any(|op| {
                 matches!(op.change, Change::Insert { parent, .. } if parent == section_parent(section))
             })

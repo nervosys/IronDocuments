@@ -97,3 +97,93 @@ fn get_slides_reads_titles_and_notes_as_json_and_is_empty_for_a_document() {
     let read = execute(&mut text, "get_slides", &serde_json::json!({}));
     assert!(read["slides"].as_array().unwrap().is_empty());
 }
+
+fn deck() -> Option<Session> {
+    Some(Session::open_with_hint(fixture("deck.pptx"), Some("deck.pptx")).unwrap())
+}
+
+fn slides(deck: &mut Option<Session>) -> serde_json::Value {
+    crate::actions::execute(deck, "get_slides", &serde_json::json!({}))["slides"].clone()
+}
+
+fn as_person(deck: &mut Option<Session>, command: serde_json::Value) -> serde_json::Value {
+    let revision = crate::actions::execute(deck, "get_revision", &serde_json::json!({}))["revision"].clone();
+    crate::actions::execute_for_person(
+        deck,
+        "execute_transaction",
+        &serde_json::json!({"base_revision": revision, "commands": [command]}),
+    )
+}
+
+#[test]
+fn a_person_moves_a_slide_and_the_page_order_follows() {
+    let mut deck = deck();
+    let result = as_person(&mut deck, serde_json::json!({"command":"move_slide","id":0,"to":1}));
+    assert!(result.get("error").is_none(), "{result}");
+    let read = slides(&mut deck);
+    assert_eq!(read[0]["title"], "Outlook");
+    assert_eq!(read[0]["id"], 1);
+    assert_eq!(read[1]["title"], "Quarterly Review");
+    assert_eq!(read[1]["page"], 2);
+    // The page the reader draws follows the new order.
+    let session = deck.as_mut().unwrap();
+    session.go_to_page(1);
+    let drawn: Vec<String> = session
+        .display_list()
+        .unwrap()
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(drawn[0], "Outlook");
+}
+
+#[test]
+fn a_person_adds_retitles_and_removes_a_slide_and_undo_restores_each() {
+    let mut deck = deck();
+    let added = as_person(&mut deck, serde_json::json!({"command":"add_slide","at":1,"title":"Agenda"}));
+    assert!(added.get("error").is_none(), "{added}");
+    assert_eq!(slides(&mut deck).as_array().unwrap().len(), 3);
+    assert_eq!(slides(&mut deck)[1]["title"], "Agenda");
+    assert_eq!(slides(&mut deck)[1]["id"], 2);
+    let note = as_person(&mut deck, serde_json::json!({"command":"set_slide_notes","id":2,"notes":"Open with the agenda."}));
+    assert!(note.get("error").is_none(), "{note}");
+    assert_eq!(slides(&mut deck)[1]["notes"], "Open with the agenda.");
+    let removed = as_person(&mut deck, serde_json::json!({"command":"remove_slide","id":0}));
+    assert!(removed.get("error").is_none(), "{removed}");
+    assert_eq!(slides(&mut deck).as_array().unwrap().len(), 2);
+    let revision = crate::actions::execute(&mut deck, "get_revision", &serde_json::json!({}))["revision"].clone();
+    let undone = crate::actions::execute_for_person(&mut deck, "undo", &serde_json::json!({"base_revision": revision}));
+    assert!(undone.get("error").is_none(), "{undone}");
+    assert_eq!(slides(&mut deck).as_array().unwrap().len(), 3);
+    assert_eq!(slides(&mut deck)[0]["title"], "Quarterly Review");
+}
+
+#[test]
+fn an_agent_slide_edit_is_a_proposal_that_applies_only_when_accepted() {
+    let mut deck = deck();
+    let revision = crate::actions::execute(&mut deck, "get_revision", &serde_json::json!({}))["revision"].clone();
+    let proposed = crate::actions::execute(
+        &mut deck,
+        "propose_transaction",
+        &serde_json::json!({
+            "base_revision": revision,
+            "commands": [{"command":"move_slide","id":1,"to":0}],
+            "rationale": "Lead with the outlook"
+        }),
+    );
+    assert!(proposed.get("error").is_none(), "{proposed}");
+    assert_eq!(slides(&mut deck)[0]["title"], "Quarterly Review", "a proposal applies nothing");
+    let preview = proposed["proposal"]["preview"]["diff"].clone();
+    assert!(preview.is_array(), "{proposed}");
+    let accepted = crate::actions::execute_for_person(
+        &mut deck,
+        "accept_proposal",
+        &serde_json::json!({"proposal": proposed["proposal"]["id"]}),
+    );
+    assert!(accepted.get("error").is_none(), "{accepted}");
+    assert_eq!(slides(&mut deck)[0]["title"], "Outlook");
+}

@@ -784,6 +784,7 @@ pub(crate) fn execute_as(
                 .slides()
                 .iter()
                 .map(|slide| json!({
+                    "id": slide.id,
                     "page": slide.page,
                     "title": slide.title,
                     "blocks": slide.blocks,

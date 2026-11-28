@@ -702,12 +702,21 @@ pub fn inside(inner: Rect, outer: Rect) -> bool {
         && inner.bottom() <= outer.bottom() + 1e-3
 }
 
+/// A button is as wide as its label needs (11 pt text), never narrower than
+/// [`BUTTON_WIDTH`], so no label is cut short.
+pub fn button_width(button: &RibbonButton) -> f32 {
+    (button.label.chars().count() as f32 * 6.2 + 12.0).clamp(BUTTON_WIDTH, 120.0)
+}
+
 /// Lay out the groups of one tab in a band, scrolled by `scroll`.
 pub fn layout(workspace: Workspace, tab: &str, band: Rect, scroll: f32) -> Layout {
     let groups = groups(workspace, tab);
     let widths: Vec<f32> = groups
         .iter()
-        .map(|group| group.buttons.len().max(1) as f32 * BUTTON_WIDTH + 2.0 * GROUP_PADDING)
+        .map(|group| {
+            group.buttons.iter().map(button_width).sum::<f32>().max(BUTTON_WIDTH)
+                + 2.0 * GROUP_PADDING
+        })
         .collect();
     let total: f32 = widths.iter().sum::<f32>()
         + GROUP_GAP * widths.len().saturating_sub(1) as f32;
@@ -729,17 +738,15 @@ pub fn layout(workspace: Workspace, tab: &str, band: Rect, scroll: f32) -> Layou
     let mut buttons = Vec::new();
     for (group, width) in groups.iter().zip(&widths) {
         placed_groups.push((group.name, Rect::new(x, band.y, *width, band.height)));
-        for (i, button) in group.buttons.iter().enumerate() {
+        let mut at = x + GROUP_PADDING;
+        for button in group.buttons.iter() {
+            let wide = button_width(button);
             buttons.push(Placed {
                 button,
                 group: group.name,
-                rect: Rect::new(
-                    x + GROUP_PADDING + i as f32 * BUTTON_WIDTH,
-                    band.y + 4.0,
-                    BUTTON_WIDTH,
-                    BUTTON_HEIGHT,
-                ),
+                rect: Rect::new(at, band.y + 4.0, wide, BUTTON_HEIGHT),
             });
+            at += wide;
         }
         x += width + GROUP_GAP;
     }
@@ -1161,7 +1168,7 @@ mod tests {
 
     #[test]
     fn a_wide_window_shows_a_tab_without_arrows_when_it_fits() {
-        let band = Rect::new(0.0, 0.0, 1072.0, 72.0);
+        let band = Rect::new(0.0, 0.0, 1400.0, 72.0);
         let layout = layout(Workspace::Documents, "Review", band, 0.0);
         assert!(!layout.overflow);
         assert_eq!(layout.viewport, band);

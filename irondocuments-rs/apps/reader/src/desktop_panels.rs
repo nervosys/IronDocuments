@@ -18,14 +18,16 @@ pub(super) enum SidePanel {
     Proposals,
     History,
     Agent,
+    Slides,
 }
 
 impl SidePanel {
-    pub(super) const ALL: [(SidePanel, &'static str, &'static str); 4] = [
-        (SidePanel::Details, "Inspector", "panel_details"),
-        (SidePanel::Proposals, "Proposals", "panel_proposals"),
+    pub(super) const ALL: [(SidePanel, &'static str, &'static str); 5] = [
+        (SidePanel::Details, "Details", "panel_details"),
+        (SidePanel::Proposals, "Review", "panel_proposals"),
         (SidePanel::History, "History", "panel_history"),
         (SidePanel::Agent, "Agent", "panel_agent"),
+        (SidePanel::Slides, "Slides", "panel_slides"),
     ];
 }
 
@@ -50,8 +52,14 @@ impl App {
 
     pub(super) fn view_side_tabs(&self, area: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
-        let width = area.width / 4.0;
-        for (i, (panel, label, id)) in SidePanel::ALL.iter().enumerate() {
+        // The Slides tab belongs to a deck, so any other document has four.
+        let deck = self.session().is_some_and(|session| !session.slides().is_empty());
+        let tabs: Vec<_> = SidePanel::ALL
+            .iter()
+            .filter(|(panel, _, _)| deck || *panel != SidePanel::Slides)
+            .collect();
+        let width = area.width / tabs.len() as f32;
+        for (i, (panel, label, id)) in tabs.into_iter().enumerate() {
             let rect = Rect::new(area.x + width * i as f32, area.y, width - 4.0, 26.0);
             let background = if *panel == self.side_panel { palette.selection } else { palette.panel };
             self.chip(label, id, Msg::SidePanel(*panel), rect, background, palette.text, frame);
@@ -213,6 +221,47 @@ impl App {
             y += 40.0;
         }
         self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, items.len(), shown, frame);
+    }
+
+    /// The slides in order. A click shows that slide.
+    pub(super) fn view_slides(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let Some(session) = self.session() else {
+            self.panel_note("Open a presentation to see its slides.", area, frame);
+            return;
+        };
+        let slides = session.slides();
+        if slides.is_empty() {
+            self.panel_note("This document is not a presentation.", area, frame);
+            return;
+        }
+        let list = Rect::new(area.x, area.y, area.width, (area.height - 30.0).max(0.0));
+        let first = self.side_scroll.min(slides.len() - 1);
+        let mut y = list.y;
+        let mut shown = 0;
+        for slide in slides.iter().skip(first) {
+            if y + 44.0 > list.bottom() && shown > 0 {
+                break;
+            }
+            shown += 1;
+            let current = slide.page == session.page();
+            let background = if current { palette.selection } else { palette.panel };
+            let row = Rect::new(area.x, y, area.width, 40.0);
+            self.chip("", "slide_row", Msg::GoToSlide(slide.page), row, background, palette.text, frame);
+            let title = slide.title.clone().unwrap_or_else(|| "Untitled slide".into());
+            let title = super::fit_title(frame.painter(), &format!("{}  {title}", slide.page), area.width - 12.0);
+            Label::new(title)
+                .fg(palette.text)
+                .text_size(BODY_TEXT)
+                .render(Rect::new(area.x + 6.0, y + 2.0, area.width - 12.0, 18.0), frame);
+            let note = if slide.notes.is_empty() { "no speaker notes".to_string() } else { "has speaker notes".to_string() };
+            Label::new(note)
+                .fg(palette.text_muted)
+                .text_size(12.0)
+                .render(Rect::new(area.x + 6.0, y + 21.0, area.width - 12.0, 16.0), frame);
+            y += 44.0;
+        }
+        self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, slides.len(), shown, frame);
     }
 
     /// What agents can do here and what they have done: the action count from

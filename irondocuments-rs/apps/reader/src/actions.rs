@@ -33,6 +33,7 @@ pub const ACTIONS: &[&str] = &[
     "find_replace",
     "verify",
     "get_blocks",
+    "get_slides",
     "get_revision",
     "get_workbook",
     "get_cell_region",
@@ -777,6 +778,20 @@ pub(crate) fn execute_as(
             }
             None => error("goto_page requires a 'page' parameter"),
         },
+
+        "get_slides" => json!({
+            "slides": session
+                .slides()
+                .iter()
+                .map(|slide| json!({
+                    "page": slide.page,
+                    "title": slide.title,
+                    "blocks": slide.blocks,
+                    "notes": slide.notes,
+                }))
+                .collect::<Vec<_>>(),
+            "page": session.page(),
+        }),
 
         "get_revision" => {
             let mut revision = json!({"revision":irondocuments::command::revision(session.log()),"dirty":session.is_dirty()});

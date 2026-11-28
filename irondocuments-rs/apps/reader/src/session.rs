@@ -67,6 +67,15 @@ pub struct Hit {
     pub score: Option<f32>,
 }
 
+/// One slide as the reader lists it. See [`Session::slides`].
+#[derive(Debug, Clone)]
+pub struct SlideSummary {
+    pub page: usize,
+    pub title: Option<String>,
+    pub blocks: usize,
+    pub notes: String,
+}
+
 /// One prose section as the reader lists it. See [`Session::prose_sections`].
 #[derive(Debug, Clone)]
 pub struct ProseSection {
@@ -261,6 +270,31 @@ impl Session {
 
     pub fn page_count(&self) -> usize {
         self.document.page_count().max(1)
+    }
+
+    /// The slides of a presentation, in order: page, title, how many blocks
+    /// the slide body holds, and the speaker notes as plain text. Empty for
+    /// anything that is not a deck.
+    pub fn slides(&self) -> Vec<SlideSummary> {
+        let semantic = self.document.semantic_view();
+        semantic
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|(_, section)| section.kind == irondocuments::doc::SectionKind::Slide)
+            .map(|(index, section)| {
+                let mut notes = String::new();
+                for block in &section.notes {
+                    irondocuments::doc::block_text_into(block, &mut notes);
+                }
+                SlideSummary {
+                    page: index + 1,
+                    title: section.title.clone(),
+                    blocks: section.blocks.len(),
+                    notes: notes.trim().to_string(),
+                }
+            })
+            .collect()
     }
 
     pub fn page(&self) -> usize {

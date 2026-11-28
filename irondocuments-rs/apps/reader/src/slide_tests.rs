@@ -81,3 +81,19 @@ fn content_marked_hidden_is_stripped_from_the_slide() {
     assert!(pages[0].contains(&"Visible body".to_string()));
     assert!(!pages.iter().flatten().any(|text| text.to_lowercase().contains("hidden")));
 }
+
+#[test]
+fn get_slides_reads_titles_and_notes_as_json_and_is_empty_for_a_document() {
+    use crate::actions::execute;
+    let mut deck = Some(Session::open_with_hint(fixture("deck.pptx"), Some("deck.pptx")).unwrap());
+    let read = execute(&mut deck, "get_slides", &serde_json::json!({}));
+    let slides = read["slides"].as_array().unwrap();
+    assert_eq!(slides.len(), 2);
+    assert_eq!(slides[0]["title"], "Quarterly Review");
+    assert_eq!(slides[0]["page"], 1);
+    assert_eq!(slides[1]["notes"], "Mention the lambda tolerance.");
+
+    let mut text = Some(Session::open(b"# Title\n\nBody.\n".to_vec()).unwrap());
+    let read = execute(&mut text, "get_slides", &serde_json::json!({}));
+    assert!(read["slides"].as_array().unwrap().is_empty());
+}

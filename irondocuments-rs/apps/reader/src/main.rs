@@ -257,6 +257,8 @@ enum Msg {
     /// Show one of the right-hand panels.
     SidePanel(SidePanel),
     SideScroll(isize),
+    /// Show one slide of the open deck.
+    GoToSlide(usize),
     /// Open or close one proposal's preview.
     SelectProposal(irondocuments::id::NodeId),
     /// Accept (true) or reject (false) one proposal, as the person.
@@ -1207,6 +1209,10 @@ impl Model for App {
             Msg::SidePanel(panel) => {
                 self.side_panel = panel;
                 self.side_scroll = 0;
+            }
+            Msg::GoToSlide(page) => {
+                let result = self.run_for_person("goto_page", &serde_json::json!({"page": page}));
+                self.status = outcome(&result, format!("Slide {page}."));
             }
             Msg::SideScroll(by) => self.side_scroll = self.side_scroll.saturating_add_signed(by),
             Msg::SelectProposal(id) => {
@@ -2878,6 +2884,7 @@ impl App {
             SidePanel::Proposals => return self.view_proposals(body, frame),
             SidePanel::History => return self.view_history(body, frame),
             SidePanel::Agent => return self.view_agent(body, frame),
+            SidePanel::Slides => return self.view_slides(body, frame),
             SidePanel::Details => {}
         }
 
@@ -4510,7 +4517,7 @@ mod interaction_tests {
         assert!(surrounding);
         assert!(!old);
         assert!(wrapped);
-        assert!(chrome_before.iter().any(|(label, _)| label == "Inspector"));
+        assert!(chrome_before.iter().any(|(label, _)| label == "Details"));
         assert!(chrome_before.iter().any(|(label, _)| label.starts_with("Page 1 of ")));
         assert_eq!(chrome_before, chrome_after);
         assert_eq!(toolbar_hit.as_deref(), Some("show_text_editor"));
@@ -5247,6 +5254,21 @@ mod interaction_tests {
         // The history panel now lists the accepted edit.
         w.click(Msg::SidePanel(SidePanel::History));
         assert!(w.drawn("Edit by"));
+    }
+
+    #[test]
+    fn the_slides_tab_lists_a_deck_and_a_click_shows_that_slide() {
+        let mut w = window();
+        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        w.app.open_path(&path);
+        w.draw();
+        w.click(Msg::SidePanel(SidePanel::Slides));
+        assert!(w.drawn("Quarterly Review"));
+        assert!(w.drawn("Outlook"));
+        assert!(w.drawn("has speaker notes"));
+        w.click(Msg::GoToSlide(2));
+        assert_eq!(w.app.session().unwrap().page(), 2);
+        assert_eq!(w.app.status, "Slide 2.");
     }
 
     #[test]

@@ -408,6 +408,11 @@ impl Session {
         self.document.display_list_view(self.page)
     }
 
+    /// The geometry of any page, for a thumbnail.
+    pub fn display_list_of(&self, page: usize) -> Result<std::borrow::Cow<'_, DisplayList>, PdfError> {
+        self.document.display_list_view(page)
+    }
+
     /// The blocks as the edit log currently has them.
     pub fn edit_regions(&self) -> &[irondocuments::typeset::EditRegion] {
         self.document.edit_regions(self.page)

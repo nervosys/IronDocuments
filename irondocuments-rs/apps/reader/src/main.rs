@@ -5323,6 +5323,8 @@ mod interaction_tests {
         assert!(w.drawn("Quarterly Review"));
         assert!(w.drawn("Outlook"));
         assert!(w.drawn("has speaker notes"));
+        // Slide 2 is not on screen, so its body text is only here as a thumbnail.
+        assert!(w.drawn("Growth expected to continue"));
         w.click(Msg::GoToSlide(2));
         assert_eq!(w.app.session().unwrap().page(), 2);
         assert_eq!(w.app.status, "Slide 2.");

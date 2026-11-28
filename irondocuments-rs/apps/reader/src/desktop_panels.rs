@@ -8,7 +8,7 @@ use dewey::prelude::*;
 use irondocuments::id::NodeId;
 use irondocuments::proposal::State;
 
-use super::{App, BODY_TEXT, Msg, outcome};
+use super::{App, BODY_TEXT, Msg, canvas, outcome};
 
 /// Which panel the right-hand side shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -236,31 +236,40 @@ impl App {
             return;
         }
         const NOTES_HEIGHT: f32 = 120.0;
+        const THUMB: f32 = 80.0;
+        const ROW: f32 = THUMB * 0.5625 + 12.0;
         let list = Rect::new(area.x, area.y, area.width, (area.height - 30.0 - NOTES_HEIGHT).max(0.0));
         let first = self.side_scroll.min(slides.len() - 1);
         let mut y = list.y;
         let mut shown = 0;
         for slide in slides.iter().skip(first) {
-            if y + 44.0 > list.bottom() && shown > 0 {
+            if y + ROW > list.bottom() && shown > 0 {
                 break;
             }
             shown += 1;
             let current = slide.page == session.page();
             let background = if current { palette.selection } else { palette.panel };
-            let row = Rect::new(area.x, y, area.width, 40.0);
+            let row = Rect::new(area.x, y, area.width, ROW - 4.0);
             self.chip("", "slide_row", Msg::GoToSlide(slide.page), row, background, palette.text, frame);
+            if let Ok(page) = session.display_list_of(slide.page) {
+                // The slide itself, small. Images draw as outlines at this size.
+                let transform = canvas::Transform::fit(&page, Rect::new(area.x + 4.0, y + 4.0, THUMB, THUMB * 0.5625), 1.0);
+                canvas::paint_page(frame.painter(), &page, transform, &[], session.fonts());
+            }
+            let text_x = area.x + THUMB + 12.0;
+            let text_width = (area.width - THUMB - 16.0).max(0.0);
             let title = slide.title.clone().unwrap_or_else(|| "Untitled slide".into());
-            let title = super::fit_title(frame.painter(), &format!("{}  {title}", slide.page), area.width - 12.0);
+            let title = super::fit_title(frame.painter(), &format!("{}  {title}", slide.page), text_width);
             Label::new(title)
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
-                .render(Rect::new(area.x + 6.0, y + 2.0, area.width - 12.0, 18.0), frame);
+                .render(Rect::new(text_x, y + 6.0, text_width, 18.0), frame);
             let note = if slide.notes.is_empty() { "no speaker notes".to_string() } else { "has speaker notes".to_string() };
             Label::new(note)
                 .fg(palette.text_muted)
                 .text_size(12.0)
-                .render(Rect::new(area.x + 6.0, y + 21.0, area.width - 12.0, 16.0), frame);
-            y += 44.0;
+                .render(Rect::new(text_x, y + 26.0, text_width, 16.0), frame);
+            y += ROW;
         }
         self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, slides.len(), shown, frame);
 

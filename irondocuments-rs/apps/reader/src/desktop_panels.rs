@@ -17,13 +17,15 @@ pub(super) enum SidePanel {
     Details,
     Proposals,
     History,
+    Agent,
 }
 
 impl SidePanel {
-    pub(super) const ALL: [(SidePanel, &'static str, &'static str); 3] = [
+    pub(super) const ALL: [(SidePanel, &'static str, &'static str); 4] = [
         (SidePanel::Details, "Inspector", "panel_details"),
         (SidePanel::Proposals, "Proposals", "panel_proposals"),
         (SidePanel::History, "History", "panel_history"),
+        (SidePanel::Agent, "Agent", "panel_agent"),
     ];
 }
 
@@ -48,7 +50,7 @@ impl App {
 
     pub(super) fn view_side_tabs(&self, area: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
-        let width = area.width / 3.0;
+        let width = area.width / 4.0;
         for (i, (panel, label, id)) in SidePanel::ALL.iter().enumerate() {
             let rect = Rect::new(area.x + width * i as f32, area.y, width - 4.0, 26.0);
             let background = if *panel == self.side_panel { palette.selection } else { palette.panel };
@@ -211,6 +213,43 @@ impl App {
             y += 40.0;
         }
         self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, items.len(), shown, frame);
+    }
+
+    /// What agents can do here and what they have done: the action count from
+    /// the dispatcher, the proposals waiting, and the last agent edit.
+    pub(super) fn view_agent(&self, area: Rect, frame: &mut Frame<'_>) {
+        let palette = self.palette();
+        let mut rows = vec![
+            ("Agent actions", crate::actions::ACTIONS.len().to_string()),
+            ("Ribbon buttons", crate::ribbon::all_buttons().count().to_string()),
+        ];
+        match self.session() {
+            Some(session) => {
+                let waiting = session.proposals().iter().filter(|p| p.state == State::Pending).count();
+                rows.push(("Proposals waiting", waiting.to_string()));
+                let last = irondocuments::history::items(session.log())
+                    .into_iter()
+                    .rev()
+                    .find(|item| item.actor != super::ACTOR_USER);
+                rows.push((
+                    "Last agent edit",
+                    last.map_or("none".to_string(), |item| {
+                        if item.active { "applied".into() } else { "undone".into() }
+                    }),
+                ));
+            }
+            None => rows.push(("Document", "none open".to_string())),
+        }
+        let mut y = area.y;
+        for (name, value) in rows {
+            Label::new(name).fg(palette.text_muted).text_size(12.0).render(Rect::new(area.x, y, area.width, 16.0), frame);
+            Label::new(value).fg(palette.text).text_size(BODY_TEXT).render(Rect::new(area.x, y + 18.0, area.width, 20.0), frame);
+            y += 48.0;
+        }
+        Label::new("Agents reach every action through the CLI, MCP or the reader. Their edits arrive as proposals.")
+            .fg(palette.text_muted)
+            .text_size(12.0)
+            .render(Rect::new(area.x, y, area.width, 60.0), frame);
     }
 
     fn panel_note(&self, text: &str, area: Rect, frame: &mut Frame<'_>) {

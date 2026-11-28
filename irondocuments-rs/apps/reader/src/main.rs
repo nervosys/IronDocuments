@@ -2877,6 +2877,7 @@ impl App {
         match self.side_panel {
             SidePanel::Proposals => return self.view_proposals(body, frame),
             SidePanel::History => return self.view_history(body, frame),
+            SidePanel::Agent => return self.view_agent(body, frame),
             SidePanel::Details => {}
         }
 
@@ -5246,6 +5247,17 @@ mod interaction_tests {
         // The history panel now lists the accepted edit.
         w.click(Msg::SidePanel(SidePanel::History));
         assert!(w.drawn("Edit by"));
+    }
+
+    #[test]
+    fn the_agent_tab_counts_waiting_proposals_and_actions() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        type_a1(&mut w);
+        agent_proposes_bold(&mut w);
+        w.click(Msg::SidePanel(SidePanel::Agent));
+        assert!(w.drawn("Agent actions"));
+        assert!(w.drawn_exactly("1"), "one proposal is waiting");
     }
 
     #[test]

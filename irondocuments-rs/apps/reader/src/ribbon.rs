@@ -27,7 +27,7 @@ const GROUP_GAP: f32 = 6.0;
 /// Width of each scroll arrow, drawn only when the groups overflow.
 pub const ARROW_WIDTH: f32 = 18.0;
 /// How far one arrow click scrolls the group band.
-pub const SCROLL_STEP: f32 = 128.0;
+pub const SCROLL_STEP: f32 = 360.0;
 /// Side of one Quick Access Toolbar button, and the distance to the next.
 pub const QAT_SIZE: f32 = 24.0;
 pub const QAT_STEP: f32 = 26.0;

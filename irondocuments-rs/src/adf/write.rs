@@ -30,6 +30,7 @@ use super::{
 /// reader would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_slide_structure() => super::MINOR_WITH_SLIDE_STRUCTURE,
         Some(log) if log.has_styles() => super::MINOR_WITH_STYLES,
         Some(log) if log.has_sheet_structure() => super::MINOR_WITH_SHEET_STRUCTURE,
         Some(log) if log.has_compaction() => super::MINOR_WITH_COMPACTION,

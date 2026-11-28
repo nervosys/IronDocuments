@@ -179,6 +179,8 @@ pub enum Touch {
     Cell(u32, u32, u32),
     /// A structural edit moves cells and rewrites formulas on every sheet.
     Sheet(u32),
+    /// A slide, by identity.
+    Slide(u32),
 }
 
 fn touch(id: NodeId, change: &Change) -> Option<Touch> {
@@ -197,6 +199,13 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
             crate::sheet_edit::SheetEdit::Add { index, .. }
             | crate::sheet_edit::SheetEdit::Remove { index }
             | crate::sheet_edit::SheetEdit::Rename { index, .. } => *index,
+        })),
+        Change::SlideStructure { edit } => Some(Touch::Slide(match edit {
+            crate::slides::SlideEdit::Add { id, .. }
+            | crate::slides::SlideEdit::Remove { id }
+            | crate::slides::SlideEdit::Move { id, .. }
+            | crate::slides::SlideEdit::SetTitle { id, .. }
+            | crate::slides::SlideEdit::SetNotes { id, .. } => *id,
         })),
         Change::Transaction { .. }
         | Change::Proposal { .. }
@@ -222,6 +231,11 @@ fn command_touch(command: &Command) -> Option<Touch> {
         | Command::RemoveSheet { sheet, .. }
         | Command::RenameSheet { sheet, .. } => Some(Touch::Sheet(*sheet)),
         Command::AddSheet { index, .. } => Some(Touch::Sheet(index.unwrap_or(0))),
+        Command::RemoveSlide { id }
+        | Command::MoveSlide { id, .. }
+        | Command::SetSlideTitle { id, .. }
+        | Command::SetSlideNotes { id, .. } => Some(Touch::Slide(*id)),
+        Command::AddSlide { id: Some(id), .. } => Some(Touch::Slide(*id)),
         _ => None,
     }
 }
@@ -235,6 +249,7 @@ fn overlaps(subject: Touch, later: Touch) -> bool {
         (Touch::Cell(s, r, c), Touch::Cell(t, r2, c2)) => (s, r, c) == (t, r2, c2),
         (Touch::Cell(..), Touch::Sheet(_)) => true,
         (Touch::Sheet(_), Touch::Cell(..) | Touch::Sheet(_)) => true,
+        (Touch::Slide(a), Touch::Slide(b)) => a == b,
         _ => false,
     }
 }
@@ -610,7 +625,21 @@ pub fn fingerprint(
         .filter_map(|op| touch(op.id, &op.change))
         .collect();
     let blocks = log.live_blocks();
-    digest_of(keys, |id| blocks.iter().find(|(node, _)| *node == id).map(|(_, block)| block), workbook)
+    // A slide edit is fingerprinted by the whole slide list, because a move or
+    // a removal shifts every position. Nothing else changes for a log without
+    // one, so its digest keeps its bytes.
+    let touches_slides = keys.iter().any(|key| matches!(key, Touch::Slide(_)));
+    let rest: std::collections::BTreeSet<Touch> = keys
+        .into_iter()
+        .filter(|key| !matches!(key, Touch::Slide(_)))
+        .collect();
+    let base = digest_of(rest, |id| blocks.iter().find(|(node, _)| *node == id).map(|(_, block)| block), workbook);
+    if !touches_slides {
+        return base;
+    }
+    let mut out = base.to_vec();
+    write_json(&mut out, &to_value(&log.slides()));
+    crate::adf::sha256::sha256(&out)
 }
 
 /// The digest of the modeled state of `keys`: each touched block's content under
@@ -646,6 +675,8 @@ pub(crate) fn digest_of<'a>(
             Touch::Sheet(_) => out.extend_from_slice(
                 canonical.get_or_insert_with(|| canonical_workbook_json(workbook)),
             ),
+            // Fingerprinted by `fingerprint`, which removes these keys first.
+            Touch::Slide(_) => out.extend_from_slice(b"null"),
             Touch::Cell(sheet, row, column) => write_json(
                 &mut out,
                 &to_value(
@@ -908,6 +939,7 @@ mod digest_tests {
             .map(|key| match key {
                 Touch::Block(id) => serde_json::json!([key, block_of(id)]),
                 Touch::Sheet(_) => serde_json::json!([key, reference_canonical(workbook)]),
+                Touch::Slide(_) => serde_json::json!([key, null]),
                 Touch::Cell(sheet, row, column) => serde_json::json!([
                     key,
                     workbook

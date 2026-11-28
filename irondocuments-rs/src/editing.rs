@@ -82,6 +82,29 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
             is_agent: false,
         });
     }
+    // A presentation's slides are recorded so slide edits replay over them.
+    if prose
+        && let Some(semantic) = &semantic
+        && !semantic.sections.is_empty()
+        && semantic.sections.iter().all(|s| s.kind == crate::doc::SectionKind::Slide)
+    {
+        log.set_slide_base(
+            semantic
+                .sections
+                .iter()
+                .map(|section| {
+                    let mut notes = String::new();
+                    for block in &section.notes {
+                        crate::doc::block_text_into(block, &mut notes);
+                    }
+                    crate::slides::SlideMeta {
+                        title: section.title.clone(),
+                        notes: notes.trim().to_string(),
+                    }
+                })
+                .collect(),
+        );
+    }
     // A later section that the snapshot holds empty has no block in the log, so
     // nothing else records that it can take its first one. Each such section is
     // recorded here, from the snapshot this load holds.
@@ -113,6 +136,10 @@ impl Editor {
             log,
             workbook,
         })
+    }
+    /// The slides in their current order, empty for anything but a presentation.
+    pub fn slides(&self) -> Vec<crate::slides::Slide> {
+        self.log.slides()
     }
     pub fn agent_actor(&self) -> Actor {
         self.log.actor(AGENT_ACTOR).cloned().unwrap_or_else(agent)

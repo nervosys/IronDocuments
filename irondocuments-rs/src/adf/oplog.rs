@@ -177,6 +177,10 @@ pub enum Change {
         look: Option<crate::cell_style::Style>,
         restore: Option<Vec<crate::cell_style::StyleEntry>>,
     },
+    /// Add, remove or move a slide, or set its title or notes. Added in ADF 1.16
+    /// as tag 21, stored as deflated JSON; a 1.15 reader refuses the tag. See
+    /// `crate::slides`.
+    SlideStructure { edit: crate::slides::SlideEdit },
 }
 
 /// What a compaction recorded. Stored as deflated JSON under tag 16.
@@ -315,6 +319,8 @@ const TAG_STRUCTURE_LAYOUT_STYLES: u8 = 20;
 /// count and `(first, last, look)` entries). Added in ADF 1.15; a reader built
 /// before it refuses the tag, as it refuses 18 and 20.
 const TAG_SET_STYLE: u8 = 19;
+/// Slide add, remove, move, title and notes (ADF 1.16).
+const TAG_SLIDE_STRUCTURE: u8 = 21;
 
 /// The id of the style-base marker. Operation ids count from 1, and section
 /// parents are `{counter 0, actor n}` for small `n`, so the largest actor id
@@ -334,6 +340,10 @@ pub struct OpLog {
     /// exist; the loader that holds the snapshot records them here. Not
     /// serialised: the file bytes and the revision do not depend on it.
     empty_at_import: BTreeSet<u32>,
+    /// The slides the imported file held, when it is a presentation. Not
+    /// serialised, like `empty_at_import`: the loader that holds the snapshot
+    /// records it, and [`OpLog::slides`] replays the log's slide edits over it.
+    slide_base: Option<Vec<crate::slides::SlideMeta>>,
 }
 
 impl OpLog {
@@ -791,6 +801,33 @@ impl OpLog {
             .all(|op| matches!(op.change, Change::StyleBase { .. }))
     }
 
+    /// Record the slides of the imported presentation.
+    pub fn set_slide_base(&mut self, base: Vec<crate::slides::SlideMeta>) {
+        self.slide_base = Some(base);
+    }
+
+    /// The imported slides, or `None` when the document is not a presentation.
+    pub fn slide_base(&self) -> Option<&[crate::slides::SlideMeta]> {
+        self.slide_base.as_deref()
+    }
+
+    /// The slides in their current order, after every slide edit in the log.
+    /// Empty when the document is not a presentation.
+    pub fn slides(&self) -> Vec<crate::slides::Slide> {
+        self.slide_base
+            .as_deref()
+            .map(|base| crate::slides::replay(base, self))
+            .unwrap_or_default()
+    }
+
+    /// Whether the log holds a slide edit. Such a log needs ADF minor 16, which
+    /// older readers refuse by tag.
+    pub fn has_slide_structure(&self) -> bool {
+        self.ops
+            .values()
+            .any(|op| matches!(op.change, Change::SlideStructure { .. }))
+    }
+
     /// Whether the log adds, removes or renames a worksheet. Such a log needs ADF
     /// minor 14, which older readers refuse by tag.
     pub fn has_sheet_structure(&self) -> bool {
@@ -1208,6 +1245,11 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
         Change::SheetStructure { edit, restore } => {
             out.u8(TAG_SHEET_STRUCTURE);
             let json = serde_json::to_vec(&(edit, restore)).expect("sheet edits serialize");
+            out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&json, 6));
+        }
+        Change::SlideStructure { edit } => {
+            out.u8(TAG_SLIDE_STRUCTURE);
+            let json = serde_json::to_vec(edit).expect("slide edits serialize");
             out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&json, 6));
         }
         Change::StyleBase { digest } => {
@@ -1657,6 +1699,16 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                     .map_err(|_| AdfError::Malformed("invalid sheet operation"))?;
             Change::SheetStructure { edit, restore }
         }
+        TAG_SLIDE_STRUCTURE => {
+            let json = miniz_oxide::inflate::decompress_to_vec_with_limit(
+                reader.bytes_with_len()?,
+                64 * 1024 * 1024,
+            )
+            .map_err(|_| AdfError::Malformed("invalid or oversized slide operation"))?;
+            let edit = serde_json::from_slice(&json)
+                .map_err(|_| AdfError::Malformed("invalid slide operation"))?;
+            Change::SlideStructure { edit }
+        }
         TAG_STYLE_BASE => Change::StyleBase {
             digest: reader.digest()?,
         },
@@ -1889,6 +1941,29 @@ mod tests {
         assert!(bytes.contains(&TAG_SET_STYLE));
         assert_eq!(OpLog::parse(&bytes).unwrap().encode(), bytes);
         let refused = OpLog::parse_upto(&bytes, 17).unwrap_err();
+        assert!(
+            matches!(refused, AdfError::Malformed("unknown operation tag")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_slide_edit_round_trips_and_a_minor_15_reader_refuses_it() {
+        use crate::slides::SlideEdit;
+        let mut log = OpLog::new();
+        log.push(
+            1,
+            1,
+            Change::SlideStructure {
+                edit: SlideEdit::Add { id: 3, at: 1, title: Some("T".into()), notes: "n".into() },
+            },
+        );
+        log.push(1, 2, Change::SlideStructure { edit: SlideEdit::Move { id: 3, to: 0 } });
+        assert!(log.has_slide_structure());
+        let bytes = log.encode();
+        assert!(bytes.contains(&TAG_SLIDE_STRUCTURE));
+        assert_eq!(OpLog::parse(&bytes).unwrap().encode(), bytes);
+        let refused = OpLog::parse_upto(&bytes, 20).unwrap_err();
         assert!(
             matches!(refused, AdfError::Malformed("unknown operation tag")),
             "{refused:?}"

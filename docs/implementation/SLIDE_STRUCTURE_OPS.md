@@ -26,7 +26,7 @@ follow it one for one.
    slide takes the next unused number. A slide's position is separate from its
    identity.
 2. **`Change::SlideStructure { edit: SlideEdit, restore: SlideRestore }`**, ADF
-   minor 16, tag 20, deflated JSON.
+   minor 16, tag 21, deflated JSON.
    - `SlideEdit::Add { id, at, title, layout }` where `at` is a position.
    - `SlideEdit::Remove { id }` keeps the slide's blocks in the log, tombstoned
      by the section, so undo restores them.
@@ -48,7 +48,7 @@ follow it one for one.
 
 ## Refusals and compatibility
 
-- A 1.15 reader meets tag 20 and refuses the file by name, as for tag 17.
+- A 1.15 reader meets tag 21 and refuses the file by name, as for tag 17.
 - A log with no slide ops keeps its bytes and its minor.
 - Removing the last slide is refused. Moving to the current position is a no-op,
   not an operation.
@@ -58,7 +58,7 @@ follow it one for one.
 
 ## Gates
 
-- **[H]** ADF round trip of a log with each op, and a 1.15 reader refusing tag 20.
+- **[H]** ADF round trip of a log with each op, and a 1.15 reader refusing tag 21.
 - **[H]** each op is one undo step; undo of a remove restores blocks, title,
   notes and position; redo repeats it.
 - **[H]** a move proposed by an agent applies nothing until accepted, and
@@ -71,7 +71,7 @@ follow it one for one.
 
 ## Order of work
 
-1. Engine: `SlideEdit`, `Change::SlideStructure`, ADF tag 20 and minor 16,
+1. Engine: `SlideEdit`, `Change::SlideStructure`, ADF tag 21 and minor 16,
    `OpLog::slides()`, refusal test. No reader change.
 2. Engine: the `Command` variants, undo, preview and proposal support.
 3. Reader: `materialized`, `get_slides` with ids, actions through

@@ -136,6 +136,31 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore: Option<Box<crate::sheet_edit::SheetRestore>>,
     },
+    /// Add a slide at position `at` (the end when omitted). `id` and `notes` are
+    /// set only by undo and redo: an undo of a removal names the removed slide,
+    /// which brings its blocks back with it.
+    AddSlide {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notes: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+    },
+    /// Remove a slide. Its blocks stay in the history, so undo restores them.
+    /// The last slide of a deck cannot be removed.
+    RemoveSlide { id: u32 },
+    /// Move a slide to position `to`.
+    MoveSlide { id: u32, to: u32 },
+    SetSlideTitle {
+        id: u32,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// Replace the speaker notes, one paragraph per line.
+    SetSlideNotes { id: u32, notes: String },
     Undo {
         transaction: NodeId,
     },
@@ -605,6 +630,23 @@ impl StagedCells {
 
 /// Splits a sheet command's undo payload into the sheet it carries (only a
 /// restored removal has one) and the restore the change applies after it.
+/// The command that makes a slide edit, with every identity and position named.
+fn slide_command(edit: crate::slides::SlideEdit) -> Command {
+    use crate::slides::SlideEdit as E;
+    match edit {
+        E::Add { id, at, title, notes } => Command::AddSlide {
+            at: Some(at),
+            title,
+            notes: Some(notes),
+            id: Some(id),
+        },
+        E::Remove { id } => Command::RemoveSlide { id },
+        E::Move { id, to } => Command::MoveSlide { id, to },
+        E::SetTitle { id, title } => Command::SetSlideTitle { id, title },
+        E::SetNotes { id, notes } => Command::SetSlideNotes { id, notes },
+    }
+}
+
 fn split_restore(restore: Option<Box<SheetRestore>>) -> (Option<crate::sheet::Sheet>, SheetRestore) {
     match restore {
         None => (None, SheetRestore::default()),
@@ -1235,6 +1277,37 @@ pub(crate) fn stage(
                     None,
                 )
             }
+            Command::AddSlide { .. }
+            | Command::RemoveSlide { .. }
+            | Command::MoveSlide { .. }
+            | Command::SetSlideTitle { .. }
+            | Command::SetSlideNotes { .. } => {
+                if staged.slide_base().is_none() {
+                    return Err(refuse("this document is not a presentation"));
+                }
+                let mut slides = staged.slides();
+                let edit = match command {
+                    Command::AddSlide { at, title, notes, id } => crate::slides::SlideEdit::Add {
+                        id: id.unwrap_or_else(|| crate::slides::next_id(&staged)),
+                        at: at.unwrap_or(slides.len() as u32),
+                        title,
+                        notes: notes.unwrap_or_default(),
+                    },
+                    Command::RemoveSlide { id } => crate::slides::SlideEdit::Remove { id },
+                    Command::MoveSlide { id, to } => crate::slides::SlideEdit::Move { id, to },
+                    Command::SetSlideTitle { id, title } => {
+                        crate::slides::SlideEdit::SetTitle { id, title }
+                    }
+                    Command::SetSlideNotes { id, notes } => {
+                        crate::slides::SlideEdit::SetNotes { id, notes }
+                    }
+                    _ => unreachable!("only slide commands reach this arm"),
+                };
+                let undo = crate::slides::apply(&mut slides, &edit).map_err(refuse)?;
+                inverse = Some(slide_command(undo));
+                redo = slide_command(edit.clone());
+                (Change::SlideStructure { edit }, None)
+            }
             Command::RestoreBlock { target } => {
                 if !staged.deleted().contains(&target)
                     || !staged.parent_of(target).is_some_and(|parent| {
@@ -1350,6 +1423,7 @@ pub(crate) fn stage(
                 | Change::MergeCells { .. }
                 | Change::SheetStructure { .. }
                 | Change::SetStyle { .. }
+                | Change::SlideStructure { .. }
         );
         let is_insert = matches!(change, Change::Insert { .. });
         let operation = staged.push(transaction.actor, transaction.timestamp, change);

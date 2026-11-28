@@ -678,6 +678,15 @@ Notation: [H] headless test, [S] screenshot check, [M] manual check.
 - Exit: spreadsheets look like spreadsheets in the app and in ODS/XLSX export.
 
 ### G6. Slides MVP (read and text edit, speaker notes, present)
+**Finding (recorded by `apps/reader/src/slide_tests.rs`, 5 tests):**
+- A PPTX slide is one `Section` of kind `Slide`, 960 x 540 points, and one page.
+- The typesetter flows the title, then bullets (a marker run plus the text),
+  then tables as cell text. No frame has a position, which is the G7 work.
+- Speaker notes are held in `Section.notes` but are drawn on the slide page
+  under a "Speaker notes" heading. Present mode and thumbnails must not show
+  them, so G6 separates them from the page first.
+- Content marked hidden is stripped before layout.
+- A slide with no title, or with a title only, is still a page.
 - Confirm current `Slide` layout behaviour (typeset path). Write the finding
   into this doc before coding. [H] a test that records what a PPTX slide
   looks like through `display_list` today.

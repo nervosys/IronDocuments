@@ -44,6 +44,8 @@ mod workbook_view;
 
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod slide_tests;
 
 /// The browser and mobile-web shell.
 #[cfg(target_arch = "wasm32")]

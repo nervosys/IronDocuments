@@ -50,8 +50,18 @@ struct Layout {
 
 /// Lay out a parsed document: the typesetter's pages, and the geometry and
 /// metadata that follow from them.
-fn layout_of(semantic: &SemanticDoc, format: Format, data_len: usize) -> Layout {
-    let laid_out = typeset::typeset(semantic);
+fn layout_of(semantic: &SemanticDoc, format: Format, data_len: usize, notes_on_page: bool) -> Layout {
+    let laid_out = if notes_on_page || semantic.sections.iter().all(|section| section.notes.is_empty()) {
+        typeset::typeset(semantic)
+    } else {
+        // Speaker notes stay in the structure, and so in every export and
+        // search; they are only left off the drawn page.
+        let mut shown = semantic.clone();
+        for section in &mut shown.sections {
+            section.notes.clear();
+        }
+        typeset::typeset(&shown)
+    };
     let mut metadata = metadata_from_semantic(semantic, format, data_len);
     metadata.has_annotations = !laid_out.annotations.is_empty();
     // The rendered page count, not the section count: this is what every
@@ -84,6 +94,9 @@ pub struct Document {
     /// The original bytes, kept because several engine entry points re-parse
     /// from them rather than from an already-built document.
     data: Vec<u8>,
+    /// Whether speaker notes are drawn under their slide. On by default, so a
+    /// page read for text still carries them; a viewer turns it off.
+    notes_on_page: bool,
 }
 
 impl Document {
@@ -117,6 +130,7 @@ impl Document {
                     metadata,
                 }),
                 data: data.to_vec(),
+                notes_on_page: true,
             });
         }
 
@@ -129,6 +143,7 @@ impl Document {
             semantic: Some(semantic),
             layout: OnceLock::new(),
             data: data.to_vec(),
+            notes_on_page: true,
         })
     }
 
@@ -140,7 +155,7 @@ impl Document {
                 .semantic
                 .as_ref()
                 .expect("a document without geometry has its authored structure");
-            layout_of(semantic, self.format, self.data.len())
+            layout_of(semantic, self.format, self.data.len(), self.notes_on_page)
         })
     }
 
@@ -149,6 +164,15 @@ impl Document {
     pub fn replace_semantic(&mut self, semantic: SemanticDoc) {
         self.semantic = Some(semantic);
         self.layout = OnceLock::new();
+    }
+
+    /// Draw speaker notes under their slide (the default) or leave them off the
+    /// page. The notes are kept either way; this changes only the layout.
+    pub fn set_notes_on_page(&mut self, shown: bool) {
+        if self.notes_on_page != shown && self.semantic.is_some() {
+            self.notes_on_page = shown;
+            self.layout = OnceLock::new();
+        }
     }
 
     /// The format this document was parsed as.
@@ -348,6 +372,7 @@ impl Document {
                     metadata: self.layout().metadata.clone(),
                 }),
                 data: self.data.clone(),
+                notes_on_page: self.notes_on_page,
             };
         };
 
@@ -376,6 +401,7 @@ impl Document {
                 metadata,
             }),
             data: self.data.clone(),
+            notes_on_page: self.notes_on_page,
         }
     }
 

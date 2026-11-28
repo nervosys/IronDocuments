@@ -179,7 +179,10 @@ impl Session {
     /// The engine's `Editor::open` takes the same hint, and opening the same
     /// bytes two ways is how two surfaces come to disagree about one edit.
     pub fn open_with_hint(bytes: Vec<u8>, hint: Option<&str>) -> Result<Session, PdfError> {
-        let document = Document::open_with_hint(&bytes, hint)?;
+        let mut document = Document::open_with_hint(&bytes, hint)?;
+        // Speaker notes are read in the notes pane and by `get_slides`, not drawn
+        // under the slide, so a thumbnail or a full-screen show is only the slide.
+        document.set_notes_on_page(false);
         // Parsed once per document: a charstring is a small program, and
         // interpreting one per glyph per frame would be paid sixty times a
         // second for an answer that never changes.

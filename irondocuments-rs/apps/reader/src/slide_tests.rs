@@ -57,14 +57,17 @@ fn a_slide_flows_its_title_and_bullets_with_no_positions() {
 }
 
 #[test]
-fn speaker_notes_are_drawn_on_the_slide_page_today() {
-    // The notes live in `Section.notes`, but the typesetter lays them out on
-    // the slide itself under a "Speaker notes" heading. Present mode must not
-    // show them, so G6 has to separate them from the page.
+fn speaker_notes_are_kept_but_not_drawn_on_the_slide_page() {
+    // The notes live in `Section.notes`. The reader leaves them off the slide
+    // so a thumbnail or a full-screen show is only the slide; get_slides and
+    // every export still carry them.
     let pages = page_texts("deck.pptx");
-    assert!(pages[1].contains(&"Speaker notes".to_string()));
-    assert!(pages[1].contains(&"Mention the lambda tolerance.".to_string()));
-    assert!(!pages[0].contains(&"Speaker notes".to_string()));
+    assert!(!pages.iter().flatten().any(|text| text.contains("Speaker notes")));
+    assert!(!pages.iter().flatten().any(|text| text.contains("lambda tolerance")));
+    let mut deck = Some(Session::open_with_hint(fixture("deck.pptx"), Some("deck.pptx")).unwrap());
+    let read = crate::actions::execute(&mut deck, "get_slides", &serde_json::json!({}));
+    assert_eq!(read["slides"][1]["notes"], "Mention the lambda tolerance.");
+    assert!(deck.as_ref().unwrap().export("markdown").unwrap().contains("lambda tolerance"));
 }
 
 #[test]

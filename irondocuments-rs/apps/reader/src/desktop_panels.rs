@@ -67,11 +67,18 @@ impl App {
             self.panel_note("No proposals. Agents propose edits here; you accept or reject them.", area, frame);
             return;
         }
-        let mut y = area.y;
-        for proposal in proposals.iter().rev() {
-            if y + ROW > area.bottom() {
+        let list = Rect::new(area.x, area.y, area.width, (area.height - 30.0).max(0.0));
+        let mut y = list.y;
+        let first = self.side_scroll.min(proposals.len() - 1);
+        let mut shown = 0;
+        for proposal in proposals.iter().rev().skip(first) {
+            let open = self.selected_proposal == Some(proposal.id);
+            let lines = if open { self.proposal_diff(session, proposal.id) } else { Vec::new() };
+            let height = ROW + lines.len() as f32 * 16.0;
+            if y + height > list.bottom() && shown > 0 {
                 break;
             }
+            shown += 1;
             let state = match proposal.state {
                 State::Pending => "waiting for review",
                 State::Stale => "stale: the document moved on",
@@ -80,6 +87,9 @@ impl App {
                 State::Withdrawn => "withdrawn",
             };
             let who = if proposal.proposer_is_agent { "Agent" } else { "Person" };
+            // The heading is the control that opens and closes the preview.
+            let head = Rect::new(area.x, y, area.width, 36.0);
+            self.chip("", "proposal_row", Msg::SelectProposal(proposal.id), head, palette.panel, palette.text, frame);
             Label::new(format!("{who} {}: {state}", proposal.proposer_name))
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
@@ -94,15 +104,73 @@ impl App {
                 .fg(palette.text_muted)
                 .text_size(12.0)
                 .render(Rect::new(area.x, y + 20.0, area.width, 16.0), frame);
+            let mut line_y = y + 40.0;
+            for line in &lines {
+                let line = super::fit_title(frame.painter(), line, area.width);
+                Label::new(line)
+                    .fg(palette.text)
+                    .text_size(12.0)
+                    .render(Rect::new(area.x + 6.0, line_y, area.width - 6.0, 16.0), frame);
+                line_y += 16.0;
+            }
             if proposal.state == State::Pending {
                 let half = (area.width - 8.0) / 2.0;
                 self.chip("Accept", "proposal_accept", Msg::Decide(proposal.id, true),
-                    Rect::new(area.x, y + 40.0, half, 26.0), palette.surface, palette.text, frame);
+                    Rect::new(area.x, line_y, half, 26.0), palette.surface, palette.text, frame);
                 self.chip("Reject", "proposal_reject", Msg::Decide(proposal.id, false),
-                    Rect::new(area.x + half + 8.0, y + 40.0, half, 26.0), palette.surface, palette.text, frame);
+                    Rect::new(area.x + half + 8.0, line_y, half, 26.0), palette.surface, palette.text, frame);
             }
-            y += ROW;
+            y += height;
         }
+        self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, proposals.len(), shown, frame);
+    }
+
+    /// One line per change a proposal would make, from its stored preview.
+    fn proposal_diff(&self, session: &super::Session, id: NodeId) -> Vec<String> {
+        use irondocuments::command::SemanticChange as C;
+        let Ok(preview) = session.preview_proposal(id) else {
+            return vec!["The preview is not available.".into()];
+        };
+        let mut lines: Vec<String> = preview
+            .diff
+            .iter()
+            .take(8)
+            .map(|change| match change {
+                C::Block { before, after, .. } => {
+                    let text = |block: &Option<Box<irondocuments::doc::Block>>| {
+                        block.as_ref().map_or("(none)".to_string(), |b| texts(&serde_json::to_value(b).unwrap_or_default()))
+                    };
+                    format!("Block: {} -> {}", text(before), text(after))
+                }
+                C::Cell { row, column, before, after, .. } => {
+                    let show = |cell: &Option<irondocuments::sheet::Cell>| {
+                        cell.as_ref().map_or("(empty)".to_string(), |c| {
+                            c.formula.as_ref().map_or_else(|| texts(&serde_json::to_value(&c.value).unwrap_or_default()), |f| format!("={f}"))
+                        })
+                    };
+                    format!("{}: {} -> {}", irondocuments::sheet::a1(*row, *column), show(before), show(after))
+                }
+                C::Style { .. } => "Cell look changes".to_string(),
+            })
+            .collect();
+        if preview.diff.len() > 8 {
+            lines.push(format!("and {} more change(s)", preview.diff.len() - 8));
+        }
+        if lines.is_empty() {
+            lines.push("No visible change.".into());
+        }
+        lines
+    }
+
+    /// Up and Down for a list taller than its panel.
+    fn view_panel_scroll(&self, area: Rect, first: usize, total: usize, shown: usize, frame: &mut Frame<'_>) {
+        if first == 0 && first + shown >= total {
+            return;
+        }
+        let palette = self.palette();
+        let half = (area.width - 8.0) / 2.0;
+        self.chip("Up", "panel_up", Msg::SideScroll(-1), Rect::new(area.x, area.y, half, 24.0), palette.surface, palette.text, frame);
+        self.chip("Down", "panel_down", Msg::SideScroll(1), Rect::new(area.x + half + 8.0, area.y, half, 24.0), palette.surface, palette.text, frame);
     }
 
     pub(super) fn view_history(&self, area: Rect, frame: &mut Frame<'_>) {
@@ -116,11 +184,15 @@ impl App {
             self.panel_note("No edits yet.", area, frame);
             return;
         }
-        let mut y = area.y;
-        for item in items.iter().rev() {
-            if y + 40.0 > area.bottom() {
+        let list = Rect::new(area.x, area.y, area.width, (area.height - 30.0).max(0.0));
+        let first = self.side_scroll.min(items.len() - 1);
+        let mut y = list.y;
+        let mut shown = 0;
+        for item in items.iter().rev().skip(first) {
+            if y + 40.0 > list.bottom() && shown > 0 {
                 break;
             }
+            shown += 1;
             let what = match item.action {
                 irondocuments::history::Action::Edit => "Edit",
                 irondocuments::history::Action::Undo { .. } => "Undo",
@@ -138,6 +210,7 @@ impl App {
                 .render(Rect::new(area.x, y + 18.0, area.width, 16.0), frame);
             y += 40.0;
         }
+        self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, items.len(), shown, frame);
     }
 
     fn panel_note(&self, text: &str, area: Rect, frame: &mut Frame<'_>) {
@@ -146,4 +219,24 @@ impl App {
             .text_size(BODY_TEXT)
             .render(Rect::new(area.x, area.y, area.width, 60.0), frame);
     }
+}
+
+/// Every string a block or value holds, joined, for a one-line preview.
+fn texts(value: &serde_json::Value) -> String {
+    fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) if !text.is_empty() => out.push(text.clone()),
+            serde_json::Value::Number(number) => out.push(number.to_string()),
+            serde_json::Value::Bool(flag) => out.push(flag.to_string()),
+            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            serde_json::Value::Object(map) => map
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "type" | "block" | "style" | "id" | "language"))
+                .for_each(|(_, v)| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, &mut out);
+    if out.is_empty() { "(empty)".into() } else { out.join(" ") }
 }

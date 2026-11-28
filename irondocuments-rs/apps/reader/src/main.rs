@@ -192,6 +192,9 @@ struct App {
     inspector_open: bool,
     /// Which panel the right-hand side shows.
     side_panel: SidePanel,
+    /// Rows the side list is scrolled past, and the proposal opened in it.
+    side_scroll: usize,
+    selected_proposal: Option<irondocuments::id::NodeId>,
     /// Light or dark chrome. Light until the owner's system preference is read.
     mode: Mode,
     /// The command palette, while it is open.
@@ -253,6 +256,9 @@ enum Msg {
     ToggleInspector,
     /// Show one of the right-hand panels.
     SidePanel(SidePanel),
+    SideScroll(isize),
+    /// Open or close one proposal's preview.
+    SelectProposal(irondocuments::id::NodeId),
     /// Accept (true) or reject (false) one proposal, as the person.
     Decide(irondocuments::id::NodeId, bool),
     TogglePageNumbers,
@@ -358,6 +364,8 @@ impl App {
             workspace: Workspace::Documents,
             inspector_open: true,
             side_panel: SidePanel::default(),
+            side_scroll: 0,
+            selected_proposal: None,
             mode: Mode::Light,
             command_palette: None,
             confirm_close: None,
@@ -1196,7 +1204,14 @@ impl Model for App {
                 }
             }
             Msg::ToggleInspector => self.inspector_open = !self.inspector_open,
-            Msg::SidePanel(panel) => self.side_panel = panel,
+            Msg::SidePanel(panel) => {
+                self.side_panel = panel;
+                self.side_scroll = 0;
+            }
+            Msg::SideScroll(by) => self.side_scroll = self.side_scroll.saturating_add_signed(by),
+            Msg::SelectProposal(id) => {
+                self.selected_proposal = (self.selected_proposal != Some(id)).then_some(id);
+            }
             Msg::Decide(id, accept) => self.decide_one(id, accept),
             Msg::TogglePageNumbers => self.page_view.numbers = !self.page_view.numbers,
             Msg::ToggleMarginGuides => self.page_view.margins = !self.page_view.margins,
@@ -5220,6 +5235,11 @@ mod interaction_tests {
         let id: irondocuments::id::NodeId =
             serde_json::from_value(listed["proposals"][0]["id"].clone()).unwrap();
         assert!(a1_style(&mut w).is_null(), "a proposal changes no content");
+        assert!(!w.drawn("Cell look changes"));
+        w.click(Msg::SelectProposal(id));
+        assert!(w.drawn("Cell look changes"), "the preview opens under the proposal");
+        w.click(Msg::SelectProposal(id));
+        assert!(!w.drawn("Cell look changes"), "a second click closes it");
         w.click(Msg::Decide(id, true));
         assert_eq!(w.app.status, "The proposal is accepted.");
         assert_eq!(a1_style(&mut w)["font"]["bold"], true);

@@ -259,6 +259,8 @@ enum Msg {
     SideScroll(isize),
     /// Show one slide of the open deck.
     GoToSlide(usize),
+    /// Edit the title (false) or the speaker notes (true) of the slide on screen.
+    EditSlide(bool),
     /// Open or close one proposal's preview.
     SelectProposal(irondocuments::id::NodeId),
     /// Accept (true) or reject (false) one proposal, as the person.
@@ -1214,6 +1216,7 @@ impl Model for App {
                 let result = self.run_for_person("goto_page", &serde_json::json!({"page": page}));
                 self.status = outcome(&result, format!("Slide {page}."));
             }
+            Msg::EditSlide(notes) => self.begin_slide_edit(notes),
             Msg::SideScroll(by) => self.side_scroll = self.side_scroll.saturating_add_signed(by),
             Msg::SelectProposal(id) => {
                 self.selected_proposal = (self.selected_proposal != Some(id)).then_some(id);
@@ -2117,6 +2120,7 @@ impl App {
                 }
             }
             "cell_recalc" => self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"})),
+            "slide_notes" => self.begin_slide_edit(true),
             "slide_new" | "slide_delete" | "slide_move_up" | "slide_move_down" => self.slide_structure(id, label),
             "doc_style_normal" => self.set_block_style(label, 0),
             "doc_style_heading_1" => self.set_block_style(label, 1),
@@ -5347,6 +5351,31 @@ mod interaction_tests {
         assert_eq!(w.app.session().unwrap().slides().len(), 3, "undo brings the slide back");
         w.app.update(Msg::Ribbon("slide_move_up"));
         assert!(w.app.status.starts_with("Moved slide"), "{}", w.app.status);
+    }
+
+    #[test]
+    fn the_slides_tab_edits_notes_and_title_as_one_undo_step_each() {
+        let mut w = window();
+        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        w.app.open_path(&path);
+        w.draw();
+        w.click(Msg::SidePanel(SidePanel::Slides));
+        assert!(w.drawn("Edit notes"));
+        assert!(w.drawn("Edit title"));
+        w.click(Msg::EditSlide(true));
+        assert!(w.app.draft.is_some(), "a notes draft is open");
+        w.type_text("X");
+        w.press(KeyCode::Enter, KeyModifiers::CONTROL);
+        let slides = w.app.session().unwrap().slides();
+        assert!(slides[0].notes.contains('X'), "{:?}", slides[0].notes);
+        w.click(Msg::EditSlide(false));
+        w.type_text("!");
+        w.press(KeyCode::Enter, KeyModifiers::empty());
+        let slides = w.app.session().unwrap().slides();
+        assert!(slides[0].title.as_deref().unwrap().ends_with('!'), "{:?}", slides[0].title);
+        w.app.update(Msg::Undo);
+        assert_eq!(w.app.session().unwrap().slides()[0].title.as_deref(), Some("Quarterly Review"));
+        assert!(w.app.session().unwrap().slides()[0].notes.contains('X'), "undo reverts only the title");
     }
 
     #[test]

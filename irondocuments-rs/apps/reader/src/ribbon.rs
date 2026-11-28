@@ -118,7 +118,6 @@ const PRESENT: &str = "needs a present mode (R6)";
 const SECTION: &str = "needs section commands (gap 3, R6)";
 const THEME: &str = "needs a theme and master model (R7)";
 const TRANSITION: &str = "needs a transition and animation model (gap 10, R7)";
-const NOTES: &str = "needs a speaker-notes command (R6)";
 const NOTEBOOK: &str = "needs a notebook model (gap 11, R9)";
 const INK: &str = "needs an ink model (R9)";
 const SLIDE_SORTER: &str = "the slide sorter view is not built (R6)";
@@ -505,7 +504,7 @@ pub const RIBBON: &[RibbonGroup] = &[
     RibbonGroup { workspace: SLIDES, tab: "Review", name: "Proofing and comments", buttons: &[
         b("slide_spelling", "Spelling", "F7", G::Check, plan("spell_check", SPELL)),
         b("slide_comment", "Comment", "Ctrl+Alt+M", G::Comment, plan("add_comment", COMMENT)),
-        b("slide_notes", "Speaker notes", "", G::Generic, plan("set_speaker_notes", NOTES)),
+        b("slide_notes", "Speaker notes", "", G::Generic, act("execute_transaction")),
     ]},
     RibbonGroup { workspace: SLIDES, tab: "View", name: "Views", buttons: &[
         b("slide_sorter", "Slide sorter", "", G::Grid, plan("show_slide_sorter", SLIDE_SORTER)),

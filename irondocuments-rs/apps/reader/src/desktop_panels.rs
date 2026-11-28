@@ -235,7 +235,8 @@ impl App {
             self.panel_note("This document is not a presentation.", area, frame);
             return;
         }
-        let list = Rect::new(area.x, area.y, area.width, (area.height - 30.0).max(0.0));
+        const NOTES_HEIGHT: f32 = 120.0;
+        let list = Rect::new(area.x, area.y, area.width, (area.height - 30.0 - NOTES_HEIGHT).max(0.0));
         let first = self.side_scroll.min(slides.len() - 1);
         let mut y = list.y;
         let mut shown = 0;
@@ -262,6 +263,33 @@ impl App {
             y += 44.0;
         }
         self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, slides.len(), shown, frame);
+
+        // The notes of the slide on screen, edited in place as one undo step.
+        let current = slides.iter().find(|slide| slide.page == session.page()).unwrap_or(&slides[0]);
+        let top = area.bottom() - 30.0 - NOTES_HEIGHT + 6.0;
+        Label::new("Speaker notes")
+            .fg(palette.text_muted)
+            .text_size(12.0)
+            .render(Rect::new(area.x + 6.0, top, area.width - 12.0, 16.0), frame);
+        let mut line_y = top + 18.0;
+        if current.notes.trim().is_empty() {
+            Label::new("none")
+                .fg(palette.text_muted)
+                .text_size(BODY_TEXT)
+                .render(Rect::new(area.x + 6.0, line_y, area.width - 12.0, 18.0), frame);
+        }
+        for line in current.notes.lines().take(3) {
+            let line = super::fit_title(frame.painter(), line, area.width - 12.0);
+            Label::new(line)
+                .fg(palette.text)
+                .text_size(BODY_TEXT)
+                .render(Rect::new(area.x + 6.0, line_y, area.width - 12.0, 18.0), frame);
+            line_y += 18.0;
+        }
+        let half = (area.width - 6.0) / 2.0;
+        let buttons = area.bottom() - 30.0 - 28.0;
+        self.chip("Edit title", "slide_title", Msg::EditSlide(false), Rect::new(area.x, buttons, half, 26.0), palette.panel, palette.text, frame);
+        self.chip("Edit notes", "slide_notes", Msg::EditSlide(true), Rect::new(area.x + half + 6.0, buttons, half, 26.0), palette.panel, palette.text, frame);
     }
 
     /// What agents can do here and what they have done: the action count from

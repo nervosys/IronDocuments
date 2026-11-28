@@ -29,6 +29,10 @@ enum Target {
     FindReplace,
     /// The new name of the worksheet at this index.
     RenameSheet(usize),
+    /// The title of the slide with this id.
+    SlideTitle(u32),
+    /// The speaker notes of the slide with this id, one paragraph per line.
+    SlideNotes(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +93,8 @@ impl Draft {
             Target::WorkbookCommands => "Workbook commands (JSON)".into(),
             Target::FindReplace => "Find and replace".into(),
             Target::RenameSheet(_) => "Rename sheet".into(),
+            Target::SlideTitle(_) => "Slide title".into(),
+            Target::SlideNotes(_) => "Speaker notes".into(),
         }
     }
 
@@ -366,12 +372,14 @@ impl Draft {
             Target::Calculator { .. }
             | Target::WorkbookCommands
             | Target::FindReplace
+            | Target::SlideTitle(_)
+            | Target::SlideNotes(_)
             | Target::RenameSheet(_) => None,
         }
     }
 
     fn single_line(&self) -> bool {
-        matches!(self.target, Target::Cell { .. } | Target::Calculator { .. })
+        matches!(self.target, Target::Cell { .. } | Target::Calculator { .. } | Target::SlideTitle(_))
     }
 
     fn activity(&self) -> Activity {
@@ -429,6 +437,20 @@ impl Draft {
                     false,
                 )
             }
+            Target::SlideTitle(id) => {
+                let title = self.text.trim().to_owned();
+                let label = if title.is_empty() { "Cleared the slide title.".to_owned() } else { format!("Slide title set to {title}.") };
+                (
+                    vec![Command::SetSlideTitle { id: *id, title: (!title.is_empty()).then_some(title) }],
+                    label,
+                    false,
+                )
+            }
+            Target::SlideNotes(id) => (
+                vec![Command::SetSlideNotes { id: *id, notes: self.text.trim_end().to_owned() }],
+                "Speaker notes saved. Undo reverts them.".to_owned(),
+                false,
+            ),
             Target::WorkbookCommands => {
                 let commands: Vec<Command> = serde_json::from_str(&self.text)
                     .map_err(|error| format!("Command JSON: {error}"))?;
@@ -765,6 +787,23 @@ impl App {
         ));
     }
 
+    /// Start editing the title or the speaker notes of the slide on screen.
+    pub(super) fn begin_slide_edit(&mut self, notes: bool) {
+        let Some(session) = self.session() else { return };
+        let slides = session.slides();
+        let Some(slide) = slides.get(session.page().saturating_sub(1)) else {
+            self.status = "Open a slide deck first.".into();
+            return;
+        };
+        let (target, text) = if notes {
+            (Target::SlideNotes(slide.id), slide.notes.clone())
+        } else {
+            (Target::SlideTitle(slide.id), slide.title.clone().unwrap_or_default())
+        };
+        let revision = command::revision(session.log());
+        self.draft = Some(Draft::new(target, revision, text));
+    }
+
     pub(super) fn begin_find_replace(&mut self) {
         let Some(session) = self.session() else {
             self.status = "Open a document first.".into();
@@ -896,6 +935,8 @@ impl App {
             Target::Calculator { .. } => ("Enter to calculate", "Calculate"),
             Target::WorkbookCommands => ("Ctrl+Enter to run  ·  Ctrl+V to paste", "Run"),
             Target::RenameSheet(_) => ("Enter to rename", "Rename"),
+            Target::SlideTitle(_) => ("Enter to apply", "Apply"),
+            Target::SlideNotes(_) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
             Target::FindReplace => ("Line 1: find  ·  line 2: replace with  ·  Ctrl+Enter", "Replace all"),
             Target::Cell { .. } => ("Enter to apply", "Apply"),
             _ => ("Ctrl+Enter to apply", "Apply"),

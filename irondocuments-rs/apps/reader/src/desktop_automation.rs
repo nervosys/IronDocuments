@@ -19,10 +19,12 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dewey::event::{KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
+use dewey::backend::test::{RenderOp, TestBackend};
+use dewey::event::{HitMap, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use dewey::prelude::*;
+use irondoc_reader::chrome::Workspace;
 use irondoc_reader::dialogs::FileDialogs;
-use irondoc_reader::ontology::Binding;
+use irondoc_reader::ontology::{Binding, CHROME_COMMANDS};
 use irondoc_reader::ribbon;
 use serde_json::{Value, json};
 
@@ -51,7 +53,7 @@ impl FileDialogs for QueuedDialogs {
 pub(super) struct Automation {
     requests: Receiver<String>,
     dialogs: QueuedDialogs,
-    /// A `wait` request not answered yet: its id and when it gives up.
+    /// A `wait` request not met yet, and when it gives up.
     waiting: Option<(Value, Instant)>,
 }
 
@@ -131,14 +133,12 @@ impl App {
             return Command::None;
         };
         let mut command = Command::None;
-        if let Some((id, deadline)) = automation.waiting.take() {
-            let busy = self.is_busy();
-            if busy && Instant::now() < deadline {
-                automation.waiting = Some((id, deadline));
-            } else if busy {
-                reply(id, json!({"error": "still busy after 60 seconds"}));
+        if let Some((request, deadline)) = automation.waiting.take() {
+            if !self.wait_met(&request) && Instant::now() < deadline {
+                automation.waiting = Some((request, deadline));
             } else {
-                reply(id, self.automation_state());
+                let (body, _) = self.automate(&request);
+                reply(request["id"].clone(), body);
             }
         } else if self.drawn.get()
             && let Ok(line) = automation.requests.try_recv()
@@ -148,7 +148,12 @@ impl App {
                 Ok(request) => {
                     let id = request["id"].clone();
                     match request["op"].as_str() {
-                        Some("wait") => automation.waiting = Some((id, Instant::now() + WAIT_LIMIT)),
+                        Some("wait") => {
+                            let limit = request["timeout_ms"]
+                                .as_u64()
+                                .map_or(WAIT_LIMIT, |ms| Duration::from_millis(ms).min(WAIT_LIMIT));
+                            automation.waiting = Some((request, Instant::now() + limit));
+                        }
                         Some("dialog") => match request["path"].as_str() {
                             Some(path) => {
                                 if let Ok(mut queue) = automation.dialogs.0.lock() {
@@ -211,6 +216,79 @@ impl App {
         }
     }
 
+    /// Whether what a `wait` asks for holds: no tab working, every field of
+    /// `expect` equal in the state, and the status line containing `status`.
+    fn wait_met(&self, request: &Value) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        let state = self.automation_state();
+        request["expect"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .all(|(key, value)| state.get(key) == Some(value))
+            && request["status"].as_str().is_none_or(|part| self.status.contains(part))
+    }
+
+    /// The text of the next frame, drawn off screen at the window's size.
+    fn drawn_text(&self) -> Vec<Value> {
+        let area = self.last_area.get();
+        let mut backend = TestBackend::new(area.width, area.height);
+        let mut hits = HitMap::new();
+        self.view(&mut Frame::new(area, &mut hits, &mut backend));
+        backend
+            .ops()
+            .iter()
+            .filter_map(|op| match op {
+                RenderOp::Text { position, text, .. } => {
+                    Some(json!({"text": text, "at": [position.x, position.y]}))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every operation the registry declares, with the controls that send it,
+    /// so a suite can check the window against it in both directions.
+    fn declared_operations(&self) -> Vec<Value> {
+        let binding = |binding: Binding| match binding {
+            Binding::Action(action) => json!({"action": action}),
+            Binding::GuiOnly(reason) => json!({"gui_only": reason}),
+            Binding::Planned { action, reason } => json!({"planned": action, "reason": reason}),
+        };
+        let sends = |id: &str| self.command_msg(id).map(|message| format!("{message:?}"));
+        let mut operations = Vec::new();
+        for workspace in Workspace::ALL {
+            for (index, tab) in ribbon::tabs(workspace).iter().enumerate() {
+                for button in ribbon::groups(workspace, tab).iter().flat_map(|group| group.buttons) {
+                    let mut controls = vec![format!("{:?}", Msg::Run(button.id))];
+                    controls.extend(sends(button.id));
+                    operations.push(json!({
+                        "operation": button.id,
+                        "label": button.label,
+                        "workspace": format!("{workspace:?}"),
+                        "ribbon_tab": index,
+                        "binding": binding(button.binding),
+                        "controls": controls,
+                    }));
+                }
+            }
+        }
+        for command in CHROME_COMMANDS {
+            let mut controls = vec![format!("{:?}", Msg::Run(command.id))];
+            controls.extend(sends(command.id));
+            operations.push(json!({
+                "operation": command.id,
+                "label": command.label,
+                "menu": command.menu,
+                "binding": binding(command.binding),
+                "controls": controls,
+            }));
+        }
+        operations
+    }
+
     pub(super) fn automation_state(&self) -> Value {
         let tab = self.tabs.active();
         let session = tab.and_then(|tab| tab.session());
@@ -253,6 +331,10 @@ impl App {
         let number = |name: &str| request[name].as_f64().map(|value| value as f32);
         let body = match request["op"].as_str() {
             Some("state") => self.automation_state(),
+            Some("wait") if self.wait_met(request) => self.automation_state(),
+            Some("wait") => json!({"error": "wait not met", "state": self.automation_state()}),
+            Some("ontology") => json!({"operations": self.declared_operations()}),
+            Some("text") => json!({"text": self.drawn_text()}),
             Some("controls") => json!({
                 "controls": self.controls().into_iter().map(|(name, rect)| {
                     let why = Self::disabled_reason(&name);
@@ -348,7 +430,7 @@ impl App {
                 commands.push(Command::Quit);
                 json!({"quitting": true})
             }
-            _ => json!({"error": "op must be state, controls, events, click, key, type, scroll, action, dialog, wait or quit"}),
+            _ => json!({"error": "op must be state, controls, ontology, text, events, click, key, type, scroll, action, dialog, wait or quit"}),
         };
         let command = match commands.len() {
             0 => Command::None,

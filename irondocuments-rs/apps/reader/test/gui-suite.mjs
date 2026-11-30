@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The live window's suite.
+//
+//   node test/gui-suite.mjs [--exe <path>] [--shot <dir>]
+//
+// Runs the release executable unless --exe names another. Exit codes: 0 all
+// passed, 1 failures, 2 it could not run.
+
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { launch, refuse, releaseExe, screenshot, WORKSPACE } from "./automation-client.mjs";
+
+const args = process.argv.slice(2);
+const option = (name) => (args.includes(name) ? (args[args.indexOf(name) + 1] ?? refuse(`${name} needs a value`)) : null);
+const exe = option("--exe") ?? releaseExe();
+const shots = option("--shot");
+if (!existsSync(exe)) refuse(`no executable at ${exe}`);
+if (shots) mkdirSync(shots, { recursive: true });
+
+const results = [];
+function record(name, pass, detail = "") {
+  results.push(pass);
+  console.log(`${pass ? "ok  " : "FAIL"} ${name}${pass || !detail ? "" : `: ${detail}`}`);
+}
+
+const scratch = mkdtempSync(join(tmpdir(), "irondoc-gui-"));
+let copies = 0;
+/** A fresh copy of a fixture: Save writes beside the file it opened. */
+function fixture(name) {
+  const directory = join(scratch, String(++copies));
+  mkdirSync(directory);
+  const path = join(directory, name);
+  if (name.endsWith(".md")) writeFileSync(path, "# Title\n\nA paragraph.\n");
+  else copyFileSync(join(WORKSPACE, "tests", "fixtures", name), path);
+  return path;
+}
+
+async function suite(name, file, body) {
+  let window;
+  try {
+    window = await launch(exe, file ? [fixture(file)] : []);
+    await body(window);
+    if (shots) screenshot(window.pid, join(shots, `${name}.png`));
+    record(`${name}: the window quit cleanly`, (await window.close()) === 0);
+  } catch (error) {
+    record(`${name}: ran`, false, error.message);
+    await window?.close();
+  }
+}
+
+// Controls that are not registry operations: where the window is looking, not
+// what it does to a document. Each must still match something, so an entry
+// cannot outlive its control.
+const EXEMPT = [
+  [/^SidePanel\(/, "chooses the side panel's list"],
+  [/^RibbonTab\(/, "chooses a ribbon tab"],
+  [/^RibbonScroll\(/, "scrolls the ribbon"],
+  [/^ActivateTab\(/, "chooses a document tab"],
+  [/^OpenMenu\(/, "opens a menu"],
+  [/^SelectCell\(/, "selects a cell"],
+  [/^SelectSheet\(/, "selects a worksheet"],
+  // Direct manipulation of the document: an agent does each with an action.
+  [/^CloseTabAt\(/, "closes one tab; agents call close"],
+  [/^EditInline\(/, "edits a block in place; agents call replace_block"],
+  [/^EditPageText$/, "edits the page's text; agents call replace_block"],
+  [/^EditCell\(/, "edits the selected cell; agents call set_cell"],
+];
+const exempted = new Set();
+
+const enabledControls = async (window) => (await window.send("controls")).controls;
+
+/** Visit every ribbon tab, scrolled to its end, and every menu. */
+async function everyControl(window) {
+  const seen = new Set();
+  const collect = async () => {
+    const controls = await enabledControls(window);
+    for (const control of controls) seen.add(control.control);
+    return controls.map((control) => control.control);
+  };
+  const click = async (control) => {
+    const reply = await window.send("click", { control });
+    if (reply.error) throw new Error(reply.error);
+    await window.until();
+  };
+  const tabs = (await collect()).filter((name) => name.startsWith("RibbonTab("));
+  for (const tab of tabs) {
+    await click(tab);
+    for (let step = 0; step < 20; step += 1) {
+      const right = (await collect()).find((name) => /^RibbonScroll\(\d/.test(name));
+      const before = (await window.send("state")).ribbon_scroll;
+      if (!right) break;
+      await click(right);
+      if ((await window.send("state")).ribbon_scroll === before) break;
+    }
+  }
+  for (const menu of (await collect()).filter((name) => name.startsWith("OpenMenu("))) {
+    await click(menu);
+    await collect();
+    await window.send("key", { key: "Esc" });
+    await window.until();
+  }
+  return seen;
+}
+
+async function contract(name, window) {
+  const { operations } = await window.send("ontology");
+  const declared = new Set(operations.flatMap((operation) => operation.controls));
+  const seen = await everyControl(window);
+
+  const undeclared = [...seen].filter((control) => {
+    if (declared.has(control)) return false;
+    const exemption = EXEMPT.find(([pattern]) => pattern.test(control));
+    if (exemption) exempted.add(exemption);
+    return !exemption;
+  });
+  record(`${name}: every control is a declared operation`, undeclared.length === 0, undeclared.join(", "));
+
+  const { workspace } = await window.send("state");
+  const missing = operations
+    .filter((operation) => operation.workspace === workspace)
+    .filter((operation) => !operation.controls.some((control) => seen.has(control)))
+    .map((operation) => operation.operation);
+  record(`${name}: every ${workspace} ribbon operation has a control`, missing.length === 0, missing.join(", "));
+}
+
+for (const [name, file] of [
+  ["document", "report.docx"],
+  ["markdown", "notes.md"],
+  ["spreadsheet", "book.xlsx"],
+  ["slides", "deck.pptx"],
+]) {
+  await suite(`contract-${name}`, file, (window) => contract(name, window));
+}
+const stale = EXEMPT.filter((exemption) => !exempted.has(exemption)).map(([pattern]) => String(pattern));
+record("every exemption still matches a control", stale.length === 0, stale.join(", "));
+
+await suite("slide-show-and-edits", "deck.pptx", async (window) => {
+  await window.send("key", { key: "F5" });
+  await window.until({ expect: { presenting: true } });
+  record("F5 starts the slide show and the window still answers", true);
+  await window.send("key", { key: "Esc" });
+  await window.until({ expect: { presenting: false } });
+
+  const greyed = (await enabledControls(window)).find((control) => !control.enabled);
+  const clicked = await window.send("click", { control: greyed?.control });
+  record("a greyed button says why", /not available yet/.test(clicked.status ?? ""), JSON.stringify(clicked));
+
+  await window.send("click", { control: 'Run("slide_new")' });
+  await window.until({ expect: { pages: 3 }, status: "Added slide" });
+  await window.send("click", { control: 'Run("undo")' });
+  await window.until({ expect: { pages: 2 } });
+  await window.send("click", { control: 'Run("redo")' });
+  await window.until({ expect: { pages: 3 } });
+  record("new slide, undo and redo change the slide count", true);
+
+  await window.send("click", { control: 'Run("save")' });
+  const saved = await window.until({ status: "Saved " });
+  record("save reports where it wrote", saved.tabs[0].dirty === false, saved.status);
+
+  const { text } = await window.send("text");
+  record("the drawn text can be read back", text.some((item) => item.text === "Slides"), `${text.length} strings`);
+});
+
+rmSync(scratch, { recursive: true, force: true });
+const passed = results.filter(Boolean).length;
+console.log(`${passed}/${results.length} passed`);
+process.exit(passed === results.length ? 0 : 1);

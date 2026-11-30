@@ -5685,6 +5685,15 @@ mod interaction_tests {
         ask(&mut w, serde_json::json!({"op":"key","key":"Esc"}));
         let missing = ask(&mut w, serde_json::json!({"op":"click","control":"Nothing"}));
         assert!(missing["error"].as_str().unwrap().contains("no control"), "{missing}");
+        let text = ask(&mut w, serde_json::json!({"op":"text"}));
+        assert!(text["text"].as_array().unwrap().iter().any(|t| t["text"] == "Slides"), "{text}");
+        let ontology = ask(&mut w, serde_json::json!({"op":"ontology"}));
+        assert!(ontology["operations"].as_array().unwrap().iter().any(|o| o["operation"] == "slide_new"
+            && o["workspace"] == "Slides" && o["controls"][0] == "Run(\"slide_new\")"), "{ontology}");
+        let met = ask(&mut w, serde_json::json!({"op":"wait","expect":{"side_panel":"Slides"}}));
+        assert!(met.get("error").is_none(), "{met}");
+        let unmet = ask(&mut w, serde_json::json!({"op":"wait","status":"no such status"}));
+        assert_eq!(unmet["error"], "wait not met", "{unmet}");
         let events = ask(&mut w, serde_json::json!({"op":"events"}));
         assert!(events["events"].as_array().unwrap().iter().all(|e| e["source"] == "automation"), "{events}");
         let read = ask(&mut w, serde_json::json!({"op":"action","action":"get_slides"}));

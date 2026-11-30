@@ -5541,6 +5541,14 @@ mod interaction_tests {
         w.click(Msg::SidePanel(SidePanel::Agent));
         assert!(w.drawn("Agent actions"));
         assert!(w.drawn_exactly("1"), "one proposal is waiting");
+        assert!(w.drawn("Planned, not built"));
+        let first = crate::actions::ACTIONS[0];
+        let last = *crate::actions::ACTIONS.last().unwrap();
+        assert!(w.drawn_exactly(first));
+        assert!(!w.drawn_exactly(last), "the list is longer than the panel");
+        w.app.update(Msg::SideScroll(isize::MAX));
+        w.draw();
+        assert!(w.drawn_exactly(last), "scrolling reaches the last action");
     }
 
     #[test]

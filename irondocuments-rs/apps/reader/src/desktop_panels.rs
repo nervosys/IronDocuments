@@ -178,7 +178,8 @@ impl App {
             SidePanel::Proposals => session.proposals().len(),
             SidePanel::History => irondocuments::history::items(session.log()).len(),
             SidePanel::Slides => session.slides().len(),
-            SidePanel::Details | SidePanel::Agent => 0,
+            SidePanel::Agent => crate::actions::ACTIONS.len(),
+            SidePanel::Details => 0,
         });
         self.side_scroll = self.side_scroll.saturating_add_signed(by).min(rows.saturating_sub(1));
     }
@@ -334,6 +335,7 @@ impl App {
         let mut rows = vec![
             ("Agent actions", crate::actions::ACTIONS.len().to_string()),
             ("Ribbon buttons", crate::ribbon::all_buttons().count().to_string()),
+            ("Planned, not built", crate::ontology::PLANNED.len().to_string()),
         ];
         match self.session() {
             Some(session) => {
@@ -354,14 +356,32 @@ impl App {
         }
         let mut y = area.y;
         for (name, value) in rows {
-            Label::new(name).fg(palette.text_muted).text_size(12.0).render(Rect::new(area.x, y, area.width, 16.0), frame);
-            Label::new(value).fg(palette.text).text_size(BODY_TEXT).render(Rect::new(area.x, y + 18.0, area.width, 20.0), frame);
-            y += 48.0;
+            Label::new(name).fg(palette.text_muted).text_size(12.0).render(Rect::new(area.x, y + 2.0, area.width - 70.0, 16.0), frame);
+            Label::new(value).fg(palette.text).text_size(BODY_TEXT).render(Rect::new(area.right() - 68.0, y, 68.0, 20.0), frame);
+            y += 24.0;
         }
-        Label::new("Agents reach every action through the CLI, MCP or the reader. Their edits arrive as proposals.")
+        // The names an agent can call, from the dispatcher's own list.
+        y += 8.0;
+        Label::new("Actions")
             .fg(palette.text_muted)
             .text_size(12.0)
-            .render(Rect::new(area.x, y, area.width, 60.0), frame);
+            .render(Rect::new(area.x, y, area.width, 16.0), frame);
+        y += 20.0;
+        let actions = crate::actions::ACTIONS;
+        let first = self.side_scroll.min(actions.len() - 1);
+        let mut shown = 0;
+        for action in actions.iter().skip(first) {
+            if y + 18.0 > area.bottom() - 30.0 && shown > 0 {
+                break;
+            }
+            shown += 1;
+            Label::new(*action)
+                .fg(palette.text)
+                .text_size(12.0)
+                .render(Rect::new(area.x + 6.0, y, area.width - 6.0, 16.0), frame);
+            y += 18.0;
+        }
+        self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, actions.len(), shown, frame);
     }
 
     fn panel_note(&self, text: &str, area: Rect, frame: &mut Frame<'_>) {

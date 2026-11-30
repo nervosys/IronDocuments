@@ -1242,7 +1242,14 @@ impl Session {
             .filter(|(target, _)| *target == path)
             .map(|(_, version)| version.clone())
             .unwrap_or_else(FileVersion::absent);
-        let guard = WriteGuard::acquire(&path)?.expect(&expected)?;
+        let guard = WriteGuard::acquire(&path)?;
+        if expected == FileVersion::absent() && path.exists() {
+            return Err(PdfError::Unsupported(format!(
+                "{} already exists and this document did not come from it; save under another name",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )));
+        }
+        let guard = guard.expect(&expected)?;
         let bytes = self.save_bytes()?;
         let reopened = Document::open(&bytes)?;
         let baseline = FileVersion::from_bytes(&bytes);

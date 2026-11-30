@@ -603,8 +603,10 @@ impl App {
         format!("{}.{extension}", stem.trim())
     }
 
-    /// Save the active tab to its own target, or ask for one if it has none or
-    /// the person chose Save As. Returns whether the document is now saved.
+    /// Save the active tab to its own target, or ask for one if the person has
+    /// not chosen one yet or chose Save As. An imported file has only a
+    /// suggested sibling, so its first Save asks. Returns whether the document
+    /// is now saved.
     fn save_active(&mut self, save_as: bool, close_after: bool) -> bool {
         let Some(index) = self.tabs.active_index() else {
             self.status = "No document is open.".into();
@@ -618,8 +620,12 @@ impl App {
             self.status = "This tab is working. Try again shortly.".into();
             return false;
         }
-        let has_target = self.tabs.get(index).and_then(Tab::save_path).is_some();
-        let target = if save_as || !has_target {
+        let chosen = self
+            .tabs
+            .get(index)
+            .and_then(Tab::session)
+            .is_some_and(Session::autosave_target_ready);
+        let target = if save_as || !chosen {
             let suggested = self.suggested_tab_name(Some(index), "adf");
             match self.dialogs.pick_save(&suggested, "adf") {
                 Some(path) => Some(path),
@@ -2080,7 +2086,7 @@ impl App {
         self.tips.borrow_mut().push((rect, tip.clone()));
         if planned {
             self.buttons.borrow_mut().push((rect, Msg::Run(button.id)));
-            Tooltip::hover_only(tip)
+            Tooltip::new(" ", tip)
                 .agent_id(button.id)
                 .fg(palette.surface)
                 .render(rect, frame);
@@ -2885,7 +2891,7 @@ impl App {
                 // block, which reads as a pressed control. The control is
                 // registered for the agent through a Tooltip, which dewey does
                 // not draw; the visible hint is `view_rail_tooltip`.
-                Tooltip::hover_only(format!("{} is not available yet", workspace.label()))
+                Tooltip::new(" ", format!("{} is not available yet", workspace.label()))
                     .agent_id(workspace.command_id())
                     .fg(palette.surface)
                     .render(button, frame);
@@ -4186,6 +4192,40 @@ Outro
         assert_eq!(app.status, "Save cancelled.");
         assert!(app.tabs.active().unwrap().is_dirty());
         assert_eq!(app.tabs.len(), 1);
+    }
+
+    /// An imported file has no target the person chose: Save asks, a taken
+    /// name is refused in words, and the chosen file is kept for later saves.
+    #[test]
+    fn saving_an_imported_file_asks_where_and_names_a_taken_file() {
+        let directory = scratch("import-save");
+        let source = directory.join("report.md");
+        std::fs::write(&source, "# Title\n").unwrap();
+        let sibling = directory.join("report.adf");
+        std::fs::write(&sibling, b"someone else's").unwrap();
+        let chosen = directory.join("mine.adf");
+        let dialogs = Scripted {
+            saves: vec![None, Some(sibling.clone()), Some(chosen.clone())],
+            ..Scripted::default()
+        };
+        let mut app = App::with_dialogs(Box::new(dialogs));
+        app.open_path(&source.to_string_lossy());
+        type_into_active(&mut app, "Added.");
+
+        let _ = app.update(Msg::Save);
+        assert_eq!(app.status, "Save cancelled.");
+        let _ = app.update(Msg::Save);
+        assert!(app.status.contains("report.adf already exists"), "{}", app.status);
+        assert_eq!(std::fs::read(&sibling).unwrap(), b"someone else's");
+        assert!(app.tabs.active().unwrap().is_dirty());
+        let _ = app.update(Msg::Save);
+        assert!(app.status.starts_with("Saved"), "{}", app.status);
+        type_into_active(&mut app, "More.");
+        let _ = app.update(Msg::Save);
+        assert!(app.status.starts_with("Saved"), "no dialog is left to answer: {}", app.status);
+        assert!(chosen.exists());
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "# Title\n");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     /// Save to a chosen path, reopen it, and the bytes are the same as the file
@@ -5753,6 +5793,13 @@ mod interaction_tests {
             }
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn disabled_controls_draw_no_placeholder_mark() {
+        let mut w = window();
+        new_document(&mut w);
+        assert!(!w.drawn("(?)"));
     }
 
     #[test]

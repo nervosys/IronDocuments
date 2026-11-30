@@ -625,6 +625,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let source = folder.path().join("page.md");
         std::fs::write(&source, "A paragraph.").unwrap();
+        // An imported file's first Save asks where.
+        app.dialogs = Box::new(irondoc_reader::dialogs::Scripted::answering_save(
+            source.with_extension("adf"),
+        ));
         app.open_path(source.to_str().unwrap());
 
         app.update(Msg::EditPageText);

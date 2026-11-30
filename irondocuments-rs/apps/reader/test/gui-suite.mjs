@@ -154,9 +154,13 @@ await suite("slide-show-and-edits", "deck.pptx", async (window) => {
   await window.until({ expect: { pages: 3 } });
   record("new slide, undo and redo change the slide count", true);
 
+  // The deck was imported, so Save asks where; unanswered, it is cancelled.
+  await window.send("click", { control: 'Run("save")' });
+  await window.until({ status: "Save cancelled" });
+  await window.send("dialog", { path: join(scratch, "saved.adf") });
   await window.send("click", { control: 'Run("save")' });
   const saved = await window.until({ status: "Saved " });
-  record("save reports where it wrote", saved.tabs[0].dirty === false, saved.status);
+  record("save asks where, then reports where it wrote", saved.tabs[0].dirty === false, saved.status);
 
   const { text } = await window.send("text");
   record("the drawn text can be read back", text.some((item) => item.text === "Slides"), `${text.length} strings`);

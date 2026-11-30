@@ -35,6 +35,7 @@ use dewey::widget::list::ListState;
 
 use session::{ACTOR_USER, Hit, Session};
 
+mod desktop_automation;
 mod desktop_backend;
 mod desktop_chrome;
 mod desktop_details;
@@ -241,6 +242,14 @@ struct App {
     /// The window's size as last drawn. The ribbon's collapse rule reads it,
     /// because an update arrives without a frame.
     last_area: Cell<Rect>,
+    /// Set once a frame has been drawn, so automation has controls to answer
+    /// from. A slide show draws none, so the controls cannot say this.
+    drawn: Cell<bool>,
+    /// Set when the window is driven over stdin; see `desktop_automation`.
+    automation: Option<desktop_automation::Automation>,
+    /// Recent window events and what each became, newest last.
+    input_log: RefCell<std::collections::VecDeque<serde_json::Value>>,
+    injecting: Cell<bool>,
     /// What each drawn toolbar and ribbon control says on hover, by its
     /// rectangle. Rebuilt every frame with the controls.
     tips: RefCell<Vec<(Rect, String)>>,
@@ -407,6 +416,10 @@ impl App {
             ribbon_peek: false,
             ribbon_scroll: 0.0,
             last_area: Cell::new(Rect::new(0.0, 0.0, 1400.0, 800.0)),
+            automation: None,
+            input_log: RefCell::new(std::collections::VecDeque::new()),
+            injecting: Cell::new(false),
+            drawn: Cell::new(false),
             tips: RefCell::new(Vec::new()),
             draft: None,
             editor_rows: RefCell::new(Vec::new()),
@@ -1119,7 +1132,7 @@ impl Model for App {
             let now = std::time::Instant::now();
             self.checkpoint_due_tabs(now);
             self.autosave_tick(now);
-            return Command::None;
+            return self.pump_automation();
         }
         // The pointer moves many times a second; it changes no document, so it
         // returns before any checkpoint, as the tick does.
@@ -1513,6 +1526,7 @@ impl Model for App {
         self.inline_rows_page.set(0);
         let area = frame.area;
         self.last_area.set(area);
+        self.drawn.set(true);
         if self.presenting && self.view_present(area, frame) {
             return;
         }
@@ -1529,6 +1543,70 @@ impl Model for App {
     }
 
     fn handle_event(&self, event: Event) -> Option<Msg> {
+        let seen = event.clone();
+        let message = self.route_event(event);
+        self.log_input(&seen, message.as_ref());
+        message
+    }
+
+    fn register_ontology(&self, registry: &mut OntologyRegistry) {
+        ontology::register(registry);
+        registry.register_schema(dewey::ontology::WidgetSchema::new(
+            "NativeRecovery",
+            "Native checkpoints: list_recoveries; restore_latest_recovery; restore_checkpoint(id); discard_checkpoint(id). Restoration requires a clean active document and opens the restored work in a new tab, unsaved.",
+            SemanticRole::Container,
+        ));
+        registry.register_schema(dewey::ontology::WidgetSchema::new(
+            "DocumentTabs",
+            "Every open document, one tab each: list_tabs; switch_tab(index); close(index?, path?, discard?). A document with unsaved changes is refused unless the call saves it to a path or discards it.",
+            SemanticRole::Selection,
+        ));
+    }
+
+    fn execute_action(
+        &mut self,
+        _agent_id: &str,
+        action: &str,
+        params: &serde_json::Value,
+    ) -> serde_json::Value {
+        if self.draft.is_some()
+            && matches!(action, "create" | "open" | "open_bytes" | "switch_tab" | "close" | "restore_latest_recovery" | "restore_checkpoint")
+        {
+            return serde_json::json!({"error":"Apply or cancel the active desktop edit first."});
+        }
+        // Straight into the same session the buttons drive — see `actions`.
+        let result = if action == "capabilities" {
+            native_capabilities()
+        } else if matches!(action, "list_tabs" | "switch_tab" | "close") {
+            self.tab_action(action, params)
+        } else if matches!(
+            action,
+            "list_recoveries"
+                | "restore_latest_recovery"
+                | "restore_checkpoint"
+                | "discard_checkpoint"
+        ) {
+            self.recovery_action(action, params)
+        } else {
+            self.run_on_active(action, params)
+        };
+        self.status = result
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Agent: {action}"));
+        self.checkpoint_current();
+        result
+    }
+
+    fn title(&self) -> &str {
+        "IronDocuments Reader"
+    }
+}
+
+impl App {
+    /// What an event means to the window. [`Model::handle_event`] logs it too.
+    fn route_event(&self, event: Event) -> Option<Msg> {
         match event {
             // Press only. The backend reports a key twice, once pressed and
             // once released, so matching on the code alone ran every shortcut
@@ -1638,62 +1716,6 @@ impl Model for App {
         }
     }
 
-    fn register_ontology(&self, registry: &mut OntologyRegistry) {
-        ontology::register(registry);
-        registry.register_schema(dewey::ontology::WidgetSchema::new(
-            "NativeRecovery",
-            "Native checkpoints: list_recoveries; restore_latest_recovery; restore_checkpoint(id); discard_checkpoint(id). Restoration requires a clean active document and opens the restored work in a new tab, unsaved.",
-            SemanticRole::Container,
-        ));
-        registry.register_schema(dewey::ontology::WidgetSchema::new(
-            "DocumentTabs",
-            "Every open document, one tab each: list_tabs; switch_tab(index); close(index?, path?, discard?). A document with unsaved changes is refused unless the call saves it to a path or discards it.",
-            SemanticRole::Selection,
-        ));
-    }
-
-    fn execute_action(
-        &mut self,
-        _agent_id: &str,
-        action: &str,
-        params: &serde_json::Value,
-    ) -> serde_json::Value {
-        if self.draft.is_some()
-            && matches!(action, "create" | "open" | "open_bytes" | "switch_tab" | "close" | "restore_latest_recovery" | "restore_checkpoint")
-        {
-            return serde_json::json!({"error":"Apply or cancel the active desktop edit first."});
-        }
-        // Straight into the same session the buttons drive — see `actions`.
-        let result = if action == "capabilities" {
-            native_capabilities()
-        } else if matches!(action, "list_tabs" | "switch_tab" | "close") {
-            self.tab_action(action, params)
-        } else if matches!(
-            action,
-            "list_recoveries"
-                | "restore_latest_recovery"
-                | "restore_checkpoint"
-                | "discard_checkpoint"
-        ) {
-            self.recovery_action(action, params)
-        } else {
-            self.run_on_active(action, params)
-        };
-        self.status = result
-            .get("error")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Agent: {action}"));
-        self.checkpoint_current();
-        result
-    }
-
-    fn title(&self) -> &str {
-        "IronDocuments Reader"
-    }
-}
-
-impl App {
     /// What a key press means. Ctrl chords come first, so they work from the
     /// search box too; letters are shortcuts everywhere except the search box,
     /// where they are text: typing "store" must not save the file.
@@ -2046,8 +2068,8 @@ impl App {
     }
 
     /// One ribbon button: an icon over its label. A planned button is drawn
-    /// disabled and registers for agents, but has no hit area, so a click
-    /// does nothing, as the rail's disabled icons do.
+    /// disabled and registers for agents; a click changes nothing and says in
+    /// the status line what the button waits for, so it never looks broken.
     fn view_ribbon_button(&self, placed: &ribbon::Placed, frame: &mut Frame<'_>) {
         let palette = self.palette();
         let button = placed.button;
@@ -2057,6 +2079,7 @@ impl App {
         let tip = ribbon::button_tooltip(button);
         self.tips.borrow_mut().push((rect, tip.clone()));
         if planned {
+            self.buttons.borrow_mut().push((rect, Msg::Run(button.id)));
             Tooltip::hover_only(tip)
                 .agent_id(button.id)
                 .fg(palette.surface)
@@ -3618,13 +3641,23 @@ fn main() -> std::result::Result<(), eframe::Error> {
     }
 
     let mut app = App::new();
+    // Driven runs answer their own dialogs and leave the person's recovery
+    // store alone.
+    let automated = std::env::args().any(|arg| arg == "--automation");
+    if automated {
+        let dialogs = desktop_automation::QueuedDialogs::default();
+        app.dialogs = Box::new(dialogs.clone());
+        app.automation = Some(desktop_automation::Automation::from_stdin(dialogs));
+    }
     match Backend::start() {
         Ok(backend) => app.backend = Some(backend),
         Err(error) => app.status = format!("Background backend unavailable: {error}"),
     }
-    match RecoveryStore::user_default() {
-        Ok(store) => app.recovery = Some(store),
-        Err(error) => app.status = format!("Recovery unavailable: {error}"),
+    if !automated {
+        match RecoveryStore::user_default() {
+            Ok(store) => app.recovery = Some(store),
+            Err(error) => app.status = format!("Recovery unavailable: {error}"),
+        }
     }
     app.open_paths(&paths_from_arguments(std::env::args().skip(1)));
 
@@ -5631,6 +5664,89 @@ mod interaction_tests {
     }
 
     #[test]
+    fn automation_clicks_like_a_person_and_reports_what_happened() {
+        let mut w = window();
+        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        w.app.open_path(&path);
+        w.draw();
+        let ask = |w: &mut Window, request: serde_json::Value| {
+            let (body, command) = w.app.automate(&request);
+            assert!(matches!(command, Command::None), "{body}");
+            w.draw();
+            body
+        };
+        let controls = ask(&mut w, serde_json::json!({"op":"controls"}));
+        assert!(controls["controls"].as_array().unwrap().iter().any(|c| c["control"] == "SidePanel(Slides)"), "{controls}");
+        let clicked = ask(&mut w, serde_json::json!({"op":"click","control":"SidePanel(Slides)"}));
+        assert_eq!(clicked["sent"], "SidePanel(Slides)", "{clicked}");
+        assert_eq!(ask(&mut w, serde_json::json!({"op":"state"}))["side_panel"], "Slides");
+        ask(&mut w, serde_json::json!({"op":"key","key":"F5"}));
+        assert_eq!(ask(&mut w, serde_json::json!({"op":"state"}))["presenting"], true);
+        ask(&mut w, serde_json::json!({"op":"key","key":"Esc"}));
+        let missing = ask(&mut w, serde_json::json!({"op":"click","control":"Nothing"}));
+        assert!(missing["error"].as_str().unwrap().contains("no control"), "{missing}");
+        let events = ask(&mut w, serde_json::json!({"op":"events"}));
+        assert!(events["events"].as_array().unwrap().iter().all(|e| e["source"] == "automation"), "{events}");
+        let read = ask(&mut w, serde_json::json!({"op":"action","action":"get_slides"}));
+        assert_eq!(read["result"]["slides"].as_array().unwrap().len(), 2, "{read}");
+        assert!(matches!(w.app.automate(&serde_json::json!({"op":"quit"})).1, Command::Quit));
+    }
+
+    /// Click every enabled control of a fresh window and require that something
+    /// changes. The exceptions are controls that are already where they lead.
+    #[test]
+    fn every_enabled_control_does_something_when_clicked() {
+        let directory = scratch("sweep");
+        for file in ["", "report.docx", "book.xlsx", "deck.pptx"] {
+            // A copy, afresh for each click: Save writes beside the file.
+            let open = || {
+                let mut w = window();
+                if !file.is_empty() {
+                    let copy = directory.join(RecoveryStore::new_id());
+                    std::fs::create_dir_all(&copy).unwrap();
+                    let fixture = format!("{}/../../tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
+                    std::fs::copy(fixture, copy.join(file)).unwrap();
+                    w.app.open_path(&copy.join(file).to_string_lossy());
+                }
+                w.draw();
+                w
+            };
+            // The temporary directory differs per window, so it is not compared.
+            let seen = |w: &Window| {
+                let mut state = w.app.automation_state();
+                state.as_object_mut().unwrap().remove("status");
+                let status = if w.app.status.contains("sweep") { "" } else { w.app.status.as_str() };
+                format!("{state} {status} {:?}", w.app.buttons.borrow())
+            };
+            let controls = open().app.automate(&serde_json::json!({"op":"controls"})).0["controls"]
+                .as_array()
+                .unwrap()
+                .clone();
+            assert!(controls.len() > 30, "{file}: {}", controls.len());
+            // The file dialog is cancelled here; the rest are already selected,
+            // already at their limit, or have no document to act on.
+            let mut idle = vec![
+                "Run(\"open\")", "OpenDialog", "RibbonTab(0)", "RibbonScroll(-360.0)",
+                "SidePanel(Details)", "ActivateTab(0)", "FitPage", "SelectSheet(0)", "SelectCell(0, 0)",
+            ];
+            if file.is_empty() {
+                idle.extend(["Run(\"undo\")", "Run(\"redo\")"]);
+            }
+            for control in controls.iter().filter(|control| control["enabled"] == true) {
+                let name = control["control"].as_str().unwrap();
+                let mut w = open();
+                let before = seen(&w);
+                let (body, _) = w.app.automate(&serde_json::json!({"op":"click","control":name}));
+                assert!(body.get("error").is_none(), "{file} {name}: {body}");
+                w.draw();
+                assert!(!w.app.status.contains("not wired"), "{file} {name}: {}", w.app.status);
+                assert!(idle.contains(&name) || seen(&w) != before, "{file}: {name} does nothing");
+            }
+        }
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn the_agent_tab_counts_waiting_proposals_and_actions() {
         let mut w = window();
         new_spreadsheet(&mut w);
@@ -5720,20 +5836,18 @@ mod interaction_tests {
     }
 
     #[test]
-    fn a_planned_button_does_nothing_and_says_what_it_waits_for() {
+    fn a_planned_button_changes_nothing_and_says_what_it_waits_for() {
         let mut w = window();
         new_document(&mut w);
         w.click(Msg::RibbonTab(3));
-        let status = w.app.status.clone();
         let dirty = w.app.active_dirty();
         let rect = ribbon_button_rect(&w, "doc_thesaurus");
 
-        assert!(
-            !w.app.buttons.borrow().iter().any(|(_, msg)| *msg == Msg::Run("doc_thesaurus")),
-            "a planned button has no hit area"
-        );
         w.click_at(centre(rect));
-        assert_eq!(w.app.status, status, "a disabled button changes nothing");
+        assert_eq!(
+            w.app.status, "Thesaurus is not available yet: needs a spellcheck engine (Q3, R3).",
+            "a click says why"
+        );
         assert_eq!(w.app.active_dirty(), dirty);
 
         w.move_to(centre(rect));

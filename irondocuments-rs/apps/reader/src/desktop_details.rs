@@ -132,6 +132,35 @@ impl App {
         }
     }
 
+    /// Who last changed the selected cell or block, as Details rows.
+    pub(super) fn attribution_rows(&self, session: &Session) -> Vec<(&'static str, String)> {
+        let who = |name: String, agent: bool, at: u64| {
+            if at == 0 {
+                "the imported file".to_string()
+            } else if agent {
+                format!("agent {name}")
+            } else {
+                "you".to_string()
+            }
+        };
+        if let Some((sheet, row, column)) = self.active_cell() {
+            let author = session
+                .cell_author(sheet as u32, row, column)
+                .map_or_else(|| "not recorded".to_string(), |(name, agent, at)| who(name, agent, at));
+            return vec![
+                ("Cell", irondocuments::sheet::a1(row, column)),
+                ("Last changed by", author),
+            ];
+        }
+        let block = self.selected().and_then(|index| {
+            session.editable_blocks(self.prose_section())?.into_iter().nth(index)
+        });
+        block
+            .and_then(|(id, _)| session.attribution(id))
+            .map(|(name, agent, at)| vec![("Block last changed by", who(name, agent, at))])
+            .unwrap_or_default()
+    }
+
     pub(super) fn document_detail_rows(&self, session: &Session) -> Vec<(&'static str, String)> {
         let mut rows = Vec::new();
         if let Some((width, height)) = session.page_dimensions() {

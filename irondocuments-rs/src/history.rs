@@ -103,6 +103,40 @@ pub fn items(log: &OpLog) -> Vec<Item> {
         .collect()
 }
 
+/// The actor and time of the last write to a cell, or `None` when the log
+/// cannot say: the cell is as imported, or rows, columns, merges or sheets
+/// changed after the last write, so an address in an older operation may no
+/// longer mean this cell.
+pub fn cell_author(log: &OpLog, sheet: u32, row: u32, column: u32) -> Option<(u64, u64)> {
+    let mut last = None;
+    for op in log.ops() {
+        match &op.change {
+            Change::SetCell { sheet: s, cell, .. }
+                if (*s, cell.row, cell.column) == (sheet, row, column) =>
+            {
+                last = Some((op.author, op.timestamp));
+            }
+            Change::ClearCell { sheet: s, row: r, column: c }
+                if (*s, *r, *c) == (sheet, row, column) =>
+            {
+                last = Some((op.author, op.timestamp));
+            }
+            Change::Structure { sheet: s, .. } | Change::MergeCells { sheet: s, .. }
+                if *s == sheet =>
+            {
+                last = None;
+            }
+            Change::SheetStructure { edit, .. }
+                if !matches!(edit, crate::sheet_edit::SheetEdit::Rename { .. }) =>
+            {
+                last = None;
+            }
+            _ => {}
+        }
+    }
+    last
+}
+
 /// Whether `transaction` is applied. Undo and redo entries toggle the edit they
 /// name, and an edit in a typing unit is toggled together with every other
 /// member of its unit, because a unit is undone and redone as a whole.

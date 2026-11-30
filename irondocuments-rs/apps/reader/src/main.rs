@@ -3024,6 +3024,7 @@ impl App {
             ("Pages", session.page_count().to_string()),
             ("State", state.to_string()),
         ];
+        rows.extend(self.attribution_rows(session));
         let row_height = if self.page_view.details {
             rows.extend(self.document_detail_rows(session));
             38.0
@@ -5508,6 +5509,27 @@ mod interaction_tests {
         assert_eq!(w.app.side_scroll, rows - 1, "it stops at the last row");
         w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: 1.0 }, inside);
         assert_eq!(w.app.side_scroll, rows - 2);
+    }
+
+    #[test]
+    fn details_and_get_cell_author_name_who_last_wrote_the_cell() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        assert!(w.drawn("not recorded"), "an untouched cell has no author");
+        type_a1(&mut w);
+        w.press(KeyCode::Up, KeyModifiers::empty());
+        w.draw();
+        assert!(w.drawn("Last changed by"));
+        assert!(w.drawn_exactly("you"));
+        let read = w.app.run_for_person("get_cell_author", &serde_json::json!({"sheet":0,"row":0,"column":0}));
+        assert_eq!(read["known"], true, "{read}");
+        assert_eq!(read["by_agent"], false);
+        // Inserting a row moves A1, so the old address can no longer be trusted.
+        w.app.update(Msg::Ribbon("cell_insert_row"));
+        let read = w.app.run_for_person("get_cell_author", &serde_json::json!({"sheet":0,"row":0,"column":0}));
+        assert_eq!(read["known"], false, "{read}");
+        let refused = w.app.run_for_person("get_cell_author", &serde_json::json!({"sheet":9,"row":0,"column":0}));
+        assert!(refused["error"].is_string(), "{refused}");
     }
 
     #[test]

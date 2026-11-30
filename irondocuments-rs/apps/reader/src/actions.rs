@@ -34,6 +34,7 @@ pub const ACTIONS: &[&str] = &[
     "verify",
     "get_blocks",
     "get_slides",
+    "get_cell_author",
     "get_revision",
     "get_workbook",
     "get_cell_region",
@@ -779,6 +780,24 @@ pub(crate) fn execute_as(
             None => error("goto_page requires a 'page' parameter"),
         },
 
+        "get_cell_author" => {
+            let number = |name: &str| {
+                params.get(name).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
+            };
+            let (Some(sheet), Some(row), Some(column)) = (number("sheet"), number("row"), number("column"))
+            else {
+                return error("get_cell_author requires sheet, row and column, counted from 0");
+            };
+            if session.workbook().is_none_or(|book| sheet as usize >= book.sheets.len()) {
+                return error("the typed worksheet does not exist");
+            }
+            match session.cell_author(sheet, row, column) {
+                Some((author, by_agent, timestamp)) => {
+                    json!({"known": true, "author": author, "by_agent": by_agent, "timestamp": timestamp})
+                }
+                None => json!({"known": false}),
+            }
+        }
         "get_slides" => json!({
             "slides": session
                 .slides()

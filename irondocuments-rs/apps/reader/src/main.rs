@@ -1225,7 +1225,7 @@ impl Model for App {
                 self.status = "Slide show ended.".into();
             }
             Msg::EditSlide(notes) => self.begin_slide_edit(notes),
-            Msg::SideScroll(by) => self.side_scroll = self.side_scroll.saturating_add_signed(by),
+            Msg::SideScroll(by) => self.scroll_side_panel(by),
             Msg::SelectProposal(id) => {
                 self.selected_proposal = (self.selected_proposal != Some(id)).then_some(id);
             }
@@ -1564,6 +1564,19 @@ impl Model for App {
             }
             Event::Mouse(mouse) if matches!(mouse.kind, dewey::event::MouseEventKind::Move) => {
                 Some(Msg::Pointer(Some(mouse.position)))
+            }
+            // The wheel over the side panel scrolls its list, not the page.
+            Event::Mouse(mouse)
+                if self.draft.is_none()
+                    && matches!(mouse.kind, dewey::event::MouseEventKind::Scroll { .. })
+                    && self.pointer.is_some_and(|position| {
+                        chrome::shell(self.last_area.get(), self.inspector_open).inspector.contains(position)
+                    }) =>
+            {
+                let dewey::event::MouseEventKind::Scroll { delta_y, .. } = mouse.kind else {
+                    return None;
+                };
+                (delta_y != 0.0).then(|| Msg::SideScroll(-delta_y.signum() as isize))
             }
             Event::Mouse(mouse) if self.draft.is_none() && self.pane == Pane::Page && self.active_cell().is_some() => {
                 let dewey::event::MouseEventKind::Scroll { delta_x, delta_y } = mouse.kind else {
@@ -5470,6 +5483,31 @@ mod interaction_tests {
         w.press(KeyCode::Esc, KeyModifiers::empty());
         w.app.update(Msg::Ribbon("slide_from_start"));
         assert_eq!(w.app.session().unwrap().page(), 1, "From beginning starts at slide 1");
+    }
+
+    #[test]
+    fn history_warns_of_later_edits_and_the_wheel_scrolls_the_panel() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        type_a1(&mut w);
+        w.press(KeyCode::Up, KeyModifiers::empty());
+        w.type_text("2");
+        w.press(KeyCode::Enter, KeyModifiers::empty());
+        w.click(Msg::SidePanel(SidePanel::History));
+        assert!(w.drawn("applied; 1 later edit"), "the first write to A1 is built on");
+
+        let inspector = chrome::shell(w.app.last_area.get(), w.app.inspector_open).inspector;
+        let inside = centre(inspector);
+        w.mouse(MouseEventKind::Move, inside);
+        w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: -1.0 }, inside);
+        assert_eq!(w.app.side_scroll, 1, "wheel down moves one row");
+        for _ in 0..5 {
+            w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: -1.0 }, inside);
+        }
+        let rows = irondocuments::history::items(w.app.session().unwrap().log()).len();
+        assert_eq!(w.app.side_scroll, rows - 1, "it stops at the last row");
+        w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: 1.0 }, inside);
+        assert_eq!(w.app.side_scroll, rows - 2);
     }
 
     #[test]

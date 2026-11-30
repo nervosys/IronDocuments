@@ -172,6 +172,17 @@ impl App {
         lines
     }
 
+    /// Move the side panel's list by `by` rows, stopping at its two ends.
+    pub(super) fn scroll_side_panel(&mut self, by: isize) {
+        let rows = self.session().map_or(0, |session| match self.side_panel {
+            SidePanel::Proposals => session.proposals().len(),
+            SidePanel::History => irondocuments::history::items(session.log()).len(),
+            SidePanel::Slides => session.slides().len(),
+            SidePanel::Details | SidePanel::Agent => 0,
+        });
+        self.side_scroll = self.side_scroll.saturating_add_signed(by).min(rows.saturating_sub(1));
+    }
+
     /// Up and Down for a list taller than its panel.
     fn view_panel_scroll(&self, area: Rect, first: usize, total: usize, shown: usize, frame: &mut Frame<'_>) {
         if first == 0 && first + shown >= total {
@@ -214,7 +225,22 @@ impl App {
                 .fg(colour)
                 .text_size(BODY_TEXT)
                 .render(Rect::new(area.x, y, area.width, 18.0), frame);
-            Label::new(if item.active { "applied" } else { "undone" })
+            // An edit that later edits build on cannot be undone on its own,
+            // so say so before the person tries.
+            let blockers = if item.active && matches!(item.action, irondocuments::history::Action::Edit) {
+                irondocuments::history::report(session.log(), session.workbook(), item.id)
+                    .map_or(0, |report| report.conflicts.len())
+            } else {
+                0
+            };
+            let state = match (item.active, blockers) {
+                (false, _) => "undone".to_string(),
+                (true, 0) => "applied".to_string(),
+                (true, 1) => "applied; 1 later edit overlaps".to_string(),
+                (true, n) => format!("applied; {n} later edits overlap"),
+            };
+            let state = super::fit_title(frame.painter(), &state, area.width);
+            Label::new(state)
                 .fg(palette.text_muted)
                 .text_size(12.0)
                 .render(Rect::new(area.x, y + 18.0, area.width, 16.0), frame);

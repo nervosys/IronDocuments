@@ -405,6 +405,13 @@ fn capabilities() -> Vec<Capability> {
         )
         .requiring(local())
         .reachable(Invocation::machine("history_conflicts")),
+        Capability::cli_read(
+            "document.cell_author",
+            "history",
+            "Report who last wrote one cell: `known`, and when known the `author`, `by_agent` and `timestamp`. `known` is false when the cell is as imported, or when rows, columns, merges or sheets changed after the last write. Read-only.",
+        )
+        .requiring(local())
+        .reachable(Invocation::machine("get_cell_author")),
         // -- the staged-change review queue -------------------------------
         Capability::cli_read(
             "document.proposal_list",

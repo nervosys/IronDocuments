@@ -558,16 +558,9 @@ impl Session {
             .map(|(actor, at)| (actor.name.clone(), actor.is_agent, at))
     }
 
-    /// Who last wrote a cell: name, whether an agent, and when. `None` when
-    /// the history cannot say (see `irondocuments::history::cell_author`).
-    pub fn cell_author(&self, sheet: u32, row: u32, column: u32) -> Option<(String, bool, u64)> {
-        let (actor, at) = irondocuments::history::cell_author(&self.log, sheet, row, column)?;
-        let known = self.log.actor(actor);
-        Some((
-            known.map_or_else(|| "unknown".to_string(), |actor| actor.name.clone()),
-            known.is_some_and(|actor| actor.is_agent),
-            at,
-        ))
+    /// Who last wrote a cell, as the CLI and MCP report it.
+    pub fn cell_author(&self, sheet: u32, row: u32, column: u32) -> Result<serde_json::Value, String> {
+        irondocuments::history::cell_author_json(&self.log, self.workbook.as_ref(), sheet, row, column)
     }
 
     // ------------------------------------------------------------------

@@ -262,6 +262,10 @@ impl Editor {
     ) -> Result<NodeId, Refusal> {
         proposal::withdraw(&mut self.log, proposer, authority, id, timestamp)
     }
+    /// Who last wrote a cell, counted from 0. Read-only.
+    pub fn cell_author(&self, sheet: u32, row: u32, column: u32) -> Result<serde_json::Value, String> {
+        crate::history::cell_author_json(&self.log, self.workbook.as_ref(), sheet, row, column)
+    }
     /// Whether an edit can be undone now, and which later edits in effect stand
     /// in the way. Read-only.
     pub fn history_conflicts(

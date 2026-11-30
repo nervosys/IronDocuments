@@ -137,6 +137,32 @@ pub fn cell_author(log: &OpLog, sheet: u32, row: u32, column: u32) -> Option<(u6
     last
 }
 
+/// [`cell_author`] as every surface returns it: `{"known": false}`, or the
+/// author's name, whether it is an agent, and the time of the write.
+pub fn cell_author_json(
+    log: &OpLog,
+    workbook: Option<&crate::sheet::Workbook>,
+    sheet: u32,
+    row: u32,
+    column: u32,
+) -> Result<serde_json::Value, String> {
+    if workbook.is_none_or(|book| sheet as usize >= book.sheets.len()) {
+        return Err("the typed worksheet does not exist".into());
+    }
+    Ok(match cell_author(log, sheet, row, column) {
+        Some((actor, timestamp)) => {
+            let known = log.actor(actor);
+            serde_json::json!({
+                "known": true,
+                "author": known.map_or("unknown", |actor| actor.name.as_str()),
+                "by_agent": known.is_some_and(|actor| actor.is_agent),
+                "timestamp": timestamp,
+            })
+        }
+        None => serde_json::json!({"known": false}),
+    })
+}
+
 /// Whether `transaction` is applied. Undo and redo entries toggle the edit they
 /// name, and an edit in a typing unit is toggled together with every other
 /// member of its unit, because a unit is undone and redone as a whole.

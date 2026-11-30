@@ -144,9 +144,16 @@ impl App {
             }
         };
         if let Some((sheet, row, column)) = self.active_cell() {
-            let author = session
-                .cell_author(sheet as u32, row, column)
-                .map_or_else(|| "not recorded".to_string(), |(name, agent, at)| who(name, agent, at));
+            let answer = session.cell_author(sheet as u32, row, column).unwrap_or_default();
+            let author = if answer["known"] == true {
+                who(
+                    answer["author"].as_str().unwrap_or("unknown").to_string(),
+                    answer["by_agent"] == true,
+                    answer["timestamp"].as_u64().unwrap_or(0),
+                )
+            } else {
+                "not recorded".to_string()
+            };
             return vec![
                 ("Cell", irondocuments::sheet::a1(row, column)),
                 ("Last changed by", author),

@@ -85,6 +85,19 @@ enum ProposalCommands {
 #[cfg(feature = "cli")]
 #[derive(Subcommand)]
 enum HistoryCommands {
+    /// Report who last wrote one cell. Read-only
+    CellAuthor {
+        file: String,
+        /// Zero-based sheet index
+        #[arg(long, default_value_t = 0)]
+        sheet: u32,
+        /// Zero-based row
+        #[arg(long)]
+        row: u32,
+        /// Zero-based column
+        #[arg(long)]
+        column: u32,
+    },
     /// Report whether an edit can be undone now, and the later edits still in effect that touch the same blocks or cells. Read-only
     Conflicts {
         file: String,
@@ -1726,6 +1739,11 @@ fn cmd_edit_state(file: &str) -> Result<(), PdfError> {
 #[cfg(feature = "cli")]
 fn cmd_history(action: HistoryCommands) -> Result<(), PdfError> {
     match action {
+        HistoryCommands::CellAuthor { file, sheet, row, column } => {
+            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let author = editor.cell_author(sheet, row, column).map_err(PdfError::Unsupported)?;
+            print_json(&author)
+        }
         HistoryCommands::Conflicts { file, transaction } => {
             let id = irondocuments::proposal::parse_id(&transaction).ok_or_else(|| {
                 PdfError::Unsupported(format!(

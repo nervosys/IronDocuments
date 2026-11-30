@@ -788,14 +788,9 @@ pub(crate) fn execute_as(
             else {
                 return error("get_cell_author requires sheet, row and column, counted from 0");
             };
-            if session.workbook().is_none_or(|book| sheet as usize >= book.sheets.len()) {
-                return error("the typed worksheet does not exist");
-            }
             match session.cell_author(sheet, row, column) {
-                Some((author, by_agent, timestamp)) => {
-                    json!({"known": true, "author": author, "by_agent": by_agent, "timestamp": timestamp})
-                }
-                None => json!({"known": false}),
+                Ok(answer) => answer,
+                Err(because) => error(&because),
             }
         }
         "get_slides" => json!({

@@ -49,6 +49,31 @@ mod desktop_sheet;
 
 /// Height of one outline row, matching what the list widget draws.
 const OUTLINE_ROW_HEIGHT: f32 = 24.0;
+const OUTLINE_INDENT: f32 = 16.0;
+
+/// One outline row per block: how deep it sits, whether it is a heading, and its
+/// text. A heading sits one step inside the nearest shallower heading, so a
+/// skipped level does not leave a gap; other blocks sit under the current one.
+fn outline_rows<'a>(blocks: impl Iterator<Item = &'a irondocuments::doc::Block>) -> Vec<(usize, bool, String)> {
+    let mut open: Vec<u8> = Vec::new();
+    blocks
+        .map(|block| {
+            let mut text = String::new();
+            irondocuments::doc::block_text_into(block, &mut text);
+            let text = truncate(text.trim(), 80);
+            if let irondocuments::doc::Block::Heading { level, .. } = block {
+                while open.last().is_some_and(|last| last >= level) {
+                    open.pop();
+                }
+                let depth = open.len();
+                open.push(*level);
+                (depth, true, text)
+            } else {
+                (open.len(), false, text)
+            }
+        })
+        .collect()
+}
 /// Height of one dropdown row in the menu bar.
 const MENU_ROW_HEIGHT: f32 = 30.0;
 /// Width of a dropdown menu.
@@ -172,7 +197,6 @@ struct App {
     hits: Vec<Hit>,
     /// Widget state Dewey keeps on our behalf. `view` takes `&self`, so it
     /// lives behind `RefCell` — the pattern Dewey's own examples use.
-    outline_state: RefCell<ListState>,
     results_state: RefCell<ListState>,
     input_state: RefCell<TextInputState>,
     /// Where each toolbar button was last drawn.
@@ -276,6 +300,7 @@ enum Msg {
     ChooseTheme(Mode),
     RunSearch,
     SelectBlock(usize),
+    OutlineScroll(isize),
     DeleteSelected,
     Save,
     /// Save to a path the person picks.
@@ -362,7 +387,6 @@ impl App {
             pane: Pane::Page,
             query: String::new(),
             hits: Vec::new(),
-            outline_state: RefCell::new(ListState::new()),
             results_state: RefCell::new(ListState::new()),
             input_state: RefCell::new(TextInputState::new()),
             buttons: RefCell::new(Vec::new()),
@@ -1273,12 +1297,28 @@ impl Model for App {
             Msg::SelectBlock(index) => {
                 if let Some(tab) = self.tabs.active_mut() {
                     tab.selected = Some(index);
+                    let section = tab.prose_section;
+                    if let Some(session) = tab.session_mut()
+                        && let Some(page) = session.page_of_block(section, index)
+                    {
+                        session.go_to_page(page);
+                    }
+                }
+            }
+            Msg::OutlineScroll(by) => {
+                let rows = self
+                    .session()
+                    .and_then(|session| session.editable_blocks(self.prose_section()))
+                    .map_or(0, |blocks| blocks.len());
+                if let Some(tab) = self.tabs.active_mut() {
+                    tab.outline_scroll = tab.outline_scroll.saturating_add_signed(by).min(rows.saturating_sub(1));
                 }
             }
             Msg::SelectSection(section) => {
                 if let Some(tab) = self.tabs.active_mut() {
                     tab.prose_section = section;
                     tab.selected = None;
+                    tab.outline_scroll = 0;
                     if let Some(session) = tab.session_mut() && session.is_presentation() {
                         session.go_to_page(section as usize + 1);
                     }
@@ -1551,19 +1591,22 @@ impl Model for App {
                     return Some(Msg::ClosePalette);
                 }
                 self.input_state.borrow_mut().focused = false;
-
-                // A click in the outline selects the row under it. Row height
-                // is the list widget's, so this stays in step with what is
-                // actually drawn rather than assuming a constant.
-                let outline = *self.outline_rect.borrow();
-                if self.pane == Pane::Outline && outline.contains(mouse.position) {
-                    let row = ((mouse.position.y - outline.y) / OUTLINE_ROW_HEIGHT) as usize;
-                    return Some(Msg::SelectBlock(row));
-                }
                 None
             }
             Event::Mouse(mouse) if matches!(mouse.kind, dewey::event::MouseEventKind::Move) => {
                 Some(Msg::Pointer(Some(mouse.position)))
+            }
+            // The wheel over the outline moves it three rows at a time.
+            Event::Mouse(mouse)
+                if self.draft.is_none()
+                    && self.pane == Pane::Outline
+                    && matches!(mouse.kind, dewey::event::MouseEventKind::Scroll { .. })
+                    && self.pointer.is_some_and(|position| self.outline_rect.borrow().contains(position)) =>
+            {
+                let dewey::event::MouseEventKind::Scroll { delta_y, .. } = mouse.kind else {
+                    return None;
+                };
+                (delta_y != 0.0).then(|| Msg::OutlineScroll(-delta_y.signum() as isize * 3))
             }
             // The wheel over the side panel scrolls its list, not the page.
             Event::Mouse(mouse)
@@ -3373,27 +3416,32 @@ impl App {
         *self.outline_rect.borrow_mut() = area;
 
         let blocks = session.editable_blocks(section).unwrap_or_default();
-        let items: Vec<String> = blocks
-            .iter()
-            .map(|(id, block)| {
-                let mut text = String::new();
-                irondocuments::doc::block_text_into(block, &mut text);
-                let text = text.trim();
-                // Attribution in the outline, because "who wrote this" is the
-                // question a document edited by agents raises constantly.
-                match session.attribution(*id) {
-                    Some((who, true, _)) => format!("[{who}] {}", truncate(text, 70)),
-                    _ => truncate(text, 80),
-                }
-            })
-            .collect();
-
-        self.outline_state.borrow_mut().selected = self.selected();
-        List::new(items)
-            .agent_id("outline")
-            .bg(palette.panel)
-            .fg(palette.text)
-            .render(area, frame, &mut self.outline_state.borrow_mut());
+        frame.painter().fill_rect(area, palette.panel, 0.0);
+        let rows = outline_rows(blocks.iter().map(|(_, block)| block));
+        let first = self.tabs.active().map_or(0, |tab| tab.outline_scroll).min(rows.len().saturating_sub(1));
+        let selected = self.selected();
+        for (line, (index, (depth, heading, text))) in rows.into_iter().enumerate().skip(first).enumerate() {
+            let y = area.y + line as f32 * OUTLINE_ROW_HEIGHT;
+            if y + OUTLINE_ROW_HEIGHT > area.bottom() {
+                break;
+            }
+            let row = Rect::new(area.x, y, area.width, OUTLINE_ROW_HEIGHT);
+            let background = if selected == Some(index) { palette.selection } else { palette.panel };
+            self.chip("", "outline", Msg::SelectBlock(index), row, background, palette.text, frame);
+            // Attribution in the outline, because "who wrote this" is the
+            // question a document edited by agents raises constantly.
+            let text = match session.attribution(blocks[index].0) {
+                Some((who, true, _)) => format!("[{who}] {text}"),
+                _ => text,
+            };
+            let indent = 4.0 + depth.min(6) as f32 * OUTLINE_INDENT;
+            let width = (area.width - indent - 4.0).max(0.0);
+            let text = fit_title(frame.painter(), &text, width);
+            Label::new(text)
+                .fg(if heading { palette.text } else { palette.text_muted })
+                .text_size(BODY_TEXT)
+                .render(Rect::new(area.x + indent, y + 3.0, width, 18.0), frame);
+        }
     }
 
     fn view_search(&self, area: Rect, frame: &mut Frame<'_>) {
@@ -5530,6 +5578,56 @@ mod interaction_tests {
         assert_eq!(read["known"], false, "{read}");
         let refused = w.app.run_for_person("get_cell_author", &serde_json::json!({"sheet":9,"row":0,"column":0}));
         assert!(refused["error"].is_string(), "{refused}");
+    }
+
+    #[test]
+    fn the_outline_nests_headings_scrolls_and_a_click_shows_that_page() {
+        let mut markdown = String::from("# Top\n\nintro\n\n### Skipped level\n\ndeep text\n\n## Second\n\n# Next\n\n");
+        for n in 0..120 {
+            markdown.push_str(&format!("Paragraph number {n}.\n\n"));
+        }
+        markdown.push_str("# Far heading\n");
+        let session = Session::open_with_hint(markdown.into_bytes(), Some("long.md")).unwrap();
+        let blocks = session.editable_blocks(0).unwrap();
+        let depths: Vec<(usize, bool)> = outline_rows(blocks.iter().map(|(_, block)| block))
+            .iter()
+            .take(6)
+            .map(|row| (row.0, row.1))
+            .collect();
+        assert_eq!(depths, [(0, true), (1, false), (1, true), (2, false), (1, true), (0, true)]);
+
+        let mut w = window();
+        w.app.open_session(session);
+        w.app.update(Msg::ShowPane(Pane::Outline));
+        w.draw();
+        let last = blocks.len() - 1;
+        // The preview draws the same words; the outline's copy is the leftmost.
+        let x_of = |w: &Window, text: &str| {
+            let x = w.backend.find_text(text).iter().filter_map(|op| match op {
+                RenderOp::Text { position, .. } => Some(position.x),
+                _ => None,
+            }).fold(f32::INFINITY, f32::min);
+            assert!(x.is_finite(), "{text} is not drawn");
+            x
+        };
+        assert!(x_of(&w, "Skipped level") > x_of(&w, "Second") - 1.0);
+        assert!(x_of(&w, "deep text") > x_of(&w, "Skipped level"));
+
+        let inside = centre(*w.app.outline_rect.borrow());
+        w.mouse(MouseEventKind::Move, inside);
+        for _ in 0..60 {
+            w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: -1.0 }, inside);
+        }
+        assert_eq!(w.app.tabs.active().unwrap().outline_scroll, last, "scrolling stops at the last block");
+        w.draw();
+        w.click(Msg::SelectBlock(last));
+        assert_eq!(w.app.selected(), Some(last), "a scrolled row selects its own block");
+        let page = w.app.session().unwrap().page();
+        assert!(page > 1, "the preview turned to the block's page, not page {page}");
+        w.app.update(Msg::OutlineScroll(isize::MIN));
+        w.draw();
+        w.click(Msg::SelectBlock(0));
+        assert_eq!(w.app.session().unwrap().page(), 1);
     }
 
     #[test]

@@ -413,6 +413,16 @@ impl Session {
         self.document.display_list_view(page)
     }
 
+    /// The first page that draws block `block` of `section`.
+    pub fn page_of_block(&self, section: u32, block: usize) -> Option<usize> {
+        (1..=self.page_count()).find(|page| {
+            self.document
+                .edit_regions(*page)
+                .iter()
+                .any(|region| region.section == section && region.block == block)
+        })
+    }
+
     /// The blocks as the edit log currently has them.
     pub fn edit_regions(&self) -> &[irondocuments::typeset::EditRegion] {
         self.document.edit_regions(self.page)

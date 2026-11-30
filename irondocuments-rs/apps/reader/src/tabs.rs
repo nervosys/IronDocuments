@@ -41,6 +41,8 @@ pub struct Tab {
     pub selected: Option<usize>,
     /// The prose section selected in the desktop outline.
     pub prose_section: u32,
+    /// The first outline row shown for this document.
+    pub outline_scroll: usize,
     /// The caption of a compiled preview tab.
     pub preview_title: Option<String>,
     /// The worksheet and cell selected in the desktop grid.
@@ -65,6 +67,7 @@ impl Tab {
             background: None,
             selected: None,
             prose_section: 0,
+            outline_scroll: 0,
             preview_title: None,
             worksheet: 0,
             cell: (0, 0),

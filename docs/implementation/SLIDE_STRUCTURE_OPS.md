@@ -1,7 +1,11 @@
 # Slide structure operations (G6)
 
-Status: design, decided by the owner (new section ops in the op log). Nothing
-below is built yet.
+Status: built. The design was decided by the owner (new section ops in the op
+log). Order-of-work steps 1 to 5 are in place, with `duplicate_slide` added as a
+command that applies as `add_slide` plus `insert_block`, so it adds no operation
+kind. Not done: a check of an exported PPTX or DOCX file (only the text exports
+are tested), and a live-window check of the Slides tab, the notes pane and the
+slide show. The sections below are the design as written beforehand.
 
 ## Problem
 

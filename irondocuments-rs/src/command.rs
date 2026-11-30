@@ -152,6 +152,10 @@ pub enum Command {
     /// Remove a slide. Its blocks stay in the history, so undo restores them.
     /// The last slide of a deck cannot be removed.
     RemoveSlide { id: u32 },
+    /// Copy a slide and put the copy straight after it. Applied as an
+    /// `add_slide` followed by one `insert_block` per block, so the history
+    /// holds only those and no new operation kind.
+    DuplicateSlide { id: u32 },
     /// Move a slide to position `to`.
     MoveSlide { id: u32, to: u32 },
     SetSlideTitle {
@@ -631,6 +635,39 @@ impl StagedCells {
 /// Splits a sheet command's undo payload into the sheet it carries (only a
 /// restored removal has one) and the restore the change applies after it.
 /// The command that makes a slide edit, with every identity and position named.
+/// The commands that copy slide `id`. The blocks go in last first, each at the
+/// head of the new slide, because the identity of an insert is only known once
+/// it is applied and so cannot be named as the next one's anchor.
+fn duplicate_steps(log: &OpLog, id: u32) -> Result<Vec<Command>, Refusal> {
+    let refuse = |because: &str| Refusal { because: because.into() };
+    if log.slide_base().is_none() {
+        return Err(refuse("this document is not a presentation"));
+    }
+    let slides = log.slides();
+    let Some(at) = slides.iter().position(|slide| slide.id == id) else {
+        return Err(refuse("that slide does not exist"));
+    };
+    let copy = crate::slides::next_id(log);
+    let mut steps = vec![Command::AddSlide {
+        at: Some(at as u32 + 1),
+        title: slides[at].title.clone(),
+        notes: Some(slides[at].notes.clone()),
+        id: Some(copy),
+    }];
+    let blocks = log
+        .sections_with_ids()
+        .into_iter()
+        .find(|(section, _)| *section == id)
+        .map(|(_, blocks)| blocks)
+        .unwrap_or_default();
+    steps.extend(blocks.into_iter().rev().map(|(_, block)| Command::InsertBlock {
+        after: None,
+        block,
+        section: Some(copy),
+    }));
+    Ok(steps)
+}
+
 fn slide_command(edit: crate::slides::SlideEdit) -> Command {
     use crate::slides::SlideEdit as E;
     match edit {
@@ -891,7 +928,16 @@ pub(crate) fn stage(
         changed_cells: Vec::new(),
         warnings: Vec::new(),
     };
-    for command in transaction.commands {
+    let mut queue: std::collections::VecDeque<Command> = transaction.commands.into();
+    while let Some(command) = queue.pop_front() {
+        // A duplicate becomes the operations that build the copy, read from the
+        // state this command sees, including earlier commands of the batch.
+        if let Command::DuplicateSlide { id } = command {
+            for step in duplicate_steps(&staged, id)?.into_iter().rev() {
+                queue.push_front(step);
+            }
+            continue;
+        }
         // Only cell writes may stay staged; every other command reads or
         // changes whole sheets, so the workbook must be current first.
         if !matches!(command, Command::SetCell { .. } | Command::ClearCell { .. })
@@ -984,6 +1030,7 @@ pub(crate) fn stage(
                 return Err(refuse("nested undo/redo history is invalid"));
             }
             Command::Recalculate => unreachable!("recalculation is processed above"),
+            Command::DuplicateSlide { .. } => unreachable!("a duplicate is expanded above"),
             Command::ClearCell { sheet, row, column } => {
                 if row >= 1_048_576 || column >= 16_384 {
                     return Err(refuse("the cell is outside supported worksheet bounds"));

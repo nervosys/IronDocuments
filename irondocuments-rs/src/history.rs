@@ -232,6 +232,7 @@ fn command_touch(command: &Command) -> Option<Touch> {
         | Command::RenameSheet { sheet, .. } => Some(Touch::Sheet(*sheet)),
         Command::AddSheet { index, .. } => Some(Touch::Sheet(index.unwrap_or(0))),
         Command::RemoveSlide { id }
+        | Command::DuplicateSlide { id }
         | Command::MoveSlide { id, .. }
         | Command::SetSlideTitle { id, .. }
         | Command::SetSlideNotes { id, .. } => Some(Touch::Slide(*id)),

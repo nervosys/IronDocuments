@@ -444,7 +444,7 @@ pub const RIBBON: &[RibbonGroup] = &[
     // Slides
     RibbonGroup { workspace: SLIDES, tab: "Home", name: "Slides", buttons: &[
         b("slide_new", "New slide", "Ctrl+M", G::Slide, act("execute_transaction")),
-        b("slide_duplicate", "Duplicate slide", "Ctrl+D", G::Slide, plan("duplicate_slide", SECTION)),
+        b("slide_duplicate", "Duplicate slide", "Ctrl+D", G::Slide, act("execute_transaction")),
         b("slide_delete", "Delete slide", "", G::Cross, act("execute_transaction")),
         b("slide_move_up", "Move up", "", G::Generic, act("execute_transaction")),
         b("slide_move_down", "Move down", "", G::Generic, act("execute_transaction")),

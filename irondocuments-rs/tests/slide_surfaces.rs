@@ -25,7 +25,8 @@ fn commands() -> Value {
         {"command": "move_slide", "id": 0, "to": 1},
         {"command": "set_slide_title", "id": 0, "title": "Review"},
         {"command": "set_slide_notes", "id": 1, "notes": "First line\nSecond line"},
-        {"command": "add_slide", "at": 1, "title": "Agenda"}
+        {"command": "add_slide", "at": 1, "title": "Agenda"},
+        {"command": "duplicate_slide", "id": 1}
     ])
 }
 
@@ -57,7 +58,7 @@ fn slide_edits_read_back_the_same_through_the_library_the_cli_and_mcp() {
 
     // The reference itself: Agenda is new, Quarterly moved to the end and was retitled.
     let titles: Vec<&str> = reference.as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
-    assert_eq!(titles, ["Outlook", "Agenda", "Review"], "{reference}");
+    assert_eq!(titles, ["Outlook", "Outlook", "Agenda", "Review"], "{reference}");
     assert_eq!(reference[0]["notes"], "First line\nSecond line");
 
     let mut scratch = Scratch::new("slide-surfaces");
@@ -87,7 +88,7 @@ fn removing_the_last_slide_is_refused_alike_everywhere() {
 fn a_decks_state_lists_the_slide_commands_and_a_document_does_not() {
     let deck = Editor::open(&std::fs::read(deck()).unwrap(), Some("deck.pptx")).unwrap();
     let listed = deck.state()["commands"].to_string();
-    for command in ["add_slide", "remove_slide", "move_slide", "set_slide_title", "set_slide_notes"] {
+    for command in ["add_slide", "duplicate_slide", "remove_slide", "move_slide", "set_slide_title", "set_slide_notes"] {
         assert!(listed.contains(command), "{command} missing from {listed}");
     }
     let document = Editor::open(b"# Title\n\nBody.\n", Some("a.md")).unwrap();

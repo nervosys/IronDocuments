@@ -2162,7 +2162,7 @@ impl App {
                 }
                 self.presenting = true;
             }
-            "slide_new" | "slide_delete" | "slide_move_up" | "slide_move_down" => self.slide_structure(id, label),
+            "slide_new" | "slide_duplicate" | "slide_delete" | "slide_move_up" | "slide_move_down" => self.slide_structure(id, label),
             "doc_style_normal" => self.set_block_style(label, 0),
             "doc_style_heading_1" => self.set_block_style(label, 1),
             "doc_style_heading_2" => self.set_block_style(label, 2),
@@ -2268,7 +2268,7 @@ impl App {
         );
     }
 
-    /// New, delete and move for the slide on screen. Each is one
+    /// New, duplicate, delete and move for the slide on screen. Each is one
     /// `execute_transaction` command as the person, so it is one undo step and
     /// the same call an agent proposes.
     fn slide_structure(&mut self, id: &str, label: &str) {
@@ -2286,6 +2286,11 @@ impl App {
                 serde_json::json!({"command": "add_slide", "at": index + 1}),
                 index + 2,
                 format!("Added slide {}. Undo removes it.", index + 2),
+            ),
+            "slide_duplicate" => (
+                serde_json::json!({"command": "duplicate_slide", "id": current}),
+                index + 2,
+                format!("Duplicated slide {}. Undo removes the copy.", index + 1),
             ),
             "slide_delete" => (
                 serde_json::json!({"command": "remove_slide", "id": current}),

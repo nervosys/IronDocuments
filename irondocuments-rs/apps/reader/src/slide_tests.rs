@@ -205,3 +205,39 @@ fn an_export_follows_the_new_slide_order_titles_and_notes() {
         assert!(out.contains("Open with the outlook"), "{format} drops the edited notes");
     }
 }
+
+#[test]
+fn duplicating_a_slide_copies_its_blocks_in_order_and_undo_and_redo_hold() {
+    let mut deck = deck();
+    let text = |deck: &mut Option<Session>, page: usize| -> Vec<String> {
+        let session = deck.as_mut().unwrap();
+        session.go_to_page(page);
+        session
+            .display_list()
+            .unwrap()
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                RenderOp::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let original = text(&mut deck, 1);
+    assert!(original.len() > 2, "{original:?}");
+    let result = as_person(&mut deck, serde_json::json!({"command":"duplicate_slide","id":0}));
+    assert!(result.get("error").is_none(), "{result}");
+    assert_eq!(slides(&mut deck).as_array().unwrap().len(), 3);
+    assert_ne!(slides(&mut deck)[1]["id"], 0);
+    assert_eq!(text(&mut deck, 2), original, "the copy draws the same blocks in the same order");
+    assert_eq!(text(&mut deck, 1), original);
+
+    deck.as_mut().unwrap().undo_or_redo(1, false).unwrap();
+    assert_eq!(slides(&mut deck).as_array().unwrap().len(), 2);
+    deck.as_mut().unwrap().undo_or_redo(1, true).unwrap();
+    assert_eq!(slides(&mut deck).as_array().unwrap().len(), 3);
+    assert_eq!(text(&mut deck, 2), original, "redo brings the blocks back in order");
+
+    let missing = as_person(&mut deck, serde_json::json!({"command":"duplicate_slide","id":99}));
+    assert!(missing["error"].as_str().unwrap().contains("does not exist"), "{missing}");
+}

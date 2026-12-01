@@ -1216,7 +1216,14 @@ impl Model for App {
                 }
             }
             Msg::RibbonScroll(delta) => {
-                self.ribbon_scroll = (self.ribbon_scroll + delta).max(0.0);
+                // Keep only what the band can show: a stored offset past the end
+                // would leave the other arrow doing nothing for several clicks.
+                let content = chrome::shell(self.last_area.get(), self.inspector_open).content;
+                let band = chrome::ribbon_group_band(content);
+                let tab = self.ribbon_tab_name();
+                let applied = |scroll| ribbon::layout(self.workspace, tab, band, scroll).scroll;
+                let next = applied(applied(self.ribbon_scroll) + delta);
+                self.ribbon_scroll = next;
             }
             Msg::ToggleRibbonPin => {
                 self.ribbon_pinned = !self.ribbon_pinned;
@@ -6030,6 +6037,68 @@ mod interaction_tests {
 
         assert!(!from_ribbon.is_null(), "the ribbon bold is styled");
         assert_eq!(from_ribbon, from_agent);
+    }
+
+    #[test]
+    fn scrolling_past_the_end_of_the_ribbon_is_undone_by_one_click_back() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        for _ in 0..30 {
+            w.click(Msg::RibbonScroll(ribbon::SCROLL_STEP));
+        }
+        let end = w.app.ribbon_scroll;
+        assert!(end > 0.0, "the Home tab overflows");
+        w.click(Msg::RibbonScroll(ribbon::SCROLL_STEP));
+        assert_eq!(w.app.ribbon_scroll, end);
+        w.click(Msg::RibbonScroll(-ribbon::SCROLL_STEP));
+        assert!(w.app.ribbon_scroll < end);
+    }
+
+    #[test]
+    fn cell_borders_are_painted_after_every_cell_fill() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        reveal(&mut w, "cell_border_all");
+        w.click(Msg::Run("cell_border_all"));
+        let cells: Vec<Rect> = w
+            .app
+            .buttons
+            .borrow()
+            .iter()
+            .filter(|(_, msg)| matches!(msg, Msg::SelectCell(..)))
+            .map(|(rect, _)| *rect)
+            .collect();
+        let ops = w.backend.ops();
+        let last_fill = ops
+            .iter()
+            .rposition(|op| matches!(op, RenderOp::FillRect { rect, .. } if cells.contains(rect)))
+            .expect("cells are filled");
+        let a1 = cells[0];
+        let right_edge = ops
+            .iter()
+            .rposition(|op| matches!(op, RenderOp::Line { from, to, .. }
+                if from.x == a1.right() && to.x == a1.right() && from.y == a1.y && to.y == a1.bottom()))
+            .expect("A1's right border is drawn");
+        assert!(right_edge > last_fill, "{right_edge} then {last_fill}");
+    }
+
+    #[test]
+    fn the_grid_draws_a_number_in_its_format_and_the_cell_keeps_the_number() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        let base = w.app.base_revision().unwrap();
+        w.app.run_for_person(
+            "execute_transaction",
+            &serde_json::json!({"base_revision": base, "commands": [
+                {"command": "set_cell", "sheet": 0,
+                 "cell": {"row": 0, "column": 0, "value": {"type": "number", "value": 0.25}}}]}),
+        );
+        reveal(&mut w, "cell_num_percent");
+        w.click(Msg::Run("cell_num_percent"));
+        assert!(w.drawn_exactly("25%"), "{}", w.app.status);
+        let book = w.app.session().unwrap().workbook().unwrap();
+        let cell = book.sheets[0].cell(0, 0).unwrap();
+        assert_eq!(cell.value, irondocuments::sheet::Value::Number(0.25));
     }
 
     #[test]

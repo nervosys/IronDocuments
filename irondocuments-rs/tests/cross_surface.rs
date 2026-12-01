@@ -645,3 +645,57 @@ fn sheet_layout_edits_read_back_the_same_on_cli_and_mcp() {
         assert_eq!(sheets[1]["row_heights"], serde_json::json!([30.0]), "{label}");
     }
 }
+
+/// A look proposed by MCP and accepted with `irondoc proposals accept`. The
+/// reader accepts the same committed file and is held to the same result.
+/// Regenerate both files with `IRON_UPDATE_GOLDEN=1`.
+#[test]
+fn accepting_a_proposed_style_on_the_cli_gives_the_golden_workbook() {
+    let mut scratch = Scratch::new("cross-surface-style");
+    let proposed = fixtures().join("style_proposed.adf");
+    let update = std::env::var("IRON_UPDATE_GOLDEN").as_deref() == Ok("1");
+    if update {
+        let file = scratch.root().join("start.xlsx");
+        std::fs::copy(fixtures().join("start.xlsx"), &file).expect("stage the start file");
+        let output = scratch.root().join("style_proposed.adf");
+        let edge = serde_json::json!({"style": "thin", "color": "#102030"});
+        Mcp::spawn(scratch.root())
+            .tool("set_style", serde_json::json!({
+                "path": file.to_str(), "output": output.to_str(), "rationale": "cross-surface",
+                "sheet": 0, "scope": {"scope": "cells", "range": "A1:B2"},
+                "look": {
+                    "font": {"name": null, "size": 0, "bold": true, "italic": true,
+                             "underline": "single", "strike": false, "color": "#C00000", "script": "baseline"},
+                    "fill": {"pattern": 1, "fg": "#FFEE00", "bg": "auto"},
+                    "border": {"left": edge, "right": edge, "top": edge, "bottom": edge},
+                    "align": {"horizontal": "center", "vertical": "bottom", "wrap": true,
+                              "indent": 0, "rotation": 0}
+                },
+            }))
+            .expect("MCP proposes");
+        std::fs::copy(&output, &proposed).expect("write the proposed fixture");
+    }
+    let path = proposed.to_str().expect("fixture path");
+    let (ok, stdout, stderr) = support::run_cli(&["proposals", "list", path]);
+    assert!(ok, "{stderr}");
+    let listed: Value = serde_json::from_str(&stdout).expect("proposal list JSON");
+    let id = listed["proposals"][0]["id"].clone();
+    let spec = format!("{}:{}", id["counter"], id["actor"]);
+    let accepted = scratch.path("accepted.adf");
+    let (ok, _, stderr) = support::run_cli(&["proposals", "accept", path, &spec, "--output", accepted.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    let after = Cli::new(&scratch).state(&accepted).expect("state after accepting");
+    let view = view_from_state(&after);
+    assert_eq!(view.workbook["sheets"][0]["cells"][0]["style"]["font"]["italic"], true);
+    let golden = serde_json::json!({"proposal": id, "revision": view.revision, "workbook": view.workbook});
+    let golden_path = fixtures().join("style_golden.json");
+    if update {
+        std::fs::write(&golden_path, format!("{}\n", show(&golden))).expect("write golden");
+    } else {
+        let recorded: Value = serde_json::from_str(
+            &std::fs::read_to_string(&golden_path).expect("style_golden.json is missing"),
+        )
+        .expect("style_golden.json is JSON");
+        assert_eq!(show(&golden), show(&recorded), "style_golden.json");
+    }
+}

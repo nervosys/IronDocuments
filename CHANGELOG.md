@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Cell looks in the reader grid
+
+- Numbers show in their number format, text and numbers align as the cell says
+  (or as a spreadsheet does by default), wrapped text wraps, and borders are no
+  longer covered by neighbouring cells.
+- The ribbon's scroll arrows no longer go dead after scrolling past the end.
+
 ### Worksheet order, visibility and sizes (ADF 1.17)
 
 - New commands, on the CLI, MCP and the reader: `move_sheet`, `set_sheet_hidden`

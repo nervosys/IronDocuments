@@ -2935,6 +2935,18 @@ fn format_text(value: &Value, format: &str) -> Result<String, CellError> {
     }
 }
 
+/// A cell's value as a grid shows it: a number in its number format, read as
+/// `TEXT` reads one. Anything else, `General`, and a format this build cannot
+/// read show the value as it is.
+pub fn display_text(value: &Value, number_format: Option<&str>) -> String {
+    match (value, number_format) {
+        (Value::Number(_), Some(code)) if !code.eq_ignore_ascii_case("general") => {
+            format_text(value, code).unwrap_or_else(|_| value.to_text())
+        }
+        _ => value.to_text(),
+    }
+}
+
 /// TEXT for a format of one section: the value shown in its pieces.
 fn format_pieces(value: &Value, pieces: &[FormatPiece]) -> Result<String, CellError> {
     // A text placeholder shows the cell's text as written. A number in such a

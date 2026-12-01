@@ -2,8 +2,8 @@
 //! A bounded viewport over the workbook's sparse cells.
 use super::{App, BODY_TEXT, Msg};
 use dewey::prelude::*;
-use irondocuments::cell_style::{self, BorderStyle, Underline};
-use irondocuments::sheet::{self, Sheet};
+use irondocuments::cell_style::{self, BorderStyle, HAlign, Underline};
+use irondocuments::sheet::{self, Sheet, Value};
 
 const ROW_LIMIT: u32 = 1_048_576;
 const COLUMN_LIMIT: u32 = 16_384;
@@ -379,6 +379,10 @@ impl App {
             x += column_width;
         }
         let mut y = grid.y + ROW_HEIGHT;
+        // Borders and the cursor go on after every fill: a cell painted later
+        // would otherwise cover the right and bottom edges of its neighbour.
+        let mut borders = Vec::new();
+        let mut cursor = None;
         for &(row, row_height) in &rows {
             self.sheet_label(
                 &(row + 1).to_string(),
@@ -394,9 +398,17 @@ impl App {
                 let cell_anchor = anchor(sheet, row, column);
                 let selected = cell_anchor == (selected_row, selected_column)
                     || range.is_some_and(|range| range.contains(row, column));
-                let label = sheet
-                    .cell(row, column)
-                    .map_or_else(String::new, |cell| cell.value.to_text());
+                let held = sheet.cell(row, column);
+                let label = held.map_or_else(String::new, |cell| {
+                    irondocuments::calc::display_text(&cell.value, cell.number_format.as_deref())
+                });
+                // With no stated alignment, numbers sit right, truths and errors
+                // centred, and text left, as a spreadsheet has it.
+                let natural = match held.map(|cell| &cell.value) {
+                    Some(Value::Number(_)) => HAlign::Right,
+                    Some(Value::Bool(_) | Value::Error(_)) => HAlign::Center,
+                    _ => HAlign::Left,
+                };
                 let look = book
                     .effective_style(index, cell_anchor.0, cell_anchor.1)
                     .unwrap_or_default();
@@ -410,11 +422,11 @@ impl App {
                 };
                 let text_colour = rgb_of(&look.font.color)
                     .map_or(palette.text, |[r, g, b]| rgb(r, g, b));
-                self.sheet_cell(&label, rect, background, text_colour, &look, frame);
-                draw_borders(&look, rect, frame);
+                self.sheet_cell(&label, rect, background, text_colour, &look, natural, frame);
                 if selected && cell_anchor == (row, column) {
-                    frame.painter().stroke_rect(rect, palette.accent, 1.5, 0.0);
+                    cursor = Some(rect);
                 }
+                borders.push((look, rect));
                 if let Some(hit) = rect.intersection(&grid) {
                     self.buttons
                         .borrow_mut()
@@ -422,6 +434,12 @@ impl App {
                 }
             }
             y += row_height;
+        }
+        for (look, rect) in &borders {
+            draw_borders(look, *rect, frame);
+        }
+        if let Some(rect) = cursor {
+            frame.painter().stroke_rect(rect, palette.accent, 1.5, 0.0);
         }
         frame.painter().pop_clip();
 
@@ -454,8 +472,11 @@ impl App {
         }
     }
 
-    /// A cell: its fill, then its text in the cell's own weight and decoration. Italic is
-    /// not drawn: the pinned Dewey has no slanted text.
+    /// A cell: its fill, then its text in the cell's own weight, decoration,
+    /// alignment and wrapping. `natural` is the alignment of a value whose look
+    /// states none. Weight and slant are passed on, but the pinned Dewey's
+    /// native renderer draws neither bold nor italic.
+    #[allow(clippy::too_many_arguments)]
     fn sheet_cell(
         &self,
         text: &str,
@@ -463,6 +484,7 @@ impl App {
         bg: Color,
         fg: Color,
         look: &cell_style::Style,
+        natural: HAlign,
         frame: &mut Frame<'_>,
     ) {
         frame.painter().fill_rect(rect, bg, 0.0);
@@ -477,17 +499,47 @@ impl App {
         if look.font.bold {
             style = style.bold();
         }
-        let style = style.resolved_text();
-        let at = Position::new(rect.x + 6.0, rect.y + 5.0);
-        frame.painter().text(at, text, &style);
-        let width = (text.chars().count() as f32 * BODY_TEXT * 0.55).min(rect.width - 8.0);
-        if look.font.underline != Underline::None {
-            let y = rect.y + rect.height - 5.0;
-            frame.painter().line(Position::new(at.x, y), Position::new(at.x + width, y), fg, 1.0);
-        }
-        if look.font.strike {
-            let y = rect.y + rect.height / 2.0;
-            frame.painter().line(Position::new(at.x, y), Position::new(at.x + width, y), fg, 1.0);
+        let mut style = style.resolved_text();
+        style.italic = look.font.italic;
+        let room = (rect.width - 12.0).max(0.0);
+        let mut measure = |line: &str| frame.painter().measure_text(line, &style).width;
+        let lines = if look.align.wrap {
+            wrap_lines(text, room, &mut measure)
+        } else {
+            vec![text.to_string()]
+        };
+        let horizontal = match look.align.horizontal {
+            HAlign::General => natural,
+            stated => stated,
+        };
+        let placed: Vec<(f32, f32, String)> = lines
+            .into_iter()
+            .map(|line| {
+                let width = measure(&line);
+                let x = match horizontal {
+                    HAlign::Right => rect.right() - 6.0 - width,
+                    HAlign::Center | HAlign::CenterContinuous => rect.x + (rect.width - width) / 2.0,
+                    _ => rect.x + 6.0,
+                };
+                // Text too wide for its cell starts at the left edge.
+                (x.max(rect.x + 6.0), width.min(room), line)
+            })
+            .collect();
+        let mut top = rect.y + 5.0;
+        for (x, width, line) in placed {
+            if top >= rect.bottom() {
+                break;
+            }
+            frame.painter().text(Position::new(x, top), &line, &style);
+            if look.font.underline != Underline::None {
+                let y = top + ROW_HEIGHT - 10.0;
+                frame.painter().line(Position::new(x, y), Position::new(x + width, y), fg, 1.0);
+            }
+            if look.font.strike {
+                let y = top + ROW_HEIGHT / 2.0 - 5.0;
+                frame.painter().line(Position::new(x, y), Position::new(x + width, y), fg, 1.0);
+            }
+            top += BODY_TEXT * 1.3;
         }
         frame.painter().pop_clip();
     }
@@ -522,6 +574,25 @@ pub(crate) fn rgb_of(colour: &cell_style::Color) -> Option<[u8; 3]> {
     }
 }
 
+/// `text` broken at spaces into lines no wider than `room`. A single word wider
+/// than that keeps a line of its own. A line break in the text is kept.
+fn wrap_lines(text: &str, room: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.lines() {
+        let mut line = String::new();
+        for word in paragraph.split(' ') {
+            let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if !line.is_empty() && measure(&longer) > room {
+                lines.push(std::mem::replace(&mut line, word.to_string()));
+            } else {
+                line = longer;
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
 /// The colour of a solid fill, if the look has one.
 pub(crate) fn solid_fill(look: &cell_style::Style) -> Option<[u8; 3]> {
     (look.fill.pattern == 1).then(|| rgb_of(&look.fill.fg)).flatten()
@@ -549,6 +620,19 @@ fn draw_borders(look: &cell_style::Style, rect: Rect, frame: &mut Frame<'_>) {
 /// Half of each colour, for a selection over a filled cell.
 fn mix(a: Color, b: Color) -> Color {
     Color::rgba((a.r + b.r) / 2.0, (a.g + b.g) / 2.0, (a.b + b.b) / 2.0, 1.0)
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::wrap_lines;
+
+    #[test]
+    fn wrapping_breaks_at_spaces_and_keeps_a_long_word_whole() {
+        let wide = |line: &str| line.chars().count() as f32;
+        assert_eq!(wrap_lines("one two three", 7.0, wide), ["one two", "three"]);
+        assert_eq!(wrap_lines("a extraordinarily b", 5.0, wide), ["a", "extraordinarily", "b"]);
+        assert_eq!(wrap_lines("up\ndown", 20.0, wide), ["up", "down"]);
+    }
 }
 
 #[cfg(test)]

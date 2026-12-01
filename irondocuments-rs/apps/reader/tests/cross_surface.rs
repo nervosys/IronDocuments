@@ -251,3 +251,22 @@ fn reader_reads_back_the_sheet_layout_edits() {
     assert_eq!(sheets[1]["column_widths"], json!([0.0, 24.0]));
     assert_eq!(sheets[1]["row_heights"], json!([30.0]));
 }
+
+/// The person accepting an MCP style proposal in the reader reaches the
+/// workbook and revision that `irondoc proposals accept` reaches.
+#[test]
+fn reader_accepts_a_proposed_style_into_the_golden_workbook() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
+    let golden: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("style_golden.json")).expect("read style_golden.json"),
+    )
+    .expect("style_golden.json is JSON");
+    let mut reader = Reader { session: None };
+    reader.open(&fixtures.join("style_proposed.adf"));
+    let params = json!({"proposal": golden["proposal"]});
+    let accepted = irondoc_reader::actions::execute_for_person(&mut reader.session, "accept_proposal", &params);
+    assert!(accepted.get("error").is_none(), "{accepted}");
+    let view = reader.current();
+    assert_eq!(view.workbook, golden["workbook"]);
+    assert_eq!(view.revision, golden["revision"]);
+}

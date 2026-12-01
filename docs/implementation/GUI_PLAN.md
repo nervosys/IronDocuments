@@ -692,6 +692,16 @@ content, not bytes, because each acceptance records its own time.
   back identically on the CLI.
 - Exit: spreadsheets look like spreadsheets in the app and in ODS/XLSX export.
 
+**Status (2026-12-01).** Built, with these limits:
+- The pinned Dewey draws neither bold nor italic in the desktop window: its
+  native text renderer ignores weight and slant. The looks are stored and
+  exported.
+- Font colour and fill are one preset each (red, yellow), and neither can be
+  cleared from the ribbon.
+- XLSX export of a look that states no font face or size writes none, and
+  LibreOffice shows such a cell in another typeface. Writing Calibri 11 would
+  stop the look reading back as it was set.
+
 ### G6. Slides MVP (read and text edit, speaker notes, present)
 **Finding (recorded by `apps/reader/src/slide_tests.rs`, 5 tests):**
 - A PPTX slide is one `Section` of kind `Slide`, 960 x 540 points, and one page.

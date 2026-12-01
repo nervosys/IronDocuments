@@ -156,6 +156,7 @@ pub fn typeset(document: &SemanticDoc) -> Typeset {
     for (section_index, section) in document.sections.iter().enumerate() {
         let geometry = section.page_size.unwrap_or_default();
         let mut flow = Flow::new(document, geometry.content_width());
+        flow.positioned = section.kind == SectionKind::Slide;
 
         // A slide or sheet title is the page's heading. A flow section's
         // usually repeats a heading the body already carries -- a .docx names
@@ -333,6 +334,20 @@ enum Item {
     Table(TableBox),
     /// An author-requested page break.
     PageBreak,
+    /// A box placed on a slide, apart from the flow.
+    Frame(FrameBox),
+}
+
+/// A slide frame with its content laid out to its own width. Text running past
+/// the frame's height is still drawn, as a slide program draws it.
+#[derive(Debug, Clone)]
+struct FrameBox {
+    /// From the slide's top left corner, in points.
+    x: f64,
+    y: f64,
+    width: f64,
+    z: u32,
+    items: Vec<Item>,
 }
 
 impl Item {
@@ -341,6 +356,8 @@ impl Item {
         match self {
             Item::Line(line) => line.height,
             Item::Gap(height) => *height,
+            // Takes no room in the flow.
+            Item::Frame(_) => 0.0,
             Item::Rule => RULE_WIDTH * 4.0,
             Item::Image { height, .. } => *height,
             Item::Table(table) => table.height(),
@@ -392,6 +409,8 @@ struct Flow<'a> {
     /// Width available to content.
     width: f64,
     items: Vec<Item>,
+    /// Whether this is a slide, where a frame is placed rather than flowed.
+    positioned: bool,
 }
 
 impl<'a> Flow<'a> {
@@ -400,6 +419,7 @@ impl<'a> Flow<'a> {
             document,
             width: width.max(24.0),
             items: Vec::new(),
+            positioned: false,
         }
     }
 
@@ -499,6 +519,20 @@ impl<'a> Flow<'a> {
                 self.gap(BODY_SIZE * 0.4);
             }
             Block::PageBreak => self.items.push(Item::PageBreak),
+            // On a slide the box goes where it says. Anywhere else there is no
+            // slide to place it on, so its blocks flow.
+            Block::Frame(frame) if self.positioned => {
+                let mut inner = Flow::new(self.document, frame.width);
+                inner.blocks(&frame.blocks, 0.0);
+                self.items.push(Item::Frame(FrameBox {
+                    x: frame.x,
+                    y: frame.y,
+                    width: frame.width,
+                    z: frame.z,
+                    items: inner.finish(),
+                }));
+            }
+            Block::Frame(frame) => self.blocks(&frame.blocks, indent),
         }
     }
 
@@ -1196,6 +1230,9 @@ fn paginate(
                 continue;
             }
 
+            // Placed apart from the flow: the cursor does not move.
+            item @ Item::Frame(_) => page.placed.push(Placed { top: 0.0, item }),
+
             item => {
                 let height = item.height();
                 // Never break a page for a gap: whitespace at a page boundary
@@ -1294,142 +1331,178 @@ fn emit_page(page: Page, document: &SemanticDoc, output: &mut Typeset) {
     let mut v_lines: Vec<Seg> = Vec::new();
     let mut images: Vec<PageImage> = Vec::new();
 
-    for placed in &page.placed {
-        match &placed.item {
-            Item::Line(line) => {
-                let first_op = ops.len();
-                emit_line(
-                    line,
-                    &page,
+    // A frame is drawn as a page of its own over this one: its margins are its
+    // position, so the same placing code serves both. Lowest `z` first.
+    let mut boxes: Vec<&FrameBox> = page
+        .placed
+        .iter()
+        .filter_map(|placed| match &placed.item {
+            Item::Frame(frame) => Some(frame),
+            _ => None,
+        })
+        .collect();
+    boxes.sort_by_key(|frame| frame.z);
+    let frames: Vec<Page> = boxes
+        .into_iter()
+        .map(|frame| {
+            let geometry = PageSize {
+                width: page.geometry.width,
+                height: page.geometry.height,
+                margin_left: frame.x,
+                margin_right: page.geometry.width - frame.x - frame.width,
+                margin_top: frame.y,
+                margin_bottom: 0.0,
+            };
+            let mut part = Page::new(geometry);
+            for item in &frame.items {
+                let top = part.cursor;
+                part.cursor += item.height();
+                part.placed.push(Placed { top, item: item.clone() });
+            }
+            part
+        })
+        .collect();
+
+    for part in std::iter::once(&page).chain(&frames) {
+        for placed in &part.placed {
+            match &placed.item {
+                Item::Line(line) => {
+                    let first_op = ops.len();
+                    emit_line(
+                        line,
+                        part,
+                        placed.top,
+                        page_number,
+                        &mut text_content,
+                        &mut ops,
+                        &mut output.annotations,
+                    );
+                    if let Some(EditSource { section, block, first, last }) = line.source
+                        && let Some(offset) = line.pieces.first().and_then(|piece| piece.source_offset)
+                    {
+                        let mut left = f64::INFINITY;
+                        let mut right = f64::NEG_INFINITY;
+                        for piece in line.pieces.iter().filter(|piece| !piece.hidden) {
+                            left = left.min(piece.x);
+                            right = right.max(piece.x + piece.width);
+                        }
+                        if left.is_finite() {
+                            let bounds = [
+                                part.left(left),
+                                part.flip(placed.top + line.height),
+                                part.left(right.max(left + 1.0)),
+                                part.flip(placed.top),
+                            ];
+                            let runs = line.pieces.iter()
+                                .filter(|piece| !piece.hidden && !piece.text.trim().is_empty())
+                                .zip(ops[first_op..].iter().enumerate().filter(|(_, op)| matches!(op, RenderOp::Text { .. })))
+                                .filter_map(|(piece, (index, _))| Some(EditRun {
+                                    display_op: first_op + index,
+                                    offset: piece.source_offset?,
+                                }))
+                                .collect();
+                            let edit_line = EditLine { bounds, offset, runs };
+                            if let Some(region) = edit_regions.last_mut()
+                                && (region.section, region.block) == (section, block)
+                            {
+                                region.bounds[0] = region.bounds[0].min(bounds[0]);
+                                region.bounds[1] = region.bounds[1].min(bounds[1]);
+                                region.bounds[2] = region.bounds[2].max(bounds[2]);
+                                region.bounds[3] = region.bounds[3].max(bounds[3]);
+                                region.lines.push(edit_line);
+                                region.display_ops.end = ops.len();
+                                region.ends_block = last;
+                            } else {
+                                edit_regions.push(EditRegion {
+                                    section,
+                                    block,
+                                    bounds,
+                                    lines: vec![edit_line],
+                                    display_ops: first_op..ops.len(),
+                                    starts_block: first,
+                                    ends_block: last,
+                                    page_remaining: part.remaining(),
+                                });
+                            }
+                        }
+                    }
+                }
+                Item::Gap(_) | Item::PageBreak => {}
+                // Drawn after the flow, each as a part of its own.
+                Item::Frame(_) => {}
+                Item::Rule => {
+                    let y = part.flip(placed.top + RULE_WIDTH * 2.0);
+                    let left = part.left(0.0);
+                    let right = part.left(part.geometry.content_width());
+                    ops.push(RenderOp::Stroke {
+                        subpaths: vec![vec![[left, y], [right, y]]],
+                        color: [0.6, 0.6, 0.6, 1.0],
+                        width: RULE_WIDTH,
+                    });
+                    h_lines.push(Seg {
+                        x0: left,
+                        y0: y,
+                        x1: right,
+                        y1: y,
+                    });
+                }
+                Item::Image {
+                    asset_id,
+                    alt,
+                    width,
+                    height,
+                } => {
+                    let x = part.left(0.0);
+                    let y = part.flip(placed.top + height);
+                    ops.push(RenderOp::Image {
+                        x,
+                        y,
+                        w: *width,
+                        h: *height,
+                        name: asset_id.clone(),
+                        // We lay out our own documents; nothing here fades a
+                        // picture behind the text, and nothing stencils one.
+                        alpha: 1.0,
+                        tint: None,
+                        // Upright: we lay out our own documents.
+                        mat: Some([*width, 0.0, 0.0, *height]),
+                    });
+                    if let Some(image) = page_image(document, asset_id, x, y, *width, *height)
+                        && !images.iter().any(|existing| existing.name == image.name)
+                    {
+                        images.push(image);
+                    }
+                    // The words a picture has. They are not painted -- the picture
+                    // is -- but this list is what a reader extracts from, and
+                    // without them the only description of a figure reached the
+                    // Markdown and no chunk, so the figure could be read about and
+                    // not retrieved.
+                    if let Some(alt) = alt.as_ref().filter(|alt| !alt.trim().is_empty()) {
+                        text_content.push(TextBlock {
+                            reference: false,
+                            text: alt.clone(),
+                            x,
+                            y,
+                            width: *width,
+                            height: *height,
+                            font_size: BODY_SIZE,
+                            font_name: String::new(),
+                            page_number,
+                        });
+                    }
+                }
+                Item::Table(table) => emit_table(
+                    table,
+                    part,
                     placed.top,
                     page_number,
                     &mut text_content,
                     &mut ops,
+                    &mut h_lines,
+                    &mut v_lines,
                     &mut output.annotations,
-                );
-                if let Some(EditSource { section, block, first, last }) = line.source
-                    && let Some(offset) = line.pieces.first().and_then(|piece| piece.source_offset)
-                {
-                    let mut left = f64::INFINITY;
-                    let mut right = f64::NEG_INFINITY;
-                    for piece in line.pieces.iter().filter(|piece| !piece.hidden) {
-                        left = left.min(piece.x);
-                        right = right.max(piece.x + piece.width);
-                    }
-                    if left.is_finite() {
-                        let bounds = [
-                            page.left(left),
-                            page.flip(placed.top + line.height),
-                            page.left(right.max(left + 1.0)),
-                            page.flip(placed.top),
-                        ];
-                        let runs = line.pieces.iter()
-                            .filter(|piece| !piece.hidden && !piece.text.trim().is_empty())
-                            .zip(ops[first_op..].iter().enumerate().filter(|(_, op)| matches!(op, RenderOp::Text { .. })))
-                            .filter_map(|(piece, (index, _))| Some(EditRun {
-                                display_op: first_op + index,
-                                offset: piece.source_offset?,
-                            }))
-                            .collect();
-                        let edit_line = EditLine { bounds, offset, runs };
-                        if let Some(region) = edit_regions.last_mut()
-                            && (region.section, region.block) == (section, block)
-                        {
-                            region.bounds[0] = region.bounds[0].min(bounds[0]);
-                            region.bounds[1] = region.bounds[1].min(bounds[1]);
-                            region.bounds[2] = region.bounds[2].max(bounds[2]);
-                            region.bounds[3] = region.bounds[3].max(bounds[3]);
-                            region.lines.push(edit_line);
-                            region.display_ops.end = ops.len();
-                            region.ends_block = last;
-                        } else {
-                            edit_regions.push(EditRegion {
-                                section,
-                                block,
-                                bounds,
-                                lines: vec![edit_line],
-                                display_ops: first_op..ops.len(),
-                                starts_block: first,
-                                ends_block: last,
-                                page_remaining: page.remaining(),
-                            });
-                        }
-                    }
-                }
+                ),
             }
-            Item::Gap(_) | Item::PageBreak => {}
-            Item::Rule => {
-                let y = page.flip(placed.top + RULE_WIDTH * 2.0);
-                let left = page.left(0.0);
-                let right = page.left(page.geometry.content_width());
-                ops.push(RenderOp::Stroke {
-                    subpaths: vec![vec![[left, y], [right, y]]],
-                    color: [0.6, 0.6, 0.6, 1.0],
-                    width: RULE_WIDTH,
-                });
-                h_lines.push(Seg {
-                    x0: left,
-                    y0: y,
-                    x1: right,
-                    y1: y,
-                });
-            }
-            Item::Image {
-                asset_id,
-                alt,
-                width,
-                height,
-            } => {
-                let x = page.left(0.0);
-                let y = page.flip(placed.top + height);
-                ops.push(RenderOp::Image {
-                    x,
-                    y,
-                    w: *width,
-                    h: *height,
-                    name: asset_id.clone(),
-                    // We lay out our own documents; nothing here fades a
-                    // picture behind the text, and nothing stencils one.
-                    alpha: 1.0,
-                    tint: None,
-                    // Upright: we lay out our own documents.
-                    mat: Some([*width, 0.0, 0.0, *height]),
-                });
-                if let Some(image) = page_image(document, asset_id, x, y, *width, *height)
-                    && !images.iter().any(|existing| existing.name == image.name)
-                {
-                    images.push(image);
-                }
-                // The words a picture has. They are not painted -- the picture
-                // is -- but this list is what a reader extracts from, and
-                // without them the only description of a figure reached the
-                // Markdown and no chunk, so the figure could be read about and
-                // not retrieved.
-                if let Some(alt) = alt.as_ref().filter(|alt| !alt.trim().is_empty()) {
-                    text_content.push(TextBlock {
-                        reference: false,
-                        text: alt.clone(),
-                        x,
-                        y,
-                        width: *width,
-                        height: *height,
-                        font_size: BODY_SIZE,
-                        font_name: String::new(),
-                        page_number,
-                    });
-                }
-            }
-            Item::Table(table) => emit_table(
-                table,
-                &page,
-                placed.top,
-                page_number,
-                &mut text_content,
-                &mut ops,
-                &mut h_lines,
-                &mut v_lines,
-                &mut output.annotations,
-            ),
         }
     }
 

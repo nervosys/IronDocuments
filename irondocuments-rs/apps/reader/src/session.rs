@@ -269,6 +269,18 @@ impl Session {
         })
     }
 
+    /// The frames placed on the slide with identity `slide`, in block order.
+    pub fn frames(&self, slide: u32) -> Vec<(OpId, irondocuments::doc::Frame)> {
+        self.editable_blocks(slide)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(id, block)| match block {
+                Block::Frame(frame) => Some((id, frame)),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn section_count(&self) -> usize {
         self.document.section_count().max(1)
     }
@@ -559,6 +571,11 @@ impl Session {
 
     pub fn export_docx(&self) -> Result<Vec<u8>, PdfError> {
         irondocuments::writer::docx(&self.materialized())
+    }
+
+    /// The deck as PowerPoint, refused by name for content it cannot hold.
+    pub fn export_pptx(&self) -> Result<Vec<u8>, PdfError> {
+        irondocuments::writer::pptx(&self.materialized())
     }
 
     /// Who last touched a node, and when.

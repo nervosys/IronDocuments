@@ -158,7 +158,13 @@ pub const VERSION_MAJOR: u16 = 1;
 // further kinds of the tag 17 operation. A minor 16 reader cannot decode those
 // kinds, so it refuses the file. Only a file holding one is stamped 17; every
 // other file keeps its minor.
-pub const VERSION_MINOR: u16 = 17;
+// Minor 18 adds the slide frame block, tag 10, and the command that places one.
+// A minor 17 reader meets an unknown block tag and refuses the file. Only a file
+// holding a frame, in its content or its log, is stamped 18.
+pub const VERSION_MINOR: u16 = 18;
+
+/// The minor a file holding a slide frame is written under.
+pub const MINOR_WITH_FRAMES: u16 = 18;
 
 /// The minor a log moving, hiding or resizing a worksheet is written under.
 pub const MINOR_WITH_SHEET_LAYOUT: u16 = 17;

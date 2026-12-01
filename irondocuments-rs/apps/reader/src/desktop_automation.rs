@@ -384,6 +384,24 @@ impl App {
                     }
                 }
             }
+            // Press on a control, move by dx, dy pixels and release.
+            Some("drag") => {
+                let found = request["control"]
+                    .as_str()
+                    .and_then(|name| self.controls().into_iter().find(|(drawn, _)| drawn == name));
+                match (found, number("dx"), number("dy")) {
+                    (Some((_, rect)), Some(dx), Some(dy)) => {
+                        let start = Position::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+                        let end = Position::new(start.x + dx, start.y + dy);
+                        let mouse = |kind, position| Event::Mouse(MouseEvent { kind, position, modifiers: KeyModifiers::empty() });
+                        let sent = self.inject(mouse(MouseEventKind::Click(MouseButton::Left), start), &mut commands);
+                        self.inject(mouse(MouseEventKind::Move, end), &mut commands);
+                        self.inject(mouse(MouseEventKind::Release(MouseButton::Left), end), &mut commands);
+                        json!({"sent": sent, "status": self.status})
+                    }
+                    _ => json!({"error": "drag requires a drawn control, dx and dy"}),
+                }
+            }
             Some("key") => match request["key"].as_str().and_then(key_code) {
                 None => json!({"error": "key requires a key such as \"a\", \"Enter\" or \"F5\""}),
                 Some(code) => {

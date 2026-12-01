@@ -808,6 +808,7 @@ Two
                     Block::Quote { .. } => "quote",
                     Block::Code { .. } => "code",
                     Block::PageBreak => "break",
+                    Block::Frame(_) => "frame",
                     _ => "other",
                 })
                 .collect()

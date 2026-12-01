@@ -699,3 +699,41 @@ fn accepting_a_proposed_style_on_the_cli_gives_the_golden_workbook() {
         assert_eq!(show(&golden), show(&recorded), "style_golden.json");
     }
 }
+
+/// Every part of a PPTX package, by name. The packaging itself is not compared.
+fn pptx_parts(bytes: &[u8]) -> Value {
+    let archive = irondocuments::container::zip::ZipArchive::open(bytes).expect("a zip package");
+    let mut parts = serde_json::Map::new();
+    for name in archive.names() {
+        let content = archive.read(name).expect("a readable part");
+        parts.insert(name.to_string(), Value::String(String::from_utf8_lossy(&content).into_owned()));
+    }
+    Value::Object(parts)
+}
+
+/// A deck with a placed text box converted with `irondoc convert`. The reader
+/// exports the same committed deck and is held to the same parts.
+/// Regenerate with `IRON_UPDATE_GOLDEN=1`.
+#[test]
+fn converting_a_framed_deck_on_the_cli_gives_the_golden_pptx_parts() {
+    let scratch = Scratch::new("cross-surface-pptx");
+    let source = fixtures().join("deck_framed.adf");
+    let output = scratch.root().join("deck.pptx");
+    let (ok, _, stderr) = support::run_cli(&[
+        "convert", source.to_str().expect("fixture path"), "--to", "pptx", "--output", output.to_str().unwrap(),
+    ]);
+    assert!(ok, "{stderr}");
+    let parts = pptx_parts(&std::fs::read(output).expect("the exported deck"));
+    let slide = parts["ppt/slides/slide1.xml"].as_str().expect("slide 1");
+    assert!(slide.contains("A placed text box"), "{slide}");
+    let golden = fixtures().join("deck_pptx_golden.json");
+    if std::env::var("IRON_UPDATE_GOLDEN").as_deref() == Ok("1") {
+        std::fs::write(&golden, format!("{}\n", show(&parts))).expect("write golden");
+    } else {
+        let recorded: Value = serde_json::from_str(
+            &std::fs::read_to_string(&golden).expect("deck_pptx_golden.json is missing"),
+        )
+        .expect("deck_pptx_golden.json is JSON");
+        assert_eq!(show(&parts), show(&recorded), "deck_pptx_golden.json");
+    }
+}

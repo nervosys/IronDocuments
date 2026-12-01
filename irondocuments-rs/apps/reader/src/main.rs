@@ -47,6 +47,7 @@ use desktop_backend::{Activity, Backend};
 use desktop_edit::{EditorRow, InlineCaret, InlineTarget};
 use desktop_live::{InlineExit, InlineMetrics, InlinePageMove, InlineRow, LivePage};
 mod desktop_sheet;
+mod desktop_frames;
 
 /// Height of one outline row, matching what the list widget draws.
 const OUTLINE_ROW_HEIGHT: f32 = 24.0;
@@ -217,6 +218,11 @@ struct App {
     inspector_open: bool,
     /// The slide show is running: the page fills the window, with no chrome.
     presenting: bool,
+    /// The slide frame the person picked, and the drag under way on it.
+    pick: Option<desktop_frames::Pick>,
+    grab: Option<desktop_frames::Grab>,
+    /// Where the page was last drawn, to turn pixels back into points.
+    page_transform: Cell<Option<canvas::Transform>>,
     /// Which panel the right-hand side shows.
     side_panel: SidePanel,
     /// Rows the side list is scrolled past, and the proposal opened in it.
@@ -271,6 +277,19 @@ struct App {
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
     New(&'static str),
+    /// A frame on the slide, as drawn; a press on it becomes `GrabFrame`.
+    PickFrame(usize),
+    /// The picked frame's resize handle.
+    SizeFrame(usize),
+    /// Pick a frame and start dragging it, or with `resize` its corner.
+    GrabFrame(usize, bool, Position),
+    /// The pointer was released after `GrabFrame`.
+    DropFrame(Position),
+    /// Move, or with the first field resize, the picked frame one step.
+    NudgeFrame(bool, i8, i8),
+    DeleteFrame,
+    EditFrame,
+    UnpickFrame,
     /// Ask the operating system for a file to open.
     OpenDialog,
     NextPage,
@@ -412,6 +431,9 @@ impl App {
             workspace: Workspace::Documents,
             inspector_open: true,
             presenting: false,
+            pick: None,
+            grab: None,
+            page_transform: Cell::new(None),
             side_panel: SidePanel::default(),
             side_scroll: 0,
             selected_proposal: None,
@@ -542,6 +564,7 @@ impl App {
             "export_xlsx" => Msg::Export("xlsx".into()),
             "export_ods" => Msg::Export("ods".into()),
             "export_docx" => Msg::Export("docx".into()),
+            "export_pptx" => Msg::Export("pptx".into()),
             "export_html" => Msg::Export("html".into()),
             "export_text" => Msg::Export("text".into()),
             "sheet_calculate" => Msg::FormulaCalculator,
@@ -591,7 +614,8 @@ impl App {
             Some(Format::Markdown) => "markdown",
             Some(Format::Text) => "text",
             Some(Format::Html) => "html",
-            Some(Format::Ppt | Format::Pptx | Format::Odp | Format::Pdf) => "markdown",
+            Some(Format::Ppt | Format::Pptx | Format::Odp) => "pptx",
+            Some(Format::Pdf) => "markdown",
             _ if self.session().and_then(Session::workbook).is_some() => "xlsx",
             _ => "docx",
         }
@@ -1280,6 +1304,15 @@ impl Model for App {
                 let result = self.run_for_person("goto_page", &serde_json::json!({"page": page}));
                 self.status = outcome(&result, format!("Slide {page}."));
             }
+            Msg::GrabFrame(index, resize, at) => self.grab_frame(index, resize, at),
+            // Without a position there is nothing to drag: pick only.
+            Msg::PickFrame(index) => self.grab_frame(index, false, Position::new(0.0, 0.0)),
+            Msg::SizeFrame(index) => self.grab_frame(index, true, Position::new(0.0, 0.0)),
+            Msg::DropFrame(at) => self.drop_frame(at),
+            Msg::NudgeFrame(resize, right, down) => self.nudge_frame(resize, right, down),
+            Msg::DeleteFrame => self.delete_frame(),
+            Msg::EditFrame => self.begin_frame_edit(),
+            Msg::UnpickFrame => self.unpick_frame(),
             Msg::EndPresent => {
                 self.presenting = false;
                 self.status = "Slide show ended.".into();
@@ -1646,6 +1679,11 @@ impl App {
             // Dewey delivers a tick at about 60 Hz; autosave checks on each.
             Event::Tick => Some(Msg::AutosaveTick),
             Event::Mouse(ref mouse) if mouse.is_click() && self.presenting => Some(Msg::NextPage),
+            Event::Mouse(ref mouse)
+                if self.grab.is_some() && matches!(mouse.kind, dewey::event::MouseEventKind::Release(_)) =>
+            {
+                Some(Msg::DropFrame(mouse.position))
+            }
             Event::Mouse(ref mouse) if mouse.is_click() => {
                 let hit = self
                     .buttons
@@ -1679,8 +1717,17 @@ impl App {
                     return hit.filter(|msg| matches!(msg, Msg::CommitDraft | Msg::ReplaceOne | Msg::CancelDraft))
                         .or_else(|| self.editor_rows.borrow().iter().find_map(|row| row.caret(mouse.position)).map(Msg::EditCaret));
                 }
+                match hit {
+                    Some(Msg::PickFrame(index)) => return Some(Msg::GrabFrame(index, false, mouse.position)),
+                    Some(Msg::SizeFrame(index)) => return Some(Msg::GrabFrame(index, true, mouse.position)),
+                    _ => {}
+                }
                 if hit.is_some() {
                     return hit;
+                }
+                // A click on empty space lets go of the picked frame.
+                if self.picked_frame().is_some() && self.open_menu.is_none() && self.command_palette.is_none() {
+                    return Some(Msg::UnpickFrame);
                 }
                 // The close prompt must be answered with its buttons.
                 if self.confirm_close.is_some() {
@@ -1804,6 +1851,12 @@ impl App {
             };
         }
         let searching = self.pane == Pane::Search;
+        if self.pane == Pane::Page
+            && self.open_menu.is_none()
+            && let Some(message) = self.frame_key(code, modifiers)
+        {
+            return Some(message);
+        }
         if self.pane == Pane::Page && self.active_cell().is_some() && self.open_menu.is_none() {
             if modifiers.contains(KeyModifiers::SHIFT) {
                 let extend = match code {
@@ -2280,6 +2333,8 @@ impl App {
             }
             "cell_recalc" => self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"})),
             "slide_notes" => self.begin_slide_edit(true),
+            "slide_text_box" => self.add_text_box(),
+            "slide_arrange" => self.begin_frame_geometry(),
             "slide_from_start" | "slide_from_current" => {
                 let has_slides = self.session().is_some_and(|session| !session.slides().is_empty());
                 if !has_slides {
@@ -3334,6 +3389,9 @@ impl App {
                         self.update_inline_view(session, area, list, textures);
                     }
                 }
+                if self.pane == Pane::Page && !self.presenting {
+                    self.view_frames(transform, area, frame);
+                }
             }
             // Formats with no geometry are not a failure — the crate's standing
             // rule is to say so rather than invent coordinates.
@@ -3685,6 +3743,7 @@ fn export_bytes(session: &Session, to: &str) -> std::result::Result<Vec<u8>, Str
         "xlsx" => session.export_xlsx(),
         "ods" => session.export_ods(),
         "docx" => session.export_docx(),
+        "pptx" => session.export_pptx(),
         _ => session.export(to).map(String::into_bytes),
     }.map_err(|why| format!("Could not export: {why}"))
 }
@@ -5678,6 +5737,110 @@ mod interaction_tests {
         assert!(w.app.buttons.borrow().iter().all(|(_, msg)| *msg != Msg::Decide(id, true)));
         w.click(Msg::Decide(id, false));
         assert_eq!(w.app.status, "The proposal is rejected.");
+    }
+
+    /// A deck on screen with one new text box picked.
+    fn deck_with_a_box() -> Window {
+        let mut w = window();
+        w.app.open_path(&format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR")));
+        w.draw();
+        let _ = w.app.update(Msg::Ribbon("slide_text_box"));
+        w.draw();
+        w
+    }
+
+    fn boxes(w: &Window) -> Vec<irondocuments::doc::Frame> {
+        w.app.slide_frames().map_or_else(Vec::new, |(_, frames)| frames.into_iter().map(|(_, frame)| frame).collect())
+    }
+
+    fn place(frame: &irondocuments::doc::Frame) -> [f64; 4] {
+        [frame.x, frame.y, frame.width, frame.height]
+    }
+
+    fn press(w: &mut Window, event: Event) {
+        if let Some(message) = w.app.route_event(event) {
+            let _ = w.app.update(message);
+        }
+        w.draw();
+    }
+
+    fn key(w: &mut Window, code: KeyCode, modifiers: KeyModifiers) {
+        press(w, Event::Key(KeyEvent { code, modifiers, kind: dewey::event::KeyEventKind::Press }));
+    }
+
+    fn drag(w: &mut Window, control: Msg, dx: f32, dy: f32) {
+        let rect = w.app.buttons.borrow().iter().find(|(_, msg)| *msg == control).unwrap().0;
+        let from = Position::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        let to = Position::new(from.x + dx, from.y + dy);
+        for (kind, position) in [
+            (dewey::event::MouseEventKind::Click(dewey::event::MouseButton::Left), from),
+            (dewey::event::MouseEventKind::Move, to),
+            (dewey::event::MouseEventKind::Release(dewey::event::MouseButton::Left), to),
+        ] {
+            press(w, Event::Mouse(dewey::event::MouseEvent { kind, position, modifiers: KeyModifiers::empty() }));
+        }
+    }
+
+    #[test]
+    fn a_text_box_is_added_moved_by_the_arrows_and_each_step_undoes() {
+        let mut w = deck_with_a_box();
+        assert_eq!(boxes(&w).len(), 1, "{}", w.app.status);
+        let start = place(&boxes(&w)[0]);
+        assert!(w.drawn("Text"));
+        key(&mut w, KeyCode::Right, KeyModifiers::empty());
+        key(&mut w, KeyCode::Down, KeyModifiers::SHIFT);
+        let after = place(&boxes(&w)[0]);
+        assert_eq!(after, [start[0] + 8.0, start[1], start[2], start[3] + 8.0], "{}", w.app.status);
+        let _ = w.app.update(Msg::Undo);
+        assert_eq!(place(&boxes(&w)[0])[3], start[3], "one undo takes back one step");
+        let _ = w.app.update(Msg::Undo);
+        assert_eq!(place(&boxes(&w)[0]), start);
+        key(&mut w, KeyCode::Delete, KeyModifiers::empty());
+        assert!(boxes(&w).is_empty(), "{}", w.app.status);
+        let _ = w.app.update(Msg::Undo);
+        assert_eq!(boxes(&w).len(), 1);
+    }
+
+    #[test]
+    fn dragging_a_frame_moves_it_and_dragging_its_corner_resizes_it() {
+        let mut w = deck_with_a_box();
+        let start = place(&boxes(&w)[0]);
+        let scale = f64::from(w.app.page_transform.get().unwrap().scale);
+        drag(&mut w, Msg::PickFrame(0), 40.0, 20.0);
+        let moved = place(&boxes(&w)[0]);
+        assert!((moved[0] - start[0] - 40.0 / scale).abs() < 0.5, "{moved:?} from {start:?}");
+        assert!((moved[1] - start[1] - 20.0 / scale).abs() < 0.5, "{moved:?}");
+        assert_eq!(&moved[2..], &start[2..]);
+        drag(&mut w, Msg::SizeFrame(0), 30.0, 0.0);
+        let sized = place(&boxes(&w)[0]);
+        assert_eq!(&sized[..2], &moved[..2]);
+        assert!((sized[2] - moved[2] - 30.0 / scale).abs() < 0.5, "{sized:?}");
+        // A press without movement picks and changes nothing.
+        let revision = w.app.base_revision();
+        drag(&mut w, Msg::PickFrame(0), 0.0, 0.0);
+        assert_eq!(w.app.base_revision(), revision);
+    }
+
+    #[test]
+    fn a_text_box_takes_typed_words_and_typed_geometry() {
+        let mut w = deck_with_a_box();
+        key(&mut w, KeyCode::Enter, KeyModifiers::empty());
+        assert!(w.drawn("Text box"), "{}", w.app.status);
+        let _ = w.app.update(Msg::DraftText("Words in the box".into()));
+        let _ = w.app.update(Msg::CommitDraft);
+        w.draw();
+        let mut words = String::new();
+        irondocuments::doc::block_text_into(&boxes(&w)[0].blocks[0], &mut words);
+        assert_eq!(words.trim(), "Words in the box", "{}", w.app.status);
+        let _ = w.app.update(Msg::Ribbon("slide_arrange"));
+        w.draw();
+        assert!(w.drawn("Left, top, width, height"), "{}", w.app.status);
+        for _ in 0..60 {
+            key(&mut w, KeyCode::Backspace, KeyModifiers::empty());
+        }
+        let _ = w.app.update(Msg::DraftText("10, 20, 300, 40".into()));
+        let _ = w.app.update(Msg::CommitDraft);
+        assert_eq!(place(&boxes(&w)[0]), [10.0, 20.0, 300.0, 40.0], "{}", w.app.status);
     }
 
     #[test]

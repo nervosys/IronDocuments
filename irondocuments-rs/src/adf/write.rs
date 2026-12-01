@@ -17,12 +17,14 @@ use super::oplog::OpLog;
 use super::provenance::{self, Provenance};
 use super::styles;
 use super::wire::Writer;
+use crate::doc::holds_frame;
+
 use super::{
     ChunkEntry, ChunkKind, Header, MINOR_WITH_COALESCING, MINOR_WITH_PROPOSALS, MINOR_WITH_SCHEMA3_RETRY,
     MINOR_WITH_SECTIONS, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR, chunk_flags,
 };
 
-/// The minor a file needs for `log`: 17 when it moves, hides or resizes a
+/// The minor a file needs for `log`: 18 when it holds a slide frame, 17 when it moves, hides or resizes a
 /// worksheet, 16 when it edits slides, 15 when it holds the style base marker, 14
 /// when the log adds, removes or renames a worksheet, 13 when it holds a
 /// compaction record, 12 when it holds an undo
@@ -31,6 +33,7 @@ use super::{
 /// reader would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_frames() => super::MINOR_WITH_FRAMES,
         Some(log) if log.has_sheet_layout() => super::MINOR_WITH_SHEET_LAYOUT,
         Some(log) if log.has_slide_structure() => super::MINOR_WITH_SLIDE_STRUCTURE,
         Some(log) if log.has_styles() => super::MINOR_WITH_STYLES,
@@ -59,6 +62,8 @@ pub struct AdfWriter {
     /// Set by whichever `write_*` entry point is used, so a caller cannot
     /// label a workbook as prose by forgetting a builder call.
     profile: Profile,
+    /// Set when the written content holds a slide frame.
+    frames: bool,
 }
 
 #[derive(Debug)]
@@ -122,6 +127,10 @@ impl AdfWriter {
             payload: meta,
         });
 
+        self.frames = document
+            .sections
+            .iter()
+            .any(|section| holds_frame(&section.blocks) || holds_frame(&section.notes));
         for (index, section) in document.sections.iter().enumerate() {
             let payload = codec::encode_section(section, &mut self.strings);
             self.chunks.push(PendingChunk {
@@ -407,7 +416,11 @@ impl AdfWriter {
 
         let mut header = Header {
             version_major: VERSION_MAJOR,
-            version_minor: minor_for(self.oplog.as_ref()),
+            version_minor: minor_for(self.oplog.as_ref()).max(if self.frames {
+                super::MINOR_WITH_FRAMES
+            } else {
+                0
+            }),
             flags: 0,
             chunk_count: entries.len() as u32,
             chunk_table_offset,

@@ -266,6 +266,50 @@ await suite("sheet-layout", "book.xlsx", async (window) => {
   if (shots) copyFileSync(out, join(shots, "layout.xlsx"));
 });
 
+await suite("slide-frames", "deck.pptx", async (window) => {
+  const send = async (op, fields) => {
+    const reply = await window.send(op, fields);
+    if (reply.error) throw new Error(`${op} ${JSON.stringify(fields)}: ${reply.error}`);
+    return reply;
+  };
+  const press = async (control) => {
+    await send("click", { control });
+    await window.until();
+  };
+  const box = async () => {
+    const reply = await send("action", { action: "get_slides", params: {} });
+    return (reply.result ?? reply).slides[0].frames;
+  };
+  await window.until();
+  await press('RibbonTab(1)');
+  await press('Run("slide_text_box")');
+  const [added] = await box();
+  record("Text box adds one frame, read back with its geometry", added?.width > 0, JSON.stringify(added));
+  await send("drag", { control: "PickFrame(0)", dx: 60, dy: 30 });
+  await window.until();
+  const [moved] = await box();
+  record("dragging the frame moves it and keeps its size",
+    moved.x > added.x && moved.y > added.y && moved.width === added.width, JSON.stringify(moved));
+  await send("drag", { control: "SizeFrame(0)", dx: 40, dy: 0 });
+  await window.until();
+  const [sized] = await box();
+  record("dragging its corner resizes it", sized.width > moved.width && sized.x === moved.x, JSON.stringify(sized));
+  await send("key", { key: "Left" });
+  await window.until();
+  record("an arrow nudges it", (await box())[0].x === sized.x - 8);
+  await press('Run("undo")');
+  record("one undo takes back one step", (await box())[0].x === sized.x);
+
+  if (shots) screenshot(window.pid, join(shots, "slide-frames-picked.png"));
+  const out = join(scratch, "frames.pptx");
+  await send("dialog", { path: out });
+  await send("click", { control: 'OpenMenu("File")' });
+  await send("click", { control: 'Run("export_pptx")' });
+  await window.until({ status: "Exported" });
+  record("the deck exports to PowerPoint", existsSync(out));
+  if (shots) copyFileSync(out, join(shots, "frames.pptx"));
+});
+
 rmSync(scratch, { recursive: true, force: true });
 const passed = results.filter(Boolean).length;
 console.log(`${passed}/${results.length} passed`);

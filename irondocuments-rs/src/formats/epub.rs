@@ -401,6 +401,7 @@ fn visit_blocks(blocks: &mut [Block], remap: &dyn Fn(&mut ImageRef)) {
                 }
             }
             Block::Quote { blocks: inner } => visit_blocks(inner, remap),
+            Block::Frame(frame) => visit_blocks(&mut frame.blocks, remap),
             _ => {}
         }
     }

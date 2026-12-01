@@ -59,7 +59,7 @@ pub fn capabilities() -> serde_json::Value {
             .iter()
             .map(|format| format.id())
             .collect::<Vec<_>>(),
-        "writes": ["adf", "markdown", "html", "text", "csv", "xlsx", "ods", "docx"],
+        "writes": ["adf", "markdown", "html", "text", "csv", "xlsx", "ods", "docx", "pptx"],
         "chrome": chrome_commands_json(),
         "ribbon": crate::ribbon::ribbon_json(),
         // Taken from the dispatcher's own list, so this cannot advertise an
@@ -178,7 +178,7 @@ pub fn capabilities() -> serde_json::Value {
             },
             {
                 "name": "export",
-                "arguments": { "to": "markdown | html | text | csv | xlsx | ods | docx | typst | latex", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
+                "arguments": { "to": "markdown | html | text | csv | xlsx | ods | docx | pptx | typst | latex", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
                 "limitations": "ODS writes literal typed cells, links, visibility, validated merge ranges and number formats built from digit places, grouping, percent, literal, currency and date or time codes; unsupported modeled fields are refused and literal ODS reimport is supported; unsupported features retain document reading only. XLSX writes typed workbook fields only; CSV supports a single visible sheet and uses cached formula results. DOCX supports prose runs, headings, simple lists and tables; unsupported modeled content is refused. Binary exports return bytes with fidelity warnings."
             }
         ],
@@ -273,7 +273,7 @@ pub const PLANNED: &[&str] = &[
     "change_case", "sort_paragraphs", "set_shading", "dictate", "insert_table_row",
     "insert_smartart", "insert_bookmark", "insert_cross_reference", "insert_equation",
     "compare_documents", "check_accessibility", "set_conditional_format",
-    "add_slide_section", "arrange_shapes", "format_shape", "find_tags", "edit_ink",
+    "add_slide_section", "format_shape", "find_tags", "edit_ink",
     "ink_to_text", "apply_page_template", "page_history", "export_notebook",
     "navigate_pages",
 ];
@@ -293,6 +293,7 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
     ChromeCommand { id: "export_xlsx", menu: "File", label: "Export as Excel (.xlsx)", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "export_ods", menu: "File", label: "Export as OpenDocument (.ods)", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "export_docx", menu: "File", label: "Export as Word (.docx)", shortcut: "", binding: Binding::Action("export") },
+    ChromeCommand { id: "export_pptx", menu: "File", label: "Export as PowerPoint (.pptx)", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "export_html", menu: "File", label: "Export as web page (.html)", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "export_text", menu: "File", label: "Export as plain text (.txt)", shortcut: "", binding: Binding::Action("export") },
     ChromeCommand { id: "recover_latest", menu: "File", label: "Restore last session", shortcut: "", binding: Binding::Action("restore_latest_recovery") },
@@ -454,7 +455,7 @@ mod tests {
         // would have agents attempt saves that cannot work.
         let writes = capabilities["writes"].as_array().unwrap();
         assert!(writes.iter().any(|f| f == "docx"));
-        assert!(!writes.iter().any(|f| f == "pptx"));
+        assert!(writes.iter().any(|f| f == "pptx"));
     }
 
     #[test]

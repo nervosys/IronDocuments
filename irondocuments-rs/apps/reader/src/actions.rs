@@ -853,6 +853,11 @@ pub(crate) fn execute_as(
                     "title": slide.title,
                     "blocks": slide.blocks,
                     "notes": slide.notes,
+                    // Where each frame sits, in points from the top left.
+                    "frames": session.frames(slide.id).iter().map(|(id, frame)| json!({
+                        "id": id, "x": frame.x, "y": frame.y, "width": frame.width,
+                        "height": frame.height, "z": frame.z,
+                    })).collect::<Vec<_>>(),
                 }))
                 .collect::<Vec<_>>(),
             "page": session.page(),
@@ -946,11 +951,14 @@ pub(crate) fn execute_as(
             if to.eq_ignore_ascii_case("xlsx")
                 || to.eq_ignore_ascii_case("docx")
                 || to.eq_ignore_ascii_case("ods")
+                || to.eq_ignore_ascii_case("pptx")
             {
                 let result = if to.eq_ignore_ascii_case("xlsx") {
                     session.export_xlsx()
                 } else if to.eq_ignore_ascii_case("ods") {
                     session.export_ods()
+                } else if to.eq_ignore_ascii_case("pptx") {
+                    session.export_pptx()
                 } else {
                     session.export_docx()
                 };

@@ -434,6 +434,9 @@ fn describe(session: &super::Session, command: &Command) -> Option<String> {
         | Command::ClearCell { .. }
         | Command::SetStyle { .. } => return None,
         Command::Recalculate => "Recalculate the workbook".into(),
+        Command::PlaceFrame { x, y, width, height, .. } => {
+            format!("Place a slide frame at {x}, {y}, sized {width} by {height} points")
+        }
         Command::RestoreBlock { .. } => "Restore a deleted block".into(),
         Command::StructuralEdit { sheet: index, edit, .. } => {
             let edit = serde_json::to_value(edit).unwrap_or_default();

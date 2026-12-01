@@ -480,8 +480,8 @@ pub const RIBBON: &[RibbonGroup] = &[
     RibbonGroup { workspace: SLIDES, tab: "Insert", name: "Images and shapes", buttons: &[
         b("slide_picture", "Picture", "", G::Picture, plan("insert_picture", PICTURE)),
         b("slide_shapes", "Shapes", "", G::Generic, plan("insert_shape", SHAPE)),
-        b("slide_text_box", "Text box", "", G::Generic, plan("insert_text_box", SHAPE)),
-        b("slide_arrange", "Arrange", "", G::Generic, plan("arrange_shapes", SHAPE)),
+        b("slide_text_box", "Text box", "", G::Generic, act("execute_transaction")),
+        b("slide_arrange", "Arrange", "", G::Generic, act("execute_transaction")),
         b("slide_shape_format", "Shape fill and outline", "", G::Fill, plan("format_shape", SHAPE)),
         b("slide_quick_styles", "Quick styles", "", G::Generic, plan("format_shape", SHAPE)),
     ]},

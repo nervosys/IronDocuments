@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Slide frames and PowerPoint export (ADF 1.18)
+
+- A slide can hold frames: boxes at a stated position holding text, a picture or
+  a table. `insert_block` adds one and the new `place_frame` command moves or
+  resizes it as one undo step, on the CLI, MCP and the reader. The reader's
+  `get_slides` reads each frame's position back.
+- The reader's slide view picks a frame, moves and resizes it by dragging or with
+  the arrow keys, adds a text box, edits its words and deletes it.
+- `convert --to pptx`, MCP `convert` and the reader's "Export as PowerPoint"
+  write titles, text, pictures, frames and speaker notes. Tables, quotes,
+  dividers, page breaks, hidden text, highlighting and picture captions are
+  refused by name, so a deck holding one cannot be exported yet.
+- **Compatibility:** an ADF file that holds a frame, as content, as a proposed
+  change or in its history, is stamped 1.18. Earlier builds refuse to open it
+  ("unknown block tag"). Other files are written as before.
+
 ### Cell looks in the reader grid
 
 - Numbers show in their number format, text and numbers align as the cell says

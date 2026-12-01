@@ -39,6 +39,10 @@ enum Target {
     SlideTitle(u32),
     /// The speaker notes of the slide with this id, one paragraph per line.
     SlideNotes(u32),
+    /// The words of a text box, one paragraph per line.
+    FrameText(OpId, irondocuments::doc::Frame),
+    /// A frame's position and size, typed as four numbers.
+    FrameGeometry(OpId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +108,8 @@ impl Draft {
             Target::Unhide => "Unhide sheet".into(),
             Target::SlideTitle(_) => "Slide title".into(),
             Target::SlideNotes(_) => "Speaker notes".into(),
+            Target::FrameText(..) => "Text box".into(),
+            Target::FrameGeometry(_) => "Left, top, width, height (points)".into(),
         }
     }
 
@@ -385,6 +391,8 @@ impl Draft {
             | Target::SlideNotes(_)
             | Target::RenameSheet(_)
             | Target::Resize { .. }
+            | Target::FrameText(..)
+            | Target::FrameGeometry(_)
             | Target::Unhide => None,
         }
     }
@@ -397,6 +405,7 @@ impl Draft {
                 | Target::SlideTitle(_)
                 | Target::Resize { .. }
                 | Target::Unhide
+                | Target::FrameGeometry(_)
         )
     }
 
@@ -492,6 +501,32 @@ impl Draft {
                 (
                     vec![Command::SetSlideTitle { id: *id, title: (!title.is_empty()).then_some(title) }],
                     label,
+                    false,
+                )
+            }
+            Target::FrameText(target, frame) => {
+                let blocks = self.text.trim_end().split('\n').map(Block::paragraph).collect();
+                let block = Block::Frame(irondocuments::doc::Frame { blocks, ..frame.clone() });
+                (
+                    vec![Command::ReplaceBlock { target: *target, block }],
+                    "Text box updated. Undo reverts it.".to_owned(),
+                    false,
+                )
+            }
+            Target::FrameGeometry(target) => {
+                let numbers: Vec<f64> = self
+                    .text
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|part| !part.is_empty())
+                    .map(str::parse)
+                    .collect::<std::result::Result<Vec<f64>, _>>()
+                    .map_err(|_| "Type four numbers: left, top, width, height.")?;
+                let [x, y, width, height] = numbers[..] else {
+                    return Err("Type four numbers: left, top, width, height.".into());
+                };
+                (
+                    vec![Command::PlaceFrame { target: *target, x, y, width, height, z: None }],
+                    "Frame placed. Undo reverts it.".to_owned(),
                     false,
                 )
             }
@@ -870,6 +905,35 @@ impl App {
         self.draft = Some(Draft::new(Target::Unhide, command::revision(session.log()), name));
     }
 
+    /// Edit the words of the picked text box, one paragraph per line.
+    pub(super) fn begin_frame_edit(&mut self) {
+        let Some((id, frame)) = self.picked_frame() else {
+            self.status = "Pick a text box first.".into();
+            return;
+        };
+        // Lines cannot carry styles, lists or pictures, so a box with any of
+        // those is left alone rather than flattened.
+        let Some(text) = super::desktop_frames::plain_lines(&frame) else {
+            self.status = "This box has formatting that editing here would lose.".into();
+            return;
+        };
+        let Some(session) = self.session() else { return };
+        let revision = command::revision(session.log());
+        self.draft = Some(Draft::new(Target::FrameText(id, frame), revision, text));
+    }
+
+    /// Type the picked frame's position and size.
+    pub(super) fn begin_frame_geometry(&mut self) {
+        let Some((id, frame)) = self.picked_frame() else {
+            self.status = "Pick a frame first.".into();
+            return;
+        };
+        let Some(session) = self.session() else { return };
+        let text = format!("{} {} {} {}", frame.x, frame.y, frame.width, frame.height);
+        let revision = command::revision(session.log());
+        self.draft = Some(Draft::new(Target::FrameGeometry(id), revision, text));
+    }
+
     /// Start editing the title or the speaker notes of the slide on screen.
     pub(super) fn begin_slide_edit(&mut self, notes: bool) {
         let Some(session) = self.session() else { return };
@@ -1065,6 +1129,8 @@ impl App {
             Target::Unhide => ("Name of the hidden sheet", "Unhide"),
             Target::SlideTitle(_) => ("Enter to apply", "Apply"),
             Target::SlideNotes(_) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
+            Target::FrameText(..) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
+            Target::FrameGeometry(_) => ("Enter to place", "Place"),
             Target::FindReplace { .. } => ("Line 1: find  ·  line 2: replace  ·  Ctrl+Enter", "Replace all"),
             Target::Cell { .. } => ("Enter or Tab applies and moves", "Apply"),
             _ => ("Ctrl+Enter to apply", "Apply"),

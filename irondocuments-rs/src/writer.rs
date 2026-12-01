@@ -10,6 +10,7 @@ use crate::cell_style::{
 use crate::sheet::{Value, Workbook};
 pub use crate::writer_docx::docx;
 pub use crate::writer_ods::ods;
+pub use crate::writer_pptx::pptx;
 use std::collections::HashMap;
 
 fn xml(text: &str) -> String {

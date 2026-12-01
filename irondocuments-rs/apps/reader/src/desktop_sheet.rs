@@ -475,7 +475,7 @@ impl App {
     /// A cell: its fill, then its text in the cell's own weight, decoration,
     /// alignment and wrapping. `natural` is the alignment of a value whose look
     /// states none. Weight and slant are passed on, but the pinned Dewey's
-    /// native renderer draws neither bold nor italic.
+    /// egui painter draws neither bold nor italic.
     #[allow(clippy::too_many_arguments)]
     fn sheet_cell(
         &self,

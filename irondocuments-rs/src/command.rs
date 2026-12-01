@@ -34,6 +34,18 @@ pub enum Command {
     DeleteBlock {
         target: NodeId,
     },
+    /// Move or resize a frame on a slide, keeping what it holds. In points from
+    /// the slide's top left corner; `z` omitted keeps the drawing order. It
+    /// applies as a block replacement, so it is one undo step. ADF 1.18.
+    PlaceFrame {
+        target: NodeId,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z: Option<u32>,
+    },
     SetCell {
         sheet: u32,
         cell: crate::sheet::Cell,
@@ -260,6 +272,19 @@ pub struct EditAuthority {
 /// The revision token schema this build issues: a digest of the log's content
 /// and causal structure, with wall-clock timestamps left out.
 pub const REVISION_SCHEMA: u8 = 3;
+
+impl Command {
+    /// Whether this command carries or places a slide frame (ADF 1.18).
+    pub fn uses_frames(&self) -> bool {
+        match self {
+            Command::InsertBlock { block, .. } | Command::ReplaceBlock { block, .. } => {
+                crate::doc::holds_frame(std::slice::from_ref(block))
+            }
+            Command::PlaceFrame { .. } => true,
+            _ => false,
+        }
+    }
+}
 
 /// The schema of tokens issued before schema 3: a digest of the complete
 /// timestamped encoding. Still accepted as a base revision; see
@@ -680,6 +705,21 @@ fn duplicate_steps(log: &OpLog, id: u32) -> Result<Vec<Command>, Refusal> {
     Ok(steps)
 }
 
+/// Why `block` cannot be put in the document, as far as frames go: a frame is a
+/// sound box placed directly on a slide.
+fn frame_refusal(log: &OpLog, block: &Block) -> Result<(), &'static str> {
+    match block {
+        Block::Frame(_) if log.slide_base().is_none() => {
+            Err("frames are placed on slides, and this document has none")
+        }
+        Block::Frame(frame) => frame.problem().map_or(Ok(()), Err),
+        other if crate::doc::holds_frame(std::slice::from_ref(other)) => {
+            Err("a frame is placed directly on a slide, not inside another block")
+        }
+        _ => Ok(()),
+    }
+}
+
 fn slide_command(edit: crate::slides::SlideEdit) -> Command {
     use crate::slides::SlideEdit as E;
     match edit {
@@ -1039,7 +1079,10 @@ pub(crate) fn stage(
         // whole rendered table: doing it per cell command cost ~20 ms each.
         let live = if matches!(
             command,
-            Command::InsertBlock { .. } | Command::ReplaceBlock { .. } | Command::DeleteBlock { .. }
+            Command::InsertBlock { .. }
+                | Command::ReplaceBlock { .. }
+                | Command::DeleteBlock { .. }
+                | Command::PlaceFrame { .. }
         ) {
             staged.live_blocks()
         } else {
@@ -1460,6 +1503,7 @@ pub(crate) fn stage(
                 block,
                 section,
             } => {
+                frame_refusal(&staged, &block).map_err(refuse)?;
                 // The section comes from the anchor when there is one, so a
                 // block can never be placed under a parent other than its own
                 // neighbour's. Without an anchor the block opens the section.
@@ -1497,10 +1541,44 @@ pub(crate) fn stage(
                 if !exists(target) {
                     return Err(refuse("the replacement target is absent or deleted"));
                 }
+                frame_refusal(&staged, &block).map_err(refuse)?;
                 inverse = Some(Command::ReplaceBlock {
                     target,
                     block: live.iter().find(|(id, _)| *id == target).unwrap().1.clone(),
                 });
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::PlaceFrame {
+                target,
+                x,
+                y,
+                width,
+                height,
+                z,
+            } => {
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the frame to place is absent or deleted"));
+                };
+                let Block::Frame(frame) = old else {
+                    return Err(refuse("the block to place is not a slide frame"));
+                };
+                let block = Block::Frame(crate::doc::Frame {
+                    x,
+                    y,
+                    width,
+                    height,
+                    z: z.unwrap_or(frame.z),
+                    blocks: frame.blocks.clone(),
+                });
+                frame_refusal(&staged, &block).map_err(refuse)?;
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: block.clone(),
+                };
                 (Change::Replace { target, block }, Some(target))
             }
             Command::DeleteBlock { target } => {

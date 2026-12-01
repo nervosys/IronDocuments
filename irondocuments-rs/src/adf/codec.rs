@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use crate::doc::{
-    Align, Block, Cell, Footnote, ImageRef, Inline, List, ListItem, PageSize, Row, Section,
+    Align, Block, Cell, Footnote, Frame, ImageRef, Inline, List, ListItem, PageSize, Row, Section,
     SectionKind, SemanticDoc, Table, TextStyle,
 };
 
@@ -173,6 +173,8 @@ mod tag {
     pub const FIGURE: u8 = 7;
     pub const DIVIDER: u8 = 8;
     pub const PAGE_BREAK: u8 = 9;
+    /// ADF 1.18. An older reader refuses it as an unknown block tag.
+    pub const FRAME: u8 = 10;
 
     pub const RUN: u8 = 1;
     pub const LINK: u8 = 2;
@@ -513,6 +515,14 @@ fn write_block(out: &mut Writer, block: &Block, table: &mut StringTable) {
         }
         Block::Divider => out.u8(tag::DIVIDER),
         Block::PageBreak => out.u8(tag::PAGE_BREAK),
+        Block::Frame(frame) => {
+            out.u8(tag::FRAME);
+            for value in [frame.x, frame.y, frame.width, frame.height] {
+                out.f64(value);
+            }
+            out.varint(u64::from(frame.z));
+            write_blocks(out, &frame.blocks, table);
+        }
     }
 }
 
@@ -602,6 +612,24 @@ fn read_block(
         }),
         tag::DIVIDER => Ok(Block::Divider),
         tag::PAGE_BREAK => Ok(Block::PageBreak),
+        tag::FRAME => {
+            let (x, y) = (reader.f64()?, reader.f64()?);
+            let (width, height) = (reader.f64()?, reader.f64()?);
+            let z = u32::try_from(reader.varint()?)
+                .map_err(|_| AdfError::Malformed("frame order out of range"))?;
+            let frame = Frame {
+                x,
+                y,
+                width,
+                height,
+                z,
+                blocks: read_blocks_at(reader, heap, next)?,
+            };
+            match frame.problem() {
+                Some(why) => Err(AdfError::Malformed(why)),
+                None => Ok(Block::Frame(frame)),
+            }
+        }
         _ => Err(AdfError::Malformed("unknown block tag")),
     }
 }

@@ -154,6 +154,57 @@ pub enum Block {
     Divider,
     /// An explicit page break requested by the author.
     PageBreak,
+    /// Blocks placed at a fixed position on a slide. ADF 1.18.
+    Frame(Frame),
+}
+
+/// A box on a slide holding blocks: a text box, a picture or a table. Measured
+/// in points from the slide's top left corner; a higher `z` is drawn later.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Frame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub z: u32,
+    pub blocks: Vec<Block>,
+}
+
+/// The farthest a frame may sit from the slide's corner, and the largest it may
+/// be, in points.
+pub const MAX_FRAME: f64 = 100_000.0;
+
+impl Frame {
+    /// Why this frame cannot be placed, if it cannot.
+    pub fn problem(&self) -> Option<&'static str> {
+        let within = |v: f64| v.is_finite() && v.abs() <= MAX_FRAME;
+        if !within(self.x) || !within(self.y) {
+            return Some("a frame's position is outside the supported range");
+        }
+        let sized = |v: f64| within(v) && v > 0.0;
+        if !sized(self.width) || !sized(self.height) {
+            return Some("a frame has a width and a height greater than zero");
+        }
+        if holds_frame(&self.blocks) {
+            return Some("a frame cannot hold another frame");
+        }
+        None
+    }
+}
+
+/// Whether any of `blocks`, at any depth, is a [`Frame`].
+pub fn holds_frame(blocks: &[Block]) -> bool {
+    blocks.iter().any(|block| match block {
+        Block::Frame(_) => true,
+        Block::List(list) => list.items.iter().any(|item| holds_frame(&item.blocks)),
+        Block::Table(table) => table
+            .rows
+            .iter()
+            .any(|row| row.cells.iter().any(|cell| holds_frame(&cell.blocks))),
+        Block::Quote { blocks } => holds_frame(blocks),
+        _ => false,
+    })
 }
 
 /// Mark every run in these blocks as hidden text.
@@ -212,6 +263,7 @@ pub(crate) fn walk_runs_mut(blocks: &mut [Block], visit: &mut impl FnMut(&mut Ru
                 content(c, visit)
             }
             Block::Quote { blocks: inner } => walk_runs_mut(inner, visit),
+            Block::Frame(frame) => walk_runs_mut(&mut frame.blocks, visit),
             Block::List(list) => {
                 for item in &mut list.items {
                     walk_runs_mut(&mut item.blocks, visit);
@@ -486,6 +538,8 @@ impl Block {
             Block::List(list) => list.items.is_empty(),
             Block::Table(table) => table.rows.is_empty(),
             Block::Quote { blocks } => blocks.iter().all(Block::is_empty),
+            // An empty text box is still a box the author placed.
+            Block::Frame(_) => false,
             Block::Code { text, .. } => text.trim().is_empty(),
             Block::Figure { .. } | Block::Divider | Block::PageBreak => false,
         }
@@ -690,6 +744,7 @@ fn strip_hidden_blocks(blocks: &mut Vec<Block>) {
                 }
             }
             Block::Quote { blocks: inner } => strip_hidden_blocks(inner),
+            Block::Frame(frame) => strip_hidden_blocks(&mut frame.blocks),
             _ => {}
         }
     }
@@ -713,6 +768,11 @@ fn strip_hidden_inlines(content: &mut Vec<Inline>) {
 
 fn block_text(block: &Block, out: &mut String) {
     match block {
+        Block::Frame(frame) => {
+            for block in &frame.blocks {
+                block_text(block, out);
+            }
+        }
         Block::Heading { content, .. } | Block::Paragraph { content, .. } => {
             let text = inline_text(content);
             if !text.trim().is_empty() {
@@ -808,7 +868,7 @@ fn collect_hidden(block: &Block, section: usize, found: &mut Vec<(usize, String)
                 }
             }
         }
-        Block::Quote { blocks } => {
+        Block::Quote { blocks } | Block::Frame(Frame { blocks, .. }) => {
             for block in blocks {
                 collect_hidden(block, section, found);
             }
@@ -832,6 +892,12 @@ fn struct_node(block: &Block, page: usize) -> StructNode {
         Block::Divider => leaf("Separator", None),
         Block::PageBreak => leaf("PageBreak", None),
         Block::Figure { caption, .. } => leaf("Figure", caption.clone()),
+        Block::Frame(frame) => StructNode {
+            kind: "Div".to_string(),
+            text: None,
+            page_number: Some(page),
+            children: frame.blocks.iter().map(|b| struct_node(b, page)).collect(),
+        },
         Block::Quote { blocks } => StructNode {
             kind: "BlockQuote".to_string(),
             text: None,
@@ -1031,6 +1097,8 @@ fn render_block(block: &Block, indent: usize, out: &mut String) {
             }
         }
         Block::Table(table) => render_table(table, out),
+        // Markdown has no position, so a frame reads as the blocks it holds.
+        Block::Frame(frame) => render_blocks(&frame.blocks, indent, out),
         Block::Quote { blocks } => {
             let mut body = String::new();
             render_blocks(blocks, 0, &mut body);
@@ -1498,6 +1566,7 @@ fn html_blocks(blocks: &[Block], out: &mut String) {
 
 fn html_block(block: &Block, out: &mut String) {
     match block {
+        Block::Frame(frame) => html_blocks(&frame.blocks, out),
         Block::Heading { level, content } => {
             let level = (*level).clamp(1, 6);
             out.push_str(&format!("<h{level}>{}</h{level}>\n", html_inlines(content)));

@@ -326,6 +326,9 @@ impl Writer {
                 Block::PageBreak => self
                     .body
                     .push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"),
+                // A word processor flows its text: the box's content is kept
+                // and its position on the slide is not.
+                Block::Frame(frame) => self.blocks(&frame.blocks, depth + 1)?,
                 Block::Quote { .. } | Block::Figure { .. } | Block::Divider => {
                     return Err(fail(
                         "DOCX quotes, figures and dividers are not implemented; export refused",

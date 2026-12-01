@@ -270,3 +270,26 @@ fn reader_accepts_a_proposed_style_into_the_golden_workbook() {
     assert_eq!(view.workbook, golden["workbook"]);
     assert_eq!(view.revision, golden["revision"]);
 }
+
+/// The reader exports the committed framed deck to the parts `irondoc convert`
+/// writes for it.
+#[test]
+fn reader_exports_a_framed_deck_to_the_golden_pptx_parts() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
+    let golden: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("deck_pptx_golden.json")).expect("read deck_pptx_golden.json"),
+    )
+    .expect("deck_pptx_golden.json is JSON");
+    let mut reader = Reader { session: None };
+    reader.open(&fixtures.join("deck_framed.adf"));
+    let params = json!({"to": "pptx"});
+    let exported = irondoc_reader::actions::execute_for_person(&mut reader.session, "export", &params);
+    let bytes: Vec<u8> = serde_json::from_value(exported["bytes"].clone()).unwrap_or_else(|_| panic!("{exported}"));
+    let archive = irondocuments::container::zip::ZipArchive::open(&bytes).expect("a zip package");
+    let names: Vec<String> = archive.names().map(|name| name.to_string()).collect();
+    assert_eq!(names.len(), golden.as_object().expect("parts by name").len());
+    for name in names {
+        let content = archive.read(&name).expect("a readable part");
+        assert_eq!(golden[&name], String::from_utf8_lossy(&content).into_owned(), "{name}");
+    }
+}

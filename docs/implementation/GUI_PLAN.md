@@ -694,8 +694,8 @@ content, not bytes, because each acceptance records its own time.
 
 **Status (2026-12-01).** Built, with these limits:
 - The pinned Dewey draws neither bold nor italic in the desktop window: its
-  native text renderer ignores weight and slant. The looks are stored and
-  exported.
+  egui painter, which the reader draws through, ignores weight and slant. The
+  looks are stored and exported.
 - Font colour and fill are one preset each (red, yellow), and neither can be
   cleared from the ribbon.
 - XLSX export of a look that states no font face or size writes none, and
@@ -743,6 +743,18 @@ content, not bytes, because each acceptance records its own time.
   deck produce the same PPTX parts.
 - Exit: decks made in the app can be exported to PPTX with the layout kept
   for the supported subset.
+
+**Status (2026-12-01).** Built (ADF 1.18), with these limits:
+- Adding a picture to a slide is not built: no command stores a new image in a
+  document. Pictures a document already holds can be framed and exported.
+- The PPTX writer refuses tables, quotes, dividers, page breaks, hidden text,
+  highlighting and captions, so an imported deck holding a table cannot be
+  exported.
+- An imported PPTX keeps no shape positions. Its content flows, and export
+  stacks it from the top of the slide at estimated line heights.
+- The window's text-box editor handles unstyled paragraphs only. It refuses a
+  box with formatting rather than flatten it.
+- Checked in LibreOffice. Not opened in PowerPoint.
 
 ### G8. Engine: notebook model (5.3) and Notes workspace
 - Land `SectionKind::Page` and `Notebook` wrapper, ADF version bump, refusal

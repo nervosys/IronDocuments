@@ -559,6 +559,7 @@ pub fn recalc(data: &[u8], document: &Document) -> Result<Value, PdfError> {
 pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, PdfError> {
     Ok(match to.to_ascii_lowercase().as_str() {
         "docx" => crate::writer::docx(&document.semantic_view())?,
+        "pptx" => crate::writer::pptx(&document.semantic_view())?,
         "ods" => crate::writer::ods(&workbook_of(document.data(), document)?)?,
         "xlsx" => crate::writer::xlsx(&workbook_of(document.data(), document)?)?,
         "csv" => {

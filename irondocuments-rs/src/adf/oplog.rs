@@ -823,6 +823,21 @@ impl OpLog {
 
     /// Whether the log holds a slide edit. Such a log needs ADF minor 16, which
     /// older readers refuse by tag.
+    /// Whether the log holds a slide frame, as content, as a proposed change or
+    /// in its history (ADF 1.18).
+    pub fn has_frames(&self) -> bool {
+        self.ops().any(|op| match &op.change {
+            Change::Insert { block, .. } | Change::Replace { block, .. } => {
+                crate::doc::holds_frame(std::slice::from_ref(block))
+            }
+            Change::Proposal { commands, .. } => commands.iter().any(|c| c.uses_frames()),
+            Change::Transaction { entry } => {
+                entry.undo.iter().chain(&entry.redo).any(|c| c.uses_frames())
+            }
+            _ => false,
+        })
+    }
+
     /// Whether a sheet was moved, hidden or shown, or resized (ADF 1.17).
     pub fn has_sheet_layout(&self) -> bool {
         self.ops().any(|op| matches!(&op.change, Change::SheetStructure { edit, .. } if edit.is_layout()))

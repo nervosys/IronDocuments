@@ -158,7 +158,7 @@ pub fn tool_defs() -> Vec<Value> {
             "name": "convert",
             "description": "Convert a document to ADF, markdown, HTML, text or JSON, or export a typed workbook to CSV or XLSX. ADF records import provenance and retrieval indexes. Binary ADF and XLSX output requires a confined output path. XLSX preserves modeled workbook fields only.",
             "inputSchema": path_schema(json!({
-                "to": { "type": "string", "description": "adf | markdown | html | text | json | csv | xlsx | ods | docx. ODS writes literal typed cells and visibility only; unsupported modeled fields are refused. XLSX writes typed workbook fields only; charts, macros, pivots and drawings are not preserved. CSV requires one worksheet. DOCX writes prose runs, headings, simple lists and tables; unimplemented content is refused." },
+                "to": { "type": "string", "description": "adf | markdown | html | text | json | csv | xlsx | ods | docx | pptx (presentations: titles, text, pictures, frames and speaker notes; anything else is refused by name). ODS writes literal typed cells and visibility only; unsupported modeled fields are refused. XLSX writes typed workbook fields only; charts, macros, pivots and drawings are not preserved. CSV requires one worksheet. DOCX writes prose runs, headings, simple lists and tables; unimplemented content is refused." },
                 "output": { "type": "string", "description": "Path to write to. Required for adf, which is binary." }
             }), &["to"])
         }),
@@ -572,7 +572,7 @@ fn run_tool_in(
                 }
                 // ADF is binary; returning it as lossy text would hand back a
                 // corrupted document that looks like it worked.
-                None if ["adf", "xlsx", "ods", "docx"]
+                None if ["adf", "xlsx", "ods", "docx", "pptx"]
                     .iter()
                     .any(|format| to.eq_ignore_ascii_case(format)) =>
                 {

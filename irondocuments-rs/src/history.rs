@@ -273,6 +273,7 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
 fn command_touch(command: &Command) -> Option<Touch> {
     match command {
         Command::ReplaceBlock { target, .. }
+        | Command::PlaceFrame { target, .. }
         | Command::DeleteBlock { target }
         | Command::RestoreBlock { target } => Some(Touch::Block(*target)),
         Command::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),

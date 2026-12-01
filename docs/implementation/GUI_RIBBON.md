@@ -167,7 +167,7 @@ ontology action, priority.
 | Export | none | `Session::export(to)` (`:1148`): CSV, Markdown, HTML, text | Action | `export` | P0 |
 | Export to DOCX/XLSX/ODS | none | `export_docx`, `export_xlsx`, `export_ods` (`:379-395`) | Action | `export` | P0 |
 | Export to PDF | none | No PDF writer | Missing | `export` (format `pdf`) | P2 |
-| Export to PPTX | none | No PPTX writer | Missing | `export` (format `pptx`) | P2 |
+| Export to PPTX | none | `export_pptx`; refuses what PPTX output cannot hold | Action | `export` (format `pptx`) | P2 |
 | Info (properties) | none | Crate: `metadata` MCP tool, `document.meta` ontology entry | Crate | `metadata` (needs reader action) | P2 |
 | Recent | none | Persistent GUI list | GUI-only (proposed) | none; needs sign-off | P2 |
 | Options | Ctrl+, | GUI settings | GUI-only | none | P2 |
@@ -422,9 +422,9 @@ delete or reorder sections. `Section.notes` exists, which covers speaker notes.
 | Font family, size, bold, italic, underline, colour, highlight, clear | Ctrl+B etc. | Same run gap as 2.2 | Partial | `format_text` | P1 |
 | Paragraph: align, bullets, numbering, indent | Ctrl+E etc. | Same as 2.2 | Partial | `format_paragraph` | P1 |
 | Shapes gallery | none | No shape model | Missing | `insert_shape` | P1 |
-| Arrange (order, group, align) | none | Missing | Missing | `arrange_shapes` *(proposed)* | P2 |
+| Arrange (position and size) | none | `slide_arrange` types a frame's geometry; no order, group or align | Partial | `execute_transaction` (`place_frame`) | P2 |
 | Shape fill, outline, effects | none | Missing | Missing | `format_shape` *(proposed)* | P2 |
-| Text box | none | No positioned text | Missing | `insert_text_box` | P1 |
+| Text box | none | `slide_text_box` adds a frame | Action | `execute_transaction` (`insert_block`) | P1 |
 | Quick styles | none | Missing | Missing | none | P2 |
 | Find and replace (slides) | Ctrl+H | Same as 2.2 | Partial | `find_replace` | P1 |
 | Picture (slide) | none | `Block::Figure` in a slide section | Partial | `insert_picture` | P1 |

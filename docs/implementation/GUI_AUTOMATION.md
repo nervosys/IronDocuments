@@ -25,6 +25,7 @@ apply to a Dewey window, so this pipe takes its place.
 | `key` | `key` (`"a"`, `"Enter"`, `"F5"`), `modifiers` (`ctrl`, `shift`, `alt`) | as above |
 | `type` | `text` | as above |
 | `scroll` | `x`, `y`, `dy` | the message sent |
+| `drag` | `control`, `dx`, `dy` (pixels) | press on the control, move, release; the message the press sent |
 | `action` | `action`, `params` | the result of the same call an agent makes |
 | `dialog` | `path` | queues the answer to the next file dialog |
 | `wait` | `expect` (state fields), `status` (substring), `timeout_ms` | `state`, once no tab is working and both hold; else an error with the state |

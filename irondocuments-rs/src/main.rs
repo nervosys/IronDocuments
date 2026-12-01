@@ -512,7 +512,7 @@ enum Commands {
     Convert {
         /// Path to the document
         file: String,
-        /// Target format: adf, markdown, html, json, text, csv, xlsx, ods, docx, typst or latex
+        /// Target format: adf, markdown, html, json, text, csv, xlsx, ods, docx, pptx, typst or latex
         #[arg(short, long, default_value = "markdown")]
         to: String,
         /// Drop hidden text (prompt-injection defense)
@@ -1563,7 +1563,7 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
             "typed workbook sanitization is not implemented; inspect the workbook before exporting"
                 .into(),
         )),
-        "xlsx" | "ods" | "csv" | "docx" | "typ" | "typst" | "tex" | "latex" => {
+        "xlsx" | "ods" | "csv" | "docx" | "pptx" | "typ" | "typst" | "tex" | "latex" => {
             irondocuments::agent_ops::convert(&document, file, to)?
         }
         "markdown" | "md" | "gfm" => document.to_markdown().into_bytes(),
@@ -1598,7 +1598,7 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
         }
         other => {
             return Err(PdfError::Unsupported(format!(
-                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods, docx, typst or latex)"
+                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods, docx, pptx, typst or latex)"
             )));
         }
     };
@@ -1615,7 +1615,7 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
         Some(path) => irondocuments::file_io::write_atomic(std::path::Path::new(path), &result)?,
         // Binary on stdout would corrupt a terminal, and piping it is what
         // `--output` is for.
-        None if ["adf", "xlsx", "ods", "docx"]
+        None if ["adf", "xlsx", "ods", "docx", "pptx"]
             .iter()
             .any(|format| to.eq_ignore_ascii_case(format)) =>
         {

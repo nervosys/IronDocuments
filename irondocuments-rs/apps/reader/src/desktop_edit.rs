@@ -26,7 +26,8 @@ enum Target {
     },
     WorkbookCommands,
     /// First line: the text to find. Second line: its replacement.
-    FindReplace,
+    /// Every match, or only the first at or after the block `from`.
+    FindReplace { one: bool, from: Option<irondocuments::adf::oplog::OpId> },
     /// The new name of the worksheet at this index.
     RenameSheet(usize),
     /// The title of the slide with this id.
@@ -91,7 +92,7 @@ impl Draft {
             Target::Cell { cell, .. } => format!("Edit {}", cell.reference()),
             Target::Calculator { .. } => "Formula calculator".into(),
             Target::WorkbookCommands => "Workbook commands (JSON)".into(),
-            Target::FindReplace => "Find and replace".into(),
+            Target::FindReplace { .. } => "Find and replace".into(),
             Target::RenameSheet(_) => "Rename sheet".into(),
             Target::SlideTitle(_) => "Slide title".into(),
             Target::SlideNotes(_) => "Speaker notes".into(),
@@ -371,7 +372,7 @@ impl Draft {
             }
             Target::Calculator { .. }
             | Target::WorkbookCommands
-            | Target::FindReplace
+            | Target::FindReplace { .. }
             | Target::SlideTitle(_)
             | Target::SlideNotes(_)
             | Target::RenameSheet(_) => None,
@@ -404,13 +405,20 @@ impl Draft {
                     .map_err(|error| format!("Formula error: {error}"))?;
                 return Ok(format!("Result: {}", answer.to_text()));
             }
-            Target::FindReplace => {
+            Target::FindReplace { one, from } => {
                 let (find, replace) = self.text.split_once('\n').unwrap_or((&self.text, ""));
                 let (find, replace) = (find.trim_end_matches('\r'), replace.trim_end_matches('\r'));
                 if find.is_empty() {
                     return Err("Type the text to find on the first line.".into());
                 }
-                let plan = crate::actions::find_replace_plan(session, find, replace, true);
+                let mut plan = crate::actions::find_replace_plan(session, find, replace, true, None);
+                if *one && plan.matches > 0 {
+                    // The first match from the selected block on, wrapping to the top.
+                    let before = from.map_or(0, |id| crate::actions::matches_before(session, id, find));
+                    let nth = if before < plan.matches { before + 1 } else { 1 };
+                    plan = crate::actions::find_replace_plan(session, find, replace, true, Some(nth));
+                    plan.matches = plan.commands.len();
+                }
                 if plan.commands.is_empty() {
                     return Ok(format!("No matches for \"{find}\"."));
                 }
@@ -810,7 +818,7 @@ impl App {
             return;
         };
         self.draft = Some(Draft::new(
-            Target::FindReplace,
+            Target::FindReplace { one: false, from: None },
             command::revision(session.log()),
             String::new(),
         ));
@@ -838,6 +846,20 @@ impl App {
             Ok(text) if draft.single_line() => draft.insert(&text.replace(['\r', '\n'], " ")),
             Ok(text) => draft.insert(&text.replace("\r\n", "\n")),
             Err(error) => self.status = format!("Could not paste text: {error}"),
+        }
+    }
+
+    /// Commit the find and replace dialog for one match, from the selection on.
+    pub(super) fn replace_one(&mut self) {
+        let from = self.selected().and_then(|index| {
+            let blocks = self.session()?.editable_blocks(self.prose_section())?;
+            blocks.into_iter().nth(index).map(|(id, _)| id)
+        });
+        if let Some(draft) = &mut self.draft
+            && matches!(draft.target, Target::FindReplace { .. })
+        {
+            draft.target = Target::FindReplace { one: true, from };
+            self.commit_draft();
         }
     }
 
@@ -937,7 +959,7 @@ impl App {
             Target::RenameSheet(_) => ("Enter to rename", "Rename"),
             Target::SlideTitle(_) => ("Enter to apply", "Apply"),
             Target::SlideNotes(_) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
-            Target::FindReplace => ("Line 1: find  ·  line 2: replace with  ·  Ctrl+Enter", "Replace all"),
+            Target::FindReplace { .. } => ("Line 1: find  ·  line 2: replace  ·  Ctrl+Enter", "Replace all"),
             Target::Cell { .. } => ("Enter to apply", "Apply"),
             _ => ("Ctrl+Enter to apply", "Apply"),
         };
@@ -945,6 +967,15 @@ impl App {
             .fg(palette.text_muted)
             .text_size(BODY_TEXT)
             .render(Rect::new(x, y, (width - 215.0).max(0.0), 30.0), frame);
+        if matches!(draft.target, Target::FindReplace { .. }) {
+            self.button(
+                "Replace one",
+                "draft_replace_one",
+                Msg::ReplaceOne,
+                Rect::new(card.right() - 18.0 - 262.0, y, 92.0, 30.0),
+                frame,
+            );
+        }
         self.draft_buttons(button, card.right() - 18.0, y, frame);
     }
 

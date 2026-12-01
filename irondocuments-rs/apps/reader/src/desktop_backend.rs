@@ -719,6 +719,75 @@ mod tests {
     }
 
     #[test]
+    fn replace_one_takes_the_first_match_from_the_selected_block() {
+        let mut app = app();
+        app.open_session(
+            Session::open_with_hint(b"red fish
+
+blue fish
+
+old fish
+".to_vec(), Some("fish.md")).unwrap(),
+        );
+        app.update(Msg::SelectBlock(1));
+        app.update(Msg::Ribbon("doc_replace"));
+        app.update(Msg::DraftText("fish
+crab".into()));
+        app.update(Msg::ReplaceOne);
+        finish(&mut app);
+        assert!(app.status.starts_with("Replaced 1 match(es)"), "{}", app.status);
+        let text = app.session().unwrap().export("markdown").unwrap();
+        assert!(text.contains("red fish") && text.contains("blue crab") && text.contains("old fish"), "{text}");
+    }
+
+    #[test]
+    fn the_text_inserts_add_blocks_that_survive_save_and_reopen() {
+        let mut app = app();
+        app.open_session(Session::open_with_hint(b"One
+".to_vec(), Some("a.md")).unwrap());
+        for id in [
+            "doc_insert_paragraph",
+            "doc_insert_heading_1",
+            "doc_insert_heading_2",
+            "doc_insert_heading_3",
+            "doc_insert_list",
+        ] {
+            app.update(Msg::Ribbon(id));
+            assert!(app.status.ends_with("inserted."), "{id}: {}", app.status);
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let saved = folder.path().join("a.adf");
+        app.session_mut().unwrap().save_file(Some(&saved)).unwrap();
+        let text = Session::open_file(&saved).unwrap().export("markdown").unwrap();
+        for part in ["New paragraph", "# Heading", "## Heading", "### Heading", "- List item"] {
+            assert!(text.contains(part), "{part} missing from {text}");
+        }
+    }
+
+    #[test]
+    fn word_export_refuses_what_it_cannot_write_and_names_it() {
+        let mut app = app();
+        app.open_session(Session::open_with_hint(b"One
+".to_vec(), Some("a.md")).unwrap());
+        app.update(Msg::Ribbon("doc_divider"));
+        let folder = tempfile::tempdir().unwrap();
+        let out = folder.path().join("a.docx");
+        app.dialogs = Box::new(irondoc_reader::dialogs::Scripted::answering_save(&out));
+        app.update(Msg::Export("docx".into()));
+        finish(&mut app);
+        assert!(app.status.starts_with("Could not export:"), "{}", app.status);
+        assert!(app.status.to_lowercase().contains("divider"), "{}", app.status);
+        assert!(!out.exists());
+        for (to, name) in [("html", "a.html"), ("text", "a.txt")] {
+            let out = folder.path().join(name);
+            app.dialogs = Box::new(irondoc_reader::dialogs::Scripted::answering_save(&out));
+            app.update(Msg::Export(to.into()));
+            finish(&mut app);
+            assert!(std::fs::read_to_string(&out).unwrap().contains("One"), "{to}: {}", app.status);
+        }
+    }
+
+    #[test]
     fn insert_buttons_add_real_blocks_after_the_selection_and_undo_one_at_a_time() {
         use irondocuments::doc::Block;
         let mut app = app();

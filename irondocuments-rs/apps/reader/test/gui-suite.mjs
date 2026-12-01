@@ -42,7 +42,8 @@ async function suite(name, file, body) {
     window = await launch(exe, file ? [fixture(file)] : []);
     await body(window);
     if (shots) screenshot(window.pid, join(shots, `${name}.png`));
-    record(`${name}: the window quit cleanly`, (await window.close()) === 0);
+    const code = await window.close();
+    record(`${name}: the window quit cleanly`, code === 0, `exit ${code}`);
   } catch (error) {
     record(`${name}: ran`, false, error.message);
     await window?.close();

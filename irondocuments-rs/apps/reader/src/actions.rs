@@ -72,10 +72,18 @@ pub const ACTIONS: &[&str] = &[
     "close",
 ];
 
-/// Replace `find` with `replace` inside `text`, counting the matches. ASCII
-/// case folding keeps byte offsets stable, so a match never straddles a
-/// multi-byte character.
-fn replace_in(text: &str, find: &str, replace: &str, case_sensitive: bool) -> (String, usize) {
+/// Which matches to replace, counting them in document order as they are met.
+#[derive(Default)]
+struct Pick {
+    /// Replace only this match, numbered from 1; every match when `None`.
+    only: Option<usize>,
+    found: usize,
+}
+
+/// Replace `find` with `replace` inside `text` where `pick` says to, returning
+/// the number replaced. ASCII case folding keeps byte offsets stable, so a
+/// match never straddles a multi-byte character.
+fn replace_in(text: &str, find: &str, replace: &str, case_sensitive: bool, pick: &mut Pick) -> (String, usize) {
     let (haystack, needle) = if case_sensitive {
         (text.to_owned(), find.to_owned())
     } else {
@@ -85,9 +93,14 @@ fn replace_in(text: &str, find: &str, replace: &str, case_sensitive: bool) -> (S
     let (mut from, mut count) = (0, 0);
     while let Some(at) = haystack[from..].find(&needle) {
         out.push_str(&text[from..from + at]);
-        out.push_str(replace);
+        pick.found += 1;
+        if pick.only.is_none_or(|only| only == pick.found) {
+            out.push_str(replace);
+            count += 1;
+        } else {
+            out.push_str(&text[from + at..from + at + needle.len()]);
+        }
         from += at + needle.len();
-        count += 1;
     }
     out.push_str(&text[from..]);
     (out, count)
@@ -99,6 +112,7 @@ fn replace_inlines(
     find: &str,
     replace: &str,
     case_sensitive: bool,
+    pick: &mut Pick,
 ) -> usize {
     use irondocuments::doc::Inline;
     let mut total = 0;
@@ -109,7 +123,7 @@ fn replace_inlines(
             _ => continue,
         };
         for run in runs {
-            let (text, count) = replace_in(&run.text, find, replace, case_sensitive);
+            let (text, count) = replace_in(&run.text, find, replace, case_sensitive, pick);
             if count > 0 {
                 run.text = text;
                 total += count;
@@ -128,6 +142,29 @@ pub struct FindReplacePlan {
     pub blocks: Vec<Value>,
 }
 
+/// How many matches come before `block`, so a person can replace the first one
+/// at or after the selection.
+pub fn matches_before(open: &Session, block: OpId, find: &str) -> usize {
+    let mut before = 0;
+    for (id, content) in open.blocks() {
+        if id == block {
+            return before;
+        }
+        let mut one = Pick::default();
+        match content.clone() {
+            Block::Code { text, .. } => {
+                replace_in(&text, find, find, true, &mut one);
+            }
+            Block::Paragraph { content: mut inlines, .. } | Block::Heading { content: mut inlines, .. } => {
+                replace_inlines(&mut inlines, find, find, true, &mut one);
+            }
+            _ => {}
+        }
+        before += one.found;
+    }
+    0
+}
+
 /// Plan a find and replace across the prose of a document. Each match must sit
 /// inside one run of one paragraph, heading or code block: a match split across
 /// runs of different styles is counted as skipped, never half-replaced. Every
@@ -139,20 +176,23 @@ pub fn find_replace_plan(
     find: &str,
     replace: &str,
     case_sensitive: bool,
+    only: Option<usize>,
 ) -> FindReplacePlan {
+    let mut pick = Pick { only, found: 0 };
     let mut commands = Vec::new();
     let (mut matches, mut skipped) = (0usize, 0usize);
     let mut changed = Vec::new();
     for (id, block) in open.blocks() {
         let mut edited = block.clone();
+        let found_before = pick.found;
         let count = match &mut edited {
             Block::Code { text, .. } => {
-                let (next, count) = replace_in(text, find, replace, case_sensitive);
+                let (next, count) = replace_in(text, find, replace, case_sensitive, &mut pick);
                 *text = next;
                 count
             }
             Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
-                replace_inlines(content, find, replace, case_sensitive)
+                replace_inlines(content, find, replace, case_sensitive, &mut pick)
             }
             _ => 0,
         };
@@ -160,11 +200,11 @@ pub fn find_replace_plan(
         if matches!(block, Block::Paragraph { .. } | Block::Heading { .. }) {
             let mut whole = String::new();
             irondocuments::doc::block_text_into(&block, &mut whole);
-            let in_text = replace_in(&whole, find, "", case_sensitive).1;
-            skipped += in_text.saturating_sub(count);
+            let in_text = replace_in(&whole, find, "", case_sensitive, &mut Pick::default()).1;
+            skipped += in_text.saturating_sub(pick.found - found_before);
         }
+        matches += pick.found - found_before;
         if count > 0 {
-            matches += count;
             changed.push(op_id_to_json(id));
             commands.push(irondocuments::command::Command::ReplaceBlock {
                 target: id,
@@ -202,12 +242,22 @@ fn find_replace(session: &mut Option<Session>, params: &Value, actor_id: u64) ->
         .get("dry_run")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let occurrence = match params.get("occurrence") {
+        None => None,
+        Some(value) => match value.as_u64().filter(|n| *n > 0) {
+            Some(n) => Some(n as usize),
+            None => return error("find_replace 'occurrence' must be a match number, from 1"),
+        },
+    };
     let FindReplacePlan {
         commands,
         matches,
         skipped,
         blocks: changed,
-    } = find_replace_plan(open, find, replace, case_sensitive);
+    } = find_replace_plan(open, find, replace, case_sensitive, occurrence);
+    if occurrence.is_some_and(|n| n > matches) {
+        return error(&format!("there are {matches} matches of '{find}'; 'occurrence' is past the last"));
+    }
     if dry_run || commands.is_empty() {
         return json!({
             "matches": matches,
@@ -2277,6 +2327,27 @@ Body text.
         let accepted = execute_for_person(&mut session, "accept_proposal", &json!({"proposal": id}));
         assert!(accepted.get("error").is_none(), "{accepted}");
         assert!(markdown(&session).contains("Sales grew across EMEA"));
+    }
+
+    #[test]
+    fn find_replace_can_take_one_numbered_match() {
+        let mut session = Some(Session::open_with_hint(b"fish fish\n\nfish\n".to_vec(), Some("f.md")).unwrap());
+        let one = execute_for_person(
+            &mut session,
+            "find_replace",
+            &json!({"find": "fish", "replace": "crab", "occurrence": 2}),
+        );
+        assert_eq!(one["matches"], 3, "{one}");
+        let text = session.as_ref().unwrap().export("markdown").unwrap();
+        assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["fish", "crab", "fish"], "{text}");
+        for bad in [json!(0), json!(9)] {
+            let refused = execute(
+                &mut session,
+                "find_replace",
+                &json!({"find": "fish", "replace": "x", "occurrence": bad}),
+            );
+            assert!(refused.get("error").is_some(), "{refused}");
+        }
     }
 
     #[test]

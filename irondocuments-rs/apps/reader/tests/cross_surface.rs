@@ -168,3 +168,21 @@ fn reader_actions_reproduce_the_golden_cross_surface_result() {
         serde_json::to_string_pretty(&actual).unwrap()
     );
 }
+
+/// The reader's preview of the golden request shows the effect the CLI and MCP
+/// show, and changes nothing.
+#[test]
+fn reader_preview_shows_the_golden_effect() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
+    let golden: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("preview_golden.json")).expect("read preview_golden.json"),
+    )
+    .expect("preview_golden.json is JSON");
+    let mut reader = Reader { session: None };
+    let before = reader.open(&fixtures.join("sectioned.html"));
+    let result = reader.act("preview_transaction", &golden["request"]);
+    assert!(result.get("error").is_none(), "{result}");
+    let effect = json!({"diff": result["preview"]["diff"], "blocks": result["preview"]["blocks"]});
+    assert_eq!(effect, golden["effect"]);
+    assert_eq!(reader.current().sections, before.sections);
+}

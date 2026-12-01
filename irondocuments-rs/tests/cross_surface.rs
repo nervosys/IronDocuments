@@ -459,3 +459,72 @@ fn every_surface_agrees_with_the_library_and_the_golden_file() {
         );
     }
 }
+
+/// The same edit, previewed or proposed: CLI preview, MCP preview, the stored
+/// proposal an MCP propose leaves, and the golden file the reader is also held
+/// to must all show one effect. Regenerate with `IRON_UPDATE_GOLDEN=1`.
+#[test]
+fn a_preview_and_a_proposal_show_the_same_effect_on_every_surface() {
+    let mut scratch = Scratch::new("cross-surface-preview");
+    let file = scratch.root().join("sectioned.html");
+    std::fs::copy(fixtures().join("sectioned.html"), &file).expect("stage the start file");
+    let path = file.to_str().expect("scratch path");
+
+    let mut cli = Cli::new(&scratch);
+    let state = cli.state(&file).expect("state of the start file");
+    let request = serde_json::json!({
+        "base_revision": state["revision"],
+        "commands": [{"command": "replace_block", "target": state["sections"][2]["blocks"][0][0],
+            "block": {"block": "paragraph", "content": [{"inline": "run", "text": "Previewed."}]}}],
+    });
+    let request_path = scratch.path("preview.json");
+    std::fs::write(&request_path, request.to_string()).expect("write the request");
+
+    let (ok, stdout, stderr) = support::run_cli(&[
+        "transaction",
+        path,
+        "--request",
+        request_path.to_str().expect("request path"),
+        "--preview",
+    ]);
+    assert!(ok, "{stderr}");
+    let preview: Value = serde_json::from_str::<Value>(&stdout).expect("preview JSON")["preview"].clone();
+    let effect = |preview: &Value| serde_json::json!({"diff": preview["diff"], "blocks": preview["blocks"]});
+    assert!(effect(&preview)["diff"].is_array(), "{preview}");
+
+    let mut mcp = Mcp::spawn(scratch.root());
+    let by_mcp = mcp
+        .tool("preview_transaction", serde_json::json!({"path": path, "transaction": request}))
+        .expect("MCP previews");
+    assert_eq!(show(&effect(&by_mcp["preview"])), show(&effect(&preview)), "MCP preview");
+
+    let proposed = scratch.root().join("proposed.adf");
+    mcp.tool(
+        "propose_transaction",
+        serde_json::json!({"path": path, "transaction": request, "output": proposed.to_str(),
+            "rationale": "cross-surface"}),
+    )
+    .expect("MCP proposes");
+    let (ok, stdout, stderr) = support::run_cli(&["proposals", "list", proposed.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    let listed: Value = serde_json::from_str(&stdout).expect("proposal list JSON");
+    let id = &listed["proposals"][0]["id"];
+    let spec = format!("{}:{}", id["counter"], id["actor"]);
+    let (ok, stdout, stderr) = support::run_cli(&["proposals", "show", proposed.to_str().unwrap(), &spec]);
+    assert!(ok, "{stderr}");
+    let shown: Value = serde_json::from_str(&stdout).expect("shown proposal JSON");
+    assert_eq!(show(&shown["preview"]["diff"]), show(&preview["diff"]), "stored proposal");
+
+    let golden = serde_json::json!({"request": request, "effect": effect(&preview)});
+    let golden_path = fixtures().join("preview_golden.json");
+    if std::env::var("IRON_UPDATE_GOLDEN").as_deref() == Ok("1") {
+        std::fs::write(&golden_path, format!("{}\n", show(&golden))).expect("write golden");
+    } else {
+        let recorded: Value = serde_json::from_str(
+            &std::fs::read_to_string(&golden_path)
+                .expect("preview_golden.json is missing; run with IRON_UPDATE_GOLDEN=1"),
+        )
+        .expect("preview_golden.json is JSON");
+        assert_eq!(show(&golden), show(&recorded), "preview_golden.json");
+    }
+}

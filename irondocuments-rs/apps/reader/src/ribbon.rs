@@ -195,6 +195,13 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("doc_dictate", "Dictate", "", G::Generic, plan("dictate", DICTATE)),
     ]},
     // Documents: Insert
+    RibbonGroup { workspace: DOC, tab: "Insert", name: "Text", buttons: &[
+        b("doc_insert_paragraph", "Paragraph", "", G::Text("\u{00B6}"), act("insert_block")),
+        b("doc_insert_heading_1", "Heading 1", "", G::Text("H1"), act("insert_block")),
+        b("doc_insert_heading_2", "Heading 2", "", G::Text("H2"), act("insert_block")),
+        b("doc_insert_heading_3", "Heading 3", "", G::Text("H3"), act("insert_block")),
+        b("doc_insert_list", "List", "", G::Text("\u{2022}"), act("insert_block")),
+    ]},
     RibbonGroup { workspace: DOC, tab: "Insert", name: "Pages", buttons: &[
         b("doc_page_break", "Page break", "Ctrl+Enter", G::Break, act("insert_block")),
         b("doc_divider", "Divider", "", G::Break, act("insert_block")),

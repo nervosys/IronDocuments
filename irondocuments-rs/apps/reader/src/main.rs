@@ -373,6 +373,8 @@ enum Msg {
     DraftKey(KeyCode),
     DraftText(String),
     CommitDraft,
+    /// The find and replace dialog's single replacement.
+    ReplaceOne,
     FinishInline(Option<Box<Msg>>),
     EditCaret(usize),
     MoveInlineCaret(InlineCaret),
@@ -534,6 +536,8 @@ impl App {
             "export_xlsx" => Msg::Export("xlsx".into()),
             "export_ods" => Msg::Export("ods".into()),
             "export_docx" => Msg::Export("docx".into()),
+            "export_html" => Msg::Export("html".into()),
+            "export_text" => Msg::Export("text".into()),
             "sheet_calculate" => Msg::FormulaCalculator,
             "sheet_commands" => Msg::WorkbookCommands,
             "edit_source" => Msg::EditSource,
@@ -1378,6 +1382,7 @@ impl Model for App {
             }
             Msg::CommitDraft if self.inline_active() => self.leave_inline(None),
             Msg::CommitDraft => self.commit_draft(),
+            Msg::ReplaceOne => self.replace_one(),
             Msg::FinishInline(next) => self.leave_inline(next),
             Msg::EditCaret(offset) => {
                 if let Some(draft) = &mut self.draft {
@@ -1655,7 +1660,7 @@ impl App {
                         }
                         return Some(Msg::FinishInline(hit.map(Box::new)));
                     }
-                    return hit.filter(|msg| matches!(msg, Msg::CommitDraft | Msg::CancelDraft))
+                    return hit.filter(|msg| matches!(msg, Msg::CommitDraft | Msg::ReplaceOne | Msg::CancelDraft))
                         .or_else(|| self.editor_rows.borrow().iter().find_map(|row| row.caret(mouse.position)).map(Msg::EditCaret));
                 }
                 if hit.is_some() {
@@ -2256,6 +2261,19 @@ impl App {
             "doc_reject" | "cell_reject" => self.decide_proposal(label, false),
             "cell_find" | "slide_find" | "notes_find" => self.pane = Pane::Search,
             "doc_replace" | "slide_replace" => self.begin_find_replace(),
+            "doc_insert_paragraph" => self.insert_typed_block(
+                label,
+                serde_json::json!(irondocuments::doc::Block::paragraph("New paragraph")),
+            ),
+            "doc_insert_heading_1" | "doc_insert_heading_2" | "doc_insert_heading_3" => {
+                let level = id.bytes().last().map_or(1, |digit| digit - b'0');
+                self.insert_typed_block(label, serde_json::json!(irondocuments::doc::Block::heading(level, "Heading")))
+            }
+            "doc_insert_list" => self.insert_typed_block(label, serde_json::json!({
+                "block": "list",
+                "ordered": false,
+                "items": [{"blocks": [irondocuments::doc::Block::paragraph("List item")]}],
+            })),
             "doc_page_break" => self.insert_typed_block(label, serde_json::json!({"block": "page_break"})),
             "doc_divider" => self.insert_typed_block(label, serde_json::json!({"block": "divider"})),
             "doc_insert_quote" => self.insert_typed_block(label, serde_json::json!({
@@ -3546,6 +3564,7 @@ fn ctrl_message(code: KeyCode, modifiers: KeyModifiers) -> Option<Msg> {
             'k' => Some(Msg::OpenPalette),
             'n' => Some(Msg::Run("new_document")),
             'f' => Some(Msg::Run("find")),
+            'h' => Some(Msg::Run("doc_replace")),
             _ => None,
         },
         KeyCode::F(1) => Some(Msg::Run("ribbon_pin")),
@@ -4321,6 +4340,7 @@ Outro
         let cases = [
             (ctrl(KeyCode::Char('o')), Msg::OpenDialog),
             (ctrl(KeyCode::Char('s')), Msg::Save),
+            (ctrl(KeyCode::Char('h')), Msg::Run("doc_replace")),
             (ctrl_shift(KeyCode::Char('S')), Msg::SaveAs),
             (ctrl(KeyCode::Char('w')), Msg::CloseTab),
             (ctrl(KeyCode::Char('z')), Msg::Undo),

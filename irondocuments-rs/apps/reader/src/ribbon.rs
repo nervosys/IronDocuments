@@ -87,7 +87,7 @@ const PICKER: &str = "needs a value picker; R0 has no pickers";
 const NUMBER_PICKER: &str = "needs a number-format picker (R2)";
 const P1: &str = "a P1 control, due after R0 (GUI_RIBBON 2.3)";
 const GRID: &str = "needs a cell range selection; R2 adds the grid";
-const ROWS: &str = "needs row height and column width commands (R2)";
+const AUTOFIT: &str = "needs the text of a column measured (R2)";
 const SORT: &str = "needs sort and filter commands (gap 7, R2)";
 const FREEZE: &str = "freeze panes are not imported or modelled (gap 7, R2)";
 const REPLACE: &str = "needs a cell-range replace; find_replace covers document prose only (R2)";
@@ -361,10 +361,14 @@ pub const RIBBON: &[RibbonGroup] = &[
         b("cell_add_sheet", "Add sheet", "Shift+F11", G::Grid, act("execute_transaction")),
         b("cell_delete_sheet", "Delete sheet", "", G::Cross, act("execute_transaction")),
         b("cell_rename_sheet", "Rename sheet", "", G::Text("ab"), act("execute_transaction")),
-        b("cell_row_height", "Row height", "", G::Generic, plan("set_row_height", ROWS)),
-        b("cell_col_width", "Column width", "", G::Generic, plan("set_column_width", ROWS)),
+        b("cell_sheet_left", "Move sheet left", "", G::Generic, act("execute_transaction")),
+        b("cell_sheet_right", "Move sheet right", "", G::Generic, act("execute_transaction")),
+        b("cell_hide_sheet", "Hide sheet", "", G::Generic, act("execute_transaction")),
+        b("cell_unhide_sheet", "Unhide sheet", "", G::Generic, act("execute_transaction")),
+        b("cell_row_height", "Row height", "", G::Generic, act("execute_transaction")),
+        b("cell_col_width", "Column width", "", G::Generic, act("execute_transaction")),
         b("cell_hide", "Hide", "Ctrl+9", G::Generic, plan("set_hidden", P1)),
-        b("cell_autofit", "AutoFit", "", G::Generic, plan("set_column_width", ROWS)),
+        b("cell_autofit", "AutoFit", "", G::Generic, plan("set_column_width", AUTOFIT)),
     ]},
     RibbonGroup { workspace: SHEET, tab: "Home", name: "Editing", buttons: &[
         b("cell_autosum", "AutoSum", "Alt+=", G::Sum, plan("insert_formula", GRID)),

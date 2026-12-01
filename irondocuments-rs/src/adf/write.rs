@@ -22,7 +22,8 @@ use super::{
     MINOR_WITH_SECTIONS, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR, chunk_flags,
 };
 
-/// The minor a file needs for `log`: 15 when it holds the style base marker, 14
+/// The minor a file needs for `log`: 17 when it moves, hides or resizes a
+/// worksheet, 16 when it edits slides, 15 when it holds the style base marker, 14
 /// when the log adds, removes or renames a worksheet, 13 when it holds a
 /// compaction record, 12 when it holds an undo
 /// unit, 11 when it holds review-queue operations, 10 when it holds a schema-3
@@ -30,6 +31,7 @@ use super::{
 /// reader would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_sheet_layout() => super::MINOR_WITH_SHEET_LAYOUT,
         Some(log) if log.has_slide_structure() => super::MINOR_WITH_SLIDE_STRUCTURE,
         Some(log) if log.has_styles() => super::MINOR_WITH_STYLES,
         Some(log) if log.has_sheet_structure() => super::MINOR_WITH_SHEET_STRUCTURE,

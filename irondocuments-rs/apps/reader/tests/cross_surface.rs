@@ -226,3 +226,28 @@ fn reader_accept_gives_the_golden_document() {
     assert_eq!(view.sections, golden["sections"]);
     assert_eq!(view.revision, golden["revision"]);
 }
+
+/// The request the CLI and MCP sheet layout test applies, read back through the
+/// reader's `get_workbook`.
+#[test]
+fn reader_reads_back_the_sheet_layout_edits() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
+    let mut reader = Reader { session: None };
+    let before = reader.open(&fixtures.join("start.xlsx"));
+    let applied = reader.apply(&json!({
+        "base_revision": before.revision,
+        "commands": [
+            {"command": "add_sheet", "name": "Second"},
+            {"command": "move_sheet", "sheet": 1, "to": 0},
+            {"command": "resize", "sheet": 1, "axis": "column", "at": 1, "sizes": [24.0]},
+            {"command": "resize", "sheet": 1, "axis": "row", "at": 0, "sizes": [30.0]},
+            {"command": "set_sheet_hidden", "sheet": 0, "hidden": true}],
+    }));
+    assert!(applied.is_ok(), "{applied:?}");
+    let sheets = reader.current().workbook["sheets"].clone();
+    assert_eq!(sheets[0]["name"], "Second");
+    assert_eq!(sheets[0]["hidden"], true);
+    assert_eq!(sheets[1]["name"], "Ledger");
+    assert_eq!(sheets[1]["column_widths"], json!([0.0, 24.0]));
+    assert_eq!(sheets[1]["row_heights"], json!([30.0]));
+}

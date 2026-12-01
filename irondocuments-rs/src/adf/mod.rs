@@ -154,7 +154,14 @@ pub const VERSION_MAJOR: u16 = 1;
 // tag 21 (`oplog::Change::SlideStructure`, JSON). A minor 15 reader refuses tag
 // 21, so it refuses the file rather than show a slide order it cannot see. Only a
 // file holding such an operation is stamped 16; every other file keeps its minor.
-pub const VERSION_MINOR: u16 = 16;
+// Minor 17 adds sheet move, hide and show, and row height and column width, as
+// further kinds of the tag 17 operation. A minor 16 reader cannot decode those
+// kinds, so it refuses the file. Only a file holding one is stamped 17; every
+// other file keeps its minor.
+pub const VERSION_MINOR: u16 = 17;
+
+/// The minor a log moving, hiding or resizing a worksheet is written under.
+pub const MINOR_WITH_SHEET_LAYOUT: u16 = 17;
 
 /// The minor a log holding a slide edit is written under.
 pub const MINOR_WITH_SLIDE_STRUCTURE: u16 = 16;

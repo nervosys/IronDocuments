@@ -130,7 +130,15 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     let mut types = String::from(
         "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>",
     );
-    let mut book = format!("<workbook xmlns=\"{MAIN}\" xmlns:r=\"{REL}\"><sheets>");
+    // Excel opens the first sheet unless told otherwise, and it must not be a
+    // hidden one.
+    let first_shown = workbook.sheets.iter().position(|sheet| !sheet.hidden).unwrap_or(0);
+    let views = if first_shown == 0 {
+        String::new()
+    } else {
+        format!("<bookViews><workbookView activeTab=\"{first_shown}\"/></bookViews>")
+    };
+    let mut book = format!("<workbook xmlns=\"{MAIN}\" xmlns:r=\"{REL}\">{views}<sheets>");
     let mut relations = String::from(
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
     );
@@ -182,6 +190,7 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
             Vec::new()
         };
         if max_col > 0 || !column_runs_after.is_empty() {
+            let opened = body.len();
             body.push_str("<cols>");
             for column in 0..max_col {
                 let hidden = sheet.hidden_columns.contains(&(column as u32));
@@ -193,6 +202,11 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                     true => looks.run_style(run_at(&sheet.column_styles, column as u32)),
                     false => 0,
                 };
+                // Zero states no width. Written as a width it would hide the column.
+                let width = width.filter(|w| *w > 0.0);
+                if width.is_none() && !hidden && style == 0 {
+                    continue;
+                }
                 body.push_str(&format!(
                     "<col min=\"{}\" max=\"{}\"{}{}{} />",
                     column + 1,
@@ -214,7 +228,12 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                     style_attribute(style)
                 ));
             }
-            body.push_str("</cols>");
+            // `<cols>` must hold at least one `<col>`.
+            if body.len() == opened + "<cols>".len() {
+                body.truncate(opened);
+            } else {
+                body.push_str("</cols>");
+            }
         }
         body.push_str("<sheetData>");
         if sheet.row_heights.iter().any(|h| !h.is_finite() || *h < 0.0) {

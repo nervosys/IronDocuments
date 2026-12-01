@@ -11,24 +11,65 @@ const ROW_HEIGHT: f32 = 26.0;
 const ROW_HEADER: f32 = 52.0;
 const COLUMN_WIDTH: f32 = 108.0;
 
-/// Up to `count` shown rows or columns from `start`.
-fn window_from(start: u32, count: u32, limit: u32, hidden: &[u32]) -> Vec<u32> {
-    (start..limit)
-        .filter(|i| !hidden.contains(i))
-        .take(count as usize)
-        .collect()
+/// Pixels for one point of row height and one character of column width: the
+/// default row (15 pt) and column (8.43 characters) draw at the grid's sizes.
+const POINT: f32 = ROW_HEIGHT / 15.0;
+const CHARACTER: f32 = COLUMN_WIDTH / 8.43;
+
+/// How tall a row draws; nothing when it is hidden.
+fn row_pixels(sheet: &Sheet, row: u32) -> f32 {
+    if sheet.hidden_rows.contains(&row) {
+        return 0.0;
+    }
+    sheet
+        .row_heights
+        .get(row as usize)
+        .filter(|height| **height > 0.0)
+        .map_or(ROW_HEIGHT, |&height| (height as f32 * POINT).max(8.0))
 }
 
-/// The first row or column of a window of `count` that shows `index`, moved no
-/// further from `start` than it must be.
-fn follow(start: u32, index: u32, count: u32, hidden: &[u32]) -> u32 {
+fn column_pixels(sheet: &Sheet, column: u32) -> f32 {
+    if sheet.hidden_columns.contains(&column) {
+        return 0.0;
+    }
+    sheet
+        .column_widths
+        .get(column as usize)
+        .filter(|width| **width > 0.0)
+        .map_or(COLUMN_WIDTH, |&width| (width as f32 * CHARACTER).max(12.0))
+}
+
+/// The rows or columns from `start` that reach into `space` pixels, each with
+/// its size. The last one may be cut off. A size of zero is a hidden one.
+fn window_from(start: u32, space: f32, limit: u32, size: impl Fn(u32) -> f32) -> Vec<(u32, f32)> {
+    let mut shown = Vec::new();
+    let mut used = 0.0;
+    let mut index = start;
+    while index < limit && used < space {
+        let length = size(index);
+        if length > 0.0 {
+            shown.push((index, length));
+            used += length;
+        }
+        index += 1;
+    }
+    shown
+}
+
+/// The first row or column of a window of `space` pixels that shows all of
+/// `index`, moved no further from `start` than it must be.
+fn follow(start: u32, index: u32, space: f32, size: impl Fn(u32) -> f32) -> u32 {
     if index <= start {
         return index;
     }
-    let (mut first, mut shown) = (index, 1);
-    while first > start && shown < count {
+    let (mut first, mut used) = (index, size(index));
+    while first > start {
+        let length = size(first - 1);
+        if used + length > space {
+            break;
+        }
+        used += length;
         first -= 1;
-        shown += u32::from(!hidden.contains(&first));
     }
     first
 }
@@ -103,6 +144,31 @@ impl App {
         };
         if let Some(next) = next {
             self.select_sheet(next);
+        }
+    }
+
+    /// Move the sheet on screen past its visible neighbour, and stay on it.
+    pub(super) fn move_active_sheet(&mut self, label: &str, by: i32) {
+        let Some((index, _, _)) = self.active_cell() else {
+            self.status = "Open a visible worksheet first.".into();
+            return;
+        };
+        let Some(book) = self.session().and_then(|session| session.workbook()) else {
+            return;
+        };
+        let mut shown = (0..book.sheets.len()).filter(|&i| !book.sheets[i].hidden);
+        let to = if by > 0 {
+            shown.find(|&i| i > index)
+        } else {
+            shown.take_while(|&i| i < index).last()
+        };
+        let Some(to) = to else {
+            self.status = format!("This is already the {} sheet.", if by > 0 { "last" } else { "first" });
+            return;
+        };
+        self.spreadsheet_write(label, serde_json::json!({"command": "move_sheet", "sheet": index, "to": to}));
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.worksheet = to;
         }
     }
 
@@ -263,28 +329,29 @@ impl App {
         // The formula bar edits the cell it shows.
         self.buttons.borrow_mut().push((input_area, Msg::EditCell(None)));
 
-        let row_count = ((area.height - 92.0) / ROW_HEIGHT).floor().max(1.0) as u32;
-        let column_count = ((area.width - ROW_HEADER) / COLUMN_WIDTH).floor().max(1.0) as u32;
-        let (mut first_row, mut first_column) = (0, 0);
-        if let Some(tab) = self.tabs.active() {
-            (first_row, first_column) = tab.origin.get();
-            if !tab.scrolled {
-                // The far corner of a selection is the end being moved.
-                let (row, column) = tab.extent.unwrap_or((selected_row, selected_column));
-                first_row = follow(first_row, row, row_count, &sheet.hidden_rows);
-                first_column = follow(first_column, column, column_count, &sheet.hidden_columns);
-                tab.origin.set((first_row, first_column));
-            }
-        }
-        let rows = window_from(first_row, row_count, ROW_LIMIT, &sheet.hidden_rows);
-        let columns = window_from(first_column, column_count, COLUMN_LIMIT, &sheet.hidden_columns);
         let grid = Rect::new(
             area.x,
             area.y + 38.0,
             area.width.max(0.0),
             (area.height - 74.0).max(0.0),
         );
-        let column_width = ((grid.width - ROW_HEADER) / columns.len().max(1) as f32).max(0.0);
+        let across = (grid.width - ROW_HEADER).max(1.0);
+        let down = (grid.height - ROW_HEIGHT).max(1.0);
+        let tall = |row| row_pixels(sheet, row);
+        let wide = |column| column_pixels(sheet, column);
+        let (mut first_row, mut first_column) = (0, 0);
+        if let Some(tab) = self.tabs.active() {
+            (first_row, first_column) = tab.origin.get();
+            if !tab.scrolled {
+                // The far corner of a selection is the end being moved.
+                let (row, column) = tab.extent.unwrap_or((selected_row, selected_column));
+                first_row = follow(first_row, row, down, tall);
+                first_column = follow(first_column, column, across, wide);
+                tab.origin.set((first_row, first_column));
+            }
+        }
+        let rows = window_from(first_row, down, ROW_LIMIT, tall);
+        let columns = window_from(first_column, across, COLUMN_LIMIT, wide);
         frame.register_widget(
             UiNode::new("Workbook", SemanticRole::Display)
                 .with_id("worksheet_grid")
@@ -300,8 +367,8 @@ impl App {
             palette.text,
             frame,
         );
-        for (c, &column) in columns.iter().enumerate() {
-            let x = grid.x + ROW_HEADER + c as f32 * column_width;
+        let mut x = grid.x + ROW_HEADER;
+        for &(column, column_width) in &columns {
             self.sheet_label(
                 &sheet::column_name(column),
                 Rect::new(x, grid.y, column_width, ROW_HEIGHT),
@@ -309,19 +376,21 @@ impl App {
                 palette.text_muted,
                 frame,
             );
+            x += column_width;
         }
-        for (r, &row) in rows.iter().enumerate() {
-            let y = grid.y + (r + 1) as f32 * ROW_HEIGHT;
+        let mut y = grid.y + ROW_HEIGHT;
+        for &(row, row_height) in &rows {
             self.sheet_label(
                 &(row + 1).to_string(),
-                Rect::new(grid.x, y, ROW_HEADER, ROW_HEIGHT),
+                Rect::new(grid.x, y, ROW_HEADER, row_height),
                 palette.panel,
                 palette.text_muted,
                 frame,
             );
-            for (c, &column) in columns.iter().enumerate() {
-                let x = grid.x + ROW_HEADER + c as f32 * column_width;
-                let rect = Rect::new(x, y, column_width, ROW_HEIGHT);
+            let mut x = grid.x + ROW_HEADER;
+            for &(column, column_width) in &columns {
+                let rect = Rect::new(x, y, column_width, row_height);
+                x += column_width;
                 let cell_anchor = anchor(sheet, row, column);
                 let selected = cell_anchor == (selected_row, selected_column)
                     || range.is_some_and(|range| range.contains(row, column));
@@ -352,6 +421,7 @@ impl App {
                         .push((hit, Msg::SelectCell(row, column)));
                 }
             }
+            y += row_height;
         }
         frame.painter().pop_clip();
 
@@ -487,17 +557,38 @@ mod window_tests {
 
     #[test]
     fn the_window_skips_hidden_rows_and_follows_the_selection_no_further_than_needed() {
-        assert_eq!(window_from(0, 4, ROW_LIMIT, &[1, 2]), [0, 3, 4, 5]);
-        assert_eq!(window_from(ROW_LIMIT - 2, 4, ROW_LIMIT, &[]), [ROW_LIMIT - 2, ROW_LIMIT - 1]);
+        let plain = |_| 10.0;
+        let hidden = |i: u32| if i == 1 || i == 2 || i == 7 || i == 8 { 0.0 } else { 10.0 };
+        let shown = |first, space, limit, size: &dyn Fn(u32) -> f32| {
+            window_from(first, space, limit, size).into_iter().map(|(i, _)| i).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(0, 40.0, ROW_LIMIT, &hidden), [0, 3, 4, 5]);
+        assert_eq!(shown(0, 35.0, ROW_LIMIT, &plain), [0, 1, 2, 3], "the last may be cut off");
+        assert_eq!(shown(ROW_LIMIT - 2, 40.0, ROW_LIMIT, &plain), [ROW_LIMIT - 2, ROW_LIMIT - 1]);
         // Inside the window: nothing moves. One past: one row moves.
-        assert_eq!(follow(10, 13, 4, &[]), 10);
-        assert_eq!(follow(10, 14, 4, &[]), 11);
-        assert_eq!(follow(10, 3, 4, &[]), 3);
+        assert_eq!(follow(10, 13, 40.0, plain), 10);
+        assert_eq!(follow(10, 14, 40.0, plain), 11);
+        assert_eq!(follow(10, 3, 40.0, plain), 3);
         // A far jump puts the selection last.
-        assert_eq!(follow(0, 999_999, 20, &[]), 999_980);
-        // Hidden rows do not use up the window.
-        let first = follow(0, 9, 3, &[7, 8]);
-        assert_eq!(window_from(first, 3, ROW_LIMIT, &[7, 8]), [5, 6, 9]);
+        assert_eq!(follow(0, 999_999, 200.0, plain), 999_980);
+        // Hidden rows take no room.
+        assert_eq!(shown(follow(0, 9, 30.0, hidden), 30.0, ROW_LIMIT, &hidden), [5, 6, 9]);
+        // A tall row takes the room of several.
+        let tall = |i| if i == 12 { 30.0 } else { 10.0 };
+        assert_eq!(follow(10, 13, 40.0, tall), 12);
+    }
+
+    #[test]
+    fn stated_sizes_scale_from_the_default_row_and_column() {
+        let mut sheet = Sheet::new("S");
+        assert_eq!((row_pixels(&sheet, 0), column_pixels(&sheet, 0)), (ROW_HEIGHT, COLUMN_WIDTH));
+        sheet.row_heights = vec![30.0, 0.0];
+        sheet.column_widths = vec![16.86, 0.0];
+        assert!((row_pixels(&sheet, 0) - 2.0 * ROW_HEIGHT).abs() < 0.01);
+        assert!((column_pixels(&sheet, 0) - 2.0 * COLUMN_WIDTH).abs() < 0.01);
+        assert_eq!((row_pixels(&sheet, 1), column_pixels(&sheet, 1)), (ROW_HEIGHT, COLUMN_WIDTH));
+        sheet.hidden_rows = vec![0];
+        assert_eq!(row_pixels(&sheet, 0), 0.0);
     }
 }
 

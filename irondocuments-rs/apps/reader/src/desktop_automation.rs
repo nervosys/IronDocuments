@@ -176,7 +176,7 @@ impl App {
         command
     }
 
-    fn is_busy(&self) -> bool {
+    pub(super) fn is_busy(&self) -> bool {
         self.tabs.iter().any(|tab| tab.is_busy())
     }
 

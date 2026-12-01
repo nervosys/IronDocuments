@@ -2256,6 +2256,16 @@ impl App {
                 self.spreadsheet_write(label, serde_json::json!({"command": "add_sheet", "name": name}));
             }
             "cell_rename_sheet" => self.begin_rename_sheet(),
+            "cell_row_height" => self.begin_resize(irondocuments::sheet_edit::Axis::Row),
+            "cell_col_width" => self.begin_resize(irondocuments::sheet_edit::Axis::Column),
+            "cell_sheet_left" => self.move_active_sheet(label, -1),
+            "cell_sheet_right" => self.move_active_sheet(label, 1),
+            "cell_hide_sheet" => {
+                if let Some((sheet, _, _)) = self.active_cell() {
+                    self.spreadsheet_write(label, serde_json::json!({"command": "set_sheet_hidden", "sheet": sheet, "hidden": true}));
+                }
+            }
+            "cell_unhide_sheet" => self.begin_unhide(),
             "cell_delete_sheet" => {
                 if let Some((sheet, _, _)) = self.active_cell() {
                     self.spreadsheet_write(label, serde_json::json!({"command": "remove_sheet", "sheet": sheet}));
@@ -2467,6 +2477,9 @@ impl App {
         }
         let done = if commands[0]["command"] == "recalculate" {
             "Recalculated the workbook.".into()
+        } else if commands[0]["command"] == "move_sheet" || commands[0]["command"] == "set_sheet_hidden" {
+            // These act on the sheet, not on a cell.
+            format!("{label}: done. Undo reverts it.")
         } else {
             format!("{label} applied to {}.", irondocuments::sheet::a1(row, column))
         };

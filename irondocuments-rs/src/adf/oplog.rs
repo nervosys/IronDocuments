@@ -823,6 +823,11 @@ impl OpLog {
 
     /// Whether the log holds a slide edit. Such a log needs ADF minor 16, which
     /// older readers refuse by tag.
+    /// Whether a sheet was moved, hidden or shown, or resized (ADF 1.17).
+    pub fn has_sheet_layout(&self) -> bool {
+        self.ops().any(|op| matches!(&op.change, Change::SheetStructure { edit, .. } if edit.is_layout()))
+    }
+
     pub fn has_slide_structure(&self) -> bool {
         self.ops
             .values()

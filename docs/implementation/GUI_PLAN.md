@@ -651,10 +651,10 @@ Notation: [H] headless test, [S] screenshot check, [M] manual check.
 - Exit: an XLSX can be opened, edited, and saved, and the file opens in
   LibreOffice (manual).
 
-**Status (2026-11-30).** Built, except what needs a new file operation: row
-height, column width, and sheet reorder and hide (the operation log has no
-command for any of them, so they need an ADF version bump the owner has not
-approved). Cells are typed in a dialog, not in the cell itself. Agents can
+**Status (2026-11-30).** Built. Row height, column width and sheet reorder and
+hide came with ADF 1.17, which the owner approved; a file is stamped 1.17 only
+when it holds one of them. Row and column hide and AutoFit are not part of it.
+Cells are typed in a dialog, not in the cell itself. Agents can
 still write with `execute_transaction`; making them propose-only is an open
 owner decision. The exit was checked once by hand: a workbook edited in the
 window and exported as XLSX opened in LibreOffice with the edit and every

@@ -262,7 +262,7 @@ pub const PLANNED: &[&str] = &[
     "set_page_setup", "set_print_area", "set_print_titles", "print", "set_font_family", "set_font_size", "set_script",
     "set_border_style", "set_vertical_align", "set_indent",
     "set_number_format", "define_cell_style", "insert_cells", "delete_cells",
-    "set_row_height", "set_column_width", "set_hidden", "insert_formula", "sort_range",
+    "set_column_width", "set_hidden", "insert_formula", "sort_range",
     "filter_range", "freeze_panes", "format_as_table", "insert_chart", "create_pivot_table",
     "insert_function", "define_name", "trace_precedents", "trace_dependents",
     "show_formulas", "set_data_validation", "group_rows", "protect_sheet",

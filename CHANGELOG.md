@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Worksheet order, visibility and sizes (ADF 1.17)
+
+- New commands, on the CLI, MCP and the reader: `move_sheet`, `set_sheet_hidden`
+  and `resize` (row heights and column widths). Each is undoable.
+- The reader has Move sheet, Hide sheet, Unhide sheet, Row height and Column
+  width buttons, and draws rows and columns at their sizes.
+- **Compatibility:** an ADF file that holds one of these edits is stamped 1.17.
+  Earlier builds refuse to open it ("invalid sheet operation"). Other files are
+  written as before.
+- XLSX export no longer writes a column with no stated width as width zero.
+
 ### Browser grid keyboard navigation
 
 - Added merge-aware arrow movement, Home/End and visible-window corner shortcuts with a single Tab stop and visible focus.

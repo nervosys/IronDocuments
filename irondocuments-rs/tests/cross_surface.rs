@@ -611,3 +611,37 @@ fn accepting_a_proposal_on_the_cli_gives_the_golden_document() {
         assert_eq!(show(&golden), show(&recorded), "accept_golden.json");
     }
 }
+
+/// Sheets moved, hidden and resized read back the same on the CLI and MCP. The
+/// reader's test of the same request expects the same facts.
+#[test]
+fn sheet_layout_edits_read_back_the_same_on_cli_and_mcp() {
+    let mut scratch = Scratch::new("cross-surface-layout");
+    let file = scratch.root().join("start.xlsx");
+    std::fs::copy(fixtures().join("start.xlsx"), &file).expect("stage the start file");
+    let surfaces: [(Box<dyn Surface>, &str); 2] = [
+        (Box::new(Cli::new(&scratch)), "cli.adf"),
+        (Box::new(Mcp::spawn(scratch.root())), "mcp.adf"),
+    ];
+    for (mut surface, name) in surfaces {
+        let state = surface.state(&file).expect("state of the start file");
+        let request = serde_json::json!({
+            "base_revision": state["revision"],
+        "commands": [
+            {"command": "add_sheet", "name": "Second"},
+            {"command": "move_sheet", "sheet": 1, "to": 0},
+            {"command": "resize", "sheet": 1, "axis": "column", "at": 1, "sizes": [24.0]},
+            {"command": "resize", "sheet": 1, "axis": "row", "at": 0, "sizes": [30.0]},
+            {"command": "set_sheet_hidden", "sheet": 0, "hidden": true}],
+        });
+        let output = scratch.path(name);
+        surface.transact(&file, &request, &output).expect("applies");
+        let sheets = view_from_state(&surface.state(&output).expect("state after")).workbook["sheets"].clone();
+        let label = surface.label();
+        assert_eq!(sheets[0]["name"], "Second", "{label}");
+        assert_eq!(sheets[0]["hidden"], true, "{label}");
+        assert_eq!(sheets[1]["name"], "Ledger", "{label}");
+        assert_eq!(sheets[1]["column_widths"], serde_json::json!([0.0, 24.0]), "{label}");
+        assert_eq!(sheets[1]["row_heights"], serde_json::json!([30.0]), "{label}");
+    }
+}

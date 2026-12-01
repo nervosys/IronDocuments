@@ -990,6 +990,62 @@ Two
     }
 
     #[test]
+    fn the_sheet_layout_buttons_resize_move_hide_and_unhide_and_undo() {
+        let mut app = app();
+        let book = |app: &App| app.session().unwrap().workbook().unwrap().clone();
+        let act = |app: &mut App, id: &'static str, typed: Option<&str>| {
+            app.update(Msg::Ribbon(id));
+            if let Some(typed) = typed {
+                // Ctrl+A, so that the typed text replaces what the field holds.
+                app.update(Msg::DraftKey(dewey::event::KeyCode::Char('a')));
+                app.update(Msg::DraftText(typed.into()));
+                app.update(Msg::CommitDraft);
+            }
+            // A button that only says why starts no work to wait for.
+            if app.is_busy() {
+                finish(app);
+            }
+        };
+        app.update(Msg::ExtendCell(1, 0));
+        act(&mut app, "cell_row_height", Some("30"));
+        assert_eq!(book(&app).sheets[0].row_heights, [30.0, 30.0], "{}", app.status);
+        act(&mut app, "cell_col_width", Some("24"));
+        assert_eq!(book(&app).sheets[0].column_widths, [24.0], "{}", app.status);
+        act(&mut app, "cell_col_width", Some("wide"));
+        assert!(app.status.starts_with("Type a number"), "{}", app.status);
+        app.update(Msg::CancelDraft);
+
+        act(&mut app, "cell_hide_sheet", None);
+        assert!(app.status.contains("at least one visible"), "the only sheet stays: {}", app.status);
+        act(&mut app, "cell_unhide_sheet", None);
+        assert_eq!(app.status, "No sheet is hidden.");
+
+        act(&mut app, "cell_add_sheet", None);
+        let first = book(&app).sheets[0].name.clone();
+        act(&mut app, "cell_sheet_left", None);
+        assert_eq!(app.status, "This is already the first sheet.");
+        act(&mut app, "cell_sheet_right", None);
+        assert_eq!(book(&app).sheets[1].name, first, "{}", app.status);
+        assert_eq!(app.active_cell().map(|(sheet, _, _)| sheet), Some(1), "the view stays on the sheet moved");
+        act(&mut app, "cell_hide_sheet", None);
+        assert!(book(&app).sheets[1].hidden, "{}", app.status);
+        assert_eq!(app.active_cell().map(|(sheet, _, _)| sheet), Some(0));
+        app.update(Msg::Ribbon("cell_unhide_sheet"));
+        app.update(Msg::CommitDraft);
+        finish(&mut app);
+        assert!(!book(&app).sheets[1].hidden, "{}", app.status);
+
+        // Unhide, hide, move, add, width, height: each is one undo step.
+        for _ in 0..6 {
+            app.update(Msg::Undo);
+            finish(&mut app);
+        }
+        let undone = book(&app);
+        assert_eq!(undone.sheets.len(), 1, "{}", app.status);
+        assert!(undone.sheets[0].row_heights.is_empty() && undone.sheets[0].column_widths.is_empty());
+    }
+
+    #[test]
     fn calculator_reads_formulas_without_editing_and_workbook_code_undoes_as_one_change() {
         let mut app = app();
         app.update(Msg::WorkbookCommands);

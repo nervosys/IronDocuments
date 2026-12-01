@@ -197,6 +197,75 @@ await suite("spreadsheet-edits", "book.xlsx", async (window) => {
   if (shots) copyFileSync(out, join(shots, "exported.xlsx"));
 });
 
+await suite("sheet-layout", "book.xlsx", async (window) => {
+  const send = async (op, fields) => {
+    const reply = await window.send(op, fields);
+    if (reply.error) throw new Error(`${op} ${JSON.stringify(fields)}: ${reply.error}`);
+    return reply;
+  };
+  // A button may be past the ribbon's right edge: scroll until it is drawn.
+  const press = async (id) => {
+    const control = `Run("${id}")`;
+    for (let step = 0; step < 24; step += 1) {
+      const controls = await enabledControls(window);
+      if (controls.some((item) => item.control === control)) break;
+      // Rightwards first, then back to the left.
+      const way = step < 12 ? /^RibbonScroll\(\d/ : /^RibbonScroll\(-/;
+      const scroll = controls.find((item) => way.test(item.control));
+      if (scroll) {
+        await send("click", { control: scroll.control });
+        await window.until();
+      }
+    }
+    await send("click", { control });
+    await window.until();
+  };
+  const ask = async (id, text) => {
+    await press(id);
+    await send("type", { text });
+    await send("key", { key: "Enter" });
+    await window.until({ expect: { editing: false } });
+  };
+  const cellRect = async () => {
+    const { cell } = await window.send("state");
+    const controls = await enabledControls(window);
+    return controls.find((item) => item.control === `SelectCell(${cell[0]}, ${cell[1]})`).rect;
+  };
+  const before = await cellRect();
+  await ask("cell_row_height", "45");
+  await ask("cell_col_width", "20");
+  const after = await cellRect();
+  record("the row and column draw at their new sizes", after[2] > before[2] * 2 && after[3] > before[3] * 2,
+    `${JSON.stringify(before)} then ${JSON.stringify(after)}`);
+
+  const sheet = async () => (await window.send("state")).worksheet;
+  const tabs = async () =>
+    (await enabledControls(window)).filter((item) => item.control.startsWith("SelectSheet(")).length;
+  await press("cell_add_sheet");
+  await press("cell_sheet_right");
+  const right = await sheet();
+  await press("cell_sheet_left");
+  const left = await sheet();
+  record("a sheet moves right and left and stays on screen", right === 1 && left === 0, `${right}, ${left}`);
+
+  const both = await tabs();
+  await press("cell_hide_sheet");
+  const one = await tabs();
+  await press("cell_unhide_sheet");
+  await send("key", { key: "Enter" });
+  await window.until({ expect: { editing: false } });
+  const again = await tabs();
+  record("a sheet hides and unhides", one === both - 1 && again === both, `${both}, ${one}, ${again}`);
+
+  const out = join(scratch, "layout.xlsx");
+  await send("dialog", { path: out });
+  await send("click", { control: 'OpenMenu("File")' });
+  await send("click", { control: 'Run("export_xlsx")' });
+  await window.until({ status: "Exported" });
+  record("the resized workbook exports", existsSync(out));
+  if (shots) copyFileSync(out, join(shots, "layout.xlsx"));
+});
+
 rmSync(scratch, { recursive: true, force: true });
 const passed = results.filter(Boolean).length;
 console.log(`${passed}/${results.length} passed`);

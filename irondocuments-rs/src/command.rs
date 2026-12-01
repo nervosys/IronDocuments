@@ -136,6 +136,18 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restore: Option<Box<crate::sheet_edit::SheetRestore>>,
     },
+    /// Move a worksheet to position `to`.
+    MoveSheet { sheet: u32, to: u32 },
+    /// Hide a worksheet, or show it. The last visible sheet cannot be hidden.
+    SetSheetHidden { sheet: u32, hidden: bool },
+    /// Set row heights (points) or column widths (characters) from `at`, one
+    /// size for each; `0` returns to the default.
+    Resize {
+        sheet: u32,
+        axis: crate::sheet_edit::Axis,
+        at: u32,
+        sizes: Vec<f64>,
+    },
     /// Add a slide at position `at` (the end when omitted). `id` and `notes` are
     /// set only by undo and redo: an undo of a removal names the removed slide,
     /// which brings its blocks back with it.
@@ -744,6 +756,14 @@ fn sheet_undo_command(edit: SheetEdit, restore: SheetRestore) -> Command {
             name,
             restore: optional(restore),
         },
+        SheetEdit::Move { index, to } => Command::MoveSheet { sheet: index, to },
+        SheetEdit::SetHidden { index, hidden } => Command::SetSheetHidden { sheet: index, hidden },
+        SheetEdit::Resize { index, axis, at, sizes } => Command::Resize {
+            sheet: index,
+            axis,
+            at,
+            sizes,
+        },
     }
 }
 
@@ -909,6 +929,9 @@ pub(crate) fn stage(
                     | Command::AddSheet { .. }
                     | Command::RemoveSheet { .. }
                     | Command::RenameSheet { .. }
+                    | Command::MoveSheet { .. }
+                    | Command::SetSheetHidden { .. }
+                    | Command::Resize { .. }
                     | Command::Recalculate
             )
         })
@@ -1294,6 +1317,15 @@ pub(crate) fn stage(
                 };
                 let (_, change_restore) = split_restore(restore);
                 let edit = SheetEdit::Remove { index: sheet };
+                // Checked here and not in the model, so that a log written
+                // before this rule still replays.
+                let shown = |i: usize| book.sheets.get(i).is_some_and(|s| !s.hidden);
+                if book.sheets.len() > 1
+                    && shown(sheet as usize)
+                    && !(0..book.sheets.len()).any(|i| i != sheet as usize && shown(i))
+                {
+                    return Err(refuse("a workbook keeps at least one visible sheet"));
+                }
                 let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &change_restore)?;
                 inverse = Some(sheet_undo_command(undo_edit, undo_restore));
                 (
@@ -1323,6 +1355,23 @@ pub(crate) fn stage(
                     },
                     None,
                 )
+            }
+            command @ (Command::MoveSheet { .. }
+            | Command::SetSheetHidden { .. }
+            | Command::Resize { .. }) => {
+                let Some(book) = staged_workbook.as_mut() else {
+                    return Err(refuse("this document has no typed workbook"));
+                };
+                let edit = match command {
+                    Command::MoveSheet { sheet, to } => SheetEdit::Move { index: sheet, to },
+                    Command::SetSheetHidden { sheet, hidden } => SheetEdit::SetHidden { index: sheet, hidden },
+                    Command::Resize { sheet, axis, at, sizes } => SheetEdit::Resize { index: sheet, axis, at, sizes },
+                    _ => unreachable!("only layout commands reach this arm"),
+                };
+                let restore = SheetRestore::default();
+                let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &restore)?;
+                inverse = Some(sheet_undo_command(undo_edit, undo_restore));
+                (Change::SheetStructure { edit, restore }, None)
             }
             Command::AddSlide { .. }
             | Command::RemoveSlide { .. }

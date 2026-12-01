@@ -6,6 +6,7 @@ use irondocuments::adf::oplog::OpId;
 use irondocuments::command::{self, Command, Revision};
 use irondocuments::doc::{Block, Inline, Run};
 use irondocuments::sheet::{Cell, Value};
+use irondocuments::sheet_edit::Axis;
 
 #[derive(Clone)]
 enum Target {
@@ -30,6 +31,10 @@ enum Target {
     FindReplace { one: bool, from: Option<irondocuments::adf::oplog::OpId> },
     /// The new name of the worksheet at this index.
     RenameSheet(usize),
+    /// Set the height of `count` rows, or the width of columns, from `at`.
+    Resize { sheet: usize, axis: Axis, at: u32, count: u32 },
+    /// Show a hidden worksheet, named in the field.
+    Unhide,
     /// The title of the slide with this id.
     SlideTitle(u32),
     /// The speaker notes of the slide with this id, one paragraph per line.
@@ -94,6 +99,9 @@ impl Draft {
             Target::WorkbookCommands => "Workbook commands (JSON)".into(),
             Target::FindReplace { .. } => "Find and replace".into(),
             Target::RenameSheet(_) => "Rename sheet".into(),
+            Target::Resize { axis: Axis::Row, .. } => "Row height".into(),
+            Target::Resize { axis: Axis::Column, .. } => "Column width".into(),
+            Target::Unhide => "Unhide sheet".into(),
             Target::SlideTitle(_) => "Slide title".into(),
             Target::SlideNotes(_) => "Speaker notes".into(),
         }
@@ -375,12 +383,21 @@ impl Draft {
             | Target::FindReplace { .. }
             | Target::SlideTitle(_)
             | Target::SlideNotes(_)
-            | Target::RenameSheet(_) => None,
+            | Target::RenameSheet(_)
+            | Target::Resize { .. }
+            | Target::Unhide => None,
         }
     }
 
     fn single_line(&self) -> bool {
-        matches!(self.target, Target::Cell { .. } | Target::Calculator { .. } | Target::SlideTitle(_))
+        matches!(
+            self.target,
+            Target::Cell { .. }
+                | Target::Calculator { .. }
+                | Target::SlideTitle(_)
+                | Target::Resize { .. }
+                | Target::Unhide
+        )
     }
 
     fn activity(&self) -> Activity {
@@ -442,6 +459,30 @@ impl Draft {
                 (
                     vec![Command::RenameSheet { sheet: *sheet as u32, name, restore: None }],
                     label,
+                    false,
+                )
+            }
+            Target::Resize { sheet, axis, at, count } => {
+                let typed = self.text.trim();
+                let size = if typed.is_empty() {
+                    0.0
+                } else {
+                    typed.parse::<f64>().map_err(|_| "Type a number, or nothing for the default.")?
+                };
+                let what = if *axis == Axis::Row { "Row height" } else { "Column width" };
+                let label = if size == 0.0 { format!("{what} returned to the default.") } else { format!("{what} set to {size}.") };
+                let sizes = vec![size; *count as usize];
+                (vec![Command::Resize { sheet: *sheet as u32, axis: *axis, at: *at, sizes }], label, false)
+            }
+            Target::Unhide => {
+                let name = self.text.trim();
+                let sheet = session
+                    .workbook()
+                    .and_then(|book| book.sheets.iter().position(|s| s.hidden && s.name.eq_ignore_ascii_case(name)))
+                    .ok_or_else(|| format!("No hidden sheet is called {name}."))?;
+                (
+                    vec![Command::SetSheetHidden { sheet: sheet as u32, hidden: false }],
+                    format!("Sheet {name} is shown."),
                     false,
                 )
             }
@@ -795,6 +836,40 @@ impl App {
         ));
     }
 
+    /// Ask for the height of the selected rows, or the width of the columns.
+    pub(super) fn begin_resize(&mut self, axis: Axis) {
+        let Some((sheet, range)) = self.selection_range() else {
+            self.status = "Open a visible worksheet first.".into();
+            return;
+        };
+        let Some(session) = self.session() else { return };
+        let Some(book) = session.workbook() else { return };
+        let (at, last, sizes) = match axis {
+            Axis::Row => (range.first_row, range.last_row, &book.sheets[sheet].row_heights),
+            Axis::Column => (range.first_column, range.last_column, &book.sheets[sheet].column_widths),
+        };
+        let current = sizes
+            .get(at as usize)
+            .filter(|size| **size > 0.0)
+            .map_or_else(String::new, |size| size.to_string());
+        let target = Target::Resize { sheet, axis, at, count: last - at + 1 };
+        self.draft = Some(Draft::new(target, command::revision(session.log()), current));
+    }
+
+    pub(super) fn begin_unhide(&mut self) {
+        let hidden = self
+            .session()
+            .and_then(|session| session.workbook())
+            .and_then(|book| book.sheets.iter().find(|sheet| sheet.hidden))
+            .map(|sheet| sheet.name.clone());
+        let Some(name) = hidden else {
+            self.status = "No sheet is hidden.".into();
+            return;
+        };
+        let Some(session) = self.session() else { return };
+        self.draft = Some(Draft::new(Target::Unhide, command::revision(session.log()), name));
+    }
+
     /// Start editing the title or the speaker notes of the slide on screen.
     pub(super) fn begin_slide_edit(&mut self, notes: bool) {
         let Some(session) = self.session() else { return };
@@ -985,6 +1060,9 @@ impl App {
             Target::Calculator { .. } => ("Enter to calculate", "Calculate"),
             Target::WorkbookCommands => ("Ctrl+Enter to run  ·  Ctrl+V to paste", "Run"),
             Target::RenameSheet(_) => ("Enter to rename", "Rename"),
+            Target::Resize { axis: Axis::Row, .. } => ("Points. Empty for the default.", "Set"),
+            Target::Resize { .. } => ("Characters. Empty for the default.", "Set"),
+            Target::Unhide => ("Name of the hidden sheet", "Unhide"),
             Target::SlideTitle(_) => ("Enter to apply", "Apply"),
             Target::SlideNotes(_) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
             Target::FindReplace { .. } => ("Line 1: find  ·  line 2: replace  ·  Ctrl+Enter", "Replace all"),

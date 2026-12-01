@@ -23,6 +23,9 @@
 //! `#REF!`. Each edit has an inverse with the restore that undo needs, from
 //! [`sheet_inverse`].
 //!
+//! A sheet is also moved, hidden or shown, and its row heights and column
+//! widths are set, as further kinds of [`SheetEdit`] (ADF 1.17).
+//!
 //! Not handled, and left untouched rather than guessed at: whole-column and
 //! whole-row references (`A:A`, `1:1`), and 3-D references across sheets.
 
@@ -37,6 +40,13 @@ pub const MAX_COLUMNS: u32 = 16_384;
 /// The most cells one sheet may have under merges. The ODS writer lays out
 /// every covered position, so a sheet past this could be made but not saved.
 pub const MERGE_AREA_LIMIT: u64 = 250_000;
+
+/// The tallest row, in points, and the widest column, in characters, a resize
+/// may state. Excel's own limits.
+pub const MAX_ROW_HEIGHT: f64 = 409.5;
+pub const MAX_COLUMN_WIDTH: f64 = 255.0;
+/// The most rows or columns one resize may name.
+pub const MAX_RESIZE: usize = 16_384;
 
 /// Which direction a structural edit runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1218,6 +1228,39 @@ pub enum SheetEdit {
     Remove { index: u32 },
     /// Give the sheet at `index` a new name.
     Rename { index: u32, name: String },
+    /// Move the sheet at `index` so that it is at position `to`. ADF 1.17.
+    Move { index: u32, to: u32 },
+    /// Hide the sheet at `index`, or show it. ADF 1.17.
+    SetHidden { index: u32, hidden: bool },
+    /// Set the heights (points) of rows, or the widths (characters) of columns,
+    /// of the sheet at `index`, one size for each from `at`. `0` states none, so
+    /// the default applies. ADF 1.17.
+    Resize { index: u32, axis: Axis, at: u32, sizes: Vec<f64> },
+}
+
+impl SheetEdit {
+    /// The position the history files this edit under. A move takes the lower
+    /// of its two ends, so that it and its inverse are filed together.
+    pub fn history_position(&self) -> u32 {
+        match self {
+            SheetEdit::Move { index, to } => *index.min(to),
+            SheetEdit::Add { index, .. }
+            | SheetEdit::Remove { index }
+            | SheetEdit::Rename { index, .. }
+            | SheetEdit::SetHidden { index, .. }
+            | SheetEdit::Resize { index, .. } => *index,
+        }
+    }
+
+    /// Whether this is one of the kinds a reader older than ADF 1.17 cannot read.
+    pub fn is_layout(&self) -> bool {
+        matches!(self, SheetEdit::Move { .. } | SheetEdit::SetHidden { .. } | SheetEdit::Resize { .. })
+    }
+
+    /// Whether the edit leaves every cell address meaning the cell it meant.
+    pub fn keeps_addresses(&self) -> bool {
+        matches!(self, SheetEdit::Rename { .. } | SheetEdit::SetHidden { .. } | SheetEdit::Resize { .. })
+    }
 }
 
 /// What an undo puts back once a sheet edit's structure is restored. Set only
@@ -1345,6 +1388,81 @@ impl Workbook {
         Ok(())
     }
 
+    /// Move the sheet at `index` to position `to`. Defined names scoped to a
+    /// sheet follow it. Formulas name sheets, so they do not change.
+    pub fn move_sheet(&mut self, index: usize, to: usize) -> Result<(), String> {
+        let count = self.sheets.len();
+        if index >= count || to >= count {
+            return Err(format!("a sheet cannot move between positions {index} and {to} of {count}"));
+        }
+        if index == to {
+            return Err("the sheet is already at that position".into());
+        }
+        for name in &mut self.defined_names {
+            name.sheet = name.sheet.map(|scope| {
+                let at = scope as usize;
+                let moved = if at == index {
+                    to
+                } else {
+                    let without = if at > index { at - 1 } else { at };
+                    if without >= to { without + 1 } else { without }
+                };
+                moved as u32
+            });
+        }
+        let sheet = self.sheets.remove(index);
+        self.sheets.insert(to, sheet);
+        Ok(())
+    }
+
+    /// Hide or show the sheet at `index`. The last visible sheet cannot be
+    /// hidden: XLSX and ODS require one.
+    pub fn set_sheet_hidden(&mut self, index: usize, hidden: bool) -> Result<(), String> {
+        let Some(sheet) = self.sheets.get(index) else {
+            return Err(format!("no sheet at index {index}"));
+        };
+        if sheet.hidden == hidden {
+            return Err(format!("the sheet is already {}", if hidden { "hidden" } else { "shown" }));
+        }
+        if hidden && !self.sheets.iter().enumerate().any(|(i, other)| i != index && !other.hidden) {
+            return Err("a workbook keeps at least one visible sheet".into());
+        }
+        self.sheets[index].hidden = hidden;
+        Ok(())
+    }
+
+    /// Set the heights of rows or the widths of columns from `at`.
+    pub fn resize(&mut self, index: usize, axis: Axis, at: u32, sizes: &[f64]) -> Result<(), String> {
+        if index >= self.sheets.len() {
+            return Err(format!("no sheet at index {index}"));
+        }
+        let (limit, largest, what) = match axis {
+            Axis::Row => (MAX_ROWS, MAX_ROW_HEIGHT, "a row height is 0 to 409.5 points"),
+            Axis::Column => (MAX_COLUMNS, MAX_COLUMN_WIDTH, "a column width is 0 to 255 characters"),
+        };
+        if sizes.is_empty() || sizes.len() > MAX_RESIZE {
+            return Err("a resize names 1 to 16384 rows or columns".into());
+        }
+        if u64::from(at) + sizes.len() as u64 > u64::from(limit) {
+            return Err("the resize is outside supported worksheet bounds".into());
+        }
+        if sizes.iter().any(|size| !(0.0..=largest).contains(size)) {
+            return Err(what.into());
+        }
+        let sheet = &mut self.sheets[index];
+        let list = match axis {
+            Axis::Row => &mut sheet.row_heights,
+            Axis::Column => &mut sheet.column_widths,
+        };
+        let end = at as usize + sizes.len();
+        if list.len() < end {
+            list.resize(end, 0.0);
+        }
+        list[at as usize..end].copy_from_slice(sizes);
+        crate::sheet::trim_row_heights(list);
+        Ok(())
+    }
+
     /// Rewrites every formula and defined name that qualifies a reference with
     /// `name` (case-insensitively) to `#REF!`. Called before a sheet takes `name`,
     /// so a reference that was written against a sheet which did not exist stays
@@ -1381,7 +1499,10 @@ impl Workbook {
         let count_after = match edit {
             SheetEdit::Add { .. } => self.sheets.len() + 1,
             SheetEdit::Remove { .. } => self.sheets.len().saturating_sub(1),
-            SheetEdit::Rename { .. } => self.sheets.len(),
+            SheetEdit::Rename { .. }
+            | SheetEdit::Move { .. }
+            | SheetEdit::SetHidden { .. }
+            | SheetEdit::Resize { .. } => self.sheets.len(),
         };
         for (target, cell) in &restore.cells {
             if cell.row >= MAX_ROWS || cell.column >= MAX_COLUMNS {
@@ -1397,6 +1518,9 @@ impl Workbook {
                 self.remove_sheet(*index as usize)?;
             }
             SheetEdit::Rename { index, name } => self.rename_sheet(*index as usize, name)?,
+            SheetEdit::Move { index, to } => self.move_sheet(*index as usize, *to as usize)?,
+            SheetEdit::SetHidden { index, hidden } => self.set_sheet_hidden(*index as usize, *hidden)?,
+            SheetEdit::Resize { index, axis, at, sizes } => self.resize(*index as usize, *axis, *at, sizes)?,
         }
         for (target, cell) in &restore.cells {
             self.sheets[*target as usize].set(cell.clone());
@@ -1437,11 +1561,35 @@ pub fn sheet_inverse(
                 .name
                 .clone(),
         },
+        SheetEdit::Move { index, to } => SheetEdit::Move { index: *to, to: *index },
+        SheetEdit::SetHidden { index, hidden } => SheetEdit::SetHidden { index: *index, hidden: !hidden },
+        SheetEdit::Resize { index, axis, at, sizes } => {
+            let sheet = before
+                .sheets
+                .get(*index as usize)
+                .ok_or_else(|| format!("no sheet at index {index}"))?;
+            let list = match axis {
+                Axis::Row => &sheet.row_heights,
+                Axis::Column => &sheet.column_widths,
+            };
+            SheetEdit::Resize {
+                index: *index,
+                axis: *axis,
+                at: *at,
+                sizes: (0..sizes.len())
+                    .map(|i| list.get(*at as usize + i).copied().unwrap_or(0.0))
+                    .collect(),
+            }
+        }
     };
     let mut after = before.clone();
     after.apply_sheet_edit(edit, restore)?;
     after.apply_sheet_edit(&inverse, &SheetRestore::default())?;
     let mut out = SheetRestore::default();
+    // These three change no formula and no name, so there is nothing to restore.
+    if edit.is_layout() {
+        return Ok((inverse, out));
+    }
     for (index, (old, new)) in before.sheets.iter().zip(&after.sheets).enumerate() {
         for cell in &old.cells {
             if new.cell(cell.row, cell.column) != Some(cell) {

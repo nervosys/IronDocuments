@@ -453,6 +453,17 @@ fn describe(session: &super::Session, command: &Command) -> Option<String> {
         Command::AddSheet { name, .. } => format!("Add sheet {name}"),
         Command::RemoveSheet { sheet: index, .. } => format!("Delete sheet {} and its cells", sheet(index)),
         Command::RenameSheet { sheet: index, name, .. } => format!("Rename sheet {} to {name}", sheet(index)),
+        Command::MoveSheet { sheet: index, to } => format!("Move sheet {} to position {}", sheet(index), to + 1),
+        Command::SetSheetHidden { sheet: index, hidden } => {
+            format!("{} sheet {}", if *hidden { "Hide" } else { "Show" }, sheet(index))
+        }
+        Command::Resize { sheet: index, axis, at, sizes } => {
+            let (what, first) = match axis {
+                irondocuments::sheet_edit::Axis::Row => ("row height(s)", (at + 1).to_string()),
+                irondocuments::sheet_edit::Axis::Column => ("column width(s)", irondocuments::sheet::column_name(*at)),
+            };
+            format!("Set {} {what} from {first} on {}", sizes.len(), sheet(index))
+        }
         Command::AddSlide { title, .. } => match title {
             Some(title) => format!("Add a slide titled {title}"),
             None => "Add a slide".into(),

@@ -354,8 +354,10 @@ Home group (Spreadsheets), edit and structure:
 |---|---|---|---|---|---|
 | Insert cells / rows / columns | Ctrl+Shift+= | `SheetEdit::Insert` / `StructuralEdit` (`command.rs:75`) | Action | `execute_transaction` | P0 |
 | Delete cells / rows / columns | Ctrl+- | `StructuralEdit` (delete) | Action | `execute_transaction` | P0 |
-| Format: row height | none | Row height not in the model | Missing | `set_row_height` *(proposed)* | P1 |
-| Format: column width | none | `Sheet.column_widths` (read-only) | Partial | `set_column_width` *(proposed)* | P1 |
+| Format: row height | none | `Command::Resize` (ADF 1.17) | Action | `execute_transaction` | P1 |
+| Format: column width | none | `Command::Resize` (ADF 1.17) | Action | `execute_transaction` | P1 |
+| Move sheet left or right | none | `Command::MoveSheet` (ADF 1.17) | Action | `execute_transaction` | P1 |
+| Hide / unhide sheet | none | `Command::SetSheetHidden` (ADF 1.17) | Action | `execute_transaction` | P1 |
 | Hide / unhide rows and columns | Ctrl+9 (rows) | Hidden rows and columns in the model (`sheet.rs`, `include_hidden`) | Partial | `set_hidden` *(proposed)* | P1 |
 | AutoFit | none | Missing | Missing | `autofit` *(proposed)* | P2 |
 | Sort A to Z / Z to A | none | No sort command. (`calc.rs:4283` `sort_order` is for formulas.) | Missing | `sort_range` *(proposed)* | P1 |

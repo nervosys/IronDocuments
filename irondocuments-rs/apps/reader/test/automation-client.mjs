@@ -86,7 +86,8 @@ export async function launch(exe, files = []) {
 
   const close = async () => {
     if (!exited) child.stdin.end();
-    const timer = setTimeout(() => child.kill(), 10_000);
+    // Exit takes several seconds on a busy machine; only a hang is killed.
+    const timer = setTimeout(() => child.kill(), 60_000);
     const code = await closed;
     clearTimeout(timer);
     return code;

@@ -167,6 +167,36 @@ await suite("slide-show-and-edits", "deck.pptx", async (window) => {
   record("the drawn text can be read back", text.some((item) => item.text === "Slides"), `${text.length} strings`);
 });
 
+await suite("spreadsheet-edits", "book.xlsx", async (window) => {
+  // Type a number, Tab, a formula that doubles it, Enter.
+  const start = (await window.send("state")).cell;
+  const cell = (row, column) => JSON.stringify([start[0] + row, start[1] + column]);
+  const column = String.fromCharCode(65 + start[1]);
+  for (const [text, key] of [["21", "Tab"], [`=${column}${start[0] + 1}*2`, "Enter"]]) {
+    await window.send("type", { text });
+    await window.send("key", { key });
+    await window.until({ expect: { editing: false } });
+  }
+  const moved = (await window.send("state")).cell;
+  record("Tab then Enter apply and move", JSON.stringify(moved) === cell(1, 1), JSON.stringify(moved));
+  const drawn = async () => (await window.send("text")).text.map((item) => item.text);
+  record("the formula's result is drawn", (await drawn()).includes("42"));
+
+  const grid = (await enabledControls(window)).find((control) => control.control.startsWith("SelectCell("));
+  const [x, y] = grid.rect;
+  await window.send("scroll", { x: x + 5, y: y + 5, dy: -1 });
+  await window.until({ expect: { first_visible: [3, 0], cell: [start[0] + 1, start[1] + 1] } });
+  record("the wheel scrolls the grid and keeps the selection", true);
+
+  const out = join(scratch, "out.xlsx");
+  await window.send("dialog", { path: out });
+  await window.send("click", { control: 'OpenMenu("File")' });
+  const exported = await window.send("click", { control: 'Run("export_xlsx")' });
+  await window.until({ status: "Exported" });
+  record("the workbook exports as XLSX", existsSync(out), JSON.stringify(exported));
+  if (shots) copyFileSync(out, join(shots, "exported.xlsx"));
+});
+
 rmSync(scratch, { recursive: true, force: true });
 const passed = results.filter(Boolean).length;
 console.log(`${passed}/${results.length} passed`);

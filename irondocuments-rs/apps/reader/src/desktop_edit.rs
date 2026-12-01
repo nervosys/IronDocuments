@@ -889,6 +889,34 @@ impl App {
         };
     }
 
+    /// Enter and Tab apply the cell being typed and move, Shift reversing them.
+    pub(super) fn cell_commit_key(&self, key: KeyCode, shift: bool) -> Option<Msg> {
+        if !matches!(self.draft.as_ref()?.target, Target::Cell { .. }) {
+            return None;
+        }
+        let step = if shift { -1 } else { 1 };
+        match key {
+            KeyCode::Enter => Some(Msg::CommitCell(step, 0)),
+            KeyCode::Tab => Some(Msg::CommitCell(0, step)),
+            KeyCode::BackTab => Some(Msg::CommitCell(0, -1)),
+            _ => None,
+        }
+    }
+
+    /// Move first, while the session is here to say where the merges are: the
+    /// draft names its own cell. A refused edit puts the selection back.
+    pub(super) fn commit_cell(&mut self, down: i32, right: i32) {
+        let before = self.tabs.active().map(|tab| (tab.cell, tab.extent));
+        self.move_cell(down, right);
+        self.commit_draft();
+        if self.draft.is_some()
+            && let (Some((cell, extent)), Some(tab)) = (before, self.tabs.active_mut())
+        {
+            tab.cell = cell;
+            tab.extent = extent;
+        }
+    }
+
     pub(super) fn draft_key(&self, key: KeyCode, ctrl: bool) -> Option<Msg> {
         let draft = self.draft.as_ref()?;
         match key {
@@ -960,7 +988,7 @@ impl App {
             Target::SlideTitle(_) => ("Enter to apply", "Apply"),
             Target::SlideNotes(_) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
             Target::FindReplace { .. } => ("Line 1: find  ·  line 2: replace  ·  Ctrl+Enter", "Replace all"),
-            Target::Cell { .. } => ("Enter to apply", "Apply"),
+            Target::Cell { .. } => ("Enter or Tab applies and moves", "Apply"),
             _ => ("Ctrl+Enter to apply", "Apply"),
         };
         Label::new(hint)

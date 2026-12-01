@@ -317,6 +317,7 @@ impl App {
             "selected": tab.and_then(|tab| tab.selected),
             "worksheet": tab.map(|tab| tab.worksheet),
             "cell": self.active_cell().map(|(_, row, column)| [row, column]),
+            "first_visible": tab.map(|tab| [tab.origin.get().0, tab.origin.get().1]),
             "editing": self.draft.is_some(),
             "presenting": self.presenting,
             "palette_open": self.command_palette.is_some(),

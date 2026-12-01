@@ -947,6 +947,49 @@ Two
     }
 
     #[test]
+    fn enter_and_tab_apply_the_typed_cell_and_move_and_undo_restores() {
+        use dewey::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let mut app = app();
+        let press = |app: &mut App, code, modifiers| {
+            let event = Event::Key(KeyEvent { code, modifiers, kind: KeyEventKind::Press });
+            if let Some(msg) = app.handle_event(event) {
+                app.update(msg);
+                finish(app);
+            }
+        };
+        let none = KeyModifiers::empty();
+        let cell = |app: &App| app.active_cell().map(|(_, row, column)| (row, column));
+        let value = |app: &App, row, column| {
+            app.session().unwrap().workbook().unwrap().sheets[0].cell(row, column).map(|c| c.value.clone())
+        };
+        for (text, key) in [("2", KeyCode::Tab), ("=A1*3", KeyCode::Enter)] {
+            app.update(Msg::EditCell(Some(String::new())));
+            app.update(Msg::DraftText(text.into()));
+            press(&mut app, key, none);
+            assert!(app.draft.is_none(), "{}", app.status);
+        }
+        assert_eq!(value(&app, 0, 0), Some(Value::Number(2.0)));
+        assert_eq!(value(&app, 0, 1), Some(Value::Number(6.0)), "the formula was recalculated");
+        assert_eq!(cell(&app), Some((1, 1)));
+
+        app.update(Msg::EditCell(None));
+        app.update(Msg::DraftText("7".into()));
+        press(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+        assert_eq!(cell(&app), Some((0, 1)));
+        app.update(Msg::EditCell(None));
+        press(&mut app, KeyCode::Tab, KeyModifiers::SHIFT);
+        assert_eq!(cell(&app), Some((0, 0)));
+
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_eq!(value(&app, 1, 1), None, "{}", app.status);
+        app.update(Msg::Undo);
+        finish(&mut app);
+        assert_eq!(value(&app, 0, 1), None);
+        assert_eq!(value(&app, 0, 0), Some(Value::Number(2.0)));
+    }
+
+    #[test]
     fn calculator_reads_formulas_without_editing_and_workbook_code_undoes_as_one_change() {
         let mut app = app();
         app.update(Msg::WorkbookCommands);

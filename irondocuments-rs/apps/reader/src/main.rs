@@ -364,6 +364,12 @@ enum Msg {
     SelectSheet(usize),
     SelectCell(u32, u32),
     MoveCell(i32, i32),
+    /// Scroll the grid, leaving the selection.
+    ScrollGrid(i32, i32),
+    /// Apply the cell being typed, then move.
+    CommitCell(i32, i32),
+    /// The next or previous worksheet.
+    StepSheet(i32),
     /// Shift+arrow: extend the selection by this many rows and columns.
     ExtendCell(i32, i32),
     EditCell(Option<String>),
@@ -1364,6 +1370,9 @@ impl Model for App {
             Msg::SelectSheet(index) => self.select_sheet(index),
             Msg::SelectCell(row, column) => self.select_cell(row, column),
             Msg::MoveCell(down, right) => self.move_cell(down, right),
+            Msg::ScrollGrid(down, right) => self.scroll_grid(down, right),
+            Msg::CommitCell(down, right) => self.commit_cell(down, right),
+            Msg::StepSheet(by) => self.step_sheet(by),
             Msg::ExtendCell(down, right) => self.extend_cell(down, right),
             Msg::EditCell(typed) => self.begin_cell_edit(typed.as_deref()),
             Msg::FormulaCalculator => self.begin_calculator(),
@@ -1716,7 +1725,9 @@ impl App {
                 };
                 let content = chrome::shell(self.last_area.get(), self.inspector_open).content;
                 self.pointer.filter(|&position| content.contains(position))?;
-                Some(Msg::MoveCell((-delta_y.signum() * 3.0) as i32, (-delta_x.signum()) as i32))
+                // `signum` of zero is one, so a still axis is named apart.
+                let step = |delta: f32, by: i32| if delta > 0.0 { -by } else if delta < 0.0 { by } else { 0 };
+                Some(Msg::ScrollGrid(step(delta_y, 3), step(delta_x, 1)))
             }
             // Dropping files onto the window opens each in its own tab. Dewey's
             // egui backend does not convert file drops yet, so on the desktop
@@ -1732,7 +1743,11 @@ impl App {
     /// where they are text: typing "store" must not save the file.
     fn key_message(&self, code: KeyCode, modifiers: KeyModifiers) -> Option<Msg> {
         if self.draft.is_some() {
-            return self.draft_key(code, modifiers.contains(KeyModifiers::CONTROL));
+            let control = modifiers.contains(KeyModifiers::CONTROL);
+            if !control && let Some(message) = self.cell_commit_key(code, modifiers.contains(KeyModifiers::SHIFT)) {
+                return Some(message);
+            }
+            return self.draft_key(code, control);
         }
         // The close prompt takes only Escape; its buttons answer the rest.
         if self.confirm_close.is_some() {
@@ -1755,6 +1770,13 @@ impl App {
             KeyCode::F(5) if modifiers.contains(KeyModifiers::SHIFT) => return Some(Msg::Ribbon("slide_from_current")),
             KeyCode::F(5) => return Some(Msg::Ribbon("slide_from_start")),
             _ => {}
+        }
+        if modifiers.contains(KeyModifiers::CONTROL)
+            && self.pane == Pane::Page
+            && self.active_cell().is_some()
+            && matches!(code, KeyCode::PageUp | KeyCode::PageDown)
+        {
+            return Some(Msg::StepSheet(if code == KeyCode::PageDown { 1 } else { -1 }));
         }
         if modifiers.contains(KeyModifiers::CONTROL)
             && let Some(message) = ctrl_message(code, modifiers)
@@ -5031,6 +5053,75 @@ mod interaction_tests {
     fn new_document(window: &mut Window) {
         window.click(Msg::OpenMenu("Insert"));
         window.click(Msg::Run("new_document"));
+    }
+
+    #[test]
+    fn ten_thousand_rows_scroll_under_fixed_headers_and_every_sheet_tab_is_reachable() {
+        use irondocuments::sheet::{Cell, Sheet, Value, Workbook};
+        let mut data = Sheet::new("Data");
+        for row in 0..10_000 {
+            data.set(Cell::new(row, 0, Value::Text(format!("item{row}"))));
+        }
+        let mut sheets = vec![data];
+        sheets.extend((2..=20).map(|n| Sheet::new(format!("Tab{n}"))));
+        let bytes = irondocuments::adf::write::AdfWriter::new().write_workbook(
+            &Workbook { sheets, ..Default::default() },
+            &irondocuments::doc::SemanticDoc::default(),
+            "adf",
+        );
+        let mut w = window();
+        w.app.open_session(Session::open(bytes).unwrap());
+        w.draw();
+        assert!(w.drawn_exactly("item0"));
+        let origin = |w: &Window| w.app.tabs.active().unwrap().origin.get();
+        let selected = |w: &Window| w.app.active_cell().map(|(_, row, column)| (row, column));
+
+        // The wheel scrolls the grid and leaves the selection.
+        let at = chrome::shell(w.app.last_area.get(), w.app.inspector_open).content;
+        let middle = Position::new(at.x + at.width / 2.0, at.y + at.height / 2.0);
+        w.mouse(MouseEventKind::Move, middle);
+        w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: -1.0 }, middle);
+        assert_eq!(origin(&w), (3, 0));
+        assert_eq!(selected(&w), Some((0, 0)));
+        // `item0` stays in the formula bar, so row two stands for the rows gone.
+        assert!(w.drawn_exactly("item3") && !w.drawn_exactly("item1"));
+        assert!(w.drawn_exactly("A"), "the column header stays");
+
+        // Paging reaches the last row, drawing only a window of cells.
+        for _ in 0..500 {
+            let _ = w.app.update(Msg::MoveCell(20, 0));
+            w.draw();
+        }
+        assert_eq!(selected(&w), Some((10_000, 0)));
+        assert!(w.drawn_exactly("item9999") && w.drawn_exactly("A"));
+        assert!(w.app.buttons.borrow().len() < 600, "{}", w.app.buttons.borrow().len());
+        // One row up stays inside the window; the grid does not jump.
+        let before = origin(&w);
+        let _ = w.app.update(Msg::MoveCell(-1, 0));
+        w.draw();
+        assert_eq!(origin(&w), before);
+
+        // Ctrl+PageDown reaches a sheet whose tab did not fit, and its tab shows.
+        assert!(!w.drawn_exactly("Tab20"));
+        for _ in 0..30 {
+            w.send(Event::Key(KeyEvent {
+                code: KeyCode::PageDown,
+                modifiers: KeyModifiers::CONTROL,
+                kind: KeyEventKind::Press,
+            }));
+        }
+        assert_eq!(w.app.tabs.active().unwrap().worksheet, 19);
+        assert!(w.drawn_exactly("Tab20"));
+        w.send(Event::Key(KeyEvent {
+            code: KeyCode::PageUp,
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+        }));
+        assert_eq!(w.app.tabs.active().unwrap().worksheet, 18);
+
+        // The formula bar edits the cell it shows.
+        w.click(Msg::EditCell(None));
+        assert!(w.app.draft.is_some());
     }
 
     #[test]

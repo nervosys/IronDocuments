@@ -186,3 +186,22 @@ fn reader_preview_shows_the_golden_effect() {
     assert_eq!(effect, golden["effect"]);
     assert_eq!(reader.current().sections, before.sections);
 }
+
+/// The request the CLI and MCP recalculate test applies, read back through the
+/// reader's `get_cell_region`.
+#[test]
+fn reader_reads_back_the_recalculated_total() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
+    let mut reader = Reader { session: None };
+    let before = reader.open(&fixtures.join("start.xlsx"));
+    let applied = reader.apply(&json!({
+        "base_revision": before.revision,
+        "commands": [
+            {"command": "set_cell", "sheet": 0,
+             "cell": {"row": 1, "column": 1, "value": {"type": "number", "value": 2000.0}}},
+            {"command": "recalculate"}],
+    }));
+    assert!(applied.is_ok(), "{applied:?}");
+    let region = reader.act("get_cell_region", &json!({"row": 4, "column": 1, "rows": 1, "columns": 1}));
+    assert_eq!(region["cells"][0]["value"]["value"], 2540.0, "{region}");
+}

@@ -528,3 +528,39 @@ fn a_preview_and_a_proposal_show_the_same_effect_on_every_surface() {
         assert_eq!(show(&golden), show(&recorded), "preview_golden.json");
     }
 }
+
+/// An input changed and recalculated: the CLI and MCP read back the same new
+/// total. The reader's test of the same request expects the same number.
+#[test]
+fn a_recalculated_total_reads_back_the_same_on_cli_and_mcp() {
+    let mut scratch = Scratch::new("cross-surface-recalc");
+    let file = scratch.root().join("start.xlsx");
+    std::fs::copy(fixtures().join("start.xlsx"), &file).expect("stage the start file");
+    let surfaces: [(Box<dyn Surface>, &str); 2] = [
+        (Box::new(Cli::new(&scratch)), "cli.adf"),
+        (Box::new(Mcp::spawn(scratch.root())), "mcp.adf"),
+    ];
+    for (mut surface, name) in surfaces {
+        let state = surface.state(&file).expect("state of the start file");
+        let request = serde_json::json!({
+            "base_revision": state["revision"],
+            "commands": [
+                {"command": "set_cell", "sheet": 0,
+                 "cell": {"row": 1, "column": 1, "value": {"type": "number", "value": 2000.0}}},
+                {"command": "recalculate"}],
+        });
+        let output = scratch.path(name);
+        surface.transact(&file, &request, &output).expect("applies");
+        let after = surface.state(&output).expect("state after");
+        let workbook = view_from_state(&after).workbook;
+        let total = workbook["sheets"][0]["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .find(|cell| cell["row"] == 4 && cell["column"] == 1)
+            .expect("B5")
+            .clone();
+        assert_eq!(total["value"]["value"], 2540.0, "{}: {total}", surface.label());
+        assert_eq!(total["formula"], "B2+B3+B4", "{}", surface.label());
+    }
+}

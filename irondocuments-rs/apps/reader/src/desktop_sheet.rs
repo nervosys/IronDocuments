@@ -11,12 +11,26 @@ const ROW_HEIGHT: f32 = 26.0;
 const ROW_HEADER: f32 = 52.0;
 const COLUMN_WIDTH: f32 = 108.0;
 
-fn visible_at(index: u32, count: u32, limit: u32, hidden: &[u32]) -> Vec<u32> {
-    let start = (index / count) * count;
+/// Up to `count` shown rows or columns from `start`.
+fn window_from(start: u32, count: u32, limit: u32, hidden: &[u32]) -> Vec<u32> {
     (start..limit)
         .filter(|i| !hidden.contains(i))
         .take(count as usize)
         .collect()
+}
+
+/// The first row or column of a window of `count` that shows `index`, moved no
+/// further from `start` than it must be.
+fn follow(start: u32, index: u32, count: u32, hidden: &[u32]) -> u32 {
+    if index <= start {
+        return index;
+    }
+    let (mut first, mut shown) = (index, 1);
+    while first > start && shown < count {
+        first -= 1;
+        shown += u32::from(!hidden.contains(&first));
+    }
+    first
 }
 
 fn step_visible(index: u32, delta: i32, limit: u32, hidden: &[u32]) -> u32 {
@@ -68,6 +82,50 @@ impl App {
             tab.worksheet = index;
             tab.cell = (0, 0);
             tab.extent = None;
+            tab.origin.set((0, 0));
+            tab.scrolled = false;
+        }
+    }
+
+    /// Show the next or previous visible worksheet, as Ctrl+PageDown does.
+    pub(super) fn step_sheet(&mut self, by: i32) {
+        let Some((index, _, _)) = self.active_cell() else {
+            return;
+        };
+        let Some(book) = self.session().and_then(|session| session.workbook()) else {
+            return;
+        };
+        let mut shown = (0..book.sheets.len()).filter(|&i| !book.sheets[i].hidden);
+        let next = if by > 0 {
+            shown.find(|&i| i > index)
+        } else {
+            shown.take_while(|&i| i < index).last()
+        };
+        if let Some(next) = next {
+            self.select_sheet(next);
+        }
+    }
+
+    /// Scroll the grid and leave the selection where it is.
+    pub(super) fn scroll_grid(&mut self, down: i32, right: i32) {
+        let Some((index, _, _)) = self.active_cell() else {
+            return;
+        };
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let Some(book) = tab.session().and_then(|session| session.workbook()) else {
+            return;
+        };
+        let sheet = &book.sheets[index];
+        let (row, column) = tab.origin.get();
+        let origin = (
+            step_visible(row, down, ROW_LIMIT, &sheet.hidden_rows),
+            step_visible(column, right, COLUMN_LIMIT, &sheet.hidden_columns),
+        );
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.origin.set(origin);
+            tab.scrolled = true;
         }
     }
 
@@ -75,6 +133,7 @@ impl App {
         if let Some(tab) = self.tabs.active_mut() {
             tab.cell = (row, column);
             tab.extent = None;
+            tab.scrolled = false;
         }
     }
 
@@ -107,6 +166,7 @@ impl App {
         let far_column = step_visible(far_column, right, COLUMN_LIMIT, &sheet.hidden_columns);
         if let Some(tab) = self.tabs.active_mut() {
             tab.extent = ((far_row, far_column) != (row, column)).then_some((far_row, far_column));
+            tab.scrolled = false;
         }
     }
 
@@ -200,16 +260,24 @@ impl App {
             27.0,
         );
         self.sheet_label(&input, input_area, palette.raised, palette.text, frame);
+        // The formula bar edits the cell it shows.
+        self.buttons.borrow_mut().push((input_area, Msg::EditCell(None)));
 
         let row_count = ((area.height - 92.0) / ROW_HEIGHT).floor().max(1.0) as u32;
         let column_count = ((area.width - ROW_HEADER) / COLUMN_WIDTH).floor().max(1.0) as u32;
-        let rows = visible_at(selected_row, row_count, ROW_LIMIT, &sheet.hidden_rows);
-        let columns = visible_at(
-            selected_column,
-            column_count,
-            COLUMN_LIMIT,
-            &sheet.hidden_columns,
-        );
+        let (mut first_row, mut first_column) = (0, 0);
+        if let Some(tab) = self.tabs.active() {
+            (first_row, first_column) = tab.origin.get();
+            if !tab.scrolled {
+                // The far corner of a selection is the end being moved.
+                let (row, column) = tab.extent.unwrap_or((selected_row, selected_column));
+                first_row = follow(first_row, row, row_count, &sheet.hidden_rows);
+                first_column = follow(first_column, column, column_count, &sheet.hidden_columns);
+                tab.origin.set((first_row, first_column));
+            }
+        }
+        let rows = window_from(first_row, row_count, ROW_LIMIT, &sheet.hidden_rows);
+        let columns = window_from(first_column, column_count, COLUMN_LIMIT, &sheet.hidden_columns);
         let grid = Rect::new(
             area.x,
             area.y + 38.0,
@@ -289,12 +357,16 @@ impl App {
 
         let y = area.bottom() - 28.0;
         let mut x = area.x;
-        for (i, sheet) in book
+        // The strip starts late enough to show the active sheet.
+        let fit = ((area.width / 121.0).floor() as usize).max(1);
+        let shown: Vec<_> = book
             .sheets
             .iter()
             .enumerate()
             .filter(|(_, sheet)| !sheet.hidden)
-        {
+            .collect();
+        let active = shown.iter().position(|&(i, _)| i == index).unwrap_or(0);
+        for &(i, sheet) in shown.iter().skip((active + 1).saturating_sub(fit)) {
             let width = (area.right() - x).min(118.0);
             if width < 44.0 {
                 break;
@@ -407,6 +479,26 @@ fn draw_borders(look: &cell_style::Style, rect: Rect, frame: &mut Frame<'_>) {
 /// Half of each colour, for a selection over a filled cell.
 fn mix(a: Color, b: Color) -> Color {
     Color::rgba((a.r + b.r) / 2.0, (a.g + b.g) / 2.0, (a.b + b.b) / 2.0, 1.0)
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn the_window_skips_hidden_rows_and_follows_the_selection_no_further_than_needed() {
+        assert_eq!(window_from(0, 4, ROW_LIMIT, &[1, 2]), [0, 3, 4, 5]);
+        assert_eq!(window_from(ROW_LIMIT - 2, 4, ROW_LIMIT, &[]), [ROW_LIMIT - 2, ROW_LIMIT - 1]);
+        // Inside the window: nothing moves. One past: one row moves.
+        assert_eq!(follow(10, 13, 4, &[]), 10);
+        assert_eq!(follow(10, 14, 4, &[]), 11);
+        assert_eq!(follow(10, 3, 4, &[]), 3);
+        // A far jump puts the selection last.
+        assert_eq!(follow(0, 999_999, 20, &[]), 999_980);
+        // Hidden rows do not use up the window.
+        let first = follow(0, 9, 3, &[7, 8]);
+        assert_eq!(window_from(first, 3, ROW_LIMIT, &[7, 8]), [5, 6, 9]);
+    }
 }
 
 #[cfg(test)]

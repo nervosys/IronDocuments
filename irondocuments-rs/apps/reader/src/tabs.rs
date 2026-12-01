@@ -50,6 +50,11 @@ pub struct Tab {
     pub cell: (u32, u32),
     /// The far corner of a range selection; `cell` is the other corner.
     pub extent: Option<(u32, u32)>,
+    /// The first row and column the grid shows. The frame keeps it, so that
+    /// moving the selection scrolls no further than it must.
+    pub origin: std::cell::Cell<(u32, u32)>,
+    /// The grid was scrolled by hand and need not show the selection.
+    pub scrolled: bool,
     /// Autosave timing for this document alone.
     pub autosave: Autosave<Option<OpId>>,
     /// The recovery checkpoint identity this tab writes to.
@@ -72,6 +77,8 @@ impl Tab {
             worksheet: 0,
             cell: (0, 0),
             extent: None,
+            origin: Default::default(),
+            scrolled: false,
             autosave: Autosave::default(),
             recovery_id,
             checkpoint_revision: None,

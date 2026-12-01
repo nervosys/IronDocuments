@@ -564,3 +564,50 @@ fn a_recalculated_total_reads_back_the_same_on_cli_and_mcp() {
         assert_eq!(total["formula"], "B2+B3+B4", "{}", surface.label());
     }
 }
+
+/// A proposal left by MCP and accepted with `irondoc proposals accept`. The
+/// reader accepts the same committed file and is held to the same result.
+/// Regenerate both files with `IRON_UPDATE_GOLDEN=1`.
+#[test]
+fn accepting_a_proposal_on_the_cli_gives_the_golden_document() {
+    let mut scratch = Scratch::new("cross-surface-accept");
+    let proposed = fixtures().join("proposed.adf");
+    let update = std::env::var("IRON_UPDATE_GOLDEN").as_deref() == Ok("1");
+    if update {
+        let file = scratch.root().join("sectioned.html");
+        std::fs::copy(fixtures().join("sectioned.html"), &file).expect("stage the start file");
+        let state = Cli::new(&scratch).state(&file).expect("state of the start file");
+        let output = scratch.root().join("proposed.adf");
+        Mcp::spawn(scratch.root())
+            .tool("propose_transaction", serde_json::json!({
+                "path": file.to_str(), "output": output.to_str(), "rationale": "cross-surface",
+                "transaction": {"base_revision": state["revision"], "commands": [
+                    {"command": "replace_block", "target": state["sections"][2]["blocks"][0][0],
+                     "block": {"block": "paragraph", "content": [{"inline": "run", "text": "Accepted."}]}}]},
+            }))
+            .expect("MCP proposes");
+        std::fs::copy(&output, &proposed).expect("write the proposed fixture");
+    }
+    let path = proposed.to_str().expect("fixture path");
+    let (ok, stdout, stderr) = support::run_cli(&["proposals", "list", path]);
+    assert!(ok, "{stderr}");
+    let listed: Value = serde_json::from_str(&stdout).expect("proposal list JSON");
+    let id = listed["proposals"][0]["id"].clone();
+    let spec = format!("{}:{}", id["counter"], id["actor"]);
+    let accepted = scratch.path("accepted.adf");
+    let (ok, _, stderr) = support::run_cli(&["proposals", "accept", path, &spec, "--output", accepted.to_str().unwrap()]);
+    assert!(ok, "{stderr}");
+    let after = Cli::new(&scratch).state(&accepted).expect("state after accepting");
+    let view = view_from_state(&after);
+    let golden = serde_json::json!({"proposal": id, "revision": view.revision, "sections": view.sections});
+    let golden_path = fixtures().join("accept_golden.json");
+    if update {
+        std::fs::write(&golden_path, format!("{}\n", show(&golden))).expect("write golden");
+    } else {
+        let recorded: Value = serde_json::from_str(
+            &std::fs::read_to_string(&golden_path).expect("accept_golden.json is missing"),
+        )
+        .expect("accept_golden.json is JSON");
+        assert_eq!(show(&golden), show(&recorded), "accept_golden.json");
+    }
+}

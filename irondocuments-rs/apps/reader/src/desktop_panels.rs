@@ -5,6 +5,7 @@
 //! and decide through the same actions an agent or the CLI uses.
 
 use dewey::prelude::*;
+use irondocuments::command::Command;
 use irondocuments::id::NodeId;
 use irondocuments::proposal::State;
 
@@ -83,7 +84,7 @@ impl App {
         let mut shown = 0;
         for proposal in proposals.iter().rev().skip(first) {
             let open = self.selected_proposal == Some(proposal.id);
-            let lines = if open { self.proposal_diff(session, proposal.id) } else { Vec::new() };
+            let lines = if open { self.proposal_diff(session, proposal.id, &proposal.commands) } else { Vec::new() };
             let height = ROW + lines.len() as f32 * 16.0;
             if y + height > list.bottom() && shown > 0 {
                 break;
@@ -123,10 +124,13 @@ impl App {
                     .render(Rect::new(area.x + 6.0, line_y, area.width - 6.0, 16.0), frame);
                 line_y += 16.0;
             }
-            if proposal.state == State::Pending {
+            // A stale proposal cannot be applied, but it can be cleared away.
+            if matches!(proposal.state, State::Pending | State::Stale) {
                 let half = (area.width - 8.0) / 2.0;
-                self.chip("Accept", "proposal_accept", Msg::Decide(proposal.id, true),
-                    Rect::new(area.x, line_y, half, 26.0), palette.surface, palette.text, frame);
+                if proposal.state == State::Pending {
+                    self.chip("Accept", "proposal_accept", Msg::Decide(proposal.id, true),
+                        Rect::new(area.x, line_y, half, 26.0), palette.surface, palette.text, frame);
+                }
                 self.chip("Reject", "proposal_reject", Msg::Decide(proposal.id, false),
                     Rect::new(area.x + half + 8.0, line_y, half, 26.0), palette.surface, palette.text, frame);
             }
@@ -135,17 +139,15 @@ impl App {
         self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, proposals.len(), shown, frame);
     }
 
-    /// One line per change a proposal would make, from its stored preview.
-    fn proposal_diff(&self, session: &super::Session, id: NodeId) -> Vec<String> {
+    /// One line per change a proposal would make. The stored preview itemizes
+    /// blocks, cells and looks; every other command is named from the request,
+    /// first, so that deleting a sheet or a slide is never shown as nothing.
+    fn proposal_diff(&self, session: &super::Session, id: NodeId, commands: &[Command]) -> Vec<String> {
         use irondocuments::command::SemanticChange as C;
-        let Ok(preview) = session.preview_proposal(id) else {
-            return vec!["The preview is not available.".into()];
-        };
-        let mut lines: Vec<String> = preview
-            .diff
-            .iter()
-            .take(8)
-            .map(|change| match change {
+        let mut lines: Vec<String> = commands.iter().filter_map(|command| describe(session, command)).collect();
+        match session.preview_proposal(id) {
+            Err(_) => lines.push("The preview is not available.".into()),
+            Ok(preview) => lines.extend(preview.diff.iter().map(|change| match change {
                 C::Block { before, after, .. } => {
                     let text = |block: &Option<Box<irondocuments::doc::Block>>| {
                         block.as_ref().map_or("(none)".to_string(), |b| texts(&serde_json::to_value(b).unwrap_or_default()))
@@ -161,10 +163,12 @@ impl App {
                     format!("{}: {} -> {}", irondocuments::sheet::a1(*row, *column), show(before), show(after))
                 }
                 C::Style { .. } => "Cell look changes".to_string(),
-            })
-            .collect();
-        if preview.diff.len() > 8 {
-            lines.push(format!("and {} more change(s)", preview.diff.len() - 8));
+            })),
+        }
+        if lines.len() > 8 {
+            let more = lines.len() - 8;
+            lines.truncate(8);
+            lines.push(format!("and {more} more change(s)"));
         }
         if lines.is_empty() {
             lines.push("No visible change.".into());
@@ -354,6 +358,10 @@ impl App {
             }
             None => rows.push(("Document", "none open".to_string())),
         }
+        // Who last changed the selected cell or block.
+        if let Some(session) = self.session() {
+            rows.extend(self.attribution_rows(session));
+        }
         let mut y = area.y;
         for (name, value) in rows {
             Label::new(name).fg(palette.text_muted).text_size(12.0).render(Rect::new(area.x, y + 2.0, area.width - 70.0, 16.0), frame);
@@ -390,6 +398,75 @@ impl App {
             .text_size(BODY_TEXT)
             .render(Rect::new(area.x, area.y, area.width, 60.0), frame);
     }
+}
+
+/// A command the preview does not itemize, in words. `None` for the block, cell
+/// and look commands, which the preview shows change by change.
+fn describe(session: &super::Session, command: &Command) -> Option<String> {
+    let sheet = |index: &u32| {
+        session
+            .workbook()
+            .and_then(|book| book.sheets.get(*index as usize))
+            .map_or_else(|| format!("sheet {}", index + 1), |sheet| sheet.name.clone())
+    };
+    let slide = |id: &u32| {
+        session
+            .slides()
+            .iter()
+            .find(|slide| slide.id == *id)
+            .map_or_else(|| "a slide".to_string(), |slide| match &slide.title {
+                Some(title) => format!("slide {} ({title})", slide.page),
+                None => format!("slide {}", slide.page),
+            })
+    };
+    let range = |range: &irondocuments::sheet::Range| {
+        format!(
+            "{}:{}",
+            irondocuments::sheet::a1(range.first_row, range.first_column),
+            irondocuments::sheet::a1(range.last_row, range.last_column),
+        )
+    };
+    Some(match command {
+        Command::InsertBlock { .. }
+        | Command::ReplaceBlock { .. }
+        | Command::DeleteBlock { .. }
+        | Command::SetCell { .. }
+        | Command::ClearCell { .. }
+        | Command::SetStyle { .. } => return None,
+        Command::Recalculate => "Recalculate the workbook".into(),
+        Command::RestoreBlock { .. } => "Restore a deleted block".into(),
+        Command::StructuralEdit { sheet: index, edit, .. } => {
+            let edit = serde_json::to_value(edit).unwrap_or_default();
+            let verb = if edit["delete"] == true { "Delete" } else { "Insert" };
+            let axis = edit["axis"].as_str().unwrap_or("row");
+            let at = edit["at"].as_u64().unwrap_or(0) as u32;
+            let first = if axis == "row" { (at + 1).to_string() } else { irondocuments::sheet::column_name(at) };
+            format!("{verb} {} {axis}(s) at {first} on {}", edit["count"], sheet(index))
+        }
+        Command::MergeCells { sheet: index, range: cells, discard } => format!(
+            "Merge {} on {}{}",
+            range(cells),
+            sheet(index),
+            if *discard { ", discarding the other values" } else { "" },
+        ),
+        Command::UnmergeCells { sheet: index, range: cells, .. } => format!("Unmerge {} on {}", range(cells), sheet(index)),
+        Command::AddSheet { name, .. } => format!("Add sheet {name}"),
+        Command::RemoveSheet { sheet: index, .. } => format!("Delete sheet {} and its cells", sheet(index)),
+        Command::RenameSheet { sheet: index, name, .. } => format!("Rename sheet {} to {name}", sheet(index)),
+        Command::AddSlide { title, .. } => match title {
+            Some(title) => format!("Add a slide titled {title}"),
+            None => "Add a slide".into(),
+        },
+        Command::RemoveSlide { id } => format!("Delete {}", slide(id)),
+        Command::DuplicateSlide { id } => format!("Duplicate {}", slide(id)),
+        Command::MoveSlide { id, to } => format!("Move {} to position {}", slide(id), to + 1),
+        Command::SetSlideTitle { id, title } => {
+            format!("Retitle {} to {}", slide(id), title.as_deref().unwrap_or("nothing"))
+        }
+        Command::SetSlideNotes { id, .. } => format!("Change the speaker notes of {}", slide(id)),
+        Command::Undo { .. } => "Undo an earlier edit".into(),
+        Command::Redo { .. } => "Redo an undone edit".into(),
+    })
 }
 
 /// Every string a block or value holds, joined, for a one-line preview.

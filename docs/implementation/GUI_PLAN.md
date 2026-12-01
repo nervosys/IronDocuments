@@ -674,6 +674,12 @@ other cell intact.
   `irondoc proposals` produce the same document bytes and revision.
 - Exit: agent-made edits are visible, attributed, and reviewable in the app.
 
+**Status (2026-11-30).** Built. The panel has no Withdraw button: only a
+proposal's proposer may withdraw it, and the person at the window proposes
+nothing, so they reject instead (stale proposals included). `withdraw_proposal`
+stays an agent action. Cross-surface acceptance is compared by revision and
+content, not bytes, because each acceptance records its own time.
+
 ### G5. Cell styles in the grid
 - Format toolbar for cells: bold, italic, fill, font colour, borders,
   alignment, number format. Engine: `set_cell_style` path via `set_style`

@@ -5622,6 +5622,45 @@ mod interaction_tests {
     }
 
     #[test]
+    fn a_proposal_the_preview_cannot_itemize_is_named_and_a_stale_one_can_be_rejected() {
+        let mut w = window();
+        new_spreadsheet(&mut w);
+        type_a1(&mut w);
+        let propose = |w: &mut Window, commands: serde_json::Value| -> irondocuments::id::NodeId {
+            let base = w.app.base_revision().unwrap();
+            let mut slot = w.app.tabs.active_mut().unwrap().take_session();
+            let made = actions::execute(
+                &mut slot,
+                "propose_transaction",
+                &serde_json::json!({"base_revision": base, "commands": commands}),
+            );
+            w.app.tabs.active_mut().unwrap().put_session(slot);
+            serde_json::from_value(made["proposal"]["id"].clone()).unwrap_or_else(|_| panic!("{made}"))
+        };
+        let id = propose(&mut w, serde_json::json!([
+            {"command": "add_sheet", "name": "Extra"},
+            {"command": "rename_sheet", "sheet": 0, "name": "Main"},
+            {"command": "merge_cells", "sheet": 0, "range": "A2:B2"},
+            {"command": "structural_edit", "sheet": 0,
+             "edit": {"axis": "column", "delete": true, "at": 2, "count": 1}},
+        ]));
+        w.click(Msg::SidePanel(SidePanel::Proposals));
+        w.click(Msg::SelectProposal(id));
+        for line in ["Add sheet Extra", "Rename sheet", "Merge A2:B2", "Delete 1 column(s) at C"] {
+            assert!(w.drawn(line), "{line} is not shown");
+        }
+        assert!(!w.drawn("No visible change."));
+
+        // The document moves on, so the proposal goes stale.
+        let _ = w.app.update(Msg::Ribbon("cell_bold"));
+        w.draw();
+        assert!(w.drawn("stale"));
+        assert!(w.app.buttons.borrow().iter().all(|(_, msg)| *msg != Msg::Decide(id, true)));
+        w.click(Msg::Decide(id, false));
+        assert_eq!(w.app.status, "The proposal is rejected.");
+    }
+
+    #[test]
     fn the_slides_tab_lists_a_deck_and_a_click_shows_that_slide() {
         let mut w = window();
         let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
@@ -5739,6 +5778,18 @@ mod interaction_tests {
         }
         let rows = irondocuments::history::items(w.app.session().unwrap().log()).len();
         assert_eq!(w.app.side_scroll, rows - 1, "it stops at the last row");
+        // The timeline lists one entry for every recorded transaction.
+        let transactions = w.app.session().unwrap().log().ops()
+            .filter(|op| matches!(op.change, irondocuments::adf::oplog::Change::Transaction { .. }))
+            .count();
+        assert_eq!(rows, transactions);
+        w.app.side_scroll = 0;
+        w.draw();
+        let listed = w.backend.ops().iter()
+            .filter(|op| matches!(op, RenderOp::Text { text, .. } if text.starts_with("Edit by ")))
+            .count();
+        assert_eq!(listed, rows);
+        w.app.side_scroll = rows - 1;
         w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: 1.0 }, inside);
         assert_eq!(w.app.side_scroll, rows - 2);
     }

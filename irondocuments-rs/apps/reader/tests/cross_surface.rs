@@ -205,3 +205,24 @@ fn reader_reads_back_the_recalculated_total() {
     let region = reader.act("get_cell_region", &json!({"row": 4, "column": 1, "rows": 1, "columns": 1}));
     assert_eq!(region["cells"][0]["value"]["value"], 2540.0, "{region}");
 }
+
+/// The person accepting in the reader reaches the document and revision that
+/// `irondoc proposals accept` reaches from the same file.
+#[test]
+fn reader_accept_gives_the_golden_document() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
+    let golden: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures.join("accept_golden.json")).expect("read accept_golden.json"),
+    )
+    .expect("accept_golden.json is JSON");
+    let mut reader = Reader { session: None };
+    reader.open(&fixtures.join("proposed.adf"));
+    let params = json!({"proposal": golden["proposal"]});
+    let refused = reader.act("accept_proposal", &params);
+    assert!(refused.get("error").is_some(), "an agent cannot accept: {refused}");
+    let accepted = irondoc_reader::actions::execute_for_person(&mut reader.session, "accept_proposal", &params);
+    assert!(accepted.get("error").is_none(), "{accepted}");
+    let view = reader.current();
+    assert_eq!(view.sections, golden["sections"]);
+    assert_eq!(view.revision, golden["revision"]);
+}

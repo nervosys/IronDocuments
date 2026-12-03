@@ -61,11 +61,14 @@ const EXEMPT = [
   [/^OpenMenu\(/, "opens a menu"],
   [/^SelectCell\(/, "selects a cell"],
   [/^SelectSheet\(/, "selects a worksheet"],
+  [/^NoteSection\(/, "selects a notebook section"],
+  [/^NotePage\(/, "selects a note page"],
   // Direct manipulation of the document: an agent does each with an action.
   [/^CloseTabAt\(/, "closes one tab; agents call close"],
   [/^EditInline\(/, "edits a block in place; agents call replace_block"],
   [/^EditPageText$/, "edits the page's text; agents call replace_block"],
   [/^EditCell\(/, "edits the selected cell; agents call set_cell"],
+  [/^NoteTitle\(/, "renames a notebook section or page; agents call edit_notebook"],
 ];
 const exempted = new Set();
 
@@ -133,6 +136,13 @@ for (const [name, file] of [
 ]) {
   await suite(`contract-${name}`, file, (window) => contract(name, window));
 }
+await suite("contract-notes", null, async (window) => {
+  await window.send("click", { control: 'OpenMenu("Insert")' });
+  await window.until();
+  await window.send("click", { control: 'Run("new_notebook")' });
+  await window.until({ expect: { workspace: "Notes" } });
+  await contract("notes", window);
+});
 const stale = EXEMPT.filter((exemption) => !exempted.has(exemption)).map(([pattern]) => String(pattern));
 record("every exemption still matches a control", stale.length === 0, stale.join(", "));
 
@@ -308,6 +318,84 @@ await suite("slide-frames", "deck.pptx", async (window) => {
   await window.until({ status: "Exported" });
   record("the deck exports to PowerPoint", existsSync(out));
   if (shots) copyFileSync(out, join(shots, "frames.pptx"));
+});
+
+await suite("notes-workspace", null, async (window) => {
+  const send = async (op, fields) => {
+    const reply = await window.send(op, fields);
+    if (reply.error) throw new Error(`${op} ${JSON.stringify(fields)}: ${reply.error}`);
+    return reply;
+  };
+  const press = async (id) => {
+    const control = `Run("${id}")`;
+    for (let step = 0; step < 24; step += 1) {
+      const controls = await enabledControls(window);
+      if (controls.some((item) => item.control === control)) break;
+      const way = step < 12 ? /^RibbonScroll\(\d/ : /^RibbonScroll\(-/;
+      const scroll = controls.find((item) => way.test(item.control));
+      if (scroll) {
+        await send("click", { control: scroll.control });
+        await window.until();
+      }
+    }
+    await send("click", { control });
+    await window.until();
+  };
+  await send("click", { control: 'OpenMenu("Insert")' });
+  await window.until();
+  await send("click", { control: 'Run("new_notebook")' });
+  await window.until({ expect: { workspace: "Notes" } });
+
+  await press("notes_new_section");
+  await press("notes_new_page");
+  await send("key", { key: "n", modifiers: ["ctrl", "alt"] });
+  await window.until();
+
+  const hierarchy = (await send("action", { action: "get_notebook", params: {} })).result.notebook;
+  record(
+    "notes creates two sections and three pages",
+    hierarchy.sections.length === 2 && hierarchy.sections.reduce((n, s) => n + s.pages.length, 0) === 3,
+    JSON.stringify(hierarchy),
+  );
+
+  // Add a paragraph inline on the third page and a task + tag.
+  const pageId = hierarchy.sections[1].pages[1].id;
+  await send("click", { control: `EditInline(InlineTarget { section: ${pageId}, block: None })` });
+  await window.until();
+  await send("type", { text: "Basalt ridge sample collected." });
+  await send("key", { key: "Enter" });
+  await window.until();
+
+  await press("notes_tag");
+  await send("type", { text: "Pack core boxes" });
+  await send("key", { key: "Enter" });
+  await window.until({ expect: { editing: false } });
+  await press("notes_tag_important");
+
+  const taskControl = (await enabledControls(window)).find((item) => item.control.startsWith("NoteTask("));
+  record("notes draws a clickable task toggle", Boolean(taskControl), JSON.stringify(taskControl));
+  if (taskControl) {
+    await send("click", { control: taskControl.control });
+    await window.until({ status: "Task complete." });
+  }
+
+  // Navigate back to section 0 page 1, then verify search finds the closed page.
+  await send("click", { control: "NoteSection(0)" });
+  await window.until();
+  const hits = (await send("action", { action: "search_notebook", params: { query: "Basalt" } })).result.hits;
+  record("search_notebook finds a hit on a closed page", hits.length === 1 && hits[0].page === pageId, JSON.stringify(hits));
+
+  // Switch back to the populated section for the screenshot.
+  await send("click", { control: "NoteSection(2)" });
+  await window.until();
+  await send("click", { control: `NotePage(${pageId})` });
+  await window.until();
+
+  const savedPath = join(scratch, "notes.adf");
+  await send("dialog", { path: savedPath });
+  await send("click", { control: 'Run("save")' });
+  const saved = await window.until({ status: "Saved " });
+  record("notebook saves cleanly as ADF", existsSync(savedPath) && saved.tabs[0].dirty === false, saved.status);
 });
 
 rmSync(scratch, { recursive: true, force: true });

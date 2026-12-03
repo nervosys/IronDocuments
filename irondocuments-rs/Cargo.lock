@@ -961,7 +961,7 @@ dependencies = [
 [[package]]
 name = "deweygui"
 version = "1.0.0"
-source = "git+https://github.com/nervosys/Dewey.git?rev=a24b5c781d4f293ead586c9c401ee251e1045d1e#a24b5c781d4f293ead586c9c401ee251e1045d1e"
+source = "git+https://github.com/nervosys/DeweyGUI.git?rev=5906d29043ab6e00abd2097f7406cc26fd6cc1a1#5906d29043ab6e00abd2097f7406cc26fd6cc1a1"
 dependencies = [
  "compact_str",
  "eframe",

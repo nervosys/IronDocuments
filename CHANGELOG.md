@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Reader polish and parity
+
+- Browser, Android, and iOS reader chrome follow the platform's light or dark
+  preference using the desktop Office colors.
+- The desktop palette keeps every keyboard-selected command in view. View >
+  Reduce motion steadies the editing caret. The browser's Open and Search
+  controls work from the keyboard.
+- The desktop reader exposes labeled controls and command palette actions to
+  native assistive technology through AccessKit.
+- The CLI and MCP can search the text of an original PDF.
+
+### PDF annotations (ADF 1.20)
+
+- Drag to highlight a PDF region or click the page to place a note. Save the
+  overlay as ADF to keep the annotations, their history, and the exact source
+  PDF together.
+- Use the review queue to propose adding, updating, or removing annotations
+  through the CLI, MCP, and reader actions.
+
+### Typst markup conversion
+
+- Markdown, HTML and text conversion recognize common Typst markup, including
+  headings, emphasis, lists and raw blocks. Diagnostics name unsupported syntax.
+- Structured prose can export to the Typst subset. Typst source exports keep
+  their exact bytes, and agents propose source edits for human review.
+
+### Notes workspace (ADF 1.19)
+
+- Create notebooks with named sections and pages. Write notes in the shared
+  page editor, check off tasks, add page tags, and search across the notebook.
+  Ctrl+Alt+N adds a page to the current section.
+- The CLI and MCP can create notebooks, read their hierarchy, and search page
+  titles, tags, and content. Agent edits use the review queue.
+- Export a note page or a notebook section to Markdown or HTML from File.
+  The CLI and MCP accept stable page and section IDs for these exports.
+- Notebook files use ADF 1.19 and require a reader with notebook support.
+
 ### Slide frames and PowerPoint export (ADF 1.18)
 
 - A slide can hold frames: boxes at a stated position holding text, a picture or
@@ -28,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Numbers show in their number format, text and numbers align as the cell says
   (or as a spreadsheet does by default), wrapped text wraps, and borders are no
   longer covered by neighbouring cells.
+- The desktop reader displays bold and italic text, including in the grid.
 - The ribbon's scroll arrows no longer go dead after scrolling past the end.
 
 ### Worksheet order, visibility and sizes (ADF 1.17)

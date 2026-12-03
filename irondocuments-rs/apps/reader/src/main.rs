@@ -35,13 +35,16 @@ use dewey::widget::list::ListState;
 
 use session::{ACTOR_USER, Hit, Session};
 
+mod desktop_accessibility;
 mod desktop_automation;
 mod desktop_backend;
 mod desktop_chrome;
 mod desktop_details;
 mod desktop_edit;
+mod desktop_host;
 mod desktop_live;
 mod desktop_panels;
+mod desktop_pdf;
 use desktop_backend::{Activity, Backend};
 use desktop_edit::{EditorRow, InlineCaret, InlineTarget};
 use desktop_live::{InlineExit, InlineMetrics, InlinePageMove, InlineRow, LivePage};
@@ -120,20 +123,14 @@ const TAB_CLOSE_IDS: [&str; 8] = [
     "tab_close_6",
     "tab_close_7",
 ];
-const PALETTE_IDS: [&str; PALETTE_ROWS] = [
-    "palette_0",
-    "palette_1",
-    "palette_2",
-    "palette_3",
-    "palette_4",
-    "palette_5",
-    "palette_6",
-    "palette_7",
-];
 
 /// The workspace an open document belongs to, so the rail shows where it is.
+mod desktop_notebook;
+
 fn workspace_for(session: &Session) -> Workspace {
-    if session.workbook().is_some() {
+    if session.is_notebook() {
+        Workspace::Notes
+    } else if session.workbook().is_some() {
         Workspace::Spreadsheets
     } else if session.is_presentation() {
         Workspace::Slides
@@ -280,11 +277,13 @@ struct App {
     /// rectangle. Rebuilt every frame with the controls.
     tips: RefCell<Vec<(Rect, String)>>,
     draft: Option<desktop_edit::Draft>,
+    pdf_overlay: desktop_pdf::Overlay,
     editor_rows: RefCell<Vec<EditorRow>>,
     inline_rows: RefCell<Vec<InlineRow>>,
     inline_rows_page: Cell<usize>,
     inline_page_move: Option<InlinePageMove>,
     caret_blink_started: std::time::Instant,
+    reduced_motion: bool,
     inline_metrics: RefCell<InlineMetrics>,
     window_chrome: RefCell<Option<desktop_chrome::WindowChrome>>,
     page_view: desktop_details::PageView,
@@ -296,6 +295,11 @@ struct App {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
+    PdfTool(Option<desktop_pdf::Tool>),
+    PdfStart(Position),
+    PdfFinish(Position),
+    PdfSelect(irondocuments::id::NodeId),
+    PdfRemove,
     New(&'static str),
     /// A frame on the slide, as drawn; a press on it becomes `GrabFrame`.
     PickFrame(usize),
@@ -327,6 +331,10 @@ enum Msg {
     OpenMenu(&'static str),
     CloseMenu,
     ShowWorkspace(Workspace),
+    NoteSection(u32),
+    NotePage(u32),
+    NoteTitle(u32, bool),
+    NoteTask(irondocuments::id::NodeId, usize, bool),
     ToggleInspector,
     /// Show one of the right-hand panels.
     SidePanel(SidePanel),
@@ -344,6 +352,7 @@ enum Msg {
     ToggleMarginGuides,
     ToggleDocumentDetails,
     ToggleDark,
+    ToggleReducedMotion,
     ShowThemes,
     ChooseTheme(Mode),
     RunSearch,
@@ -356,6 +365,10 @@ enum Msg {
     Undo,
     Redo,
     Export(String),
+    ExportNote {
+        to: &'static str,
+        section: bool,
+    },
     Recover,
     /// Periodic tick from the shell: checks whether an autosave is due.
     AutosaveTick,
@@ -472,11 +485,13 @@ impl App {
             drawn: Cell::new(false),
             tips: RefCell::new(Vec::new()),
             draft: None,
+            pdf_overlay: desktop_pdf::Overlay::default(),
             editor_rows: RefCell::new(Vec::new()),
             inline_rows: RefCell::new(Vec::new()),
             inline_rows_page: Cell::new(0),
             inline_page_move: None,
             caret_blink_started: std::time::Instant::now(),
+            reduced_motion: false,
             inline_metrics: RefCell::new(InlineMetrics::default()),
             window_chrome: RefCell::new(None),
             page_view: desktop_details::PageView::default(),
@@ -531,7 +546,17 @@ impl App {
     }
 
     fn prose_section(&self) -> u32 {
-        self.tabs.active().map_or(0, |tab| tab.prose_section)
+        self.tabs.active().map_or(0, |tab| {
+            if let Some(session) = tab.session().filter(|session| session.is_notebook()) {
+                if tab.empty_note_section.is_some() {
+                    return u32::MAX;
+                }
+                if let Some(id) = session.note_on_page() {
+                    return id;
+                }
+            }
+            tab.prose_section
+        })
     }
 
     fn active_dirty(&self) -> bool {
@@ -547,6 +572,7 @@ impl App {
     }
 
     fn sync_active_tab(&mut self) {
+        self.pdf_overlay = desktop_pdf::Overlay::default();
         self.workspace = self.session().map_or_else(
             || match self.tabs.active().and_then(Tab::background_kind) {
                 Some((true, _)) => Workspace::Spreadsheets,
@@ -588,11 +614,29 @@ impl App {
             "export_docx" => Msg::Export("docx".into()),
             "export_pptx" => Msg::Export("pptx".into()),
             "export_html" => Msg::Export("html".into()),
+            "export_note_page_markdown" => Msg::ExportNote {
+                to: "markdown",
+                section: false,
+            },
+            "export_note_page_html" => Msg::ExportNote {
+                to: "html",
+                section: false,
+            },
+            "export_note_section_markdown" => Msg::ExportNote {
+                to: "markdown",
+                section: true,
+            },
+            "export_note_section_html" => Msg::ExportNote {
+                to: "html",
+                section: true,
+            },
             "export_text" => Msg::Export("text".into()),
             "sheet_calculate" => Msg::FormulaCalculator,
             "sheet_commands" => Msg::WorkbookCommands,
             "edit_source" => Msg::EditSource,
             "preview_source" => Msg::PreviewSource,
+            "pdf_highlight" => Msg::PdfTool(Some(desktop_pdf::Tool::Highlight)),
+            "pdf_note" => Msg::PdfTool(Some(desktop_pdf::Tool::Note)),
             "recover_latest" => Msg::Recover,
             "recover_file" => Msg::RecoverFile,
             "undo" => Msg::Undo,
@@ -612,10 +656,12 @@ impl App {
             "toggle_margin_guides" => Msg::ToggleMarginGuides,
             "toggle_document_details" => Msg::ToggleDocumentDetails,
             "theme_dark" => Msg::ToggleDark,
+            "reduce_motion" => Msg::ToggleReducedMotion,
             "choose_color_theme" => Msg::ShowThemes,
             "ws_documents" => Msg::ShowWorkspace(Workspace::Documents),
             "ws_spreadsheets" => Msg::ShowWorkspace(Workspace::Spreadsheets),
             "ws_notes" => Msg::ShowWorkspace(Workspace::Notes),
+            "new_notebook" => Msg::New("notebook"),
             "ws_slides" => Msg::ShowWorkspace(Workspace::Slides),
             "ribbon_pin" => Msg::ToggleRibbonPin,
             // A ribbon button with no menu item of its own runs through the ribbon.
@@ -1159,7 +1205,7 @@ impl App {
     }
 
     /// Write an export to a path the person picks.
-    fn export_to_dialog(&mut self, to: &str) {
+    fn export_to_dialog(&mut self, to: &str, scope: Option<irondocuments::notebook::ExportScope>) {
         let Some(index) = self.tabs.active_index() else {
             return;
         };
@@ -1167,8 +1213,15 @@ impl App {
             self.status = "This tab is working. Try again shortly.".into();
             return;
         };
+        let render = move |session: &Session, format: &str| match scope {
+            Some(scope) => session
+                .export_note(scope, format)
+                .map(String::into_bytes)
+                .map_err(|why| format!("Could not export: {why}")),
+            None => export_bytes(session, format),
+        };
         let sync_output = if self.backend.is_none() {
-            match export_bytes(session, to) {
+            match render(session, to) {
                 Ok(bytes) => Some(bytes),
                 Err(error) => {
                     self.status = error;
@@ -1184,6 +1237,21 @@ impl App {
             other => other,
         };
         let suggested = self.suggested_name(extension);
+        let suggested = match scope {
+            Some(scope) => {
+                use irondocuments::notebook::ExportScope;
+                let (entry, id) = match scope {
+                    ExportScope::Page(id) => ("page", id),
+                    ExportScope::Section(id) => ("section", id),
+                };
+                let stem = Path::new(&suggested)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("notebook");
+                format!("{stem}-{entry}-{id}.{extension}")
+            }
+            None => suggested,
+        };
         let Some(path) = self.dialogs.pick_save(&suggested, extension) else {
             self.status = "Export cancelled.".into();
             return;
@@ -1193,7 +1261,7 @@ impl App {
         } else {
             let to = to.to_owned();
             self.submit_tab(index, Activity::Read, None, move |session, _| {
-                write_export(&path, &export_bytes(session, &to)?)
+                write_export(&path, &render(session, &to)?)
             });
         }
     }
@@ -1247,6 +1315,11 @@ impl Model for App {
         match msg {
             // Handled above, before any checkpoint.
             Msg::AutosaveTick | Msg::Pointer(_) => {}
+            Msg::PdfTool(tool) => self.set_pdf_tool(tool),
+            Msg::PdfStart(position) => self.start_pdf_annotation(position),
+            Msg::PdfFinish(position) => self.finish_pdf_highlight(position),
+            Msg::PdfSelect(id) => self.select_pdf_annotation(id),
+            Msg::PdfRemove => self.remove_pdf_annotation(),
             Msg::OpenPaths(paths) => {
                 if self.draft.is_none() {
                     self.open_paths(&paths);
@@ -1354,6 +1427,10 @@ impl Model for App {
                 self.side_panel = panel;
                 self.side_scroll = 0;
             }
+            Msg::NoteSection(id) => self.select_note_section(id),
+            Msg::NotePage(id) => self.select_note_page(id),
+            Msg::NoteTitle(id, section) => self.begin_note_title(id, section),
+            Msg::NoteTask(target, item, checked) => self.toggle_note_task(target, item, checked),
             Msg::GoToSlide(page) => {
                 let result = self.run_for_person("goto_page", &serde_json::json!({"page": page}));
                 self.status = outcome(&result, format!("Slide {page}."));
@@ -1386,6 +1463,15 @@ impl Model for App {
                 } else {
                     Mode::Dark
                 };
+            }
+            Msg::ToggleReducedMotion => {
+                self.reduced_motion = !self.reduced_motion;
+                self.status = if self.reduced_motion {
+                    "Reduced motion on."
+                } else {
+                    "Reduced motion off."
+                }
+                .into();
             }
             Msg::ShowThemes => self.open_menu = Some("Themes"),
             Msg::ChooseTheme(mode) => {
@@ -1526,7 +1612,7 @@ impl Model for App {
                     && let Some(index) = tab.selected
                     && let section = tab.prose_section
                     && let Some(session) = tab.session_mut()
-                    && session.format() != irondocuments::detect::Format::Pdf
+                    && !session.is_pdf()
                     && session.typesetting_source().is_none()
                     && let Some(id) = session
                         .editable_blocks(section)
@@ -1645,7 +1731,19 @@ impl Model for App {
                     None => Command::None,
                 };
             }
-            Msg::Export(to) => self.export_to_dialog(&to),
+            Msg::Export(to) => self.export_to_dialog(&to, None),
+            Msg::ExportNote { to, section } => {
+                if let Some(scope) = self.note_export_scope(section) {
+                    self.export_to_dialog(to, Some(scope));
+                } else {
+                    self.status = if section {
+                        "Open a notebook section to export it."
+                    } else {
+                        "Open a note page to export it."
+                    }
+                    .into();
+                }
+            }
         }
         if self.inline_active() {
             if self.live_page.borrow().is_none() {
@@ -1661,6 +1759,7 @@ impl Model for App {
     fn view(&self, frame: &mut Frame<'_>) {
         // Later entries are drawn on top and get first refusal of a click.
         self.buttons.borrow_mut().clear();
+        self.pdf_overlay.canvas.set(None);
         self.tips.borrow_mut().clear();
         self.editor_rows.borrow_mut().clear();
         self.inline_rows.borrow_mut().clear();
@@ -1770,6 +1869,15 @@ impl App {
             Event::Tick => Some(Msg::AutosaveTick),
             Event::Mouse(ref mouse) if mouse.is_click() && self.presenting => Some(Msg::NextPage),
             Event::Mouse(ref mouse)
+                if self.pdf_overlay.drag.is_some()
+                    && matches!(
+                        mouse.kind,
+                        dewey::event::MouseEventKind::Release(dewey::event::MouseButton::Left)
+                    ) =>
+            {
+                Some(Msg::PdfFinish(mouse.position))
+            }
+            Event::Mouse(ref mouse)
                 if self.grab.is_some()
                     && matches!(mouse.kind, dewey::event::MouseEventKind::Release(_)) =>
             {
@@ -1852,6 +1960,18 @@ impl App {
                 }
                 if self.command_palette.is_some() {
                     return Some(Msg::ClosePalette);
+                }
+                if matches!(
+                    mouse.kind,
+                    dewey::event::MouseEventKind::Click(dewey::event::MouseButton::Left)
+                ) && self.pdf_overlay.tool.is_some()
+                    && self
+                        .pdf_overlay
+                        .canvas
+                        .get()
+                        .is_some_and(|canvas| canvas.visible.contains(mouse.position))
+                {
+                    return Some(Msg::PdfStart(mouse.position));
                 }
                 self.input_state.borrow_mut().focused = false;
                 None
@@ -1938,6 +2058,12 @@ impl App {
         if self.confirm_close.is_some() {
             return (code == KeyCode::Esc).then_some(Msg::ConfirmClose(CloseChoice::Cancel));
         }
+        if modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && matches!(code, KeyCode::Char('n' | 'N'))
+            && self.session().is_some_and(Session::is_notebook)
+        {
+            return Some(Msg::Ribbon("notes_quick_note"));
+        }
         // A running show takes only its own keys.
         if self.presenting {
             return match code {
@@ -1990,6 +2116,9 @@ impl App {
                 KeyCode::Backspace => Some(Msg::PaletteBackspace),
                 _ => None,
             };
+        }
+        if code == KeyCode::Esc && self.open_menu.is_none() && self.pdf_overlay.tool.is_some() {
+            return Some(Msg::PdfTool(None));
         }
         let searching = self.pane == Pane::Search;
         if self.pane == Pane::Page
@@ -2105,7 +2234,7 @@ impl App {
     fn chip(
         &self,
         label: &str,
-        agent_id: &'static str,
+        agent_id: impl AsRef<str>,
         msg: Msg,
         area: Rect,
         background: Color,
@@ -2121,8 +2250,35 @@ impl App {
         } else {
             background
         };
+        let agent_id = agent_id.as_ref();
+        let name = match &msg {
+            Msg::PreviousPage => "Previous page",
+            Msg::NextPage => "Next page",
+            Msg::ZoomIn => "Zoom in",
+            Msg::ZoomOut => "Zoom out",
+            Msg::Run(id) if label.is_empty() => ontology::CHROME_COMMANDS
+                .iter()
+                .find(|command| command.id == *id)
+                .map(|command| command.label)
+                .or_else(|| ribbon::find_button(id).map(|button| button.label))
+                .unwrap_or(agent_id),
+            _ if label.is_empty() => agent_id,
+            _ => label,
+        };
+        frame.register_widget(
+            UiNode::new("Button", SemanticRole::Action)
+                .with_id(agent_id)
+                .with_label(name)
+                .with_bounds(area.into())
+                .with_property("label", serde_json::json!(label))
+                .with_property("enabled", serde_json::json!(true))
+                .with_accessibility(dewey::ontology::Accessibility {
+                    selected: (background == palette.selection).then_some(true),
+                    ..Default::default()
+                }),
+        );
+        frame.register_hitbox(agent_id, area, 1);
         Button::new(label)
-            .agent_id(agent_id)
             .style(
                 Style::new()
                     .bg(background)
@@ -2154,9 +2310,11 @@ impl App {
             self.view_dropdown(menu, frame);
         }
         if let Some(state) = &self.command_palette {
+            drop(frame.take_nodes());
             self.view_palette(state, area, frame);
         }
         if let Some(index) = self.confirm_close {
+            drop(frame.take_nodes());
             self.view_close_prompt(index, area, frame);
         }
         self.view_draft(area, frame);
@@ -2488,6 +2646,11 @@ impl App {
             return;
         }
         match id {
+            "notes_new_page" | "notes_quick_note" => self.new_note_entry(false),
+            "notes_new_section" => self.new_note_entry(true),
+            "notes_tag" => self.begin_note_task(),
+            "notes_tag_important" => self.toggle_note_tag("Important"),
+            "notes_tag_question" => self.toggle_note_tag("Question"),
             "cell_bold" => self.restyle(label, |look| flip(look, "bold")),
             "cell_italic" => self.restyle(label, |look| flip(look, "italic")),
             "cell_strike" => self.restyle(label, |look| flip(look, "strike")),
@@ -2652,7 +2815,9 @@ impl App {
             "doc_style_heading_3" => self.set_block_style(label, 3),
             "doc_accept" | "cell_accept" => self.decide_proposal(label, true),
             "doc_reject" | "cell_reject" => self.decide_proposal(label, false),
-            "cell_find" | "slide_find" | "notes_find" => self.pane = Pane::Search,
+            "cell_find" | "slide_find" | "notes_find" | "notes_find_tags" => {
+                self.pane = Pane::Search
+            }
             "doc_replace" | "slide_replace" => self.begin_find_replace(),
             "doc_insert_paragraph" => self.insert_typed_block(
                 label,
@@ -2927,10 +3092,7 @@ impl App {
         };
         let Some((id, block)) = self
             .session()
-            .filter(|session| {
-                session.format() != irondocuments::detect::Format::Pdf
-                    && session.typesetting_source().is_none()
-            })
+            .filter(|session| !session.is_pdf() && session.typesetting_source().is_none())
             .and_then(|session| session.editable_blocks(self.prose_section()))
             .and_then(|blocks| blocks.into_iter().nth(index))
         else {
@@ -3160,17 +3322,22 @@ impl App {
         let capacity = ((window.bottom() - top - 60.0) / MENU_ROW_HEIGHT)
             .floor()
             .max(1.0) as usize;
-        let count = entries.len().min(PALETTE_ROWS);
-        let shown = count.min(capacity);
+        let shown = entries.len().min(PALETTE_ROWS).min(capacity);
         let first = state
             .selected
-            .min(count.saturating_sub(1))
-            .saturating_sub(shown.saturating_sub(1));
+            .saturating_sub(shown.saturating_sub(1))
+            .min(entries.len().saturating_sub(shown));
         let panel = Rect::new(
             window.x + (window.width - width) / 2.0,
             top,
             width,
             36.0 + shown.max(1) as f32 * MENU_ROW_HEIGHT + 12.0,
+        );
+        frame.register_widget(
+            UiNode::new("CommandPalette", SemanticRole::Modal)
+                .with_id("command_palette_dialog")
+                .with_label("Command palette")
+                .with_bounds(panel.into()),
         );
         frame.painter().fill_rect(panel, palette.raised, 8.0);
         frame.painter().stroke_rect(panel, palette.border, 1.0, 8.0);
@@ -3181,18 +3348,25 @@ impl App {
             format!("> {}", state.query)
         };
         let query_text = fit_title(frame.painter(), &query_text, (panel.width - 28.0).max(0.0));
+        let query_area = Rect::new(panel.x + 12.0, panel.y + 8.0, panel.width - 24.0, 24.0);
+        frame.register_widget(
+            UiNode::new("CommandPaletteQuery", SemanticRole::Input)
+                .with_id("palette_query")
+                .with_label("Search commands")
+                .with_bounds(query_area.into())
+                .with_accessibility(dewey::ontology::registry::Accessibility {
+                    value_text: Some(state.query.clone()),
+                    ..Default::default()
+                }),
+        );
         Label::new(query_text)
-            .agent_id("palette_query")
             .fg(if state.query.is_empty() {
                 palette.text_muted
             } else {
                 palette.text
             })
             .text_size(14.0)
-            .render(
-                Rect::new(panel.x + 12.0, panel.y + 8.0, panel.width - 24.0, 24.0),
-                frame,
-            );
+            .render(query_area, frame);
 
         if entries.is_empty() {
             Label::new("No command matches. Press Esc to close.")
@@ -3219,7 +3393,7 @@ impl App {
             };
             self.chip(
                 &entry.label,
-                PALETTE_IDS[index],
+                format!("palette_{index}"),
                 Msg::PaletteRun(index),
                 row,
                 background,
@@ -3250,8 +3424,14 @@ impl App {
         );
         frame.painter().fill_rect(panel, palette.raised, 8.0);
         frame.painter().stroke_rect(panel, palette.border, 1.0, 8.0);
-        Label::new(format!("Save changes to {}?", truncate(&title, 40)))
-            .agent_id("close_prompt")
+        let question = format!("Save changes to {}?", truncate(&title, 40));
+        frame.register_widget(
+            UiNode::new("ClosePrompt", SemanticRole::Modal)
+                .with_id("close_prompt")
+                .with_label(&question)
+                .with_bounds(panel.into()),
+        );
+        Label::new(question)
             .fg(palette.text)
             .text_size(14.0)
             .bold()
@@ -3294,9 +3474,24 @@ impl App {
             .iter()
             .position(|(name, _)| *name == menu)
             .unwrap_or(0);
+        let note_export = (menu == "File").then(|| {
+            (
+                self.note_export_scope(false).is_some(),
+                self.note_export_scope(true).is_some(),
+            )
+        });
         let items: Vec<&ontology::ChromeCommand> = CHROME_COMMANDS
             .iter()
             .filter(|command| command.menu == menu)
+            .filter(|command| {
+                if command.id.starts_with("export_note_page_") {
+                    note_export.is_some_and(|(page, _)| page)
+                } else if command.id.starts_with("export_note_section_") {
+                    note_export.is_some_and(|(_, section)| section)
+                } else {
+                    true
+                }
+            })
             .collect();
         if items.is_empty() {
             return;
@@ -3506,6 +3701,14 @@ impl App {
     /// The page, list or search results, inside the content region.
     fn view_content(&self, area: Rect, frame: &mut Frame<'_>) {
         if self.pane == Pane::Page
+            && let Some(session) = self.session().filter(|session| session.is_notebook())
+        {
+            if let Some(page) = self.view_notebook_chrome(session, area, frame) {
+                self.view_page(page, frame);
+            }
+            return;
+        }
+        if self.pane == Pane::Page
             && let Some(session) = self.session()
             && session.workbook().is_none()
         {
@@ -3546,9 +3749,11 @@ impl App {
     fn view_document_toolbar(&self, area: Rect, session: &Session, frame: &mut Frame<'_>) -> Rect {
         frame.painter().fill_rect(area, self.palette().canvas, 0.0);
         let inner = area.inner(&Margin::uniform(16.0));
-        let left = if let Some(format) = session.typesetting_source() {
+        let left = if session.is_pdf() {
+            self.view_pdf_toolbar(inner, session, frame)
+        } else if let Some(format) = session.typesetting_source() {
             self.view_source_toolbar(inner, format, frame)
-        } else if session.format() != irondocuments::detect::Format::Pdf && inner.width >= 94.0 {
+        } else if inner.width >= 94.0 {
             let button = Rect::new(inner.x, inner.y, 94.0, 28.0);
             self.button(
                 "Edit text",
@@ -3850,6 +4055,7 @@ impl App {
         let (kind, new_label) = match self.workspace {
             Workspace::Spreadsheets => ("spreadsheet", "New spreadsheet"),
             Workspace::Slides => ("presentation", "New presentation"),
+            Workspace::Notes => ("notebook", "New notebook"),
             _ => ("document", "New document"),
         };
         let room = (card.right() - padding - left).max(0.0);
@@ -3958,8 +4164,9 @@ impl App {
                     session.page_layout(),
                     frame,
                 );
-                if self.pane == Pane::Page && session.format() != irondocuments::detect::Format::Pdf
-                {
+                if self.pane == Pane::Page && session.is_pdf() {
+                    self.view_pdf_annotations(session, transform.page_rect(&list), area, frame);
+                } else if self.pane == Pane::Page {
                     self.view_page_editing(session, &list, transform, area, frame);
                     if self.inline_active() {
                         self.update_inline_view(session, area, list, textures);
@@ -4004,8 +4211,9 @@ impl App {
 
     fn register_page_canvas(area: Rect, page: usize, ops: usize, frame: &mut Frame<'_>) {
         frame.register_widget(
-            UiNode::new("DocumentCanvas", SemanticRole::Display)
+            UiNode::new("DocumentCanvas", SemanticRole::Canvas)
                 .with_id("page_canvas")
+                .with_label(format!("Document page {page}"))
                 .with_bounds(area.into())
                 .with_property("page", serde_json::json!(page))
                 .with_property("ops", serde_json::json!(ops)),
@@ -4024,7 +4232,8 @@ impl App {
             return;
         };
         let is_source = session.typesetting_source().is_some();
-        let regions = session.edit_regions().iter().filter_map(|region| {
+        let edit_regions = session.edit_regions();
+        let regions = edit_regions.iter().filter_map(|region| {
             let [left, bottom, right, top] = region.bounds;
             let a = transform.point(left, top);
             let b = transform.point(right, bottom);
@@ -4039,7 +4248,7 @@ impl App {
                 )
             })
         });
-        self.layout_inline_rows(session.edit_regions(), list, transform, area, frame, false);
+        self.layout_inline_rows(&edit_regions, list, transform, area, frame, false);
         self.inline_rows_page.set(session.page());
         if self.inline_active() {
             self.draw_inline_caret(list, transform, area, frame, false);
@@ -4053,7 +4262,7 @@ impl App {
                     block: Some(0),
                 }),
             ));
-        } else if session.edit_regions().is_empty()
+        } else if edit_regions.is_empty()
             && session
                 .editable_blocks(self.prose_section())
                 .is_some_and(|blocks| blocks.is_empty())
@@ -4130,9 +4339,10 @@ impl App {
         )
         .split(area);
 
-        if self.session().is_some_and(|session| {
-            session.workbook().is_none() && session.format() != irondocuments::detect::Format::Pdf
-        }) {
+        if self
+            .session()
+            .is_some_and(|session| session.workbook().is_none() && !session.is_pdf())
+        {
             self.button(
                 "Edit text",
                 "edit_block",
@@ -4334,6 +4544,19 @@ impl App {
             return;
         }
 
+        if self.session().is_some_and(Session::is_notebook) {
+            let capacity = (rows[2].height / 30.0) as usize;
+            for (i, hit) in self.hits.iter().take(capacity).enumerate() {
+                self.button(
+                    &truncate(&hit.text, 80),
+                    "note_search_hit",
+                    Msg::NotePage(hit.section),
+                    Rect::new(rows[2].x, rows[2].y + i as f32 * 30.0, rows[2].width, 28.0),
+                    frame,
+                );
+            }
+            return;
+        }
         let results: Vec<String> = self
             .hits
             .iter()
@@ -4492,14 +4715,7 @@ fn main() -> std::result::Result<(), eframe::Error> {
     }
     app.open_paths(&paths_from_arguments(std::env::args().skip(1)));
 
-    Program::new(app)
-        .with_options(ProgramOptions {
-            width: 1400.0,
-            height: 800.0,
-            tick_rate: Some(std::time::Duration::from_millis(32)),
-            ..Default::default()
-        })
-        .run()
+    desktop_host::run(app)
 }
 
 #[cfg(test)]
@@ -4862,11 +5078,10 @@ Outro
     }
 
     #[test]
-    fn an_unavailable_workspace_is_not_selected() {
+    fn notes_and_slides_are_available_workspaces() {
         let mut app = App::new();
         let _ = app.update(Msg::ShowWorkspace(Workspace::Notes));
-        assert_eq!(app.workspace, Workspace::Documents);
-        assert!(app.status.contains("not available"), "{}", app.status);
+        assert_eq!(app.workspace, Workspace::Notes);
         let _ = app.update(Msg::ShowWorkspace(Workspace::Slides));
         assert_eq!(app.workspace, Workspace::Slides);
     }
@@ -5568,6 +5783,61 @@ mod interaction_tests {
     }
 
     #[test]
+    fn the_keyboard_can_select_every_palette_command_and_keep_it_in_view() {
+        let mut window = Window::sized(App::new(), 900.0, 600.0);
+        window.press(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        let entries = palette::entries();
+        assert!(entries.len() > PALETTE_ROWS);
+        let search = window
+            .nodes
+            .iter()
+            .find(|node| node.agent_id.as_deref() == Some("palette_query"))
+            .unwrap();
+        assert_eq!(search.role, SemanticRole::Input);
+        assert_eq!(search.label.as_deref(), Some("Search commands"));
+        for (index, entry) in entries.iter().enumerate() {
+            assert_eq!(window.app.command_palette.as_ref().unwrap().selected, index);
+            let rect = window.rect_of(&Msg::PaletteRun(index));
+            assert!(rect.height > 0.0 && rect.bottom() <= 600.0, "{entry:?}");
+            let id = format!("palette_{index}");
+            let selected = window
+                .nodes
+                .iter()
+                .find(|node| node.agent_id.as_deref() == Some(&id))
+                .unwrap();
+            assert_eq!(selected.role, SemanticRole::Action);
+            assert_eq!(selected.label.as_deref(), Some(entry.label.as_str()));
+            assert_eq!(selected.accessibility.selected, Some(true));
+            let enter = Event::Key(KeyEvent {
+                code: KeyCode::Enter,
+                modifiers: KeyModifiers::empty(),
+                kind: dewey::event::KeyEventKind::Press,
+            });
+            assert_eq!(
+                window.app.handle_event(enter),
+                Some(Msg::PaletteRun(index)),
+                "{entry:?}"
+            );
+            window.press(KeyCode::Down, KeyModifiers::empty());
+        }
+        assert_eq!(window.app.command_palette.as_ref().unwrap().selected, 0);
+        window.press(KeyCode::Esc, KeyModifiers::empty());
+        assert!(window.app.command_palette.is_none());
+    }
+
+    #[test]
+    fn reduced_motion_keeps_the_editing_caret_visible() {
+        let mut window = window();
+        window.press(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        window.type_text("reduce_motion");
+        window.press(KeyCode::Enter, KeyModifiers::empty());
+        window.app.caret_blink_started =
+            std::time::Instant::now() - std::time::Duration::from_millis(600);
+        assert!(window.app.reduced_motion);
+        assert!(window.app.caret_visible());
+    }
+
+    #[test]
     fn the_inline_caret_blinks_and_shows_again_after_input() {
         use std::time::{Duration, Instant};
         let mut window = window();
@@ -5767,6 +6037,78 @@ mod interaction_tests {
     }
 
     #[test]
+    fn pdf_canvas_tools_keep_highlights_notes_and_original_bytes_after_save() {
+        use desktop_pdf::Tool;
+        use irondocuments::pdf_overlay::Annotation;
+
+        let original = include_bytes!("../../../../demos/sample.pdf").as_slice();
+        let mut w = window();
+        w.app
+            .open_session(Session::open(original.to_vec()).unwrap());
+        w.draw();
+        assert!(w.app.session().unwrap().is_pdf());
+        w.click(Msg::PdfTool(Some(Tool::Highlight)));
+        let visible = w.app.pdf_overlay.canvas.get().unwrap().visible;
+        let point = |x, y| {
+            Position::new(
+                visible.x + visible.width * x,
+                visible.y + visible.height * y,
+            )
+        };
+        w.mouse(MouseEventKind::Click(MouseButton::Left), point(0.22, 0.24));
+        w.mouse(MouseEventKind::Move, point(0.60, 0.28));
+        w.mouse(
+            MouseEventKind::Release(MouseButton::Left),
+            point(0.60, 0.28),
+        );
+        w.click(Msg::PdfTool(Some(Tool::Note)));
+        w.mouse(MouseEventKind::Click(MouseButton::Left), point(0.73, 0.34));
+        w.type_text("Check this paragraph.");
+        w.press(KeyCode::Enter, KeyModifiers::CONTROL);
+        let session = w.app.session_mut().unwrap();
+        let annotations = session.log().pdf_annotations();
+        assert!(matches!(
+            annotations[0].annotation,
+            Annotation::Highlight { page: 1, .. }
+        ));
+        assert!(
+            matches!(&annotations[1].annotation, Annotation::Note { page: 1, text, .. } if text == "Check this paragraph.")
+        );
+        let revision = irondocuments::command::revision(session.log());
+        let saved = session.save().unwrap();
+        let reopened = Session::open(saved.clone()).unwrap();
+        assert_eq!(reopened.original_pdf(), Some(original));
+        assert_eq!(reopened.log().pdf_annotations(), annotations);
+        assert_eq!(irondocuments::command::revision(reopened.log()), revision);
+        let editor = irondocuments::editing::Editor::open(&saved, None).unwrap();
+        assert_eq!(
+            editor.state()["pdf_annotations"],
+            serde_json::json!(annotations)
+        );
+        let mut reader = Some(reopened);
+        let inspected = irondoc_reader::actions::execute(
+            &mut reader,
+            "get_pdf_annotations",
+            &serde_json::json!({}),
+        );
+        assert_eq!(inspected["revision"], editor.state()["revision"]);
+        assert_eq!(
+            inspected["pdf_annotations"],
+            editor.state()["pdf_annotations"]
+        );
+        w.app.open_session(reader.unwrap());
+        w.draw();
+        w.click(Msg::PdfSelect(annotations[1].id));
+        assert!(w.app.draft.is_some());
+        w.press(KeyCode::Esc, KeyModifiers::empty());
+        w.click(Msg::PdfRemove);
+        assert_eq!(
+            w.app.session().unwrap().log().pdf_annotations(),
+            annotations[..1]
+        );
+    }
+
+    #[test]
     fn keyboard_edit_in_the_grid_recalculates_and_exports_the_selected_cell() {
         let mut window = window();
         window.app.update(Msg::New("spreadsheet"));
@@ -5837,6 +6179,7 @@ mod interaction_tests {
         app: App,
         hits: HitMap,
         backend: TestBackend,
+        nodes: Vec<UiNode>,
     }
 
     impl Window {
@@ -5850,6 +6193,7 @@ mod interaction_tests {
                 app,
                 hits: HitMap::new(),
                 backend: TestBackend::new(width, height),
+                nodes: Vec::new(),
             };
             window.draw();
             window
@@ -5862,6 +6206,7 @@ mod interaction_tests {
             let area = self.backend.area();
             let mut frame = Frame::new(area, &mut self.hits, &mut self.backend);
             self.app.view(&mut frame);
+            self.nodes = frame.take_nodes();
         }
 
         /// One event: answered, applied, then the next frame drawn.
@@ -6210,14 +6555,12 @@ mod interaction_tests {
         w.click_at(centre(chrome::rail_button(rail, 1)));
         assert_eq!(w.app.workspace, Workspace::Spreadsheets);
 
-        let status = w.app.status.clone();
         w.click_at(centre(chrome::rail_button(rail, 2)));
         assert_eq!(
             w.app.workspace,
-            Workspace::Spreadsheets,
-            "disabled Notes does nothing"
+            Workspace::Notes,
+            "Notes is enabled and selectable"
         );
-        assert_eq!(w.app.status, status);
     }
 
     #[test]
@@ -6232,7 +6575,10 @@ mod interaction_tests {
         );
 
         w.move_to(centre(chrome::rail_button(rail, 2)));
-        assert!(w.drawn_exactly("Notes is not available yet"));
+        assert!(
+            w.drawn_exactly("Notes"),
+            "Notes is enabled and shows its workspace name"
+        );
 
         w.move_to(Position::new(800.0, 400.0));
         assert!(
@@ -7745,5 +8091,125 @@ mod interaction_tests {
         );
         assert_eq!(w.app.tabs.active_index(), Some(0));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notes_workspace_creates_two_sections_three_pages_edits_and_reopens() {
+        let dir = scratch("notes-workspace");
+        let saved_path = dir.join("field.adf");
+
+        let mut w = window();
+        let _ = w.app.update(Msg::New("notebook"));
+        w.draw();
+        assert_eq!(w.app.workspace, Workspace::Notes);
+
+        // Add a second section, then add two pages into it (including Ctrl+Alt+N quick note)
+        // for two sections and three pages total.
+        w.click(Msg::Run("notes_new_section"));
+        w.click(Msg::Run("notes_new_page"));
+        w.press(
+            KeyCode::Char('n'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        );
+
+        let notebook = w.app.session().unwrap().notebook().unwrap();
+        assert_eq!(notebook.sections.len(), 2);
+        assert_eq!(notebook.pages().count(), 3);
+        let section_id = notebook.sections[1].id;
+        let section_old_len = notebook.sections[1].title.chars().count();
+        let target_page = notebook.sections[1].pages[1].id;
+        let page_old_len = notebook.sections[1].pages[1].title.chars().count();
+        assert_eq!(w.app.session().unwrap().note_on_page(), Some(target_page));
+
+        // Rename the second section and the third page.
+        w.click(Msg::NoteTitle(section_id, true));
+        for _ in 0..section_old_len {
+            w.press(KeyCode::Backspace, KeyModifiers::empty());
+        }
+        w.type_text("Field work");
+        w.press(KeyCode::Enter, KeyModifiers::empty());
+
+        w.click(Msg::NoteTitle(target_page, false));
+        for _ in 0..page_old_len {
+            w.press(KeyCode::Backspace, KeyModifiers::empty());
+        }
+        w.type_text("Outcrop log");
+        w.press(KeyCode::Enter, KeyModifiers::empty());
+
+        // Add a paragraph inline on the note page.
+        w.click(Msg::EditInline(InlineTarget {
+            section: target_page,
+            block: None,
+        }));
+        w.type_text("Basalt ridge sample collected.");
+        w.press(KeyCode::Enter, KeyModifiers::empty());
+
+        // Add a task, check it off, and tag the page Important.
+        w.click(Msg::Run("notes_tag"));
+        w.type_text("Pack core boxes");
+        w.press(KeyCode::Enter, KeyModifiers::empty());
+        let task_node = w
+            .app
+            .session()
+            .unwrap()
+            .search_notebook("Pack core boxes")
+            .unwrap()[0]
+            .block
+            .unwrap();
+        w.click(Msg::NoteTask(task_node, 0, true));
+        w.click(Msg::Run("notes_tag_important"));
+
+        // Save to disk and reopen in a fresh window.
+        let save = w.app.run_for_person(
+            "save",
+            &serde_json::json!({"path": saved_path.to_string_lossy()}),
+        );
+        assert!(save.get("error").is_none(), "{save}");
+
+        let mut reopened = window();
+        reopened.app.open_path(&saved_path.to_string_lossy());
+        reopened.draw();
+        assert_eq!(reopened.app.workspace, Workspace::Notes);
+
+        let restored = reopened.app.session().unwrap().notebook().unwrap();
+        assert_eq!(restored.sections.len(), 2);
+        assert_eq!(restored.sections[1].title, "Field work");
+        assert_eq!(restored.pages().count(), 3);
+        assert_eq!(restored.sections[1].pages[1].title, "Outcrop log");
+        assert_eq!(restored.sections[1].pages[1].tags, vec!["Important"]);
+
+        let md = reopened.app.session().unwrap().export("markdown").unwrap();
+        assert!(md.contains("- [x] Pack core boxes"), "{md}");
+        assert!(md.contains("Basalt ridge sample collected."), "{md}");
+
+        // Search from page 1 for text on the closed third page, then click the hit.
+        assert_eq!(reopened.app.session().unwrap().note_on_page(), Some(1));
+        reopened.click(Msg::Run("notes_find"));
+        reopened.type_text("Basalt");
+        reopened.press(KeyCode::Enter, KeyModifiers::empty());
+        assert_eq!(reopened.app.hits.len(), 1);
+        reopened.click(Msg::NotePage(reopened.app.hits[0].section));
+        assert_eq!(
+            reopened.app.session().unwrap().note_on_page(),
+            Some(target_page)
+        );
+
+        let page_path = dir.join("page.md");
+        reopened.app.dialogs = Box::new(Scripted::answering_save(&page_path));
+        reopened.click(Msg::OpenMenu("File"));
+        reopened.click(Msg::Run("export_note_page_markdown"));
+        let page = std::fs::read_to_string(page_path).unwrap();
+        assert!(page.contains("## Outcrop log") && page.contains("- [x] Pack core boxes"));
+        assert!(!page.contains("## Field work") && !page.contains("## General"));
+
+        let section_path = dir.join("section.html");
+        reopened.app.dialogs = Box::new(Scripted::answering_save(&section_path));
+        reopened.click(Msg::OpenMenu("File"));
+        reopened.click(Msg::Run("export_note_section_html"));
+        let section = std::fs::read_to_string(section_path).unwrap();
+        assert!(section.contains("<h2>Field work</h2>") && section.contains("<h2>Page 1</h2>"));
+        assert!(section.contains("<h2>Outcrop log</h2>") && !section.contains("<h2>General</h2>"));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

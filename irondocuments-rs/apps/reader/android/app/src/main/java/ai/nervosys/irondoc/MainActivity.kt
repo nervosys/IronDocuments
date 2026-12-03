@@ -37,7 +37,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.color.reader_window)
+        }
 
         // Android 15 draws targetSdk-35 apps edge to edge, so the content
         // starts at screen y=0 and the status bar sits on top of whatever is
@@ -61,17 +64,19 @@ class MainActivity : Activity() {
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.color.reader_surface)
         }
         val even = { LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) }
         controls.addView(button("Open") { pickDocument() }, even())
-        controls.addView(button("‹") { turn(-1) }, even())
-        controls.addView(button("›") { turn(1) }, even())
-        controls.addView(button("−") { page.zoom /= 1.25f }, even())
-        controls.addView(button("+") { page.zoom *= 1.25f }, even())
+        controls.addView(button("‹", "Previous page") { turn(-1) }, even())
+        controls.addView(button("›", "Next page") { turn(1) }, even())
+        controls.addView(button("−", "Zoom out") { page.zoom /= 1.25f }, even())
+        controls.addView(button("+", "Zoom in") { page.zoom *= 1.25f }, even())
 
         val searchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.color.reader_surface)
         }
         query = EditText(this).apply {
             hint = "Search…"
@@ -82,6 +87,8 @@ class MainActivity : Activity() {
         searchRow.addView(button("Recover") { recover() })
 
         page = PageView(this).apply {
+            setBackgroundResource(R.color.reader_canvas)
+            contentDescription = "Document page"
             onSwipePage = { delta -> turn(delta) }
             onNoGeometry = { status.text = "This format carries no page geometry." }
         }
@@ -99,9 +106,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun button(label: String, onClick: () -> Unit) =
+    private fun button(label: String, description: String? = null, onClick: () -> Unit) =
         Button(this).apply {
             text = label
+            contentDescription = description
             setOnClickListener { onClick(); showRecoveryError(); page.invalidate() }
         }
 

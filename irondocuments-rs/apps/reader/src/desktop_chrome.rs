@@ -78,7 +78,7 @@ impl ChromeLayer {
 pub(super) struct WindowChrome {
     owner: String,
     window: Rect,
-    page: Rect,
+    page: Option<Rect>,
     pointer: Option<Position>,
     base: ChromeLayer,
     overlays: ChromeLayer,
@@ -87,16 +87,20 @@ pub(super) struct WindowChrome {
 
 impl WindowChrome {
     fn pointer_matches(&self, pointer: Option<Position>) -> bool {
-        let on_page = |position: Option<Position>| position.is_none_or(|p| self.page.contains(p));
+        let on_page = |position: Option<Position>| {
+            position.is_none_or(|point| self.page.is_some_and(|page| page.contains(point)))
+        };
         self.pointer == pointer || (on_page(self.pointer) && on_page(pointer))
     }
 
     fn draw(&self, app: &App, frame: &mut Frame<'_>, busy: bool) {
         self.base.draw(app, frame);
-        if busy {
-            app.draw_pending_inline_page(frame, Some(self.page));
-        } else {
-            app.view_page(self.page, frame);
+        if let Some(page) = self.page {
+            if busy {
+                app.draw_pending_inline_page(frame, Some(page));
+            } else {
+                app.view_page(page, frame);
+            }
         }
         self.overlays.draw(app, frame);
         app.tips.borrow_mut().clone_from(&self.tips);
@@ -136,7 +140,11 @@ impl App {
         let (_, canvas) = chrome::ribbon_band(shell.content, self.ribbon_expanded());
         let (page, mut base) = ChromeLayer::record(frame, |frame| {
             self.view_window_base(shell, frame);
-            self.view_document_toolbar(canvas, session, frame)
+            if session.is_notebook() {
+                self.view_notebook_chrome(session, canvas, frame)
+            } else {
+                Some(self.view_document_toolbar(canvas, session, frame))
+            }
         });
         let base_buttons = self.buttons.borrow().len();
         let ((), mut overlays) = ChromeLayer::record(frame, |frame| {
@@ -170,7 +178,7 @@ impl App {
             .borrow()
             .as_ref()
             .filter(|chrome| chrome.owner == tab.recovery_id())
-            .map(|chrome| chrome.page)
+            .and_then(|chrome| chrome.page)
         else {
             return;
         };

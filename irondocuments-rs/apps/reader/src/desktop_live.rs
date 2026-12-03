@@ -791,7 +791,7 @@ impl App {
     }
 
     pub(super) fn caret_visible(&self) -> bool {
-        self.caret_blink_started.elapsed().as_millis() % 1000 < 500
+        self.reduced_motion || self.caret_blink_started.elapsed().as_millis() % 1000 < 500
     }
 
     pub(super) fn draw_inline_caret(

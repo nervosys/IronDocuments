@@ -27,7 +27,7 @@ const browser = process.env.IRON_BROWSER_CHANNEL
 const errors = [];
 try {
   // iPhone-ish viewport with a device pixel ratio, so the DPR path is exercised.
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true, colorScheme: "light" });
   const page = await context.newPage();
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error") errors.push("console: " + m.text()); });
@@ -36,8 +36,42 @@ try {
   await page.waitForFunction("window.apdf !== undefined", { timeout: 30000 });
 
   const markdown = "# Quarterly Report\n\nRevenue grew by **12%** across EMEA.\n\n- Hiring on plan\n- Churn down\n";
+  // The fallback file picker is operable through the keyboard as well as touch.
+  await page.evaluate(() => {
+    Object.defineProperty(window, "showOpenFilePicker", { configurable: true, value: undefined });
+    const input = document.getElementById("file");
+    input.dataset.opens = "0";
+    input.addEventListener("click", (event) => {
+      event.preventDefault();
+      input.dataset.opens = String(Number(input.dataset.opens) + 1);
+    }, { once: true });
+  });
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "openFile");
+  await page.keyboard.press("Space");
+  assert.equal(await page.locator("#file").getAttribute("data-opens"), "1");
   await page.setInputFiles("#file", { name: "report.md", mimeType: "text/markdown", buffer: Buffer.from(markdown) });
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() => window.apdf.act("get_blocks").blocks?.length > 0);
+
+  const theme = () => page.evaluate(() => {
+    const root = getComputedStyle(document.documentElement);
+    return { scheme: root.colorScheme, canvas: getComputedStyle(document.getElementById("stage")).backgroundColor,
+      ink: root.getPropertyValue("--text").trim(), accent: root.getPropertyValue("--accent").trim() };
+  });
+  const shots = process.env.IRON_THEME_SHOTS;
+  assert.deepEqual(await theme(), { scheme: "light", canvas: "rgb(228, 231, 236)", ink: "#1a1f28", accent: "#2563eb" });
+  if (shots) await page.screenshot({ path: path.join(shots, "reader-office-light.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  assert.deepEqual(await theme(), { scheme: "dark", canvas: "rgb(16, 18, 22)", ink: "#e6e9ef", accent: "#7aaeff" });
+  if (shots) await page.screenshot({ path: path.join(shots, "reader-office-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  const search = page.getByRole("textbox", { name: "Search document" });
+  await search.fill("revenue");
+  await search.press("Enter");
+  assert.match(await page.getByRole("region", { name: "Search results" }).innerText(), /Revenue grew/);
+  await search.press("Escape");
+  assert.equal(await page.locator("#results").isHidden(), true);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "query");
 
   const result = await page.evaluate(() => {
     const painted = JSON.parse(window.__lastOps ?? "null");

@@ -213,6 +213,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn web_and_phone_shells_use_the_office_colors() {
+        let rules: Vec<_> = include_str!("../web/index.html")
+            .split(":root {")
+            .skip(1)
+            .map(|rule| rule.split_once('}').unwrap().0)
+            .collect();
+        assert_eq!(rules.len(), 2);
+        let android = [
+            include_str!("../android/app/src/main/res/values/reader_theme.xml"),
+            include_str!("../android/app/src/main/res/values-night/reader_theme.xml"),
+        ];
+        let ios = include_str!("../ios/Reader/ViewController.swift");
+        let hex = |color: Color| {
+            let byte = |value: f32| (value * 255.0).round() as u8;
+            format!(
+                "{:02X}{:02X}{:02X}",
+                byte(color.r),
+                byte(color.g),
+                byte(color.b)
+            )
+        };
+        let light = Palette::light();
+        let dark = Palette::dark();
+        for (token, light, dark, android_token, ios_token) in [
+            ("window", light.window, dark.window, true, Some("window")),
+            ("surface", light.surface, dark.surface, true, None),
+            ("panel", light.panel, dark.panel, false, None),
+            ("raised", light.raised, dark.raised, false, None),
+            ("canvas", light.canvas, dark.canvas, true, Some("canvas")),
+            ("border", light.border, dark.border, false, None),
+            ("text", light.text, dark.text, true, Some("text")),
+            (
+                "text-muted",
+                light.text_muted,
+                dark.text_muted,
+                true,
+                Some("muted"),
+            ),
+            ("accent", light.accent, dark.accent, true, Some("accent")),
+            (
+                "accent-text",
+                light.accent_text,
+                dark.accent_text,
+                false,
+                None,
+            ),
+            ("selection", light.selection, dark.selection, false, None),
+            ("hover", light.hover, dark.hover, false, None),
+            ("focus-ring", light.focus_ring, dark.focus_ring, false, None),
+        ] {
+            for (index, color) in [light, dark].into_iter().enumerate() {
+                let web = format!("--{token}: #{};", hex(color).to_ascii_lowercase());
+                assert!(rules[index].contains(&web), "missing web token {web}");
+                if android_token {
+                    let name = token.replace('-', "_");
+                    let xml = format!("<color name=\"reader_{name}\">#{}</color>", hex(color));
+                    assert!(android[index].contains(&xml), "missing Android token {xml}");
+                }
+            }
+            if let Some(name) = ios_token {
+                let swift = format!(
+                    "static let {name} = color(0x{}, 0x{})",
+                    hex(light),
+                    hex(dark)
+                );
+                assert!(ios.contains(&swift), "missing iOS token {swift}");
+            }
+        }
+    }
+
+    #[test]
     fn every_text_token_passes_aa_on_its_surface() {
         for mode in Mode::choices() {
             let name = mode.name();

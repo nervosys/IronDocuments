@@ -5,64 +5,88 @@
 <meta charset="utf-8" />
 <!-- viewport-fit=cover so the page reaches under a phone's notch; the toolbar
      pads itself back out with safe-area insets below. -->
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>IronDocuments Reader</title>
 <style>
-  :root { color-scheme: light dark; --bg: #1b1b1f; --fg: #e8e8ea; --panel: #26262b; --accent: #4a9eff; }
+  /* Office Light and Office Dark from src/theme.rs. The reader's palette
+     tests keep these chrome colors aligned with the desktop. */
+  :root {
+    color-scheme: light;
+    --window: #f4f5f7; --surface: #ffffff; --panel: #f7f8fa; --raised: #ffffff;
+    --canvas: #e4e7ec; --border: #d5dae1; --text: #1a1f28; --text-muted: #5b6573;
+    --accent: #2563eb; --accent-text: #ffffff; --selection: #dce8fb;
+    --hover: #eef2f8; --focus-ring: #2563eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --window: #16181d; --surface: #1b1e25; --panel: #1e2129; --raised: #262a34;
+      --canvas: #101216; --border: #2f3541; --text: #e6e9ef; --text-muted: #a3acba;
+      --accent: #7aaeff; --accent-text: #0b1220; --selection: #22344f;
+      --hover: #2a2f3b; --focus-ring: #7aaeff;
+    }
+  }
   [hidden] { display:none !important; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; overflow: hidden;
-    background: var(--bg); color: var(--fg);
+    background: var(--window); color: var(--text);
     font: 15px/1.4 system-ui, -apple-system, sans-serif; }
   #app { display: flex; flex-direction: column; height: 100%; }
 
   #toolbar { display: flex; gap: 6px; padding: 8px; padding-top: calc(8px + env(safe-area-inset-top));
-    background: var(--panel); align-items: center; flex-wrap: wrap; }
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    align-items: center; flex-wrap: wrap; }
   /* 44px is the smallest reliably tappable target on a phone. */
-  button, label.file { min-height: 44px; min-width: 44px; padding: 0 12px;
-    border: 0; border-radius: 8px; background: #35353c; color: var(--fg);
+  button { min-height: 44px; min-width: 44px; padding: 0 12px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--raised); color: var(--text);
     font-size: 15px; cursor: pointer; }
-  button:active { background: var(--accent); }
+  @media (hover: hover) {
+    button:not(:disabled):hover { background: var(--hover); }
+  }
+  button:not(:disabled):active { background: var(--accent); color: var(--accent-text); }
+  :is(button, input, select, textarea, #results):focus-visible {
+    outline: 2px solid var(--focus-ring); outline-offset: -2px;
+  }
   #query { flex: 1; min-width: 120px; min-height: 44px; padding: 0 10px;
-    border: 0; border-radius: 8px; background: #35353c; color: var(--fg); font-size: 16px; }
-  #position { opacity: .75; padding: 0 4px; font-variant-numeric: tabular-nums; }
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--raised); color: var(--text); font-size: 16px; }
+  #query::placeholder { color: var(--text-muted); opacity: 1; }
+  #position { color: var(--text-muted); padding: 0 4px; font-variant-numeric: tabular-nums; }
 
-  #stage { flex: 1; position: relative; overflow: hidden; touch-action: none; }
+  #stage { flex: 1; min-height: 0; position: relative; overflow: hidden; background: var(--canvas); }
   canvas { display: block; width: 100%; height: 100%; }
 
   #results { position: absolute; inset: 0; overflow-y: auto; display: none;
-    background: var(--bg); padding: 8px; -webkit-overflow-scrolling: touch; }
+    background: var(--window); padding: 8px; -webkit-overflow-scrolling: touch; }
   #results.visible { display: block; }
   .hit { padding: 12px; margin-bottom: 8px; border-radius: 8px; background: var(--panel); }
-  .hit small { opacity: .6; }
+  .hit small { color: var(--text-muted); }
 
   #blockEditor { position: absolute; inset: 0; overflow: auto; padding: 16px;
-    background: var(--bg); touch-action: pan-y; }
+    background: var(--window); touch-action: pan-y; }
   #blockEditor h2 { margin-top: 0; }
   #blockEditor label { display: block; margin: 12px 0; }
   #blockEditor select, #blockEditor textarea { display: block; width: 100%; min-height: 44px;
-    background: var(--panel); color: var(--fg); border: 1px solid #777; border-radius: 6px; padding: 8px; font: inherit; }
+    background: var(--raised); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font: inherit; }
   #blockEditor textarea { min-height: 140px; }
   #blockEditor pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   #blockList h3 { font-size: 15px; margin: 16px 0 4px; }
   #blockList ol { list-style: none; margin: 0; padding: 0; }
   #blockList li { margin: 4px 0; }
   #blockList button { width: 100%; min-height: 44px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
-  #blockList button[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: -3px; }
-  #blockList p { margin: 4px 0; opacity: .85; }
-  #blockList button:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
-  #editReview article { border-top: 1px solid #777; padding-top: 8px; }
+  #blockList button[aria-pressed="true"] { background: var(--selection); }
+  #blockList p { margin: 4px 0; color: var(--text-muted); }
+  #editReview article { border-top: 1px solid var(--border); padding-top: 8px; }
   .editActions { display: flex; flex-wrap: wrap; gap: 8px; }
   button:disabled { opacity: .5; cursor: default; }
   #status { padding: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom));
-    background: var(--panel); font-size: 13px; opacity: .85;
+    background: var(--surface); color: var(--text-muted); font-size: 13px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#cellEditor { position:absolute; inset:0; overflow:auto; padding:16px; background:var(--bg); touch-action:pan-y; }
-#cellEditor label { display:block; margin:12px 0; } #cellValue, #rangePaste { width:100%; min-height:80px; } #cellGrid { overflow:auto; max-height:280px; touch-action:pan-x pan-y; } #cellGrid button { min-width:110px; } #cellReview { white-space:pre-wrap; overflow-wrap:anywhere; } #stage { touch-action:auto; }
-#exportDialog { width:min(600px,calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; color:var(--fg); background:var(--bg); border:1px solid #777; border-radius:8px; }
+  #cellEditor { position:absolute; inset:0; overflow:auto; padding:16px; background:var(--window); touch-action:pan-y; }
+  #cellEditor label { display:block; margin:12px 0; } #cellValue, #rangePaste { width:100%; min-height:80px; } #cellGrid { overflow:auto; max-height:280px; touch-action:pan-x pan-y; } #cellGrid button { min-width:110px; } #cellReview { white-space:pre-wrap; overflow-wrap:anywhere; }
+  #exportDialog { width:min(600px,calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; color:var(--text); background:var(--window); border:1px solid var(--border); border-radius:8px; }
 #exportDialog label { display:block; margin:12px 0; } #exportSummary { white-space:pre-wrap; overflow-wrap:anywhere; } #exportDialog select { max-width:100%; min-height:44px; }
-#cellGrid table { border-collapse:collapse; } #cellGrid th { padding:6px; background:var(--panel); } #cellGrid td { border:1px solid #666; vertical-align:top; } #cellGrid td button { width:100%; height:100%; white-space:pre-wrap; overflow-wrap:anywhere; } #cellGrid td[data-merge] { background:var(--panel); } #cellGrid caption { text-align:left; padding:6px; } #cellGrid pre { white-space:pre-wrap; overflow-wrap:anywhere; }
-#cellGrid button:focus-visible { outline:3px solid var(--accent); outline-offset:-3px; }
+  #cellGrid table { border-collapse:collapse; } #cellGrid th { padding:6px; background:var(--panel); } #cellGrid td { border:1px solid var(--border); vertical-align:top; } #cellGrid td button { width:100%; height:100%; white-space:pre-wrap; overflow-wrap:anywhere; } #cellGrid td[data-merge] { background:var(--panel); } #cellGrid caption { text-align:left; padding:6px; } #cellGrid pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
@@ -74,13 +98,14 @@
 <div class="editActions"><button id="exportPrepare">Prepare export</button><button id="exportDeliver" disabled>Write export</button><button id="exportClose">Close</button></div></dialog>
 <div id="app">
   <div id="toolbar">
-    <label class="file">Open<input id="file" type="file" hidden /></label>
+    <button id="openFile" type="button">Open</button>
+    <input id="file" type="file" hidden />
     <button id="prev" aria-label="Previous page">‹</button>
     <span id="position">—</span>
     <button id="next" aria-label="Next page">›</button>
     <button id="zoomOut" aria-label="Zoom out">−</button>
     <button id="zoomIn" aria-label="Zoom in">+</button>
-    <input id="query" placeholder="Search…" enterkeyhint="search" />
+    <input id="query" aria-label="Search document" placeholder="Search…" enterkeyhint="search" />
     <button id="newDocument">New document</button>
     <button id="newWorkbook">New workbook</button><button id="editCells">Cells</button>
     <button id="editBlocks">Edit blocks</button>
@@ -97,8 +122,8 @@
     <button id="autosaveRestore" hidden>Restore file access</button>
   </div>
   <div id="stage">
-    <canvas id="page"></canvas>
-    <div id="results"></div>
+    <canvas id="page" role="img" aria-label="Document page"></canvas>
+    <div id="results" role="region" aria-label="Search results" tabindex="0"></div>
     <section id="cellEditor" aria-label="Workbook editor" hidden><h2>Edit workbook cells</h2>
 <label>Sheet <select id="cellSheet"></select></label><label><input type="checkbox" id="cellHidden"> Inspect hidden cells and sheets</label>
 <label>Address <input id="cellAddress" value="A1"></label><button id="cellGo">Go</button><div id="cellGrid"></div>
@@ -639,7 +664,8 @@ async function openFile(file, handle = null) {
   results.classList.remove("visible");
   render();
 }
-document.getElementById("file").addEventListener("change", (event) => {
+const fileInput = document.getElementById("file");
+fileInput.addEventListener("change", (event) => {
   const file = event.target.files[0];
   if (file) openFile(file);
 });
@@ -658,9 +684,11 @@ async function openWithPicker() {
   }
   await openFile(file, writable ? handle : null);
 }
-document.querySelector("label.file").addEventListener("click", (event) => {
-  if (typeof window.showOpenFilePicker !== "function") return;
-  event.preventDefault();
+document.getElementById("openFile").addEventListener("click", () => {
+  if (typeof window.showOpenFilePicker !== "function") {
+    fileInput.click();
+    return;
+  }
   openWithPicker().catch((error) => {
     if (error.name !== "AbortError") status.textContent = `Could not open: ${error.message}`;
   });
@@ -672,8 +700,9 @@ document.getElementById("next").onclick = () => go(1);
 document.getElementById("zoomIn").onclick  = () => { zoom = Math.min(zoom * 1.25, 8); render(); };
 document.getElementById("zoomOut").onclick = () => { zoom = Math.max(zoom / 1.25, 0.1); render(); };
 
-document.getElementById("query").addEventListener("change", (event) => {
-  const query = event.target.value.trim();
+const searchInput = document.getElementById("query");
+function searchDocument() {
+  const query = searchInput.value.trim();
   if (!query) { results.classList.remove("visible"); return; }
 
   const { hits = [] } = act("search", { query });
@@ -682,7 +711,24 @@ document.getElementById("query").addEventListener("change", (event) => {
     : `<div class="hit">No results for “${escapeHtml(query)}”.</div>`;
   results.classList.add("visible");
   status.textContent = `${hits.length} result(s)`;
+}
+function closeSearch(event) {
+  if (event.key === "Escape" && results.classList.contains("visible")) {
+    event.preventDefault();
+    results.classList.remove("visible");
+    searchInput.focus();
+  }
+}
+searchInput.addEventListener("change", searchDocument);
+searchInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    searchDocument();
+  } else {
+    closeSearch(event);
+  }
 });
+results.addEventListener("keydown", closeSearch);
 
 let pendingDelivery = null;
 const saveButton = document.getElementById("save");

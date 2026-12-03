@@ -202,7 +202,7 @@ try {
     window.__disk.bytes = new Uint8Array(bytes);
     window.showOpenFilePicker = async () => [window.__handleFor("notes.adf")];
   }, Array.from(whole));
-  await picked.click("label.file");
+  await picked.getByRole("button", { name: "Open", exact: true }).click();
   await picked.waitForFunction(() => document.getElementById("autosaveToggle").disabled === false);
   assert.equal(await picked.locator("#autosaveToggle").isChecked(), true);
   const pickedBefore = await closedCount(picked);
@@ -216,7 +216,7 @@ try {
     window.__disk.bytes = new TextEncoder().encode("# Not native ADF\n");
     window.showOpenFilePicker = async () => [window.__handleFor("looks-native.adf")];
   });
-  await misnamed.click("label.file");
+  await misnamed.getByRole("button", { name: "Open", exact: true }).click();
   await misnamed.waitForFunction(() => window.apdf.act("get_blocks").blocks?.length >= 1);
   assert.equal(await misnamed.locator("#autosaveToggle").isDisabled(), true, "a misnamed import has no target");
   await misnamed.evaluate(() => window.apdf.act("insert_block", { markdown: "Import edit." }));

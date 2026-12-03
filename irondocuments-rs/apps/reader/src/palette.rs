@@ -37,6 +37,10 @@ pub struct Entry {
 /// action whose output is only meaningful to a program.
 pub const EXCLUDED: &[(&str, &str)] = &[
     ("search_similar", "needs an embedding vector"),
+    (
+        "search_notebook",
+        "needs a search query; use Find or Search",
+    ),
     ("verify", "needs a quotation and a node"),
     (
         "execute_transaction",
@@ -59,6 +63,10 @@ pub const EXCLUDED: &[(&str, &str)] = &[
     ),
     ("compact", "needs an output path and a retention count"),
     ("history_conflicts", "needs a transaction id"),
+    (
+        "get_pdf_annotations",
+        "returns PDF annotation IDs and coordinates for an agent",
+    ),
     ("preview_proposal", "needs a proposal id"),
     ("propose_transaction", "needs a typed transaction"),
     ("set_style", "needs a sheet scope and a look"),
@@ -147,7 +155,12 @@ pub fn filter(query: &str) -> Vec<Entry> {
         .into_iter()
         .filter(|entry| {
             let label = entry.label.to_lowercase();
-            words.iter().all(|word| label.contains(word))
+            let id = match entry.target {
+                Target::Command(id) | Target::Agent(id) => id,
+            };
+            words
+                .iter()
+                .all(|word| label.contains(word) || id.contains(word))
         })
         .collect()
 }

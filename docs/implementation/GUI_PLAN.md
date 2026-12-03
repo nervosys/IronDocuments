@@ -23,7 +23,7 @@ surface the owner is judging, and ports the web's editing flows into it.
 ### 1.1 Desktop shell (`apps/reader/src/main.rs`, 1126 lines)
 
 - Framework: eframe 0.31 via the Dewey crate (`deweygui`, pinned to rev
-  `a24b5c7`, `Cargo.toml`). Window is fixed at 1400x800 (`main.rs`, `main()`).
+  `5906d29`, `Cargo.toml`). Window is fixed at 1400x800 (`main.rs`, `main()`).
 - One document at a time: `App.session: Option<Session>`. There are no tabs.
 - `Pane` enum (`main.rs:28-34`): `Page`, `Outline`, `Search`. Switching panes
   swaps the whole central area.
@@ -334,18 +334,14 @@ GUI operation. A GUI feature that fails any clause does not ship.
    more client calling the same `Session` method. A GUI-only exclusion must be
    recorded in the manifest's unmapped list with a reason, and needs owner
    sign-off.
-2. **Agent writes are proposals.** An agent's write goes through the proposal
-   queue: propose, preview digest, accept, reject, withdraw. The GUI shows a
-   review UI for it (G4). Human writes apply directly and are attributed to the
-   person.
-   - **Current gap.** Agents can apply directly today. MCP `execute_transaction`
-     and the reader action `execute_transaction` both write ADF immediately (the
-     MCP tool text says "atomically write native ADF"). MCP `resolve_proposal`
-     already refuses accept and reject for agents (human only), and MCP
-     `set_style` is already proposal-only. Under this rule, agent-facing
-     `execute_transaction` must become propose-only, or the owner must grant a
-     named exception for trusted automation with the actor recorded (Q11). This
-     plan assumes the former.
+2. **Agent write authority and review.** Agents can submit proposals for human
+   review. The queue records the preview digest and the decision. Human edits
+   apply directly and record the human actor. Under the owner-approved Q11
+   exception, trusted automation can apply existing direct transactions for
+   prose, spreadsheets, and slides with host-granted editing authority and
+   recorded actor identity. Native output paths remain subject to host
+   authorization. Agent edits to notebooks, Typst, and PDF annotations require
+   proposals. The agent-facing `set_style` action also submits a proposal.
 3. **Structured read-back, undo, revision checks.** Reads return structured
    JSON (`edit_state`, `get_blocks`, `get_workbook`, `get_cell_region`,
    `markdown`, `extract_all`). Every edit, human or agent, is undoable
@@ -388,7 +384,8 @@ after MVP. "Engine" marks features that need crate work before the GUI.
 | Preview proposed edits from agents, accept, reject | MVP | Engine exists; no GUI |
 | Typst source as a document type | Later | **Does not exist.** Needs a parser (see 4.1a) |
 | Typst preview (rendered) | Later | Does not exist |
-| PDF annotation (highlight, note, ink) | Later | Needs an overlay model in ADF; no PDF writer |
+| PDF highlight and note | Implemented in G9 | ADF overlay anchored to the original PDF page |
+| PDF ink | Later | Freehand strokes are outside the G9 overlay |
 | PDF export of an edited document | Later | **Does not exist.** Needs a PDF writer |
 | Word editing with tracked changes | Later | Does not exist |
 | Footnotes and images in DOCX export | Later | Writer refuses today |
@@ -431,7 +428,7 @@ Notes are the biggest new model. Nothing in the crate supports them.
 | Quick note: new page in current section | MVP | Depends on model |
 | Tags, to-do checkboxes | MVP | Checkbox is a block variant (engine: new); tags as metadata |
 | Search across notebook | MVP | Search exists per document; notebook search needs a multi-section index |
-| Export a page or section to Markdown or HTML | MVP | Exists per section |
+| Export a page or section to Markdown or HTML | MVP | Available through File, CLI, and MCP |
 | Freeform ink (pen strokes on a page) | Later | **Does not exist.** Engine work |
 | Drawing canvas with positioned text boxes | Later | Does not exist (same work as slide frames) |
 | Attachments (files embedded in a page) | Later | Does not exist |
@@ -457,25 +454,32 @@ Notes are the biggest new model. Nothing in the crate supports them.
 
 ### 4.5 Format x agent operation matrix
 
-Status against the code as surveyed. "Yes" means reachable through the named
-MCP tool or CLI command and exercised by a test where noted in 1.5 and 1.6.
-"Partial" means only some formats or constructs. "Missing" means no operation.
+G10 audit of the implemented reader, CLI, and MCP entry points. The [reader
+registry](../../irondocuments-rs/apps/reader/src/ontology.rs) records the
+binding and reason for each presentation-only command. The [engine
+manifest](../../irondocuments-rs/src/ontology.rs) declares its served actions.
 
 | Format | Read (structured) | Search / retrieve | Edit | Propose | Export |
 |---|---|---|---|---|---|
-| ADF (native) | yes: `edit_state`, `get_blocks`, `markdown`, `extract_all` | yes: `search`, `chunk`, `verify`, `search_similar` (needs embeddings) | yes: `execute_transaction`, **direct, see 3.4 rule 2** | yes: `propose_transaction`, `set_style`, `list_proposals`, `resolve_proposal` (withdraw only for agents) | yes: `compact`, `recover`, `convert adf` |
-| Markdown | yes: `markdown`, `extract_all` | yes: `search` | yes, via import to ADF | yes, via ADF | yes: `convert markdown`, reader Export .md |
-| Typst | missing | missing | missing | missing | missing (no parser or writer; decided at G9) |
-| PDF | yes: `extract_text`, `layout`, `annotations`, `images`, `outline` | yes: `search` | missing (ADF only; `editing.rs:105`) | missing | partial: text and markdown only; no PDF writer |
-| Word (DOCX) | yes: `structure`, `extract_all` | yes: `search` | partial, via ADF import | partial, via ADF | partial: `convert docx` refuses images and footnotes (`writer_docx.rs:142`) |
-| Spreadsheet (XLSX, ODS, CSV) | yes: `sheet`, `edit_state` (cells), `get_cell_region`, `get_workbook` | yes: `search` | yes: cells, row and column insert and delete, merges, sheets (ADF) | yes, including cell look via `set_style` | yes: `convert xlsx`, `ods`, `csv`; reader export |
-| Notes (notebook) | missing (no model) | missing | missing | missing | missing |
-| Slides (PPTX, ODP, PPT read; Slide section) | partial: slides appear as sections in `extract_all`; no slide-specific read verified | partial: `search` over flow text | partial: flow blocks in Slide sections only; no frames | partial, via ADF | missing: no PPTX, ODP or PDF writer; markdown and html only |
+| ADF prose and Markdown | `edit_state`, `get_blocks`, `markdown`, `extract_all` | `search`, `chunk`, `verify`; embeddings for `search_similar` | Typed block transactions save as ADF. Trusted automation can apply them directly under Q11 | `propose_transaction`, `list_proposals`, and reviewer resolution | ADF, Markdown, HTML, text, and DOCX for supported blocks |
+| Typst | Exact source and structured markup through `convert` | `search` over source | The reader edits source. Agents propose changes | Typed source-block proposals | Exact source export and subset conversion to Markdown, HTML, and text |
+| PDF and ADF overlay | `layout`, `annotations`, `images`, `outline`; overlay IDs in `edit_state` and `get_pdf_annotations` | CLI, MCP, and reader search the PDF's text | Human annotation transactions store page-anchored highlights and notes in ADF | Agents propose `set_pdf_annotation` and `remove_pdf_annotation` | Text and Markdown, ADF overlay, and original PDF bytes in the desktop reader |
+| Word (DOCX) | `structure`, `extract_all`, and block state | `search` | Typed block edits via import to ADF | Block proposals via ADF | `convert docx` with diagnostics for unsupported blocks |
+| Spreadsheet (XLSX, ODS, CSV) | `sheet`, `edit_state`, `get_cell_region`, `get_workbook` | `search` | Cells, sheet layout, structural edits, merges, and formulas save as ADF | Typed proposals, including cell looks via `set_style` | XLSX, literal ODS, and selected-sheet CSV |
+| Notes (notebook) | `get_notebook` and page blocks keyed by stable IDs | `search_notebook` across page titles and content | Hierarchy, page content, tags, and tasks through typed ADF transactions | Agent edits use proposals | Markdown and HTML for an entire notebook or a scoped page or section |
+| Slides (PPTX, ODP, PPT read; Slide section) | `get_slides` in the reader and structured sections in engine state | Reader search includes speaker notes | Typed slide, note, and frame operations save as ADF | Slide and frame proposals | PPTX for supported slide content, plus text formats |
 
-Reading the matrix: the engine is strongest for spreadsheets and ADF. Notes,
-Typst, and PDF/Slide output are missing, and slide editing is flow-only until
-frames exist (5.2). Every missing cell in a workspace is a G-stage item and has
-an [A] gate line in section 6, so none is built GUI-first.
+The owner approved the following registered GUI-only exclusions for G10.
+Document edits reached through these views use the typed operations above.
+
+| Approved controls | Rationale |
+|---|---|
+| `show_page`, `show_outline`, `show_search`, `toggle_inspector`, `toggle_page_numbers`, `toggle_margin_guides`, `toggle_document_details`, `ribbon_pin` | Window and pane presentation |
+| `zoom_in`, `zoom_out`, `fit_page`, `theme_dark`, `reduce_motion`, `choose_color_theme`, `doc_show_marks`, `doc_show_markup` | Viewport and display preferences |
+| `ws_documents`, `ws_spreadsheets`, `ws_notes`, `ws_slides` | Workspace selection in the window |
+| `slide_from_start`, `slide_from_current` | Full-screen slideshow launch |
+| `command_palette` | Opens the window's list of registered commands |
+| `tab_close` | Per-tab button for the same operation as `close(index)` |
 
 ---
 
@@ -692,10 +696,8 @@ content, not bytes, because each acceptance records its own time.
   back identically on the CLI.
 - Exit: spreadsheets look like spreadsheets in the app and in ODS/XLSX export.
 
-**Status (2026-12-01).** Built, with these limits:
-- The pinned Dewey draws neither bold nor italic in the desktop window: its
-  egui painter, which the reader draws through, ignores weight and slant. The
-  looks are stored and exported.
+**Status (2026-12-02).** The desktop grid draws bold and italic through
+the egui painter. The ribbon and XLSX export have these limits:
 - Font colour and fill are one preset each (red, yellow), and neither can be
   cleared from the ribbon.
 - XLSX export of a look that states no font face or size writes none, and
@@ -770,6 +772,21 @@ content, not bytes, because each acceptance records its own time.
   cross-surface test on the notebook tree and a search hit in a closed page.
 - Exit: notes work as a workspace, with the ADF form in place.
 
+**Status (2026-12-02).** The Notes workspace creates and renames sections and
+pages, edits page text, toggles Markdown-compatible tasks, and adds Important
+and Question tags. Search includes closed pages and opens the page of a
+selected hit. The ADF 1.19 hierarchy uses stable page IDs and normal block
+transactions for content.
+
+The CLI and MCP expose `create_notebook`, `get_notebook`, and
+`search_notebook`. Use the transaction proposal queue to change the hierarchy
+with `edit_notebook` or to edit page content and task state.
+
+File exports the current page or section to Markdown or HTML. CLI `convert`
+accepts `--note-page` or `--note-section` with a stable ID from `get_notebook`.
+MCP `convert` takes `note_page` or `note_section`. Compaction refuses a notebook
+with hierarchy edits because rewriting its snapshot could change stable page IDs.
+
 ### G9. Typst (decided option, 4.1a) and PDF viewing polish
 - Option (a): `formats/typst.rs` subset reader and writer, `Format::Typst`,
   extension `.typ`. [H] round-trip of headings, emphasis, lists, raw blocks.
@@ -783,6 +800,18 @@ content, not bytes, because each acceptance records its own time.
 - Exit: Typst files open and save in the Documents workspace; PDF is viewed
   and annotated, not edited.
 
+**Typst conversion (2026-12-03).** Markdown, HTML and text conversion read the
+markup subset. Typst export writes that subset from structured prose and keeps
+exact source for Typst files. The Documents workspace keeps its source editor
+and compiler preview. Agent edits to Typst source use the proposal queue.
+
+**PDF annotation overlay.** The Documents workspace can highlight a region and
+place, edit, or remove a note. Save as ADF to keep the original PDF and the
+annotation history in the same file. Page coordinates are normalized from the
+lower-left corner of the rendered page. The CLI and MCP expose annotations in
+edit state, and the reader exposes them through `get_pdf_annotations`. Agents
+send `set_pdf_annotation` and `remove_pdf_annotation` to the proposal queue.
+
 ### G10. Polish and parity
 - Web surface: align its tokens with `theme.rs` (light mode added, its
   `:root` palette reused). [H] `test-web.mjs` still green. [S] both themes.
@@ -794,6 +823,16 @@ content, not bytes, because each acceptance records its own time.
   matrix in 4.5. Every GUI-only exclusion is listed with an owner decision. Web
   proposal and edit flows are covered by the same cross-surface tests. No
   operation ships without its machine surface.
+
+The browser and phone shells use the Office light and dark chrome colors. The
+desktop palette scrolls with keyboard selection and exposes labeled Dewey
+nodes. View > Reduce motion keeps the editing caret steady. Browser proposal
+review runs against the same acceptance fixture as the CLI and reader.
+The desktop host publishes Dewey's labeled nodes through AccessKit. Modal
+views expose their own controls, and assistive activation follows the
+reader's normal input route. Windows UI Automation verified page and button
+labels and invoked the focused palette command. The owner approved the Q11
+trusted-automation policy and the 24 GUI-only controls listed in 4.5.
 
 ---
 
@@ -832,11 +871,10 @@ content, not bytes, because each acceptance records its own time.
 10. **Machine state.** The C: drive is tight. Build artefacts from G0 onward
     are large. Use `CARGO_TARGET_DIR` on a drive with space, and do not delete
     anything without asking.
-11. **Agent bypass.** Agents can write directly today through MCP and reader
-    `execute_transaction` (3.4 rule 2). Shipping the GUI review UI without
-    closing this leaves the proposal queue advisory. Mitigation: make agent
-    `execute_transaction` propose-only in G2 (or earlier if Q11 says so), with a
-    test that an agent call never changes the document revision.
+11. **Scope of direct agent writes.** The Q11 exception covers trusted
+    automation using the existing authorized transaction paths. Host authority,
+    actor attribution, and revision checks apply to those writes. Cross-surface
+    tests exercise the exception and the proposal-only formats.
 12. **Missing agent surfaces for notes and slides.** No MCP tool or CLI
     subcommand exists for notebooks, pages, frames, or slide structure. Each is
     engine and tooling work before its GUI stage (5.2, 5.3, section 6 G6 to G8).
@@ -875,11 +913,10 @@ content, not bytes, because each acceptance records its own time.
   viewer-only for now?
 - **Q10. Agent visibility.** Should the agent panel show every action the agent
   takes (noisy), or only proposals and destructive actions?
-- **Q11. Agent writes.** The agentic-first rule (3.4 rule 2) requires agent
-  writes to go through the proposal queue. Today MCP and reader
-  `execute_transaction` apply directly. Should agent-facing `execute_transaction`
-  become propose-only (this plan's assumption), or may trusted automation keep
-  direct writes with the actor recorded?
+- **Q11. Agent writes (decided).** The owner approved existing direct writes
+  for trusted automation editing prose, spreadsheets, and slides. The host
+  grants write authority and records the actor. Proposal-only operations are
+  listed in 3.4.
 
 ---
 

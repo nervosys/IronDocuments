@@ -19,7 +19,10 @@ final class PageView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .systemBackground
+        backgroundColor = ReaderPalette.canvas
+        isAccessibilityElement = true
+        accessibilityLabel = "Document page"
+        accessibilityTraits = .image
 
         for (direction, delta) in [(UISwipeGestureRecognizer.Direction.left, 1),
                                    (.right, -1)] {

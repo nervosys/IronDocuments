@@ -2,6 +2,25 @@
 import UIKit
 import UniformTypeIdentifiers
 
+// Office Light and Office Dark from the shared reader design palette.
+enum ReaderPalette {
+    static let window = color(0xF4F5F7, 0x16181D)
+    static let canvas = color(0xE4E7EC, 0x101216)
+    static let text = color(0x1A1F28, 0xE6E9EF)
+    static let muted = color(0x5B6573, 0xA3ACBA)
+    static let accent = color(0x2563EB, 0x7AAEFF)
+
+    private static func color(_ light: UInt32, _ dark: UInt32) -> UIColor {
+        UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((rgb >> 16) & 0xff) / 255,
+                           green: CGFloat((rgb >> 8) & 0xff) / 255,
+                           blue: CGFloat(rgb & 0xff) / 255,
+                           alpha: 1)
+        }
+    }
+}
+
 /// The iOS shell.
 ///
 /// Built in code rather than storyboards so the whole platform surface reads in
@@ -16,19 +35,23 @@ final class ViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = ReaderPalette.window
+        view.tintColor = ReaderPalette.accent
 
         let controls = UIStackView(arrangedSubviews: [
             button("Open", #selector(pickDocument)),
-            button("‹", #selector(previousPage)),
-            button("›", #selector(nextPage)),
-            button("−", #selector(zoomOut)),
-            button("+", #selector(zoomIn)),
+            button("‹", #selector(previousPage), label: "Previous page"),
+            button("›", #selector(nextPage), label: "Next page"),
+            button("−", #selector(zoomOut), label: "Zoom out"),
+            button("+", #selector(zoomIn), label: "Zoom in"),
         ])
         controls.distribution = .fillEqually
         controls.spacing = 4
 
-        search.placeholder = "Search…"
+        search.attributedPlaceholder = NSAttributedString(
+            string: "Search…", attributes: [.foregroundColor: ReaderPalette.muted])
+        search.accessibilityLabel = "Search document"
+        search.textColor = ReaderPalette.text
         search.borderStyle = .roundedRect
         search.returnKeyType = .search
         search.delegate = self
@@ -48,7 +71,7 @@ final class ViewController: UIViewController {
         } catch { status.text = "Recovery unavailable: \(error.localizedDescription)" }
 
         status.font = .preferredFont(forTextStyle: .footnote)
-        status.textColor = .secondaryLabel
+        status.textColor = ReaderPalette.muted
         status.adjustsFontSizeToFitWidth = true
 
         page.onSwipePage = { [weak self] delta in self?.turn(delta) }
@@ -74,9 +97,10 @@ final class ViewController: UIViewController {
         ])
     }
 
-    private func button(_ title: String, _ action: Selector) -> UIButton {
+    private func button(_ title: String, _ action: Selector, label: String? = nil) -> UIButton {
         let button = UIButton(type: .system)
         button.setTitle(title, for: .normal)
+        button.accessibilityLabel = label ?? title
         button.addTarget(self, action: action, for: .touchUpInside)
         return button
     }
@@ -87,7 +111,7 @@ final class ViewController: UIViewController {
         guard !Reader.isDirty else { status.text = "Save current changes before opening another document."; return }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data])
         picker.delegate = self
-        present(picker, animated: true)
+        present(picker, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     @objc private func nextPage() { turn(1) }
@@ -137,13 +161,13 @@ final class ViewController: UIViewController {
                     self?.status.text = discarded["error"] as? String ?? "Checkpoint discarded; open contents unchanged."
                 })
                 review.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-                self?.present(review, animated: true)
+                self?.present(review, animated: !UIAccessibility.isReduceMotionEnabled)
             })
         }
         choices.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         choices.popoverPresentationController?.sourceView = view
         choices.popoverPresentationController?.sourceRect = view.bounds
-        present(choices, animated: true)
+        present(choices, animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     @objc private func save() {
@@ -163,7 +187,7 @@ final class ViewController: UIViewController {
             share.popoverPresentationController?.sourceView = view
             share.popoverPresentationController?.sourceRect = view.bounds
             showRecoveryError()
-            present(share, animated: true)
+            present(share, animated: !UIAccessibility.isReduceMotionEnabled)
         } catch {
             if let prepared = delivery { Reader.execute("cancel_save", ["token": prepared.token]) }
             status.text = "Could not save: \(error.localizedDescription)"

@@ -267,13 +267,13 @@ impl Workspace {
     }
 
     /// The `Session` kind that creates this workspace's files, if the engine
-    /// has one. Notes has no notebook model yet.
+    /// has one.
     pub fn session_kind(self) -> Option<&'static str> {
         match self {
             Workspace::Documents => Some("document"),
             Workspace::Spreadsheets => Some("spreadsheet"),
             Workspace::Slides => Some("presentation"),
-            Workspace::Notes => None,
+            Workspace::Notes => Some("notebook"),
         }
     }
 
@@ -530,9 +530,10 @@ mod tests {
             [
                 &Workspace::Documents,
                 &Workspace::Spreadsheets,
+                &Workspace::Notes,
                 &Workspace::Slides
             ]
         );
-        assert_eq!(Workspace::Notes.session_kind(), None);
+        assert_eq!(Workspace::Notes.session_kind(), Some("notebook"));
     }
 }

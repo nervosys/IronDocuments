@@ -329,3 +329,119 @@ fn reader_exports_a_framed_deck_to_the_golden_pptx_parts() {
         );
     }
 }
+
+#[path = "../../../tests/support/notebook.rs"]
+mod notebook_scenario;
+
+#[test]
+fn scoped_notebook_exports_include_live_edits_without_changing_the_session() {
+    use irondocuments::notebook::ExportScope;
+    let (mut editor, bytes) = notebook_scenario::populated_notebook();
+    let mut reader = Reader {
+        session: Some(Session::open(bytes).unwrap()),
+    };
+    let open = reader.act("get_notebook", &json!({}));
+    let commands = json!([
+        {"command":"insert_block","section":4,"block":{"block":"paragraph","content":[
+            {"inline":"run","text":"Latest observation."}
+        ]}}
+    ]);
+    notebook_scenario::apply(&mut editor, commands.clone());
+    let response = irondoc_reader::actions::execute_for_person(
+        &mut reader.session,
+        "execute_transaction",
+        &json!({"base_revision":open["revision"],"commands":commands}),
+    );
+    assert!(response.get("error").is_none(), "{response}");
+    let revised = reader.act("get_notebook", &json!({}));
+    let accepted = editor.save("notes.adf").unwrap();
+    let document = irondocuments::document::Document::open(&accepted).unwrap();
+    for (scope, params) in [
+        (ExportScope::Page(4), json!({"to":"markdown","note_page":4})),
+        (
+            ExportScope::Section(2),
+            json!({"to":"html","note_section":2}),
+        ),
+    ] {
+        let expected = irondocuments::agent_ops::convert_notebook(
+            &document,
+            scope,
+            params["to"].as_str().unwrap(),
+        )
+        .unwrap();
+        let exported = reader.act("export", &params);
+        assert_eq!(exported["content"], expected);
+        assert!(expected.contains("Latest observation."));
+        assert_eq!(exported["revision"], revised["revision"]);
+    }
+    assert_eq!(reader.act("get_notebook", &json!({})), revised);
+    assert!(reader.session.as_ref().unwrap().is_dirty());
+    let error = reader.act("export", &json!({"note_page":4,"note_section":2}));
+    assert!(error["error"].as_str().unwrap().contains("either"));
+}
+
+#[test]
+fn notebook_actions_read_the_same_hierarchy_and_closed_page_as_the_engine() {
+    let (editor, bytes) = notebook_scenario::populated_notebook();
+    let (hierarchy, search) = notebook_scenario::expected(&editor);
+    let mut reader = Reader {
+        session: Some(Session::open(bytes).unwrap()),
+    };
+    assert_eq!(reader.session.as_ref().unwrap().note_on_page(), Some(1));
+    assert_eq!(reader.act("get_notebook", &json!({})), hierarchy);
+    assert_eq!(
+        reader.act("search_notebook", &json!({"query":"basalt"})),
+        search
+    );
+    assert_eq!(reader.session.as_ref().unwrap().note_on_page(), Some(1));
+
+    let request = json!({"base_revision":search["revision"],"commands":[
+        {"command":"edit_notebook","edit":"rename_page","id":4,"title":"Edited"}
+    ]});
+    assert!(
+        reader.act("execute_transaction", &request)["error"]
+            .as_str()
+            .unwrap()
+            .contains("proposal")
+    );
+    let mut proposal = request;
+    proposal["rationale"] = json!("Update the survey title");
+    let response = reader.act("propose_transaction", &proposal);
+    assert!(response.get("error").is_none(), "{response}");
+    assert_eq!(reader.act("get_notebook", &json!({})), hierarchy);
+}
+
+#[test]
+fn typst_markup_export_preserves_source_and_requires_agent_proposals() {
+    let source = "= Field notes\n\n*Basalt* and _granite_.\n\n- First sample\n";
+    let session = Session::open_with_hint(source.as_bytes().to_vec(), Some("field.typ")).unwrap();
+    let mut reader = Reader {
+        session: Some(session),
+    };
+    let original = reader.act("get_blocks", &json!({}));
+    let expected =
+        irondocuments::document::Document::open_with_hint(source.as_bytes(), Some("field.typ"))
+            .unwrap();
+    let markdown = reader.act("export", &json!({"to":"markdown"}));
+    assert_eq!(markdown["content"], expected.to_markdown());
+    assert!(markdown["content"].as_str().unwrap().contains("**Basalt**"));
+    assert_eq!(
+        reader.act("export", &json!({"to":"typst"}))["content"],
+        source
+    );
+    let request = json!({"base_revision": original["revision"], "commands": [
+        {"command":"replace_block","target":original["blocks"][0]["id"],
+         "block":{"block":"code","language":"typst","text":"= Revised"}}
+    ],"rationale":"Revise the heading"});
+    let refusal = reader.act("execute_transaction", &request);
+    assert!(
+        refusal["error"].as_str().unwrap().contains("proposal"),
+        "{refusal}"
+    );
+    let proposal = reader.act("propose_transaction", &request);
+    assert!(proposal["error"].is_null(), "{proposal}");
+    assert_eq!(
+        reader.act("export", &json!({"to":"typst"}))["content"],
+        source
+    );
+}

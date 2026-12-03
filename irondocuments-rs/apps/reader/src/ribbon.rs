@@ -126,7 +126,7 @@ const SHOW: &str = "the show is a view of the window; it changes no document sta
 const SECTION: &str = "needs section commands (gap 3, R6)";
 const THEME: &str = "needs a theme and master model (R7)";
 const TRANSITION: &str = "needs a transition and animation model (gap 10, R7)";
-const NOTEBOOK: &str = "needs a notebook model (gap 11, R9)";
+const NOTEBOOK: &str = "this Notes command is planned";
 const INK: &str = "needs an ink model (R9)";
 const SLIDE_SORTER: &str = "the slide sorter view is not built (R6)";
 const GRID_VIEW: &str = "the grid view is not built (R2)";
@@ -2232,7 +2232,6 @@ pub const RIBBON: &[RibbonGroup] = &[
             ),
         ],
     },
-    // Notes: not reachable until the notebook model exists (GUI_RIBBON 2.5)
     RibbonGroup {
         workspace: NOTEBOOK_WS,
         tab: "Home",
@@ -2241,25 +2240,31 @@ pub const RIBBON: &[RibbonGroup] = &[
             b(
                 "notes_new_page",
                 "New page",
-                "Ctrl+N",
+                "Ctrl+Alt+N",
                 G::Slide,
-                plan("new_page", NOTEBOOK),
+                act("execute_transaction"),
             ),
             b(
                 "notes_new_section",
                 "New section",
                 "",
                 G::Generic,
-                plan("new_section", NOTEBOOK),
+                act("execute_transaction"),
             ),
             b(
                 "notes_tag",
                 "To do",
-                "Ctrl+1",
+                "",
                 G::Check,
-                plan("add_tag", NOTEBOOK),
+                act("execute_transaction"),
             ),
-            b("notes_find", "Search", "Ctrl+F", G::Find, act("search")),
+            b(
+                "notes_find",
+                "Search",
+                "Ctrl+F",
+                G::Find,
+                act("search_notebook"),
+            ),
             b(
                 "notes_section_group",
                 "New section group",
@@ -2277,23 +2282,23 @@ pub const RIBBON: &[RibbonGroup] = &[
             b(
                 "notes_tag_important",
                 "Important",
-                "Ctrl+2",
+                "",
                 G::Text("!"),
-                plan("add_tag", NOTEBOOK),
+                act("execute_transaction"),
             ),
             b(
                 "notes_tag_question",
                 "Question",
-                "Ctrl+3",
+                "",
                 G::Text("?"),
-                plan("add_tag", NOTEBOOK),
+                act("execute_transaction"),
             ),
             b(
                 "notes_find_tags",
                 "Find tags",
                 "",
                 G::Find,
-                plan("find_tags", NOTEBOOK),
+                act("search_notebook"),
             ),
             b(
                 "notes_templates",
@@ -2307,7 +2312,7 @@ pub const RIBBON: &[RibbonGroup] = &[
                 "Quick note",
                 "",
                 G::Slide,
-                plan("new_page", NOTEBOOK),
+                act("execute_transaction"),
             ),
             b(
                 "notes_history",

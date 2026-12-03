@@ -59,7 +59,7 @@ pub fn capabilities() -> serde_json::Value {
             .iter()
             .map(|format| format.id())
             .collect::<Vec<_>>(),
-        "writes": ["adf", "markdown", "html", "text", "csv", "xlsx", "ods", "docx", "pptx"],
+        "writes": ["adf", "markdown", "html", "text", "csv", "xlsx", "ods", "docx", "pptx", "typst", "latex"],
         "chrome": chrome_commands_json(),
         "ribbon": crate::ribbon::ribbon_json(),
         // Taken from the dispatcher's own list, so this cannot advertise an
@@ -68,10 +68,12 @@ pub fn capabilities() -> serde_json::Value {
         "operations": [
             {"name":"get_cell_region","summary":"Read a sparse bounded workbook window without mutating state. Hidden sheets/rows/columns are excluded unless include_hidden is explicitly true.","arguments":{"sheet":"optional worksheet index; defaults to first visible","row":"zero-based origin, default 0","column":"zero-based origin, default 0","rows":"1–50, default 20","columns":"1–25, default 8","include_hidden":"boolean, default false"},"limits":"at most 500 window positions, 128 sheet summaries, 256 intersecting merges; truncation flags require conservative editing","returns":"complete revision, visible indices, populated typed cells, sheet summaries, merges and hidden index metadata"},
             {"name":"preview_block_edit","summary":"Parse an insert, whole-block replacement or deletion into an exact typed transaction and validate a read-only preview. Replace requires exactly one Markdown block; insertion accepts up to 256 blocks and 1 MiB of Markdown. Commit the returned request through execute_transaction at the same revision.","arguments":{"operation":"insert | replace | delete","base_revision":"required complete revision or null","markdown":"required for insert/replace","target":"block ID for replace/delete","after":"optional block ID or null for insert","idempotency_key":"optional retry key retained in the generated request"},"returns":"request and semantic preview, or a refusal without mutation"},
-            { "name": "create", "summary": "Create a native document, workbook or slide document in the same reader.", "arguments": { "kind": "document | spreadsheet | presentation" } },
+            { "name": "create", "summary": "Create a native document, workbook or slide document in the same reader.", "arguments": { "kind": "document | spreadsheet | presentation | notebook" } },
             { "name": "open_bytes", "summary": "Open a document from supplied bytes; the only way in on platforms with no filesystem.", "arguments": { "bytes": "array of integers 0..=255", "name": "optional file name; its extension tells CSV and other plain-text formats apart" }, "returns": "an open summary, or a refusal naming why the bytes could not be opened" },
             { "name": "get_blocks", "summary": "Read the blocks with their stable IDs, attribution and edit history, plus the complete revision to pass as base_revision. `blocks` is the first prose section; `sections` lists every prose section in document order with `editable` and, when false, the `reason` it is read-only (a section the history does not address; a section empty at import is editable). Only editable blocks have an id.", "returns": "history, revision, blocks (section 0) and sections: [{section, editable, reason, blocks}]" },
             { "name": "get_cell_author", "summary": "Read who last wrote one cell: arguments sheet, row and column, counted from 0. known is false when the cell is as imported, or when rows, columns, merges or sheets changed after the last write.", "returns": "known, and when known: author, by_agent, timestamp (ms)" },
+            { "name": "get_notebook", "summary": "Read stable notebook section and page identities and revision." },
+            { "name": "search_notebook", "summary": "Search note titles and text across the notebook." },
             { "name": "get_slides", "summary": "Read a presentation's slides in order: stable id (what edits name), page number (its position), title, body block count and speaker notes as plain text. Change them with execute_transaction or propose_transaction commands add_slide ({\"command\":\"add_slide\",\"at\":1,\"title\":\"Agenda\"}; at defaults to the end), duplicate_slide ({\"command\":\"duplicate_slide\",\"id\":0}; the copy follows the original), remove_slide ({\"command\":\"remove_slide\",\"id\":2}; the last slide is refused), move_slide ({\"command\":\"move_slide\",\"id\":2,\"to\":0}), set_slide_title and set_slide_notes ({\"command\":\"set_slide_notes\",\"id\":0,\"notes\":\"one paragraph per line\"}). Empty for a document that is not a deck.", "returns": "slides: [{id, page, title, blocks, notes}] and the page now shown" },
             { "name": "goto_page", "summary": "Move the viewport to a page. Changes view state only; never the document.", "arguments": { "page": "required page number" }, "returns": "the page now shown and the page count" },
             { "name": "capabilities", "summary": "Describe this application: formats read and written, every operation, and the concurrency model.", "returns": "this description" },
@@ -80,6 +82,7 @@ pub fn capabilities() -> serde_json::Value {
             { "name": "close", "summary": "Close a tab. A document with unsaved changes is refused with the same message the window shows, unless the call saves it first (path) or discards it (discard: true). Answered by the window, which owns the tabs.", "arguments": { "index": "optional tab index; default the active tab", "path": "optional native save destination written before closing; must not already exist", "discard": "optional boolean; true drops unsaved changes" }, "refusal": "This document has unsaved changes. Save it, or discard the changes, before closing it." },
             { "name": "get_workbook", "summary": "Read the current typed workbook and revision; unavailable for documents without a cell model." },
             { "name":"get_revision", "summary":"Read the complete history revision and dirty flag without serializing blocks or workbook content." },
+            { "name":"get_pdf_annotations", "summary":"Read page-anchored highlights and notes in the PDF's ADF overlay, with stable annotation IDs and the current revision. Agents use propose_transaction with set_pdf_annotation or remove_pdf_annotation. To create, omit id and pass annotation {kind: highlight, page, bounds: [left, bottom, right, top]} or {kind: note, page, anchor: [x, y], text}. Update by supplying the id returned here. Page numbers start at 1. Coordinates are fractions of the rendered page measured from its lower-left corner.", "returns":"revision, pdf_pages and pdf_annotations" },
             {
                 "name": "execute_transaction",
                 "summary": "Atomically edit blocks or typed workbook cells at an expected revision. The host assigns the agent actor; optional idempotency keys recognize committed retries; invalid or stale new batches leave state unchanged. A run of edits to one block or cell may pass coalesce {group, window_ms?} to share one undo unit.",
@@ -178,6 +181,8 @@ pub fn capabilities() -> serde_json::Value {
             },
             {
                 "name": "export",
+                "note_scope": "For Markdown or HTML, pass one stable note_page or note_section ID from get_notebook. Omit both to export the whole document.",
+                "typst": "Export Typst source exactly or write common markup from structured content. Markdown, HTML and text conversions read supported Typst markup. Agent edits to Typst source require a proposal.",
                 "arguments": { "to": "markdown | html | text | csv | xlsx | ods | docx | pptx | typst | latex", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
                 "limitations": "ODS writes literal typed cells, links, visibility, validated merge ranges and number formats built from digit places, grouping, percent, literal, currency and date or time codes; unsupported modeled fields are refused and literal ODS reimport is supported; unsupported features retain document reading only. XLSX writes typed workbook fields only; CSV supports a single visible sheet and uses cached formula results. DOCX supports prose runs, headings, simple lists and tables; unsupported modeled content is refused. Binary exports return bytes with fidelity warnings."
             }
@@ -325,9 +330,7 @@ pub const PLANNED: &[&str] = &[
     "start_presentation",
     "record_timings",
     "show_slide_sorter",
-    "new_page",
     "new_section",
-    "add_tag",
     "add_ink",
     "change_case",
     "sort_paragraphs",
@@ -343,7 +346,6 @@ pub const PLANNED: &[&str] = &[
     "set_conditional_format",
     "add_slide_section",
     "format_shape",
-    "find_tags",
     "edit_ink",
     "ink_to_text",
     "apply_page_template",
@@ -354,6 +356,20 @@ pub const PLANNED: &[&str] = &[
 
 /// Every command the window offers. Order is the order items appear in menus.
 pub const CHROME_COMMANDS: &[ChromeCommand] = &[
+    ChromeCommand {
+        id: "pdf_highlight",
+        menu: "Insert",
+        label: "Highlight PDF area",
+        shortcut: "",
+        binding: Binding::Action("propose_transaction"),
+    },
+    ChromeCommand {
+        id: "pdf_note",
+        menu: "Insert",
+        label: "Add PDF note",
+        shortcut: "",
+        binding: Binding::Action("propose_transaction"),
+    },
     ChromeCommand {
         id: "edit_source",
         menu: "Edit",
@@ -421,6 +437,34 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
         id: "export_markdown",
         menu: "File",
         label: "Export as Markdown",
+        shortcut: "",
+        binding: Binding::Action("export"),
+    },
+    ChromeCommand {
+        id: "export_note_page_markdown",
+        menu: "File",
+        label: "Export note page as Markdown",
+        shortcut: "",
+        binding: Binding::Action("export"),
+    },
+    ChromeCommand {
+        id: "export_note_page_html",
+        menu: "File",
+        label: "Export note page as HTML",
+        shortcut: "",
+        binding: Binding::Action("export"),
+    },
+    ChromeCommand {
+        id: "export_note_section_markdown",
+        menu: "File",
+        label: "Export notebook section as Markdown",
+        shortcut: "",
+        binding: Binding::Action("export"),
+    },
+    ChromeCommand {
+        id: "export_note_section_html",
+        menu: "File",
+        label: "Export notebook section as HTML",
         shortcut: "",
         binding: Binding::Action("export"),
     },
@@ -512,6 +556,13 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
         id: "new_spreadsheet",
         menu: "Insert",
         label: "New spreadsheet",
+        shortcut: "",
+        binding: Binding::Action("create"),
+    },
+    ChromeCommand {
+        id: "new_notebook",
+        menu: "Insert",
+        label: "New notebook",
         shortcut: "",
         binding: Binding::Action("create"),
     },
@@ -612,6 +663,13 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
         id: "theme_dark",
         menu: "View",
         label: "Dark theme",
+        shortcut: "",
+        binding: Binding::GuiOnly(DISPLAY),
+    },
+    ChromeCommand {
+        id: "reduce_motion",
+        menu: "View",
+        label: "Reduce motion",
         shortcut: "",
         binding: Binding::GuiOnly(DISPLAY),
     },

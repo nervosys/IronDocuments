@@ -138,6 +138,8 @@ impl Session {
             ..Default::default()
         };
         let bytes = match kind {
+            "notebook" => irondocuments::notebook::Notebook::new_file("Untitled")
+                .map_err(|why| PdfError::Unsupported(why.into()))?,
             "spreadsheet" => AdfWriter::new().write_workbook(
                 &irondocuments::sheet::Workbook {
                     sheets: vec![irondocuments::sheet::Sheet::new("Sheet1")],
@@ -162,7 +164,7 @@ impl Session {
             ),
             _ => {
                 return Err(PdfError::Unsupported(
-                    "create expects document, spreadsheet or presentation".into(),
+                    "create expects document, spreadsheet, presentation or notebook".into(),
                 ));
             }
         };
@@ -186,7 +188,9 @@ impl Session {
         // Parsed once per document: a charstring is a small program, and
         // interpreting one per glyph per frame would be paid sixty times a
         // second for an answer that never changes.
-        let fonts = Arc::new(crate::glyphs::FontSet::load(&bytes));
+        let fonts = Arc::new(crate::glyphs::FontSet::load(
+            document.original_pdf().unwrap_or(&bytes),
+        ));
         let workbook = irondocuments::agent_ops::workbook_of(&bytes, &document).ok();
 
         // An ADF file brings its own history; anything else is seeded from its
@@ -202,15 +206,7 @@ impl Session {
             log.ops().next_back().map(|op| op.id)
         };
         let saved_mark = persisted_mark;
-        let typesetting_source = match document.format() {
-            format if format.is_typesetting_source() => Some(format),
-            Format::Adf => AdfDoc::open(&bytes)
-                .and_then(|adf| adf.meta())
-                .ok()
-                .and_then(|meta| Format::from_id(&meta.source_format))
-                .filter(|format| format.is_typesetting_source()),
-            _ => None,
-        };
+        let typesetting_source = document.typesetting_source_format();
 
         Ok(Session {
             document,
@@ -243,11 +239,32 @@ impl Session {
     }
 
     pub fn original_pdf(&self) -> Option<&[u8]> {
-        (self.format() == Format::Pdf).then_some(&self.source)
+        self.document.original_pdf()
+    }
+
+    pub fn is_pdf(&self) -> bool {
+        self.original_pdf().is_some()
     }
 
     pub fn typesetting_source(&self) -> Option<Format> {
         self.typesetting_source
+    }
+
+    pub fn is_notebook(&self) -> bool {
+        self.log.notebook_base().is_some()
+    }
+
+    pub fn notebook(&self) -> Option<irondocuments::notebook::Notebook> {
+        self.log.notebook()
+    }
+
+    pub fn search_notebook(
+        &self,
+        query: &str,
+    ) -> Result<Vec<irondocuments::notebook::SearchHit>, &'static str> {
+        self.notebook()
+            .ok_or("this document is not a notebook")?
+            .search(&self.log, query)
     }
 
     pub fn is_presentation(&self) -> bool {
@@ -432,7 +449,31 @@ impl Session {
     }
 
     /// The first page that draws block `block` of `section`.
+    pub fn first_page_of_note(&self, id: u32) -> Option<usize> {
+        let notebook = self.notebook()?;
+        let index = notebook.section_ids().position(|section| section == id)?;
+        self.document.first_page_of_section(index)
+    }
+
+    pub fn note_on_page(&self) -> Option<u32> {
+        self.notebook()?
+            .section_ids()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                self.document
+                    .first_page_of_section(index)
+                    .map(|page| (page, id))
+            })
+            .take_while(|(page, _)| *page <= self.page)
+            .last()
+            .map(|(_, id)| id)
+    }
+
     pub fn page_of_block(&self, section: u32, block: usize) -> Option<usize> {
+        let section = match self.notebook() {
+            Some(notebook) => notebook.section_ids().position(|id| id == section)? as u32,
+            None => section,
+        };
         (1..=self.page_count()).find(|page| {
             self.document
                 .edit_regions(*page)
@@ -442,8 +483,22 @@ impl Session {
     }
 
     /// The blocks as the edit log currently has them.
-    pub fn edit_regions(&self) -> &[irondocuments::typeset::EditRegion] {
-        self.document.edit_regions(self.page)
+    pub fn edit_regions(&self) -> std::borrow::Cow<'_, [irondocuments::typeset::EditRegion]> {
+        let regions = self.document.edit_regions(self.page);
+        let Some(notebook) = self.notebook().filter(|_| !regions.is_empty()) else {
+            return std::borrow::Cow::Borrowed(regions);
+        };
+        let ids: Vec<_> = notebook.section_ids().collect();
+        std::borrow::Cow::Owned(
+            regions
+                .iter()
+                .filter_map(|region| {
+                    let mut region = region.clone();
+                    region.section = *ids.get(region.section as usize)?;
+                    Some(region)
+                })
+                .collect(),
+        )
     }
 
     /// Geometry used to lay out a block in this section.
@@ -647,6 +702,35 @@ impl Session {
     /// The distinction is invisible to the caller on purpose — an agent should
     /// not have to ask what it is holding before it can look something up.
     pub fn search(&self, query: &str) -> Vec<Hit> {
+        if self.is_notebook() {
+            return self
+                .search_notebook(query)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|hit| {
+                    let page = self.first_page_of_note(hit.page)?;
+                    let index = hit.block.and_then(|target| {
+                        self.editable_blocks(hit.page)?
+                            .iter()
+                            .position(|(id, _)| *id == target)
+                    });
+                    Some(Hit {
+                        section: hit.page,
+                        block: index.unwrap_or(0) as u32,
+                        node: hit.block,
+                        page: index
+                            .and_then(|index| self.page_of_block(hit.page, index))
+                            .unwrap_or(page),
+                        text: if hit.block.is_some() {
+                            format!("{} · {}", hit.title, hit.text)
+                        } else {
+                            hit.text
+                        },
+                        score: None,
+                    })
+                })
+                .collect();
+        }
         if query.trim().is_empty() {
             return Vec::new();
         }
@@ -783,6 +867,18 @@ impl Session {
         authority: irondocuments::command::EditAuthority,
         transaction: irondocuments::command::Transaction,
     ) -> Result<irondocuments::command::ChangeSet, irondocuments::command::Refusal> {
+        if actor.is_agent {
+            if self.is_notebook() {
+                return Err(Refusal {
+                    because: "notebook edits from an agent require a proposal".into(),
+                });
+            }
+            if self.typesetting_source() == Some(Format::Typst) {
+                return Err(Refusal {
+                    because: "Typst edits from an agent require a proposal".into(),
+                });
+            }
+        }
         let changes = irondocuments::command::execute_with_workbook(
             &mut self.log,
             self.workbook.as_mut(),
@@ -967,6 +1063,10 @@ impl Session {
     }
 
     fn refresh_content(&mut self) {
+        // Annotation edits only replace the overlay painted above the canvas.
+        if self.is_pdf() {
+            return;
+        }
         let semantic = self.materialized();
         self.document.replace_semantic(semantic);
         if let Ok(mut textures) = self.textures.lock() {
@@ -1060,6 +1160,10 @@ impl Session {
         if self.document.format() == Format::Adf {
             let mut file = self.source.clone();
             irondocuments::adf::write::append_ops(&mut file, &self.log, self.saved_mark);
+            Ok(file)
+        } else if self.is_pdf() {
+            let mut file = irondocuments::agent_ops::write_pdf_overlay(&self.document, "pdf")?;
+            irondocuments::adf::write::append_ops(&mut file, &self.log, None);
             Ok(file)
         } else if self.workbook.is_some() {
             // The base, not the live workbook: the log is written after it and
@@ -1299,7 +1403,7 @@ impl Session {
         let reopened = Document::open(&bytes)?;
         let baseline = FileVersion::from_bytes(&bytes);
         let length = bytes.len();
-        guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+        guard.write_adf(&bytes)?;
         self.accept_save(bytes, reopened);
         self.save_target = Some((path.clone(), baseline));
         self.source_path = Some(path.clone());
@@ -1313,6 +1417,10 @@ impl Session {
     /// from the log, because the log is the authority once editing starts.
     pub fn materialized(&self) -> SemanticDoc {
         let mut semantic = self.document.semantic_view().into_owned();
+        if let Some(notebook) = self.notebook() {
+            notebook.materialize(&mut semantic, &self.log);
+            return semantic;
+        }
         if let Some(workbook) = &self.workbook {
             semantic.sections = workbook.to_semantic().sections;
             return semantic;
@@ -1384,6 +1492,20 @@ impl Session {
                 blocks: Vec::new(),
             }];
         }
+        if self.is_notebook() {
+            return irondocuments::command::section_views(&self.log)
+                .into_iter()
+                .map(|section| ProseSection {
+                    section: section.section,
+                    editable: true,
+                    blocks: section
+                        .blocks
+                        .into_iter()
+                        .map(|(id, block)| (Some(id), block))
+                        .collect(),
+                })
+                .collect();
+        }
         let snapshot = self.document.semantic_view();
         let logged_count = self
             .log
@@ -1424,8 +1546,28 @@ impl Session {
             .collect()
     }
 
+    pub fn export_note(
+        &self,
+        scope: irondocuments::notebook::ExportScope,
+        to: &str,
+    ) -> Result<String, PdfError> {
+        let notebook = self
+            .notebook()
+            .ok_or_else(|| PdfError::Unsupported("this document is not a notebook".into()))?;
+        notebook.export(&self.materialized(), scope, to)
+    }
+
     /// Export to a text format.
     pub fn export(&self, to: &str) -> Result<String, PdfError> {
+        if self.typesetting_source() == Some(Format::Typst)
+            && matches!(
+                to.to_ascii_lowercase().as_str(),
+                "markdown" | "md" | "gfm" | "html" | "text" | "txt"
+            )
+        {
+            let bytes = irondocuments::agent_ops::convert(&self.document, "", to)?;
+            return String::from_utf8(bytes).map_err(|why| PdfError::ExportError(why.to_string()));
+        }
         let semantic = self.materialized();
         Ok(match to.to_ascii_lowercase().as_str() {
             "csv" => {
@@ -1445,7 +1587,7 @@ impl Session {
             "html" => irondocuments::doc::to_html(&semantic),
             "text" | "txt" => semantic.text(),
             "typ" | "typst" => {
-                irondocuments::formats::source::text(&semantic, Format::Typst)?.to_owned()
+                irondocuments::formats::source::export(&semantic, Format::Typst)?.into_owned()
             }
             "tex" | "latex" => {
                 irondocuments::formats::source::text(&semantic, Format::Latex)?.to_owned()

@@ -45,6 +45,16 @@ enum Target {
     Unhide,
     /// The title of the slide with this id.
     SlideTitle(u32),
+    NoteTask(u32),
+    PdfNote {
+        id: Option<OpId>,
+        page: usize,
+        anchor: [f64; 2],
+    },
+    NoteTitle {
+        id: u32,
+        section: bool,
+    },
     /// The speaker notes of the slide with this id, one paragraph per line.
     SlideNotes(u32),
     /// The words of a text box, one paragraph per line.
@@ -119,6 +129,10 @@ impl Draft {
             } => "Column width".into(),
             Target::Unhide => "Unhide sheet".into(),
             Target::SlideTitle(_) => "Slide title".into(),
+            Target::NoteTask(_) => "New task".into(),
+            Target::PdfNote { .. } => "PDF note".into(),
+            Target::NoteTitle { section: true, .. } => "Notebook section title".into(),
+            Target::NoteTitle { .. } => "Note page title".into(),
             Target::SlideNotes(_) => "Speaker notes".into(),
             Target::FrameText(..) => "Text box".into(),
             Target::FrameGeometry(_) => "Left, top, width, height (points)".into(),
@@ -400,6 +414,9 @@ impl Draft {
             | Target::WorkbookCommands
             | Target::FindReplace { .. }
             | Target::SlideTitle(_)
+            | Target::NoteTask(_)
+            | Target::PdfNote { .. }
+            | Target::NoteTitle { .. }
             | Target::SlideNotes(_)
             | Target::RenameSheet(_)
             | Target::Resize { .. }
@@ -415,6 +432,8 @@ impl Draft {
             Target::Cell { .. }
                 | Target::Calculator { .. }
                 | Target::SlideTitle(_)
+                | Target::NoteTask(_)
+                | Target::NoteTitle { .. }
                 | Target::Resize { .. }
                 | Target::Unhide
                 | Target::FrameGeometry(_)
@@ -545,6 +564,39 @@ impl Draft {
                     false,
                 )
             }
+            Target::NoteTask(page) => {
+                let text = self.text.trim();
+                if text.is_empty() {
+                    return Err("Enter the task text.".into());
+                }
+                let blocks = session
+                    .editable_blocks(*page)
+                    .ok_or("That note page is no longer open.")?;
+                let block = irondocuments::notebook::task_block(text, false);
+                (
+                    vec![Command::InsertBlock {
+                        section: Some(*page),
+                        after: blocks.last().map(|(id, _)| *id),
+                        block,
+                    }],
+                    "Task added.".into(),
+                    false,
+                )
+            }
+            Target::NoteTitle { id, section } => {
+                use irondocuments::notebook::NotebookEdit;
+                let title = self.text.trim().to_owned();
+                let edit = if *section {
+                    NotebookEdit::RenameSection { id: *id, title }
+                } else {
+                    NotebookEdit::RenamePage { id: *id, title }
+                };
+                (
+                    vec![Command::EditNotebook { edit }],
+                    "Title saved.".into(),
+                    false,
+                )
+            }
             Target::SlideTitle(id) => {
                 let title = self.text.trim().to_owned();
                 let label = if title.is_empty() {
@@ -611,6 +663,18 @@ impl Draft {
                     notes: self.text.trim_end().to_owned(),
                 }],
                 "Speaker notes saved. Undo reverts them.".to_owned(),
+                false,
+            ),
+            Target::PdfNote { id, page, anchor } => (
+                vec![Command::SetPdfAnnotation {
+                    id: *id,
+                    annotation: irondocuments::pdf_overlay::Annotation::Note {
+                        page: *page,
+                        anchor: *anchor,
+                        text: self.text.trim().to_owned(),
+                    },
+                }],
+                "PDF note saved in the overlay.".to_owned(),
                 false,
             ),
             Target::WorkbookCommands => {
@@ -794,7 +858,7 @@ impl App {
         let Some(session) = self.session() else {
             return;
         };
-        if session.format() == irondocuments::detect::Format::Pdf {
+        if session.is_pdf() {
             self.status = "PDF pages are read-only.".into();
             return;
         }
@@ -866,10 +930,7 @@ impl App {
         target: InlineTarget,
         caret: Option<InlineCaret>,
     ) {
-        if self
-            .session()
-            .is_none_or(|session| session.format() == irondocuments::detect::Format::Pdf)
-        {
+        if self.session().is_none_or(Session::is_pdf) {
             return;
         }
         if let Some(tab) = self.tabs.active_mut() {
@@ -1067,6 +1128,70 @@ impl App {
         self.draft = Some(Draft::new(target, revision, text));
     }
 
+    pub(super) fn begin_pdf_note(
+        &mut self,
+        id: Option<OpId>,
+        page: usize,
+        anchor: [f64; 2],
+        text: String,
+    ) {
+        let Some(session) = self
+            .session()
+            .filter(|session| session.is_pdf() && session.page() == page)
+        else {
+            return;
+        };
+        self.draft = Some(Draft::new(
+            Target::PdfNote { id, page, anchor },
+            command::revision(session.log()),
+            text,
+        ));
+    }
+
+    pub(super) fn begin_note_task(&mut self) {
+        let Some(session) = self.session() else {
+            return;
+        };
+        let page = self.prose_section();
+        if !session.is_notebook() || session.editable_blocks(page).is_none() {
+            self.status = "Open a note page first.".into();
+            return;
+        }
+        self.draft = Some(Draft::new(
+            Target::NoteTask(page),
+            command::revision(session.log()),
+            String::new(),
+        ));
+    }
+
+    pub(super) fn begin_note_title(&mut self, id: u32, section: bool) {
+        let Some(session) = self.session() else {
+            return;
+        };
+        let Some(notebook) = session.notebook() else {
+            return;
+        };
+        let title = if section {
+            notebook
+                .sections
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| &entry.title)
+        } else {
+            notebook
+                .pages()
+                .find(|entry| entry.id == id)
+                .map(|entry| &entry.title)
+        };
+        if let Some(title) = title {
+            self.draft = Some(Draft::new(
+                Target::NoteTitle { id, section },
+                command::revision(session.log()),
+                title.clone(),
+            ));
+        }
+    }
+
     pub(super) fn begin_find_replace(&mut self) {
         let Some(session) = self.session() else {
             self.status = "Open a document first.".into();
@@ -1213,6 +1338,7 @@ impl App {
         if draft.inline.is_some() {
             return;
         }
+        drop(frame.take_nodes());
         let palette = self.palette();
         let width = (window.width - 32.0).clamp(100.0, 620.0);
         let height = if draft.single_line() {
@@ -1232,6 +1358,12 @@ impl App {
         frame.painter().fill_rect(card, palette.surface, 12.0);
         frame.painter().stroke_rect(card, palette.border, 1.0, 12.0);
         let x = card.x + 18.0;
+        frame.register_widget(
+            UiNode::new("DraftDialog", SemanticRole::Modal)
+                .with_id("draft_dialog")
+                .with_label(draft.label())
+                .with_bounds(card.into()),
+        );
         Label::new(draft.label())
             .fg(palette.text)
             .text_size(17.0)
@@ -1248,7 +1380,9 @@ impl App {
             } => ("Points. Empty for the default.", "Set"),
             Target::Resize { .. } => ("Characters. Empty for the default.", "Set"),
             Target::Unhide => ("Name of the hidden sheet", "Unhide"),
-            Target::SlideTitle(_) => ("Enter to apply", "Apply"),
+            Target::SlideTitle(_) | Target::NoteTask(_) | Target::NoteTitle { .. } => {
+                ("Enter to apply", "Apply")
+            }
             Target::SlideNotes(_) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
             Target::FrameText(..) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
             Target::FrameGeometry(_) => ("Enter to place", "Place"),
@@ -1284,6 +1418,11 @@ impl App {
         frame.register_widget(
             UiNode::new("TextArea", SemanticRole::Input)
                 .with_id("edit_draft")
+                .with_label(draft.label())
+                .with_accessibility(dewey::ontology::Accessibility {
+                    value_text: Some(draft.text.clone()),
+                    ..Default::default()
+                })
                 .with_bounds(field.into()),
         );
         frame.painter().push_clip(field);

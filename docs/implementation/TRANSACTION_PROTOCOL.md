@@ -4,6 +4,8 @@
 
 The Rust executor owns validation, staging, formula calculation, and commit. The reader's `preview_transaction` and `execute_transaction` actions use that same executor. The host supplies actor identity and editing authority; these cannot be granted by request JSON.
 
+The [approved G10 write policy](GUI_PLAN.md#8-owner-questions) permits the existing direct transaction path for trusted automation editing prose, spreadsheets, and slides. The host grants authority and records the actor. Agent edits to notebooks, Typst, and PDF annotations require proposals, and the agent-facing `set_style` action files a proposal.
+
 ## Revision tokens
 
 Read `revision` from `get_blocks` or `get_workbook` and pass the complete value unchanged as `base_revision`. A nonempty history returns `{ "head": { "counter": ..., "actor": ... }, "fingerprint": [...], "schema": 3 }`. Empty history returns `null`.

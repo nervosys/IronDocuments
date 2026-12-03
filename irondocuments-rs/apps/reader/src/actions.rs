@@ -34,6 +34,9 @@ pub const ACTIONS: &[&str] = &[
     "verify",
     "get_blocks",
     "get_slides",
+    "get_pdf_annotations",
+    "get_notebook",
+    "search_notebook",
     "get_cell_author",
     "get_revision",
     "get_workbook",
@@ -356,7 +359,7 @@ pub(crate) fn execute_as(
     }
     if action == "create" {
         let Some(kind) = params.get("kind").and_then(Value::as_str) else {
-            return error("create requires document, spreadsheet or presentation kind");
+            return error("create requires document, spreadsheet, presentation or notebook kind");
         };
         return match Session::create(kind) {
             Ok(created) => {
@@ -873,6 +876,31 @@ pub(crate) fn execute_as(
                 Err(because) => error(&because),
             }
         }
+        "get_notebook" => match session.notebook() {
+            Some(notebook) => {
+                json!({"revision":irondocuments::command::revision(session.log()),"notebook":notebook})
+            }
+            None => error("this document is not a notebook"),
+        },
+        "search_notebook" => {
+            let Some(query) = params.get("query").and_then(Value::as_str) else {
+                return error("search_notebook requires a query");
+            };
+            match session.search_notebook(query) {
+                Ok(hits) => {
+                    json!({"revision":irondocuments::command::revision(session.log()),"hits":hits})
+                }
+                Err(why) => error(why),
+            }
+        }
+        "get_pdf_annotations" => match session.log().pdf_pages() {
+            Some(pages) => json!({
+                "revision": irondocuments::command::revision(session.log()),
+                "pdf_pages": pages,
+                "pdf_annotations": session.log().pdf_annotations(),
+            }),
+            None => error("this document has no PDF to annotate"),
+        },
         "get_slides" => json!({
             "slides": session
                 .slides()
@@ -960,6 +988,17 @@ pub(crate) fn execute_as(
                 .get("to")
                 .and_then(Value::as_str)
                 .unwrap_or("markdown");
+            let scope = match irondocuments::notebook::ExportScope::from_parameters(params) {
+                Ok(scope) => scope,
+                Err(why) => return error(&why.to_string()),
+            };
+            if let Some(scope) = scope {
+                return match session.export_note(scope, to) {
+                    Ok(content) => json!({"format":to,"content":content,
+                        "revision":irondocuments::command::revision(session.log())}),
+                    Err(why) => error(&why.to_string()),
+                };
+            }
             if to.eq_ignore_ascii_case("csv") {
                 let sheet = match params.get("sheet") {
                     None => 0,

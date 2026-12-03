@@ -150,6 +150,26 @@ try {
     console.log(`OK: ${lane} lane matches golden.json (${steps.length} steps).`);
   }
 
+  // Review the same MCP proposal the CLI and desktop reader accept.
+  {
+    const expected = JSON.parse(fs.readFileSync(path.join(fixtures, "accept_golden.json"), "utf8"));
+    const page = await freshPage();
+    await page.setInputFiles("#file", path.join(fixtures, "proposed.adf"));
+    await page.waitForFunction(() => window.apdf.act("list_proposals").proposals?.length === 1);
+    const before = await viewOf(page);
+    const refusal = await page.evaluate((proposal) => window.apdf.act("accept_proposal", { proposal }), expected.proposal);
+    assert.ok(refusal.error, "The browser's agent entry point must not accept proposals");
+    assert.deepEqual(await viewOf(page), before, "A refused review changed the document");
+    await page.click("#editBlocks");
+    const label = `Accept proposal ${expected.proposal.counter}:${expected.proposal.actor}`;
+    await page.getByRole("button", { name: label, exact: true }).click();
+    const accepted = await viewOf(page);
+    assert.deepEqual(accepted.revision, expected.revision);
+    assert.deepEqual(accepted.sections, expected.sections);
+    await page.close();
+    console.log("OK: browser review matches accept_golden.json.");
+  }
+
   // Verification by node: the same file and cases the Rust tests hold to
   // tests/cross_surface/verify_golden.json. A case that names another file
   // opens it first; verify changes nothing, so a session can answer them all.

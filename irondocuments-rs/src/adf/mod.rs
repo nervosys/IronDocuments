@@ -161,7 +161,15 @@ pub const VERSION_MAJOR: u16 = 1;
 // Minor 18 adds the slide frame block, tag 10, and the command that places one.
 // A minor 17 reader meets an unknown block tag and refuses the file. Only a file
 // holding a frame, in its content or its log, is stamped 18.
-pub const VERSION_MINOR: u16 = 18;
+// Minor 19 adds notebook sections, note pages and their structural edits.
+// Minor 20 adds an embedded PDF source chunk and PDF annotation operations.
+pub const VERSION_MINOR: u16 = 20;
+
+/// The minor that first supports PDF annotation overlays.
+pub const MINOR_WITH_PDF_OVERLAY: u16 = 20;
+
+/// The minor that first supports notebooks and their history.
+pub const MINOR_WITH_NOTEBOOKS: u16 = 19;
 
 /// The minor a file holding a slide frame is written under.
 pub const MINOR_WITH_FRAMES: u16 = 18;
@@ -300,6 +308,7 @@ pub enum ChunkKind {
     Styles = 14,
     /// Unrecognised — carried through untouched so that round-tripping a file
     /// written by a newer version does not silently discard its data.
+    PdfSource = 15,
     Unknown(u16),
 }
 
@@ -320,6 +329,7 @@ impl ChunkKind {
             ChunkKind::Workbook => 12,
             ChunkKind::Sheet => 13,
             ChunkKind::Styles => 14,
+            ChunkKind::PdfSource => 15,
             ChunkKind::Unknown(value) => value,
         }
     }
@@ -340,6 +350,7 @@ impl ChunkKind {
             12 => ChunkKind::Workbook,
             13 => ChunkKind::Sheet,
             14 => ChunkKind::Styles,
+            15 => ChunkKind::PdfSource,
             other => ChunkKind::Unknown(other),
         }
     }

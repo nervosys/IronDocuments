@@ -187,6 +187,14 @@ pub enum Change {
     SlideStructure {
         edit: crate::slides::SlideEdit,
     },
+    /// ADF 1.19 notebook hierarchy edit.
+    NotebookStructure {
+        edit: crate::notebook::NotebookEdit,
+    },
+    PdfAnnotation {
+        id: OpId,
+        annotation: Option<crate::pdf_overlay::Annotation>,
+    },
 }
 
 /// What a compaction recorded. Stored as deflated JSON under tag 16.
@@ -334,6 +342,8 @@ const TAG_STRUCTURE_LAYOUT_STYLES: u8 = 20;
 const TAG_SET_STYLE: u8 = 19;
 /// Slide add, remove, move, title and notes (ADF 1.16).
 const TAG_SLIDE_STRUCTURE: u8 = 21;
+const TAG_NOTEBOOK_STRUCTURE: u8 = 22;
+const TAG_PDF_ANNOTATION: u8 = 23;
 
 /// The id of the style-base marker. Operation ids count from 1, and section
 /// parents are `{counter 0, actor n}` for small `n`, so the largest actor id
@@ -357,6 +367,9 @@ pub struct OpLog {
     /// serialised, like `empty_at_import`: the loader that holds the snapshot
     /// records it, and [`OpLog::slides`] replays the log's slide edits over it.
     slide_base: Option<Vec<crate::slides::SlideMeta>>,
+    notebook_base: Option<crate::notebook::Notebook>,
+    /// The embedded or imported PDF's page count, supplied by the loader.
+    pdf_pages: Option<usize>,
 }
 
 impl OpLog {
@@ -528,6 +541,9 @@ impl OpLog {
     /// first insert on; see [`OpLog::mark_empty_at_import`]. Any other section
     /// has blocks the log does not address, and is refused.
     pub fn section_is_logged(&self, section: u32) -> bool {
+        if let Some(notebook) = self.notebook() {
+            return notebook.pages().any(|page| page.id == section);
+        }
         section == 0
             || self.empty_at_import.contains(&section)
             || (self.slide_base.is_some() && self.slides().iter().any(|slide| slide.id == section))
@@ -872,6 +888,76 @@ impl OpLog {
     pub fn has_sheet_layout(&self) -> bool {
         self.ops()
             .any(|op| matches!(&op.change, Change::SheetStructure { edit, .. } if edit.is_layout()))
+    }
+
+    pub fn set_notebook_base(&mut self, notebook: crate::notebook::Notebook) {
+        self.notebook_base = Some(notebook);
+    }
+
+    pub fn notebook_base(&self) -> Option<&crate::notebook::Notebook> {
+        self.notebook_base.as_ref()
+    }
+
+    pub fn notebook(&self) -> Option<crate::notebook::Notebook> {
+        self.notebook_base().map(|base| base.replay(self))
+    }
+
+    pub fn has_notebook_structure(&self) -> bool {
+        self.ops().any(|op| match &op.change {
+            Change::NotebookStructure { .. } => true,
+            Change::Proposal { commands, .. } => commands
+                .iter()
+                .any(|command| matches!(command, crate::command::Command::EditNotebook { .. })),
+            _ => false,
+        })
+    }
+
+    pub fn set_pdf_pages(&mut self, pages: usize) {
+        self.pdf_pages = Some(pages);
+    }
+
+    pub fn pdf_pages(&self) -> Option<usize> {
+        self.pdf_pages
+    }
+
+    pub fn has_pdf_annotations(&self) -> bool {
+        self.ops().any(|op| match &op.change {
+            Change::PdfAnnotation { .. } => true,
+            Change::Proposal { commands, .. } => commands
+                .iter()
+                .any(crate::command::Command::is_pdf_annotation),
+            _ => false,
+        })
+    }
+
+    /// Distinguish an unknown annotation from a deleted one so undo can restore it.
+    pub fn pdf_annotation(&self, target: OpId) -> Option<Option<&crate::pdf_overlay::Annotation>> {
+        self.ops().rev().find_map(|op| match &op.change {
+            Change::PdfAnnotation { id, annotation } if *id == target => Some(annotation.as_ref()),
+            _ => None,
+        })
+    }
+
+    pub fn pdf_annotations(&self) -> Vec<crate::pdf_overlay::Entry> {
+        let mut live = BTreeMap::new();
+        for op in self.ops() {
+            if let Change::PdfAnnotation { id, annotation } = &op.change {
+                match annotation {
+                    Some(annotation) => {
+                        live.insert(*id, annotation);
+                    }
+                    None => {
+                        live.remove(id);
+                    }
+                }
+            }
+        }
+        live.into_iter()
+            .map(|(id, annotation)| crate::pdf_overlay::Entry {
+                id,
+                annotation: annotation.clone(),
+            })
+            .collect()
     }
 
     pub fn has_slide_structure(&self) -> bool {
@@ -1303,6 +1389,16 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             out.u8(TAG_SLIDE_STRUCTURE);
             let json = serde_json::to_vec(edit).expect("slide edits serialize");
             out.bytes_with_len(&miniz_oxide::deflate::compress_to_vec(&json, 6));
+        }
+        Change::NotebookStructure { edit } => {
+            out.u8(TAG_NOTEBOOK_STRUCTURE);
+            out.bytes_with_len(&serde_json::to_vec(edit).expect("notebook edits serialize"));
+        }
+        Change::PdfAnnotation { id, annotation } => {
+            out.u8(TAG_PDF_ANNOTATION);
+            out.bytes_with_len(
+                &serde_json::to_vec(&(id, annotation)).expect("PDF annotations serialize"),
+            );
         }
         Change::StyleBase { digest } => {
             out.u8(TAG_STYLE_BASE);
@@ -1764,6 +1860,24 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                 .map_err(|_| AdfError::Malformed("invalid slide operation"))?;
             Change::SlideStructure { edit }
         }
+        TAG_NOTEBOOK_STRUCTURE => {
+            let bytes = reader.bytes_with_len()?;
+            if bytes.len() > 8192 {
+                return Err(AdfError::Malformed("oversized notebook operation"));
+            }
+            let edit = serde_json::from_slice(bytes)
+                .map_err(|_| AdfError::Malformed("invalid notebook operation"))?;
+            Change::NotebookStructure { edit }
+        }
+        TAG_PDF_ANNOTATION => {
+            let bytes = reader.bytes_with_len()?;
+            if bytes.len() > 32_768 {
+                return Err(AdfError::Malformed("oversized PDF annotation operation"));
+            }
+            let (id, annotation) = serde_json::from_slice(bytes)
+                .map_err(|_| AdfError::Malformed("invalid PDF annotation operation"))?;
+            Change::PdfAnnotation { id, annotation }
+        }
         TAG_STYLE_BASE => Change::StyleBase {
             digest: reader.digest()?,
         },
@@ -2037,6 +2151,46 @@ mod tests {
         assert!(bytes.contains(&TAG_SLIDE_STRUCTURE));
         assert_eq!(OpLog::parse(&bytes).unwrap().encode(), bytes);
         let refused = OpLog::parse_upto(&bytes, 20).unwrap_err();
+        assert!(
+            matches!(refused, AdfError::Malformed("unknown operation tag")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_notebook_edit_round_trips_and_a_minor_18_reader_refuses_it() {
+        use crate::notebook::NotebookEdit;
+        let mut log = OpLog::new();
+        log.push(
+            1,
+            1,
+            Change::NotebookStructure {
+                edit: NotebookEdit::AddSection {
+                    title: "Research".into(),
+                    id: Some(2),
+                    at: None,
+                },
+            },
+        );
+        log.push(
+            1,
+            2,
+            Change::NotebookStructure {
+                edit: NotebookEdit::AddPage {
+                    section: 2,
+                    title: "Field log".into(),
+                    tags: vec!["Important".into()],
+                    id: Some(3),
+                    at: None,
+                },
+            },
+        );
+        assert!(log.has_notebook_structure());
+        let bytes = log.encode();
+        assert!(bytes.contains(&TAG_NOTEBOOK_STRUCTURE));
+        assert_eq!(OpLog::parse(&bytes).unwrap().encode(), bytes);
+        // A minor 18 reader knows tags up to 21 and refuses tag 22 by name.
+        let refused = OpLog::parse_upto(&bytes, 21).unwrap_err();
         assert!(
             matches!(refused, AdfError::Malformed("unknown operation tag")),
             "{refused:?}"

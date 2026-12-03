@@ -244,6 +244,8 @@ pub enum Touch {
     Sheet(u32),
     /// A slide, by identity.
     Slide(u32),
+    Notebook,
+    PdfAnnotation(NodeId),
 }
 
 fn touch(id: NodeId, change: &Change) -> Option<Touch> {
@@ -259,6 +261,8 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         }
         Change::SetStyle { sheet, .. } => Some(Touch::Sheet(*sheet)),
         Change::SheetStructure { edit, .. } => Some(Touch::Sheet(edit.history_position())),
+        Change::NotebookStructure { .. } => Some(Touch::Notebook),
+        Change::PdfAnnotation { id, .. } => Some(Touch::PdfAnnotation(*id)),
         Change::SlideStructure { edit } => Some(Touch::Slide(match edit {
             crate::slides::SlideEdit::Add { id, .. }
             | crate::slides::SlideEdit::Remove { id }
@@ -276,7 +280,12 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
 
 fn command_touch(command: &Command) -> Option<Touch> {
     match command {
+        Command::EditNotebook { .. } => Some(Touch::Notebook),
+        Command::SetPdfAnnotation { id: Some(id), .. } | Command::RemovePdfAnnotation { id } => {
+            Some(Touch::PdfAnnotation(*id))
+        }
         Command::ReplaceBlock { target, .. }
+        | Command::SetNoteTask { target, .. }
         | Command::PlaceFrame { target, .. }
         | Command::DeleteBlock { target }
         | Command::RestoreBlock { target } => Some(Touch::Block(*target)),
@@ -695,9 +704,22 @@ pub fn fingerprint(
     // a removal shifts every position. Nothing else changes for a log without
     // one, so its digest keeps its bytes.
     let touches_slides = keys.iter().any(|key| matches!(key, Touch::Slide(_)));
+    let touches_notebook = keys.contains(&Touch::Notebook);
+    let pdf_annotations: Vec<_> = keys
+        .iter()
+        .filter_map(|key| match key {
+            Touch::PdfAnnotation(id) => Some((*id, log.pdf_annotation(*id).flatten())),
+            _ => None,
+        })
+        .collect();
     let rest: std::collections::BTreeSet<Touch> = keys
         .into_iter()
-        .filter(|key| !matches!(key, Touch::Slide(_)))
+        .filter(|key| {
+            !matches!(
+                key,
+                Touch::Slide(_) | Touch::Notebook | Touch::PdfAnnotation(_)
+            )
+        })
         .collect();
     let base = digest_of(
         rest,
@@ -709,11 +731,19 @@ pub fn fingerprint(
         },
         workbook,
     );
-    if !touches_slides {
+    if !touches_slides && !touches_notebook && pdf_annotations.is_empty() {
         return base;
     }
     let mut out = base.to_vec();
-    write_json(&mut out, &to_value(&log.slides()));
+    if touches_slides {
+        write_json(&mut out, &to_value(&log.slides()));
+    }
+    if touches_notebook {
+        write_json(&mut out, &to_value(&log.notebook()));
+    }
+    if !pdf_annotations.is_empty() {
+        write_json(&mut out, &to_value(&pdf_annotations));
+    }
     crate::adf::sha256::sha256(&out)
 }
 
@@ -751,7 +781,9 @@ pub(crate) fn digest_of<'a>(
                 canonical.get_or_insert_with(|| canonical_workbook_json(workbook)),
             ),
             // Fingerprinted by `fingerprint`, which removes these keys first.
-            Touch::Slide(_) => out.extend_from_slice(b"null"),
+            Touch::Slide(_) | Touch::Notebook | Touch::PdfAnnotation(_) => {
+                out.extend_from_slice(b"null")
+            }
             Touch::Cell(sheet, row, column) => write_json(
                 &mut out,
                 &to_value(
@@ -1014,7 +1046,9 @@ mod digest_tests {
             .map(|key| match key {
                 Touch::Block(id) => serde_json::json!([key, block_of(id)]),
                 Touch::Sheet(_) => serde_json::json!([key, reference_canonical(workbook)]),
-                Touch::Slide(_) => serde_json::json!([key, null]),
+                Touch::Slide(_) | Touch::Notebook | Touch::PdfAnnotation(_) => {
+                    serde_json::json!([key, null])
+                }
                 Touch::Cell(sheet, row, column) => serde_json::json!([
                     key,
                     workbook

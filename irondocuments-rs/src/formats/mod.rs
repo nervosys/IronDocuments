@@ -13,6 +13,7 @@ pub mod ooxml;
 pub mod rtf;
 pub mod source;
 pub mod text;
+pub mod typst;
 
 use crate::PdfError;
 use crate::detect::Format;

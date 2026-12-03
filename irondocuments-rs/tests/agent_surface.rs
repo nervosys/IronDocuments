@@ -38,7 +38,7 @@ fn commands_from_help() -> BTreeSet<String> {
                 continue;
             }
             if let Some(name) = trimmed.split_whitespace().next()
-                && name.chars().all(|c| c.is_ascii_lowercase())
+                && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
                 && line.starts_with("  ")
                 && !line.starts_with("   ")
             {
@@ -137,7 +137,16 @@ fn every_command_either_reads_any_document_or_says_it_is_pdf_only() {
         // These take no document, or take one only in a mode this cannot drive.
         if matches!(
             name.as_str(),
-            "formats" | "describe" | "info" | "mcp" | "verify" | "search" | "displaylist" | "eval"
+            "formats"
+                | "describe"
+                | "info"
+                | "mcp"
+                | "verify"
+                | "search"
+                | "displaylist"
+                | "eval"
+                | "create_notebook"
+                | "search_notebook"
         ) {
             continue;
         }
@@ -164,9 +173,14 @@ fn every_command_either_reads_any_document_or_says_it_is_pdf_only() {
             .lines()
             .find(|l| l.trim_start().starts_with(&format!("{name} ")))
             .unwrap_or_default();
-        let claims_a_restriction = ["PDF only", "spreadsheets only", "ADF only"]
-            .iter()
-            .any(|phrase| line.contains(phrase));
+        let claims_a_restriction = [
+            "PDF only",
+            "spreadsheets only",
+            "ADF only",
+            "notebooks only",
+        ]
+        .iter()
+        .any(|phrase| line.contains(phrase));
 
         if refused != claims_a_restriction {
             wrong.push(format!(

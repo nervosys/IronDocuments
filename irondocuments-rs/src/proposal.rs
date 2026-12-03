@@ -131,6 +131,12 @@ fn preview_digest(preview: &Preview) -> [u8; 32] {
         .diff
         .iter()
         .map(|change| match change {
+            SemanticChange::PdfAnnotation { id, before, after } => serde_json::json!({
+                "kind": "pdf_annotation",
+                "id": before.as_ref().map(|_| id),
+                "before": before,
+                "after": after,
+            }),
             SemanticChange::Block {
                 section,
                 before,
@@ -387,6 +393,11 @@ pub fn accept(
 ) -> Result<Acceptance, Refusal> {
     let view = open_view(log, id)?;
     check_reviewer(&reviewer, authority, &view)?;
+    if reviewer.is_agent && log.pdf_pages().is_some() {
+        return Err(refuse(
+            "a PDF annotation proposal requires a human reviewer",
+        ));
+    }
     match view.state {
         State::Pending => {}
         State::Stale => {

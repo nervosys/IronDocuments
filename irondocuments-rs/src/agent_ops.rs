@@ -63,13 +63,7 @@ pub fn search(data: &[u8], document: &Document, query: &str) -> Result<Value, Pd
             })
             .collect()
     } else {
-        let Some(semantic) = document.semantic() else {
-            return Err(PdfError::Unsupported(format!(
-                "{} has no semantic model to search",
-                document.format().label()
-            )));
-        };
-        scan_semantic(semantic, query)
+        scan_semantic(&document.semantic_view(), query)
     };
 
     Ok(json!({ "hits": hits }))
@@ -566,7 +560,20 @@ pub fn recalc(data: &[u8], document: &Document) -> Result<Value, PdfError> {
 ///
 /// ADF and XLSX are binary; text targets return UTF-8 bytes.
 pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, PdfError> {
-    Ok(match to.to_ascii_lowercase().as_str() {
+    let target = to.to_ascii_lowercase();
+    if matches!(
+        target.as_str(),
+        "markdown" | "md" | "gfm" | "html" | "text" | "txt"
+    ) && let Some(markup) = document.typst_markup()?
+    {
+        let output = match target.as_str() {
+            "html" => doc::to_html(&markup),
+            "text" | "txt" => markup.text(),
+            _ => doc::to_markdown(&markup),
+        };
+        return Ok(output.into_bytes());
+    }
+    Ok(match target.as_str() {
         "docx" => crate::writer::docx(&document.semantic_view())?,
         "pptx" => crate::writer::pptx(&document.semantic_view())?,
         "ods" => crate::writer::ods(&workbook_of(document.data(), document)?)?,
@@ -585,9 +592,11 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
         "markdown" | "md" | "gfm" => document.to_markdown().into_bytes(),
         "html" => document.to_html().into_bytes(),
         "text" | "txt" => document.extract_text().into_bytes(),
-        "typ" | "typst" => crate::formats::source::text(&document.semantic_view(), Format::Typst)?
-            .as_bytes()
-            .to_vec(),
+        "typ" | "typst" => {
+            crate::formats::source::export(&document.semantic_view(), Format::Typst)?
+                .into_owned()
+                .into_bytes()
+        }
         "tex" | "latex" => crate::formats::source::text(&document.semantic_view(), Format::Latex)?
             .as_bytes()
             .to_vec(),
@@ -615,6 +624,26 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
     })
 }
 
+/// Export one authored note page or section, including its current accepted edits.
+pub fn convert_notebook(
+    document: &Document,
+    scope: crate::notebook::ExportScope,
+    to: &str,
+) -> Result<String, PdfError> {
+    let semantic = document
+        .semantic()
+        .filter(|doc| {
+            doc.sections
+                .first()
+                .is_some_and(|section| section.kind == doc::SectionKind::NotebookSection)
+        })
+        .ok_or_else(|| PdfError::Unsupported("this document is not a notebook".into()))?;
+    let notebook = crate::editing::load_log(document.data(), document)?
+        .notebook()
+        .ok_or_else(|| PdfError::Unsupported("this document is not a notebook".into()))?;
+    notebook.export(semantic, scope, to)
+}
+
 /// Encode a semantic document as ADF, recording provenance as it imports.
 ///
 /// Recording here rather than leaving it to callers is what makes verification
@@ -622,7 +651,29 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
 /// "unrecorded", which is indistinguishable from provenance being genuinely
 /// absent.
 pub fn write_adf(semantic: &doc::SemanticDoc, source: &str, format: Format) -> Vec<u8> {
-    let mut writer = AdfWriter::new();
+    write_adf_with_writer(AdfWriter::new(), semantic, source, format)
+}
+
+/// Save the exact original PDF alongside its searchable ADF text.
+pub fn write_pdf_overlay(document: &Document, source: &str) -> Result<Vec<u8>, PdfError> {
+    let pdf = document
+        .original_pdf()
+        .ok_or_else(|| PdfError::Unsupported("this document has no PDF to annotate".into()))?;
+    let writer = AdfWriter::new().with_pdf_source(pdf)?;
+    Ok(write_adf_with_writer(
+        writer,
+        &document.semantic_view(),
+        source,
+        Format::Pdf,
+    ))
+}
+
+fn write_adf_with_writer(
+    mut writer: AdfWriter,
+    semantic: &doc::SemanticDoc,
+    source: &str,
+    format: Format,
+) -> Vec<u8> {
     let source_id = writer.intern_source(source);
 
     let mut record = |section: u32, block: u32, text: &str| {

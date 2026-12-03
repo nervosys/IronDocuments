@@ -70,6 +70,16 @@ pub enum SectionKind {
     Slide,
     /// One worksheet.
     Sheet,
+    /// A notebook section heading, followed by its pages.
+    NotebookSection,
+    /// One authored note page with ordinary prose blocks.
+    Page,
+}
+
+impl SectionKind {
+    pub fn is_notebook(self) -> bool {
+        matches!(self, Self::NotebookSection | Self::Page)
+    }
 }
 
 /// Page geometry in PDF points.
@@ -639,6 +649,8 @@ impl SemanticDoc {
                     SectionKind::Flow => "Document".to_string(),
                     SectionKind::Slide => "Slide".to_string(),
                     SectionKind::Sheet => "Sheet".to_string(),
+                    SectionKind::NotebookSection => "NotebookSection".to_string(),
+                    SectionKind::Page => "Page".to_string(),
                 },
                 text: section.title.clone(),
                 page_number: Some(index + 1),

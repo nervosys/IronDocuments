@@ -82,6 +82,23 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
             is_agent: false,
         });
     }
+    // The editor must replay over the raw notebook hierarchy. Document::open
+    // has already applied the log to its semantic view for read-only clients.
+    if let (Some(adf), Some(semantic)) = (&adf, &semantic)
+        && semantic
+            .sections
+            .first()
+            .is_some_and(|section| section.kind.is_notebook())
+    {
+        let sections = (0..adf.section_count() as u32)
+            .map(|id| adf.section(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(notebook) = crate::notebook::Notebook::from_sections(&sections)
+            .map_err(crate::adf::AdfError::Malformed)?
+        {
+            log.set_notebook_base(notebook);
+        }
+    }
     // A presentation's slides are recorded so slide edits replay over them.
     if prose
         && let Some(semantic) = &semantic
@@ -118,6 +135,9 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
             }
         }
     }
+    if document.original_pdf().is_some() {
+        log.set_pdf_pages(document.page_count());
+    }
     Ok(log)
 }
 
@@ -144,6 +164,19 @@ impl Editor {
     pub fn slides(&self) -> Vec<crate::slides::Slide> {
         self.log.slides()
     }
+    pub fn notebook(&self) -> Option<crate::notebook::Notebook> {
+        self.log.notebook()
+    }
+
+    pub fn search_notebook(
+        &self,
+        query: &str,
+    ) -> Result<Vec<crate::notebook::SearchHit>, &'static str> {
+        self.notebook()
+            .ok_or("this document is not a notebook")?
+            .search(&self.log, query)
+    }
+
     pub fn agent_actor(&self) -> Actor {
         self.log.actor(AGENT_ACTOR).cloned().unwrap_or_else(agent)
     }
@@ -153,6 +186,22 @@ impl Editor {
     }
 
     pub fn state(&self) -> serde_json::Value {
+        if let Some(pages) = self.log.pdf_pages() {
+            return serde_json::json!({
+                "transaction_schema": 2,
+                "revision": self.revision(),
+                "history": crate::history::items(&self.log),
+                "commands": ["set_pdf_annotation", "remove_pdf_annotation", "undo", "redo"],
+                "blocks": [],
+                "sections": [],
+                "workbook": null,
+                "pdf_pages": pages,
+                "pdf_annotations": self.log.pdf_annotations(),
+                "proposals": proposal::list(&self.log),
+                "queue_revision": proposal::queue_revision(&self.log),
+                "scope": "ADF annotations on the original PDF"
+            });
+        }
         // `blocks` stays the first prose section, as it always was. `sections`
         // lists every section, so a block in a later section can be addressed.
         let sections = command::section_views(&self.log);
@@ -161,6 +210,15 @@ impl Editor {
             .map(|section| section.blocks.clone())
             .unwrap_or_default();
         let mut state = serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","set_style","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{{let mut commands=vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"];if self.log.slide_base().is_some(){commands.extend(["add_slide","duplicate_slide","remove_slide","move_slide","set_slide_title","set_slide_notes","place_frame"]);}commands}},"blocks":first,"sections":sections,"workbook":self.workbook.as_ref().map(crate::cell_style::workbook_json),"scope":"typed workbook cells, or every prose section's blocks (insert_block takes an optional section)"});
+        if let Some(notebook) = self.notebook() {
+            state["notebook"] = serde_json::json!(notebook);
+            if let Some(commands) = state["commands"].as_array_mut() {
+                commands.extend([
+                    serde_json::json!("edit_notebook"),
+                    serde_json::json!("set_note_task"),
+                ]);
+            }
+        }
         // The review queue is listed only once a proposal exists, so a document
         // without one reports exactly the state it always did.
         if self.log.has_proposals() {
@@ -189,6 +247,18 @@ impl Editor {
         authority: EditAuthority,
         transaction: Transaction,
     ) -> Result<ChangeSet, Refusal> {
+        if actor.is_agent {
+            if self.log.notebook_base().is_some() {
+                return Err(Refusal {
+                    because: "notebook edits from an agent require a proposal".into(),
+                });
+            }
+            if self.document.typesetting_source_format() == Some(crate::detect::Format::Typst) {
+                return Err(Refusal {
+                    because: "Typst edits from an agent require a proposal".into(),
+                });
+            }
+        }
         command::execute_with_workbook(
             &mut self.log,
             self.workbook.as_mut(),
@@ -381,7 +451,11 @@ impl Editor {
     /// Preserve original import provenance and snapshots, then append edits.
     /// Filesystem authority and atomic replacement belong to the host.
     pub fn save(&self, source_name: &str) -> Result<Vec<u8>, PdfError> {
-        let mut bytes = crate::agent_ops::convert(&self.document, source_name, "adf")?;
+        let mut bytes = if self.document.format() == crate::detect::Format::Pdf {
+            crate::agent_ops::write_pdf_overlay(&self.document, source_name)?
+        } else {
+            crate::agent_ops::convert(&self.document, source_name, "adf")?
+        };
         crate::adf::write::append_ops(&mut bytes, &self.log, None);
         Ok(bytes)
     }

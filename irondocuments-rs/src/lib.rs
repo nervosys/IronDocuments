@@ -32,11 +32,13 @@ pub mod image;
 pub mod layout;
 #[cfg(feature = "cli")]
 pub mod mcp;
+pub mod notebook;
 pub mod ocr;
 mod odf_formula;
 mod ods_merges;
 pub mod ontology;
 pub mod parser;
+pub mod pdf_overlay;
 pub mod proposal;
 pub mod sandbox;
 pub mod sanitize;
@@ -636,6 +638,9 @@ fn build_ontology_inner() -> serde_json::Value {
             "version": "irondoc --version"
         },
         "commands": [
+            {"name":"create_notebook","description":"Create a blank notebook in a new ADF file (ADF 1.19).","usage":"irondoc create_notebook --output path [--title text]","parameters":[{"name":"--output","type":"string","required":true},{"name":"--title","type":"string","required":false,"default":"Untitled"}]},
+            {"name":"get_notebook","description":"Read notebook sections and pages with their stable identities and revision.","usage":"irondoc get_notebook <FILE>","parameters":[{"name":"file","type":"string","required":true}]},
+            {"name":"search_notebook","description":"Search titles, tags and blocks across all pages of a notebook.","usage":"irondoc search_notebook <FILE> <QUERY>","parameters":[{"name":"file","type":"string","required":true},{"name":"query","type":"string","required":true}]},
             {"name":"state","description":"Read editable root block IDs, typed workbook cells, and a clock-free schema-3 revision token.","usage":"irondoc state <FILE>","parameters":[{"name":"file","type":"string","required":true}]},
             {"name":"transaction","description":"Preview or apply a typed transaction through the shared runtime. Applying writes native ADF to an explicit output path; previews write nothing.","usage":"irondoc transaction <FILE> --request request.json (--preview | --propose | --output result.adf) [--rationale text]","parameters":[{"name":"file","type":"string","required":true},{"name":"--request","type":"string","required":true},{"name":"--preview","type":"boolean","required":false},{"name":"--propose","type":"boolean","required":false},{"name":"--rationale","type":"string","required":false},{"name":"--output","type":"string","required":false}]},
             {

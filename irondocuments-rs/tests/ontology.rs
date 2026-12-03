@@ -57,7 +57,7 @@ fn cli_entry_points() -> BTreeSet<String> {
             continue;
         }
         if let Some(name) = line.split_whitespace().next()
-            && name.chars().all(|c| c.is_ascii_lowercase())
+            && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
         {
             out.insert(name.to_string());
         }

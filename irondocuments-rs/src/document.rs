@@ -94,6 +94,7 @@ fn layout_of(
 #[derive(Debug)]
 pub struct Document {
     format: Format,
+    typesetting_format: OnceLock<Option<Format>>,
     /// Authored structure. `None` for PDF, which has none to read.
     semantic: Option<SemanticDoc>,
     /// Geometry, metadata and typeset. Read from the file for PDF; for every
@@ -104,6 +105,8 @@ pub struct Document {
     /// The original bytes, kept because several engine entry points re-parse
     /// from them rather than from an already-built document.
     data: Vec<u8>,
+    /// Exact PDF bytes from the overlay chunk when the container is ADF.
+    pdf_source: Option<Vec<u8>>,
     /// Whether speaker notes are drawn under their slide. On by default, so a
     /// page read for text still carries them; a viewer turns it off.
     notes_on_page: bool,
@@ -127,12 +130,31 @@ impl Document {
 
     /// Parse as a specific format, skipping detection.
     pub fn open_as(data: &[u8], format: Format) -> Result<Document, PdfError> {
-        if format == Format::Pdf {
-            let geometric = PdfDocument::from_bytes(data)?;
+        let adf = (format == Format::Adf)
+            .then(|| crate::adf::AdfDoc::open(data))
+            .transpose()?;
+        let embedded = adf
+            .as_ref()
+            .map(|adf| adf.pdf_source())
+            .transpose()?
+            .flatten();
+        if let Some(pdf) = embedded.or((format == Format::Pdf).then_some(data)) {
+            let geometric = PdfDocument::from_bytes(pdf)?;
             let mut metadata = geometric.get_metadata().clone();
             metadata.format = format.id().to_string();
+            if let Some(adf) = &adf {
+                let log = adf.oplog()?;
+                for entry in log.pdf_annotations() {
+                    entry
+                        .annotation
+                        .validate(metadata.page_count)
+                        .map_err(crate::adf::AdfError::Malformed)?;
+                    metadata.has_annotations = true;
+                }
+            }
             return Ok(Document {
                 format,
+                typesetting_format: OnceLock::new(),
                 semantic: None,
                 layout: OnceLock::from(Layout {
                     geometric,
@@ -140,6 +162,7 @@ impl Document {
                     metadata,
                 }),
                 data: data.to_vec(),
+                pdf_source: embedded.map(<[u8]>::to_vec),
                 notes_on_page: true,
             });
         }
@@ -147,12 +170,17 @@ impl Document {
         // The structure is parsed now, so a malformed file is still refused
         // here. The geometry is computed when something first reads it; see
         // `Document::layout`.
-        let semantic = crate::formats::parse(data, format)?;
+        let semantic = match adf {
+            Some(adf) => adf.to_semantic()?,
+            None => crate::formats::parse(data, format)?,
+        };
         Ok(Document {
             format,
+            typesetting_format: OnceLock::new(),
             semantic: Some(semantic),
             layout: OnceLock::new(),
             data: data.to_vec(),
+            pdf_source: None,
             notes_on_page: true,
         })
     }
@@ -188,6 +216,38 @@ impl Document {
     /// The format this document was parsed as.
     pub fn format(&self) -> Format {
         self.format
+    }
+
+    /// The original PDF, including one embedded in an ADF annotation overlay.
+    pub fn original_pdf(&self) -> Option<&[u8]> {
+        self.pdf_source
+            .as_deref()
+            .or_else(|| (self.format == Format::Pdf).then_some(self.data.as_slice()))
+    }
+
+    /// The source language, including a source document saved in ADF.
+    pub fn typesetting_source_format(&self) -> Option<Format> {
+        *self.typesetting_format.get_or_init(|| match self.format {
+            format if format.is_typesetting_source() => Some(format),
+            Format::Adf => crate::adf::AdfDoc::open(&self.data)
+                .and_then(|adf| adf.meta())
+                .ok()
+                .and_then(|meta| Format::from_id(&meta.source_format))
+                .filter(|format| format.is_typesetting_source()),
+            _ => None,
+        })
+    }
+
+    /// Read Typst as structured markup without changing its editable source.
+    pub fn typst_markup(&self) -> Result<Option<SemanticDoc>, PdfError> {
+        if self.typesetting_source_format() != Some(Format::Typst) {
+            return Ok(None);
+        }
+        let source = self
+            .semantic
+            .as_ref()
+            .ok_or_else(|| PdfError::Unsupported("missing Typst source".into()))?;
+        crate::formats::typst::parse(crate::formats::source::text(source, Format::Typst)?).map(Some)
     }
 
     /// The authored structure, for formats that carry any.
@@ -249,6 +309,9 @@ impl Document {
 
     /// Reading-order Markdown.
     pub fn to_markdown(&self) -> String {
+        if let Ok(Some(markup)) = self.typst_markup() {
+            return doc::to_markdown(&markup);
+        }
         match &self.semantic {
             Some(semantic) => doc::to_markdown(semantic),
             None => self.layout().geometric.to_markdown(),
@@ -280,6 +343,9 @@ impl Document {
     /// reading-order blocks are lifted into the semantic model first — the same
     /// blocks its Markdown comes from, rendered to a different target.
     pub fn to_html(&self) -> String {
+        if let Ok(Some(markup)) = self.typst_markup() {
+            return doc::to_html(&markup);
+        }
         match &self.semantic {
             Some(semantic) => doc::to_html(semantic),
             None => doc::to_html(&structured_to_semantic(
@@ -303,7 +369,7 @@ impl Document {
     pub fn structure(&self) -> Result<Vec<StructNode>, PdfError> {
         match &self.semantic {
             Some(semantic) => Ok(semantic.to_struct_nodes()),
-            None => engine::extract_structure(&self.data),
+            None => engine::extract_structure(self.original_pdf().unwrap_or(&self.data)),
         }
     }
 
@@ -377,6 +443,7 @@ impl Document {
         let Some(semantic) = &self.semantic else {
             return Document {
                 format: self.format,
+                typesetting_format: self.typesetting_format.clone(),
                 semantic: None,
                 layout: OnceLock::from(Layout {
                     geometric: sanitize::sanitized(&self.layout().geometric),
@@ -384,6 +451,7 @@ impl Document {
                     metadata: self.layout().metadata.clone(),
                 }),
                 data: self.data.clone(),
+                pdf_source: self.pdf_source.clone(),
                 notes_on_page: self.notes_on_page,
             };
         };
@@ -400,6 +468,7 @@ impl Document {
         let metadata = self.layout().metadata.clone();
         Document {
             format: self.format,
+            typesetting_format: self.typesetting_format.clone(),
             semantic: Some(stripped),
             layout: OnceLock::from(Layout {
                 geometric: PdfDocument::from_parts(
@@ -413,6 +482,7 @@ impl Document {
                 metadata,
             }),
             data: self.data.clone(),
+            pdf_source: self.pdf_source.clone(),
             notes_on_page: self.notes_on_page,
         }
     }
@@ -435,8 +505,11 @@ impl Document {
         page_number: usize,
     ) -> Result<std::borrow::Cow<'_, DisplayList>, PdfError> {
         let Some(laid_out) = &self.layout().typeset else {
-            return engine::extract_display_list(&self.data, page_number)
-                .map(std::borrow::Cow::Owned);
+            return engine::extract_display_list(
+                self.original_pdf().unwrap_or(&self.data),
+                page_number,
+            )
+            .map(std::borrow::Cow::Owned);
         };
         laid_out
             .display
@@ -456,6 +529,16 @@ impl Document {
     }
 
     /// Authored text regions for a page, using one-based page numbering.
+    pub fn first_page_of_section(&self, section: usize) -> Option<usize> {
+        self.layout()
+            .typeset
+            .as_ref()?
+            .section_starts
+            .get(section)
+            .copied()
+            .flatten()
+    }
+
     pub fn edit_regions(&self, page_number: usize) -> &[crate::typeset::EditRegion] {
         page_number
             .checked_sub(1)
@@ -466,7 +549,10 @@ impl Document {
     /// A page's decoded images, keyed to match its display list.
     pub fn page_images(&self, page_number: usize) -> Result<Vec<PageImage>, PdfError> {
         let Some(laid_out) = &self.layout().typeset else {
-            return engine::extract_page_images(&self.data, page_number);
+            return engine::extract_page_images(
+                self.original_pdf().unwrap_or(&self.data),
+                page_number,
+            );
         };
         laid_out
             .images
@@ -479,7 +565,7 @@ impl Document {
     pub fn figures(&self) -> Result<Vec<figures::Figure>, PdfError> {
         let placed = match &self.layout().typeset {
             Some(laid_out) => laid_out.placed_images(),
-            None => engine::extract_placed_images(&self.data)?,
+            None => engine::extract_placed_images(self.original_pdf().unwrap_or(&self.data))?,
         };
         Ok(figures::extract_figures_from(
             &placed,
@@ -495,7 +581,8 @@ impl Document {
     pub fn formulas(&self) -> Vec<formula::Formula> {
         let graphics = match &self.layout().typeset {
             Some(laid_out) => laid_out.graphics.clone(),
-            None => engine::extract_graphics(&self.data).unwrap_or_default(),
+            None => engine::extract_graphics(self.original_pdf().unwrap_or(&self.data))
+                .unwrap_or_default(),
         };
         formula::extract_formulas(&self.layout().geometric, &graphics)
     }
@@ -504,7 +591,8 @@ impl Document {
     fn page_graphics(&self) -> Vec<engine::PageGraphics> {
         match &self.layout().typeset {
             Some(laid_out) => laid_out.graphics.clone(),
-            None => engine::extract_graphics(&self.data).unwrap_or_default(),
+            None => engine::extract_graphics(self.original_pdf().unwrap_or(&self.data))
+                .unwrap_or_default(),
         }
     }
 
@@ -519,9 +607,11 @@ impl Document {
     /// Everything in one pass, for agentic workflows.
     pub fn extract_all(&self, chunk_size: usize, chunk_overlap: usize) -> FullExtraction {
         if self.semantic.is_none() {
-            return self
-                .geometric()
-                .extract_all_with_data(&self.data, chunk_size, chunk_overlap);
+            return self.geometric().extract_all_with_data(
+                self.original_pdf().unwrap_or(&self.data),
+                chunk_size,
+                chunk_overlap,
+            );
         }
 
         FullExtraction {

@@ -18,6 +18,25 @@ pub const UNLOGGED_SECTION_REFUSAL: &str =
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
+    /// Create an annotation, or update or restore a previously assigned ID.
+    SetPdfAnnotation {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<NodeId>,
+        annotation: crate::pdf_overlay::Annotation,
+    },
+    RemovePdfAnnotation {
+        id: NodeId,
+    },
+    /// Change a notebook's sections or pages. Its content uses normal block commands.
+    EditNotebook {
+        #[serde(flatten)]
+        edit: crate::notebook::NotebookEdit,
+    },
+    SetNoteTask {
+        target: NodeId,
+        item: usize,
+        checked: bool,
+    },
     /// Insert a block after `after`, or first in its section when `after` is
     /// absent. `section` names the prose section (0 when omitted); with an
     /// anchor the anchor's section decides, and a disagreeing value is refused.
@@ -290,6 +309,13 @@ pub struct EditAuthority {
 pub const REVISION_SCHEMA: u8 = 3;
 
 impl Command {
+    pub(crate) fn is_pdf_annotation(&self) -> bool {
+        matches!(
+            self,
+            Self::SetPdfAnnotation { .. } | Self::RemovePdfAnnotation { .. }
+        )
+    }
+
     /// Whether this command carries or places a slide frame (ADF 1.18).
     pub fn uses_frames(&self) -> bool {
         match self {
@@ -417,6 +443,15 @@ pub struct SectionBlocks {
 pub fn section_views(log: &OpLog) -> Vec<SectionBlocks> {
     let mut views: BTreeMap<u32, Vec<(NodeId, Block)>> =
         log.sections_with_ids().into_iter().collect();
+    if let Some(notebook) = log.notebook() {
+        return notebook
+            .pages()
+            .map(|page| SectionBlocks {
+                section: page.id,
+                blocks: views.remove(&page.id).unwrap_or_default(),
+            })
+            .collect();
+    }
     // A section empty at import can take its first block, so it is listed
     // (with no blocks) as soon as it can be addressed.
     for section in log.empty_at_import() {
@@ -446,6 +481,11 @@ pub struct Preview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SemanticChange {
+    PdfAnnotation {
+        id: NodeId,
+        before: Option<crate::pdf_overlay::Annotation>,
+        after: Option<crate::pdf_overlay::Annotation>,
+    },
     Block {
         target: NodeId,
         /// The prose section the block is in, after the change (before it, for
@@ -587,7 +627,24 @@ pub fn preview(
     let base_revision = transaction.base_revision;
     let staged = stage(log, workbook, actor, authority, transaction)?;
     let sections = section_views(&staged.log);
-    let diff = semantic_diff(log, workbook, &staged, &sections);
+    let diff = if log.pdf_pages().is_some() {
+        staged
+            .receipt
+            .changed_nodes
+            .iter()
+            .filter_map(|&id| {
+                let before = log.pdf_annotation(id).flatten();
+                let after = staged.log.pdf_annotation(id).flatten();
+                (before != after).then(|| SemanticChange::PdfAnnotation {
+                    id,
+                    before: before.cloned(),
+                    after: after.cloned(),
+                })
+            })
+            .collect()
+    } else {
+        semantic_diff(log, workbook, &staged, &sections)
+    };
     let blocks = sections
         .first()
         .map(|division| division.blocks.clone())
@@ -620,6 +677,11 @@ pub fn execute_with_workbook(
     authority: EditAuthority,
     transaction: Transaction,
 ) -> Result<ChangeSet, Refusal> {
+    if actor.is_agent && log.pdf_pages().is_some() {
+        return Err(Refusal {
+            because: "PDF annotations from an agent require a proposal".into(),
+        });
+    }
     let staged = stage(log, workbook.as_deref(), actor, authority, transaction)?;
     if !staged.receipt.replayed && !staged.receipt.operations.is_empty() {
         *log = staged.log;
@@ -1025,6 +1087,14 @@ pub(crate) fn stage(
             "workbooks require typed cell commands, not display-block edits",
         ));
     }
+    if log.pdf_pages().is_some()
+        && transaction
+            .commands
+            .iter()
+            .any(|command| !command.is_pdf_annotation())
+    {
+        return Err(refuse("PDF documents accept annotation commands"));
+    }
     let mut staged_workbook = workbook.cloned();
     let mut pending = StagedCells::default();
     let mut result = ChangeSet {
@@ -1128,10 +1198,28 @@ pub(crate) fn stage(
                 | Command::ReplaceBlock { .. }
                 | Command::DeleteBlock { .. }
                 | Command::PlaceFrame { .. }
+                | Command::SetNoteTask { .. }
         ) {
             staged.live_blocks()
         } else {
             Vec::new()
+        };
+        let live: Vec<_> = if staged.notebook_base().is_some() {
+            let allowed: std::collections::HashSet<_> = staged
+                .notebook()
+                .unwrap()
+                .pages()
+                .map(|page| section_parent(page.id))
+                .collect();
+            live.into_iter()
+                .filter(|(node, _)| {
+                    staged
+                        .parent_of(*node)
+                        .is_some_and(|parent| allowed.contains(&parent))
+                })
+                .collect()
+        } else {
+            live
         };
         let exists = |id: NodeId| live.iter().any(|(node, _)| *node == id);
         let mut redo = command.clone();
@@ -1139,6 +1227,110 @@ pub(crate) fn stage(
         let (change, target) = match command {
             Command::Undo { .. } | Command::Redo { .. } => {
                 return Err(refuse("nested undo/redo history is invalid"));
+            }
+            Command::SetPdfAnnotation { id, annotation } => {
+                let pages = staged
+                    .pdf_pages()
+                    .ok_or_else(|| refuse("this document has no PDF to annotate"))?;
+                annotation.validate(pages).map_err(refuse)?;
+                let (id, previous) = match id {
+                    Some(id) => (
+                        id,
+                        staged
+                            .pdf_annotation(id)
+                            .ok_or_else(|| refuse("the PDF annotation ID does not exist"))?,
+                    ),
+                    None => (
+                        NodeId {
+                            counter: staged.next_counter(),
+                            actor: transaction.actor,
+                        },
+                        None,
+                    ),
+                };
+                if previous == Some(&annotation) {
+                    continue;
+                }
+                inverse = Some(match previous {
+                    Some(before) => Command::SetPdfAnnotation {
+                        id: Some(id),
+                        annotation: before.clone(),
+                    },
+                    None => Command::RemovePdfAnnotation { id },
+                });
+                redo = Command::SetPdfAnnotation {
+                    id: Some(id),
+                    annotation: annotation.clone(),
+                };
+                (
+                    Change::PdfAnnotation {
+                        id,
+                        annotation: Some(annotation),
+                    },
+                    Some(id),
+                )
+            }
+            Command::RemovePdfAnnotation { id } => {
+                let previous = staged
+                    .pdf_annotation(id)
+                    .flatten()
+                    .ok_or_else(|| refuse("the PDF annotation is absent or deleted"))?;
+                inverse = Some(Command::SetPdfAnnotation {
+                    id: Some(id),
+                    annotation: previous.clone(),
+                });
+                (
+                    Change::PdfAnnotation {
+                        id,
+                        annotation: None,
+                    },
+                    Some(id),
+                )
+            }
+            Command::EditNotebook { mut edit } => {
+                let base = staged
+                    .notebook_base()
+                    .ok_or_else(|| refuse("this document is not a notebook"))?;
+                let mut notebook = base.replay(&staged);
+                base.assign_id(&staged, &mut edit).map_err(refuse)?;
+                let undo = notebook.apply(&edit).map_err(refuse)?;
+                inverse = Some(Command::EditNotebook { edit: undo });
+                redo = Command::EditNotebook { edit: edit.clone() };
+                (Change::NotebookStructure { edit }, None)
+            }
+            Command::SetNoteTask {
+                target,
+                item,
+                checked,
+            } => {
+                if staged.notebook_base().is_none() {
+                    return Err(refuse("this document is not a notebook"));
+                }
+                let old = live
+                    .iter()
+                    .find(|(id, _)| *id == target)
+                    .map(|(_, block)| block)
+                    .ok_or_else(|| refuse("the task block is absent or deleted"))?;
+                let Block::List(mut list) = old.clone() else {
+                    return Err(refuse("the target is not a task list"));
+                };
+                let item = list
+                    .items
+                    .get_mut(item)
+                    .filter(|item| item.checked.is_some())
+                    .ok_or_else(|| refuse("that item is not a task"))?;
+                item.checked = Some(checked);
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                (
+                    Change::Replace {
+                        target,
+                        block: Block::List(list),
+                    },
+                    Some(target),
+                )
             }
             Command::Recalculate => unreachable!("recalculation is processed above"),
             Command::DuplicateSlide { .. } => unreachable!("a duplicate is expanded above"),
@@ -1529,9 +1721,10 @@ pub(crate) fn stage(
             }
             Command::RestoreBlock { target } => {
                 if !staged.deleted().contains(&target)
-                    || !staged
-                        .parent_of(target)
-                        .is_some_and(|parent| section_of_parent(parent).is_some())
+                    || !staged.parent_of(target).is_some_and(|parent| {
+                        section_of_parent(parent)
+                            .is_some_and(|section| staged.section_is_logged(section))
+                    })
                 {
                     return Err(refuse("the restore target is not a deleted prose block"));
                 }

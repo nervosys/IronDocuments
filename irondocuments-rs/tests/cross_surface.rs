@@ -811,3 +811,346 @@ fn converting_a_framed_deck_on_the_cli_gives_the_golden_pptx_parts() {
         assert_eq!(show(&parts), show(&recorded), "deck_pptx_golden.json");
     }
 }
+
+#[path = "support/notebook.rs"]
+mod notebook_scenario;
+
+#[test]
+fn notebook_hierarchy_and_closed_page_search_agree_on_cli_and_mcp() {
+    let mut scratch = Scratch::new("cross-surface-notebook");
+    let input = scratch.path("notes.adf");
+    let (editor, bytes) = notebook_scenario::populated_notebook();
+    std::fs::write(&input, bytes).unwrap();
+    let (hierarchy, search) = notebook_scenario::expected(&editor);
+    assert_eq!(hierarchy["notebook"]["sections"][1]["pages"][1]["id"], 4);
+    assert_eq!(search["hits"][0]["page"], 4);
+    assert!(search["hits"][0]["block"].is_object());
+
+    let path = support::path_str(&input);
+    for (tool, args, cli_args, expected) in [
+        (
+            "get_notebook",
+            json!({"path":path}),
+            vec!["get_notebook", path],
+            hierarchy,
+        ),
+        (
+            "search_notebook",
+            json!({"path":path,"query":"basalt"}),
+            vec!["search_notebook", path, "basalt"],
+            search,
+        ),
+    ] {
+        let (success, stdout, stderr) = support::run_cli(&cli_args);
+        assert!(success, "{stderr}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&stdout).unwrap(),
+            expected,
+            "{tool}"
+        );
+        assert_eq!(
+            Mcp::spawn(scratch.root()).tool(tool, args).unwrap(),
+            expected,
+            "{tool}"
+        );
+    }
+}
+
+#[test]
+fn scoped_notebook_exports_agree_on_cli_and_mcp() {
+    use irondocuments::notebook::ExportScope;
+    let (mut editor, _) = notebook_scenario::populated_notebook();
+    // Inserting a group ahead of the original sections changes every display
+    // index. Export still resolves the original stable IDs.
+    notebook_scenario::apply(
+        &mut editor,
+        json!([
+            {"command":"edit_notebook","edit":"add_section","at":0,"title":"Outside the selection"}
+        ]),
+    );
+    let bytes = editor.save("notes.adf").unwrap();
+    let document = irondocuments::document::Document::open(&bytes).unwrap();
+    let mut scratch = Scratch::new("cross-surface-note-export");
+    let input = scratch.path("notes.adf");
+    std::fs::write(&input, &bytes).unwrap();
+    let input = support::path_str(&input);
+    let mut mcp = Mcp::spawn(scratch.root());
+
+    for (scope, flag, key, id, to, includes_task) in [
+        (
+            ExportScope::Page(4),
+            "--note-page",
+            "note_page",
+            "4",
+            "markdown",
+            false,
+        ),
+        (
+            ExportScope::Section(2),
+            "--note-section",
+            "note_section",
+            "2",
+            "html",
+            true,
+        ),
+    ] {
+        let expected = irondocuments::agent_ops::convert_notebook(&document, scope, to).unwrap();
+        assert!(expected.contains("Return to the basalt outcrop."));
+        assert_eq!(expected.contains("Label samples"), includes_task);
+        assert!(!expected.contains("Outside the selection"));
+        let cli_output = scratch.path(&format!("cli.{to}"));
+        let mcp_output = scratch.path(&format!("mcp.{to}"));
+        let (ok, _, stderr) = support::run_cli(&[
+            "convert",
+            input,
+            "--to",
+            to,
+            flag,
+            id,
+            "--output",
+            support::path_str(&cli_output),
+        ]);
+        assert!(ok, "{stderr}");
+        let mut args = json!({"path":input,"to":to,"output":support::path_str(&mcp_output)});
+        args[key] = json!(id.parse::<u32>().unwrap());
+        mcp.tool("convert", args).unwrap();
+        assert_eq!(std::fs::read_to_string(cli_output).unwrap(), expected);
+        assert_eq!(std::fs::read_to_string(mcp_output).unwrap(), expected);
+    }
+    let denied = scratch.path("invalid.md");
+    let error = mcp
+        .tool(
+            "convert",
+            json!({
+                "path":input,"to":"markdown","note_page":2,"output":support::path_str(&denied)
+            }),
+        )
+        .unwrap_err();
+    assert!(error.contains("no note page with ID 2"), "{error}");
+    assert!(!denied.exists());
+}
+
+#[test]
+fn notebook_tasks_round_trip_and_remain_undoable() {
+    let (_, bytes) = notebook_scenario::populated_notebook();
+    assert_eq!(AdfDoc::open(&bytes).unwrap().header().version_minor, 19);
+    let mut editor = Editor::open(&bytes, Some("notes.adf")).unwrap();
+    let block = editor.search_notebook("Label samples").unwrap()[0]
+        .block
+        .unwrap();
+    let command = json!({"command":"set_note_task","target":block,"item":0,"checked":true});
+    let actor = editing::agent();
+    let request = json!({"base_revision":editor.revision(),"commands":[command]});
+    let transaction = editing::request(&request, actor.id, 2).unwrap();
+    let refusal = editor
+        .execute(
+            actor,
+            EditAuthority {
+                actor: editing::AGENT_ACTOR,
+                can_edit: true,
+            },
+            transaction,
+        )
+        .unwrap_err();
+    assert!(refusal.because.contains("require a proposal"));
+
+    let receipt = notebook_scenario::apply(&mut editor, request["commands"].clone());
+    let checked = editor.save("notes.adf").unwrap();
+    let markdown = irondocuments::document::Document::open(&checked)
+        .unwrap()
+        .to_markdown();
+    assert!(markdown.contains("- [x] Label samples"), "{markdown}");
+    assert!(
+        markdown.contains("Second survey") && markdown.contains("basalt"),
+        "{markdown}"
+    );
+    let reparsed =
+        irondocuments::document::Document::open_with_hint(markdown.as_bytes(), Some("notes.md"))
+            .unwrap();
+    assert!(reparsed.to_markdown().contains("- [x] Label samples"));
+    let mut editor = Editor::open(&checked, Some("notes.adf")).unwrap();
+    notebook_scenario::apply(
+        &mut editor,
+        json!([{"command":"undo","transaction":receipt["transaction"]}]),
+    );
+    let undone = editor.save("notes.adf").unwrap();
+    assert!(
+        irondocuments::document::Document::open(&undone)
+            .unwrap()
+            .to_markdown()
+            .contains("- [ ] Label samples")
+    );
+}
+
+#[test]
+fn typst_markup_conversion_agrees_across_cli_and_mcp() {
+    let mut scratch = Scratch::new("cross-surface-typst");
+    let input = scratch.path("field.typ");
+    let source = "= Field notes\n\n*Basalt* and _granite_.\n\n- First sample\n- Second sample\n";
+    std::fs::write(&input, source).unwrap();
+    let original = Editor::open(source.as_bytes(), Some("field.typ")).unwrap();
+    let document =
+        irondocuments::document::Document::open_with_hint(source.as_bytes(), Some("field.typ"))
+            .unwrap();
+    let expected = irondocuments::agent_ops::convert(&document, "field.typ", "markdown").unwrap();
+    let cli_path = scratch.path("cli.md");
+    let mcp_path = scratch.path("mcp.md");
+    let native = scratch.path("round-trip.adf");
+    let cloned = scratch.path("round-trip.typ");
+    let file = support::path_str(&input);
+    let (ok, _, stderr) = support::run_cli(&[
+        "convert",
+        file,
+        "--to",
+        "markdown",
+        "--output",
+        support::path_str(&cli_path),
+    ]);
+    assert!(ok, "{stderr}");
+    let mut mcp = Mcp::spawn(scratch.root());
+    mcp.tool(
+        "convert",
+        json!({"path":file,"to":"markdown","output":support::path_str(&mcp_path)}),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(cli_path).unwrap(), expected);
+    assert_eq!(std::fs::read(mcp_path).unwrap(), expected);
+    mcp.tool(
+        "convert",
+        json!({"path":file,"to":"adf","output":support::path_str(&native)}),
+    )
+    .unwrap();
+    let reopened = Editor::open(&std::fs::read(&native).unwrap(), None).unwrap();
+    assert_eq!(reopened.revision(), original.revision());
+    let (ok, _, stderr) = support::run_cli(&[
+        "convert",
+        support::path_str(&native),
+        "--to",
+        "typst",
+        "--output",
+        support::path_str(&cloned),
+    ]);
+    assert!(ok, "{stderr}");
+    assert_eq!(std::fs::read(cloned).unwrap(), source.as_bytes());
+}
+
+#[test]
+fn pdf_annotations_use_proposals_and_keep_the_pdf_bytes_across_surfaces() {
+    use irondocuments::{adf::MINOR_WITH_PDF_OVERLAY, document::Document};
+
+    let original = include_bytes!("../../demos/sample.pdf").as_slice();
+    let mut scratch = Scratch::new("pdf-annotations");
+    let input = scratch.path("source.pdf");
+    let pending = scratch.path("pending.adf");
+    let accepted = scratch.path("accepted.adf");
+    std::fs::write(&input, original).unwrap();
+    let mut cli = Cli::new(&scratch);
+    let mut mcp = Mcp::spawn(scratch.root());
+    let before = cli.state(&input).unwrap();
+    assert_eq!(before, mcp.state(&input).unwrap());
+    assert!(
+        before["pdf_pages"].as_u64().is_some_and(|pages| pages >= 2),
+        "{before}"
+    );
+    let hits = cli.search(&input, "trigger phrase").unwrap();
+    assert!(!hits["hits"].as_array().unwrap().is_empty(), "{hits}");
+    assert_eq!(hits, mcp.search(&input, "trigger phrase").unwrap());
+    let transaction = json!({
+        "base_revision": before["revision"],
+        "commands": [
+            {"command":"set_pdf_annotation","annotation":{"kind":"highlight","page":1,"bounds":[0.1,0.2,0.6,0.25]}},
+            {"command":"set_pdf_annotation","annotation":{"kind":"note","page":2,"anchor":[0.875,0.35],"text":"Check this paragraph."}}
+        ],
+    });
+    let cli_refusal = cli.transact(&input, &transaction, &accepted).unwrap_err();
+    assert!(cli_refusal.contains("require a proposal"), "{cli_refusal}");
+    let mcp_refusal = mcp.transact(&input, &transaction, &accepted).unwrap_err();
+    assert!(mcp_refusal.contains("require a proposal"), "{mcp_refusal}");
+    assert!(!accepted.exists());
+    let mut bad = transaction.clone();
+    bad["commands"][0]["annotation"]["page"] = json!(0);
+    assert!(
+        mcp.tool(
+            "preview_transaction",
+            json!({"path":support::path_str(&input), "transaction":bad})
+        )
+        .unwrap_err()
+        .contains("outside the PDF")
+    );
+    let propose = |output: &Path| {
+        json!({
+            "path":support::path_str(&input), "output":support::path_str(output), "transaction":transaction
+        })
+    };
+    assert!(
+        mcp.tool("propose_transaction", propose(&input))
+            .unwrap_err()
+            .contains("separate ADF output")
+    );
+    let receipt = mcp.tool("propose_transaction", propose(&pending)).unwrap();
+    let proposal = support::node_spec(&receipt["proposal"]["id"]);
+    let queued = cli.state(&pending).unwrap();
+    assert_eq!(queued["revision"], before["revision"]);
+    assert_eq!(queued["pdf_annotations"], json!([]));
+    assert_eq!(queued["proposals"].as_array().unwrap().len(), 1);
+    let mut second_agent = Editor::open(&std::fs::read(&pending).unwrap(), None).unwrap();
+    let bot = irondocuments::adf::oplog::Actor {
+        id: 17,
+        name: "second agent".into(),
+        is_agent: true,
+    };
+    let denied = second_agent
+        .accept_proposal(
+            bot,
+            EditAuthority {
+                actor: 17,
+                can_edit: true,
+            },
+            irondocuments::proposal::parse_id(&proposal).unwrap(),
+            0,
+        )
+        .unwrap_err();
+    assert!(denied.because.contains("human reviewer"));
+    let (ok, stdout, stderr) = support::run_cli(&[
+        "proposals",
+        "accept",
+        support::path_str(&pending),
+        &proposal,
+        "--output",
+        support::path_str(&accepted),
+    ]);
+    assert!(ok, "{stderr}");
+    let review: Value = serde_json::from_str(&stdout).unwrap();
+    let after = mcp.state(&accepted).unwrap();
+    assert_eq!(cli.state(&accepted).unwrap(), after);
+    assert_eq!(
+        after["pdf_annotations"][0]["bounds"],
+        json!([0.1, 0.2, 0.6, 0.25])
+    );
+    assert_eq!(after["pdf_annotations"][1]["text"], "Check this paragraph.");
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+
+    let bytes = std::fs::read(&accepted).unwrap();
+    let adf = AdfDoc::open(&bytes).unwrap();
+    assert_eq!(adf.header().version_minor, MINOR_WITH_PDF_OVERLAY);
+    assert_eq!(adf.pdf_source().unwrap(), Some(original));
+    let document = Document::open(&bytes).unwrap();
+    let original_document = Document::open(original).unwrap();
+    assert_eq!(document.page_count(), original_document.page_count());
+    assert_eq!(
+        document.display_list(2).unwrap().ops.len(),
+        original_document.display_list(2).unwrap().ops.len()
+    );
+    let mut editor = Editor::open(&bytes, None).unwrap();
+    let reviewed_transaction = &review["acceptance"]["transaction"];
+    notebook_scenario::apply(
+        &mut editor,
+        json!([{"command":"undo", "transaction":reviewed_transaction}]),
+    );
+    assert_eq!(editor.state()["pdf_annotations"], json!([]));
+    notebook_scenario::apply(
+        &mut editor,
+        json!([{"command":"redo", "transaction":reviewed_transaction}]),
+    );
+    assert_eq!(editor.state()["pdf_annotations"], after["pdf_annotations"]);
+}

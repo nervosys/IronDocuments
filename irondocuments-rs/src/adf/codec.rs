@@ -219,6 +219,8 @@ pub fn encode_section(section: &Section, table: &mut StringTable) -> Vec<u8> {
         SectionKind::Flow => 0,
         SectionKind::Slide => 1,
         SectionKind::Sheet => 2,
+        SectionKind::NotebookSection => 3,
+        SectionKind::Page => 4,
     });
     write_opt_str(&mut out, section.title.as_deref(), table);
     write_opt_page_size(&mut out, section.page_size);
@@ -236,6 +238,8 @@ pub fn decode_section(bytes: &[u8], heap: &StringHeap<'_>) -> Result<Section, Ad
         0 => SectionKind::Flow,
         1 => SectionKind::Slide,
         2 => SectionKind::Sheet,
+        3 => SectionKind::NotebookSection,
+        4 => SectionKind::Page,
         _ => return Err(AdfError::Malformed("unknown section kind")),
     };
     let title = read_opt_str(&mut reader, heap)?;

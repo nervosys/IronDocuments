@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Keep typesetting source intact in the document model. Compilation is a
 //! separate operation supplied by the desktop host.
+use std::borrow::Cow;
+
 use crate::PdfError;
 use crate::detect::Format;
 use crate::doc::{Block, Section, SemanticDoc};
@@ -36,6 +38,15 @@ pub fn text(document: &SemanticDoc, format: Format) -> Result<&str, PdfError> {
         format.label(),
         format.id()
     )))
+}
+
+/// Export exact source when present, or serialize the supported Typst markup.
+pub fn export(document: &SemanticDoc, format: Format) -> Result<Cow<'_, str>, PdfError> {
+    match text(document, format) {
+        Ok(source) => Ok(Cow::Borrowed(source)),
+        Err(_) if format == Format::Typst => crate::formats::typst::write(document).map(Cow::Owned),
+        Err(why) => Err(why),
+    }
 }
 
 #[cfg(test)]

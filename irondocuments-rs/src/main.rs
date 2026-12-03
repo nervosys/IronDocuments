@@ -113,6 +113,7 @@ enum HistoryCommands {
 /// `--bold` alone makes the scope bold in the default font and size, and clears
 /// any other look it had. To change one property and keep the rest, read the
 /// cell's look with `irondoc sheet --format json` and pass it all again.
+#[cfg(feature = "cli")]
 #[derive(clap::Args)]
 struct StyleArgs {
     /// Sheet, by name or zero-based index
@@ -175,9 +176,24 @@ struct StyleArgs {
 }
 
 // Parsed once at startup, so the size of the largest variant costs nothing.
+#[cfg(feature = "cli")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Commands {
+    /// Create a blank notebook in a new ADF file.
+    #[command(name = "create_notebook")]
+    CreateNotebook {
+        #[arg(short, long)]
+        output: String,
+        #[arg(long, default_value = "Untitled")]
+        title: String,
+    },
+    /// Read notebook sections and pages with stable identities (notebooks only)
+    #[command(name = "get_notebook")]
+    GetNotebook { file: String },
+    /// Search titles and content across all notebook pages (notebooks only)
+    #[command(name = "search_notebook")]
+    SearchNotebook { file: String, query: String },
     /// Inspect editable block IDs, typed cells and the complete revision token
     State { file: String },
     /// Preview or apply a typed transaction; committed output is native ADF
@@ -515,6 +531,12 @@ enum Commands {
         /// Target format: adf, markdown, html, json, text, csv, xlsx, ods, docx, pptx, typst or latex
         #[arg(short, long, default_value = "markdown")]
         to: String,
+        /// Export one note page to Markdown or HTML. Uses the stable ID from get_notebook.
+        #[arg(long, conflicts_with = "note_section")]
+        note_page: Option<u32>,
+        /// Export one notebook section to Markdown or HTML. Uses the stable ID from get_notebook.
+        #[arg(long)]
+        note_section: Option<u32>,
         /// Drop hidden text (prompt-injection defense)
         #[arg(long)]
         sanitize: bool,
@@ -605,6 +627,9 @@ fn run_cli() {
         let cli = Cli::parse();
 
         let result = match cli.command {
+            Commands::CreateNotebook { output, title } => cmd_create_notebook(&output, &title),
+            Commands::GetNotebook { file } => cmd_notebook(&file, None),
+            Commands::SearchNotebook { file, query } => cmd_notebook(&file, Some(&query)),
             Commands::State { file } => cmd_edit_state(&file),
             Commands::Transaction {
                 file,
@@ -734,9 +759,12 @@ fn run_cli() {
             Commands::Convert {
                 file,
                 to,
+                note_page,
+                note_section,
                 sanitize,
                 output,
-            } => cmd_convert(&file, &to, sanitize, output.as_deref()),
+            } => irondocuments::notebook::ExportScope::from_ids(note_page, note_section)
+                .and_then(|scope| cmd_convert(&file, &to, sanitize, output.as_deref(), scope)),
             Commands::Recover { file, output } => cmd_recover(&file, output.as_deref()),
             Commands::Compact {
                 file,
@@ -1551,7 +1579,13 @@ fn cmd_verify(
 }
 
 #[cfg(feature = "cli")]
-fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Result<(), PdfError> {
+fn cmd_convert(
+    file: &str,
+    to: &str,
+    sanitize: bool,
+    output: Option<&str>,
+    scope: Option<irondocuments::notebook::ExportScope>,
+) -> Result<(), PdfError> {
     let document = load_document(file)?;
     let document = if sanitize {
         document.sanitized()
@@ -1559,19 +1593,57 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
         document
     };
 
-    // Bytes rather than a String: every target but one is text, but ADF is
-    // binary, and widening the type is cleaner than a parallel code path.
-    let result: Vec<u8> = match to.to_ascii_lowercase().as_str() {
+    let result = if let Some(scope) = scope {
+        irondocuments::agent_ops::convert_notebook(&document, scope, to)?.into_bytes()
+    } else {
+        convert_bytes(&document, file, to, sanitize)?
+    };
+
+    match output {
+        // Native ADF is read back and verified before it replaces the target.
+        Some(path) if to.eq_ignore_ascii_case("adf") => {
+            irondocuments::file_io::write_atomic_checked(
+                std::path::Path::new(path),
+                &result,
+                &irondocuments::file_io::verify_adf,
+            )?
+        }
+        Some(path) => irondocuments::file_io::write_atomic(std::path::Path::new(path), &result)?,
+        // Binary on stdout would corrupt a terminal, and piping it is what
+        // `--output` is for.
+        None if ["adf", "xlsx", "ods", "docx", "pptx"]
+            .iter()
+            .any(|format| to.eq_ignore_ascii_case(format)) =>
+        {
+            return Err(PdfError::Unsupported(format!(
+                "{} is binary; use --output to write it to a file",
+                to.to_uppercase()
+            )));
+        }
+        None => println!("{}", String::from_utf8_lossy(&result)),
+    }
+    eprintln!("Converted {} → {}", document.format().label(), to);
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn convert_bytes(
+    document: &Document,
+    file: &str,
+    to: &str,
+    sanitize: bool,
+) -> Result<Vec<u8>, PdfError> {
+    Ok(match to.to_ascii_lowercase().as_str() {
         "xlsx" | "ods" | "csv" if sanitize => return Err(PdfError::Unsupported(
             "typed workbook sanitization is not implemented; inspect the workbook before exporting"
                 .into(),
         )),
         "xlsx" | "ods" | "csv" | "docx" | "pptx" | "typ" | "typst" | "tex" | "latex" => {
-            irondocuments::agent_ops::convert(&document, file, to)?
+            irondocuments::agent_ops::convert(document, file, to)?
         }
-        "markdown" | "md" | "gfm" => document.to_markdown().into_bytes(),
-        "html" => document.to_html().into_bytes(),
-        "text" | "txt" => document.extract_text().into_bytes(),
+        "markdown" | "md" | "gfm" | "html" | "text" | "txt" => {
+            irondocuments::agent_ops::convert(document, file, to)?
+        }
         "json" => serde_json::to_string_pretty(&document.extract_all(500, 50))
             .map_err(|e| PdfError::ExportError(e.to_string()))?
             .into_bytes(),
@@ -1604,33 +1676,7 @@ fn cmd_convert(file: &str, to: &str, sanitize: bool, output: Option<&str>) -> Re
                 "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods, docx, pptx, typst or latex)"
             )));
         }
-    };
-
-    match output {
-        // Native ADF is read back and verified before it replaces the target.
-        Some(path) if to.eq_ignore_ascii_case("adf") => {
-            irondocuments::file_io::write_atomic_checked(
-                std::path::Path::new(path),
-                &result,
-                &irondocuments::file_io::verify_adf,
-            )?
-        }
-        Some(path) => irondocuments::file_io::write_atomic(std::path::Path::new(path), &result)?,
-        // Binary on stdout would corrupt a terminal, and piping it is what
-        // `--output` is for.
-        None if ["adf", "xlsx", "ods", "docx", "pptx"]
-            .iter()
-            .any(|format| to.eq_ignore_ascii_case(format)) =>
-        {
-            return Err(PdfError::Unsupported(format!(
-                "{} is binary; use --output to write it to a file",
-                to.to_uppercase()
-            )));
-        }
-        None => println!("{}", String::from_utf8_lossy(&result)),
-    }
-    eprintln!("Converted {} → {}", document.format().label(), to);
-    Ok(())
+    })
 }
 
 /// Salvage a damaged ADF document. The input is only read. The output is
@@ -1725,6 +1771,34 @@ fn cmd_compact(
         serde_json::to_string_pretty(&json).map_err(|e| PdfError::ExportError(e.to_string()))?
     );
     Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_create_notebook(output: &str, title: &str) -> Result<(), PdfError> {
+    let bytes = irondocuments::notebook::Notebook::new_file(title)
+        .map_err(|why| PdfError::Unsupported(why.into()))?;
+    irondocuments::file_io::create_atomic_checked(
+        std::path::Path::new(output),
+        &bytes,
+        &irondocuments::file_io::verify_adf,
+    )?;
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_notebook(file: &str, query: Option<&str>) -> Result<(), PdfError> {
+    let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    if let Some(query) = query {
+        let hits = editor
+            .search_notebook(query)
+            .map_err(|why| PdfError::Unsupported(why.into()))?;
+        print_json(&serde_json::json!({"revision": editor.revision(), "hits": hits}))
+    } else {
+        let notebook = editor
+            .notebook()
+            .ok_or_else(|| PdfError::Unsupported("this document is not a notebook".into()))?;
+        print_json(&serde_json::json!({"revision": editor.revision(), "notebook": notebook}))
+    }
 }
 
 #[cfg(feature = "cli")]
@@ -1839,7 +1913,7 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
                 .accept_proposal(reviewer(), authority, id, now_millis())
                 .map_err(refused)?;
             let bytes = editor.save(&file)?;
-            guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+            guard.write_adf(&bytes)?;
             print_json(
                 &serde_json::json!({"acceptance": acceptance, "path": output, "bytes": bytes.len()}),
             )
@@ -1861,7 +1935,7 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
                 .reject_proposal(reviewer(), authority, id, &reason, now_millis())
                 .map_err(refused)?;
             let bytes = editor.save(&file)?;
-            guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+            guard.write_adf(&bytes)?;
             print_json(
                 &serde_json::json!({"rejection": rejection, "path": output, "bytes": bytes.len()}),
             )
@@ -1879,7 +1953,7 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
                 .withdraw_proposal(proposer, authority, id, now_millis())
                 .map_err(refused)?;
             let bytes = editor.save(&file)?;
-            guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+            guard.write_adf(&bytes)?;
             print_json(
                 &serde_json::json!({"withdrawal": withdrawal, "path": output, "bytes": bytes.len()}),
             )
@@ -1903,6 +1977,7 @@ fn cmd_transaction(
 
 /// Preview, apply or propose a typed transaction request against `file`. The
 /// one path for `transaction` and `style`, so both behave alike.
+#[cfg(feature = "cli")]
 fn run_transaction(
     file: &str,
     value: &serde_json::Value,
@@ -1940,7 +2015,7 @@ fn run_transaction(
         let bytes = editor.save(file)?;
         guard
             .expect("proposal acquired its output guard")
-            .write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+            .write_adf(&bytes)?;
         serde_json::json!({"proposal":receipt,"path":destination,"bytes":bytes.len()})
     } else if preview {
         serde_json::json!({"preview":editor.preview(actor,authority,transaction).map_err(|r|PdfError::Unsupported(r.because))?})
@@ -1954,7 +2029,7 @@ fn run_transaction(
         let bytes = editor.save(file)?;
         guard
             .expect("commit acquired its output guard")
-            .write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
+            .write_adf(&bytes)?;
         serde_json::json!({"receipt":receipt,"path":destination,"bytes":bytes.len()})
     };
     println!(

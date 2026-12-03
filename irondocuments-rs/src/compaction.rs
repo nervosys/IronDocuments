@@ -174,6 +174,11 @@ pub fn compact_with(
         ));
     }
     let adf = AdfDoc::open(bytes)?;
+    if adf.pdf_source()?.is_some() {
+        return Err(PdfError::Unsupported(
+            "compaction does not yet support PDF annotation overlays".into(),
+        ));
+    }
     let profile = adf.profile();
     let profile_name = match profile {
         Profile::Document => "document",
@@ -286,6 +291,15 @@ pub fn compact_with(
         .collect();
     report.idempotency_records_retained = retries.len();
 
+    if log
+        .ops()
+        .any(|op| matches!(op.change, Change::NotebookStructure { .. }))
+    {
+        return Err(PdfError::Unsupported(
+            "compacting a notebook with section or page edits would change its stable identities"
+                .into(),
+        ));
+    }
     let keep = kept_operations(&log, &by_id, cut, &kept_transactions, profile);
     let winning = if profile == Profile::Document {
         log.winning_blocks()

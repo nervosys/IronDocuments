@@ -109,7 +109,10 @@ fn path_schema(extra: Value, required_extra: &[&str]) -> Value {
 
 pub fn tool_defs() -> Vec<Value> {
     vec![
-        json!({"name":"edit_state","description":"Read editable root block IDs, typed workbook cells, and a clock-free schema-3 revision token. Prose editing covers the first section.","inputSchema":path_schema(json!({}),&[])}),
+        json!({"name":"create_notebook","description":"Create a blank notebook in a new confined ADF output file.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"output":{"type":"string"}},"required":["output"]}}),
+        json!({"name":"get_notebook","description":"Read notebook sections and pages with stable IDs. Propose hierarchy changes using edit_notebook and page content using block commands.","inputSchema":path_schema(json!({}),&[])}),
+        json!({"name":"search_notebook","description":"Search note titles and blocks on every page.","inputSchema":path_schema(json!({"query":{"type":"string"}}),&["query"])}),
+        json!({"name":"edit_state","description":"Read editable block IDs, typed workbook cells, or PDF annotation IDs and overlay coordinates, with a clock-free schema-3 revision token.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"}}),&["transaction"])}),
         json!({"name":"get_cell_author","description":"Report who last wrote one cell. known is false when the cell is as imported, or when rows, columns, merges or sheets changed after the last write. Read-only.","inputSchema":path_schema(json!({"sheet":{"type":"integer","description":"Zero-based sheet index"},"row":{"type":"integer","description":"Zero-based row"},"column":{"type":"integer","description":"Zero-based column"}}),&["sheet","row","column"])}),
         json!({"name":"history_conflicts","description":"Report whether one recorded edit can be undone now, and the later edits still in effect that touch the same blocks or cells (each with its transaction id and overlapping targets). An undo of an edit in a typing unit reverts the whole unit, and names the unit's latest transaction. Read-only.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"Transaction id of the edit, {counter, actor}, as given by edit_state history","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]}}),&["transaction"])}),
@@ -156,9 +159,11 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "convert",
-            "description": "Convert a document to ADF, markdown, HTML, text or JSON, or export a typed workbook to CSV or XLSX. ADF records import provenance and retrieval indexes. Binary ADF and XLSX output requires a confined output path. XLSX preserves modeled workbook fields only.",
+            "description": "Convert a document to ADF, Markdown, HTML, text, JSON or Typst markup, or export a typed workbook to CSV or XLSX. Typst source can also be exported verbatim. ADF records import provenance and retrieval indexes. Binary ADF and XLSX output requires a confined output path. XLSX preserves modeled workbook fields only.",
             "inputSchema": path_schema(json!({
-                "to": { "type": "string", "description": "adf | markdown | html | text | json | csv | xlsx | ods | docx | pptx (presentations: titles, text, pictures, frames and speaker notes; anything else is refused by name). ODS writes literal typed cells and visibility only; unsupported modeled fields are refused. XLSX writes typed workbook fields only; charts, macros, pivots and drawings are not preserved. CSV requires one worksheet. DOCX writes prose runs, headings, simple lists and tables; unimplemented content is refused." },
+                "to": { "type": "string", "description": "adf | markdown | html | text | json | csv | xlsx | ods | docx | typst | latex | pptx (presentations: titles, text, pictures, frames and speaker notes; anything else is refused by name). ODS writes literal typed cells and visibility only; unsupported modeled fields are refused. XLSX writes typed workbook fields only; charts, macros, pivots and drawings are not preserved. CSV requires one worksheet. DOCX writes prose runs, headings, simple lists and tables; unimplemented content is refused." },
+                "note_page": { "type": "integer", "minimum": 0, "maximum": u32::MAX, "description": "Stable note page ID from get_notebook. Markdown or HTML only. Cannot be combined with note_section." },
+                "note_section": { "type": "integer", "minimum": 0, "maximum": u32::MAX, "description": "Stable notebook section ID from get_notebook. Markdown or HTML only. Cannot be combined with note_page." },
                 "output": { "type": "string", "description": "Path to write to. Required for adf, which is binary." }
             }), &["to"])
         }),
@@ -294,6 +299,27 @@ fn run_tool_in(
         return compact_tool(args, sandbox);
     }
 
+    #[cfg(target_arch = "wasm32")]
+    if name == "create_notebook" {
+        return Err("filesystem output is unavailable in the browser".into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if name == "create_notebook" {
+        let output = args
+            .get("output")
+            .and_then(Value::as_str)
+            .ok_or("missing required argument: output")?;
+        let target = sandbox.resolve_write(output)?;
+        let title = args
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Untitled");
+        let bytes = crate::notebook::Notebook::new_file(title)?;
+        crate::file_io::create_atomic_checked(&target, &bytes, &crate::file_io::verify_adf)
+            .map_err(|error| error.to_string())?;
+        return to_json(&json!({"output":output,"bytes":bytes.len()}));
+    }
+
     let path = args
         .get("path")
         .and_then(|p| p.as_str())
@@ -324,6 +350,8 @@ fn run_tool_in(
     if matches!(
         name,
         "edit_state"
+            | "get_notebook"
+            | "search_notebook"
             | "preview_transaction"
             | "execute_transaction"
             | "list_proposals"
@@ -336,6 +364,19 @@ fn run_tool_in(
         let editor = crate::editing::Editor::from_document(document).map_err(|e| e.to_string())?;
         if name == "edit_state" {
             return to_json(&editor.state());
+        }
+        if name == "get_notebook" {
+            let notebook = editor.notebook().ok_or("this document is not a notebook")?;
+            return to_json(&json!({"revision":editor.revision(),"notebook":notebook}));
+        }
+        if name == "search_notebook" {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .ok_or("missing required argument: query")?;
+            return to_json(
+                &json!({"revision":editor.revision(),"hits":editor.search_notebook(query)?}),
+            );
         }
         if name == "get_cell_author" {
             let number = |key: &str| {
@@ -406,7 +447,7 @@ fn run_tool_in(
                 output_guard
                     .take()
                     .expect("resolution acquired its output guard")
-                    .write_checked(&bytes, &crate::file_io::verify_adf)
+                    .write_adf(&bytes)
                     .map_err(|e| format!("cannot write {output}: {e}"))?;
                 return to_json(
                     &serde_json::json!({"withdrawn":id,"path":output,"bytes":bytes.len()}),
@@ -467,7 +508,7 @@ fn run_tool_in(
                 output_guard
                     .take()
                     .expect("proposal acquired its output guard")
-                    .write_checked(&bytes, &crate::file_io::verify_adf)
+                    .write_adf(&bytes)
                     .map_err(|e| format!("cannot write {output}: {e}"))?;
                 return to_json(
                     &serde_json::json!({"proposal":receipt,"path":output,"bytes":bytes.len()}),
@@ -545,8 +586,15 @@ fn run_tool_in(
                 .get("to")
                 .and_then(|t| t.as_str())
                 .ok_or_else(|| "missing required argument: to".to_string())?;
-            let bytes =
-                crate::agent_ops::convert(&document, path, to).map_err(|e| e.to_string())?;
+            let scope =
+                crate::notebook::ExportScope::from_parameters(args).map_err(|e| e.to_string())?;
+            let bytes = match scope {
+                Some(scope) => {
+                    crate::agent_ops::convert_notebook(&document, scope, to).map(String::into_bytes)
+                }
+                None => crate::agent_ops::convert(&document, path, to),
+            }
+            .map_err(|e| e.to_string())?;
 
             match args.get("output").and_then(|o| o.as_str()) {
                 Some(out) => {
@@ -590,13 +638,20 @@ fn run_tool_in(
                 .get("sanitize")
                 .and_then(|s| s.as_bool())
                 .unwrap_or(false);
-            Ok(if sanitize {
-                document.sanitized().to_markdown()
+            let document = if sanitize {
+                document.sanitized()
             } else {
-                document.to_markdown()
-            })
+                document
+            };
+            let bytes = crate::agent_ops::convert(&document, path, "markdown")
+                .map_err(|why| why.to_string())?;
+            String::from_utf8(bytes).map_err(|why| why.to_string())
         }
-        "html" => Ok(document.to_html()),
+        "html" => {
+            let bytes = crate::agent_ops::convert(&document, path, "html")
+                .map_err(|why| why.to_string())?;
+            String::from_utf8(bytes).map_err(|why| why.to_string())
+        }
         "layout" => to_json(&document.to_structured().map_err(|e| e.to_string())?),
         "tables" => to_json(&document.tables()),
         "figures" => to_json(&document.figures().map_err(|e| e.to_string())?),

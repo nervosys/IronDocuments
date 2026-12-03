@@ -126,6 +126,28 @@ impl WriteGuard {
         self.commit(bytes, Some(verify))
     }
 
+    /// Save native edits without replacing a PDF with its annotation overlay.
+    pub fn write_adf(self, bytes: &[u8]) -> io::Result<()> {
+        if self.original != FileVersion::absent() {
+            let mut header = Vec::with_capacity(1024);
+            File::open(&self.path)?
+                .take(1024)
+                .read_to_end(&mut header)?;
+            if matches!(
+                crate::detect::detect(&header, None),
+                Ok(crate::detect::Format::Pdf)
+            ) {
+                let adf = crate::adf::AdfDoc::open(bytes).map_err(io::Error::other)?;
+                if adf.pdf_source().map_err(io::Error::other)?.is_some() {
+                    return Err(io::Error::other(
+                        "choose a separate ADF output for PDF annotations",
+                    ));
+                }
+            }
+        }
+        self.write_checked(bytes, &verify_adf)
+    }
+
     fn commit(self, bytes: &[u8], verify: Option<Verifier<'_>>) -> io::Result<()> {
         let staged = stage(&self.path, bytes, &write_all, verify, false)?;
         staged.commit(|| {

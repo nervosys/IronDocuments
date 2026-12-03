@@ -435,6 +435,25 @@ impl<'a> AdfDoc<'a> {
         TermIndex::parse(self.chunk(ChunkKind::TermIndex, 0)?).ok()
     }
 
+    /// Exact original PDF bytes for an annotation overlay.
+    pub fn pdf_source(&self) -> Result<Option<&[u8]>, AdfError> {
+        let count = self.count_of(ChunkKind::PdfSource);
+        if count == 0 {
+            return Ok(None);
+        }
+        if count != 1
+            || self.profile() != Profile::Document
+            || self.header.version_minor < super::MINOR_WITH_PDF_OVERLAY
+        {
+            return Err(AdfError::Malformed(
+                "invalid PDF overlay profile, version or source count",
+            ));
+        }
+        self.chunk(ChunkKind::PdfSource, 0)
+            .map(Some)
+            .ok_or(AdfError::Malformed("invalid PDF source chunk ID"))
+    }
+
     /// The edit log.
     pub fn oplog(&self) -> Result<OpLog, AdfError> {
         if self.header.oplog_len == 0 {
@@ -445,7 +464,13 @@ impl<'a> AdfDoc<'a> {
             .checked_add(self.header.oplog_len as usize)
             .ok_or(AdfError::Truncated)?;
         let bytes = self.bytes.get(start..end).ok_or(AdfError::Truncated)?;
-        OpLog::parse(bytes)
+        let log = OpLog::parse(bytes)?;
+        if log.has_pdf_annotations() && self.pdf_source()?.is_none() {
+            return Err(AdfError::Malformed(
+                "PDF annotations require an embedded PDF source",
+            ));
+        }
+        Ok(log)
     }
 
     /// Full-text search over the embedded term index.
@@ -618,6 +643,20 @@ impl<'a> AdfDoc<'a> {
         // A section the log does not address keeps its snapshot, and so do
         // typed workbook cells.
         let log = self.oplog()?;
+        if let Some(base) = crate::notebook::Notebook::from_sections(&document.sections)
+            .map_err(AdfError::Malformed)?
+        {
+            if self.profile() != Profile::Document
+                || self.header.version_minor < super::MINOR_WITH_NOTEBOOKS
+            {
+                return Err(AdfError::Malformed("invalid notebook profile or version"));
+            }
+            base.replay(&log).materialize(&mut document, &log);
+            return Ok(document);
+        }
+        if log.has_notebook_structure() {
+            return Err(AdfError::Malformed("notebook edit without a notebook"));
+        }
         if !log.is_empty() && self.profile() == Profile::Document {
             for (section, live) in log.sections_with_ids() {
                 let blocks: Vec<crate::doc::Block> =

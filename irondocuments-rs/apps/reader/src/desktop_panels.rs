@@ -218,6 +218,23 @@ impl App {
         match session.preview_proposal(id) {
             Err(_) => lines.push("The preview is not available.".into()),
             Ok(preview) => lines.extend(preview.diff.iter().map(|change| match change {
+                C::PdfAnnotation { before, after, .. } => {
+                    use irondocuments::pdf_overlay::Annotation;
+                    let (verb, item) = match (before, after) {
+                        (Some(_), Some(item)) => ("Update", item),
+                        (None, Some(item)) => ("Add", item),
+                        (Some(item), None) => ("Remove", item),
+                        (None, None) => return "No PDF annotation change".into(),
+                    };
+                    match item {
+                        Annotation::Highlight { page, .. } => {
+                            format!("{verb} highlight on page {page}")
+                        }
+                        Annotation::Note { page, text, .. } => {
+                            format!("{verb} note on page {page} · {text}")
+                        }
+                    }
+                }
                 C::Block { before, after, .. } => {
                     let text = |block: &Option<Box<irondocuments::doc::Block>>| {
                         block.as_ref().map_or("(none)".to_string(), |b| {
@@ -649,9 +666,30 @@ fn describe(session: &super::Session, command: &Command) -> Option<String> {
         )
     };
     Some(match command {
+        Command::EditNotebook { edit } => {
+            use irondocuments::notebook::NotebookEdit::*;
+            match edit {
+                AddSection { title, .. } => format!("Add notebook section {title}"),
+                AddPage { title, .. } => format!("Add note page {title}"),
+                RemoveSection { id } => format!("Remove notebook section {id}"),
+                RemovePage { id } => format!("Remove note page {id}"),
+                RenameSection { title, .. } => format!("Rename notebook section to {title}"),
+                RenamePage { title, .. } => format!("Rename note page to {title}"),
+                ToggleTag { tag, .. } => format!("Toggle note tag {tag}"),
+            }
+        }
+        Command::SetNoteTask { checked, .. } => {
+            if *checked {
+                "Complete task".into()
+            } else {
+                "Reopen task".into()
+            }
+        }
         Command::InsertBlock { .. }
         | Command::ReplaceBlock { .. }
         | Command::DeleteBlock { .. }
+        | Command::SetPdfAnnotation { .. }
+        | Command::RemovePdfAnnotation { .. }
         | Command::SetCell { .. }
         | Command::ClearCell { .. }
         | Command::SetStyle { .. } => return None,

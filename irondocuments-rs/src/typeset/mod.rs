@@ -74,6 +74,8 @@ const MAX_PAGES: usize = 20_000;
 /// page number can index any of them.
 #[derive(Debug, Default)]
 pub struct Typeset {
+    /// One-based first rendered page for each authored section, when visible.
+    pub section_starts: Vec<Option<usize>>,
     pub page_sizes: Vec<PageSize>,
     pub edit_regions: Vec<Vec<EditRegion>>,
     pub pages: Vec<PdfPage>,
@@ -154,6 +156,11 @@ pub fn typeset(document: &SemanticDoc) -> Typeset {
     let mut output = Typeset::default();
 
     for (section_index, section) in document.sections.iter().enumerate() {
+        if section.kind == SectionKind::NotebookSection {
+            output.section_starts.push(None);
+            continue;
+        }
+        let first = output.pages.len();
         let geometry = section.page_size.unwrap_or_default();
         let mut flow = Flow::new(document, geometry.content_width());
         flow.positioned = section.kind == SectionKind::Slide;
@@ -210,8 +217,11 @@ pub fn typeset(document: &SemanticDoc) -> Typeset {
         let items = flow.finish();
         // A slide or worksheet is one authored page; only a reflowable section
         // is broken across pages by the typesetter.
-        let single_page = section.kind != SectionKind::Flow;
+        let single_page = matches!(section.kind, SectionKind::Slide | SectionKind::Sheet);
         paginate(items, geometry, single_page, document, &mut output);
+        output
+            .section_starts
+            .push((output.pages.len() > first).then_some(first + 1));
     }
 
     // The notes come after the body, as they do in every rendering of it.

@@ -34,6 +34,8 @@ use super::{
 /// reader would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_pdf_annotations() => super::MINOR_WITH_PDF_OVERLAY,
+        Some(log) if log.has_notebook_structure() => super::MINOR_WITH_NOTEBOOKS,
         Some(log) if log.has_frames() => super::MINOR_WITH_FRAMES,
         Some(log) if log.has_sheet_layout() => super::MINOR_WITH_SHEET_LAYOUT,
         Some(log) if log.has_slide_structure() => super::MINOR_WITH_SLIDE_STRUCTURE,
@@ -65,6 +67,7 @@ pub struct AdfWriter {
     profile: Profile,
     /// Set when the written content holds a slide frame.
     frames: bool,
+    notebook: bool,
 }
 
 #[derive(Debug)]
@@ -103,6 +106,19 @@ impl AdfWriter {
         self
     }
 
+    /// Attach the exact PDF bytes that the annotation history is anchored to.
+    pub(crate) fn with_pdf_source(mut self, bytes: &[u8]) -> Result<Self, crate::PdfError> {
+        u32::try_from(bytes.len()).map_err(|_| {
+            crate::PdfError::Unsupported("the original PDF exceeds the ADF chunk size limit".into())
+        })?;
+        self.chunks.push(PendingChunk {
+            kind: ChunkKind::PdfSource,
+            id: 0,
+            payload: bytes.to_vec(),
+        });
+        Ok(self)
+    }
+
     /// Attach embeddings, one row per retrieval chunk.
     pub fn with_embeddings(mut self, dim: usize, rows: Vec<Vec<f32>>) -> AdfWriter {
         self.embeddings = Some((dim, rows));
@@ -128,6 +144,10 @@ impl AdfWriter {
             payload: meta,
         });
 
+        self.notebook = document
+            .sections
+            .iter()
+            .any(|section| section.kind.is_notebook());
         self.frames = document
             .sections
             .iter()
@@ -373,7 +393,10 @@ impl AdfWriter {
             // Compression is per chunk and only kept when it wins. Asset bytes
             // are usually already-compressed JPEG or PNG, where deflate costs
             // time and adds bytes.
-            let (bytes, flags) = match self.compress && chunk.payload.len() > 128 {
+            let (bytes, flags) = match self.compress
+                && chunk.kind != ChunkKind::PdfSource
+                && chunk.payload.len() > 128
+            {
                 true => {
                     let deflated = miniz_oxide::deflate::compress_to_vec(&chunk.payload, 6);
                     if deflated.len() < chunk.payload.len() {
@@ -417,11 +440,20 @@ impl AdfWriter {
 
         let mut header = Header {
             version_major: VERSION_MAJOR,
-            version_minor: minor_for(self.oplog.as_ref()).max(if self.frames {
-                super::MINOR_WITH_FRAMES
-            } else {
-                0
-            }),
+            version_minor: minor_for(self.oplog.as_ref()).max(
+                if entries
+                    .iter()
+                    .any(|entry| entry.kind == ChunkKind::PdfSource)
+                {
+                    super::MINOR_WITH_PDF_OVERLAY
+                } else if self.notebook {
+                    super::MINOR_WITH_NOTEBOOKS
+                } else if self.frames {
+                    super::MINOR_WITH_FRAMES
+                } else {
+                    0
+                },
+            ),
             flags: 0,
             chunk_count: entries.len() as u32,
             chunk_table_offset,

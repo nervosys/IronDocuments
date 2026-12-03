@@ -416,7 +416,8 @@ fn detect_known_unsupported(data: &[u8]) -> Option<&'static str> {
 }
 
 fn hinted_format(hint: Option<&str>) -> Option<Format> {
-    hint.and_then(Format::from_path).or_else(|| hint.and_then(Format::from_id))
+    hint.and_then(Format::from_path)
+        .or_else(|| hint.and_then(Format::from_id))
 }
 
 /// Classify text content that carries no binary signature.

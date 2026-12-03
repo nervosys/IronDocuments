@@ -82,7 +82,11 @@ fn xls_names_workbook_protection_when_the_globals_lock_it() {
         Some("workbook protection not imported; the structure opens unlocked"),
         "{protected:?}"
     );
-    assert_eq!(protected.len(), notes("silent.xls").len() + 1, "{protected:?}");
+    assert_eq!(
+        protected.len(),
+        notes("silent.xls").len() + 1,
+        "{protected:?}"
+    );
 }
 
 #[test]

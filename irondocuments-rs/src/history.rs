@@ -116,9 +116,11 @@ pub fn cell_author(log: &OpLog, sheet: u32, row: u32, column: u32) -> Option<(u6
             {
                 last = Some((op.author, op.timestamp));
             }
-            Change::ClearCell { sheet: s, row: r, column: c }
-                if (*s, *r, *c) == (sheet, row, column) =>
-            {
+            Change::ClearCell {
+                sheet: s,
+                row: r,
+                column: c,
+            } if (*s, *r, *c) == (sheet, row, column) => {
                 last = Some((op.author, op.timestamp));
             }
             Change::Structure { sheet: s, .. } | Change::MergeCells { sheet: s, .. }
@@ -126,8 +128,7 @@ pub fn cell_author(log: &OpLog, sheet: u32, row: u32, column: u32) -> Option<(u6
             {
                 last = None;
             }
-            Change::SheetStructure { edit, .. } if !edit.keeps_addresses() =>
-            {
+            Change::SheetStructure { edit, .. } if !edit.keeps_addresses() => {
                 last = None;
             }
             _ => {}
@@ -220,7 +221,10 @@ fn members<'a>(log: &'a OpLog, target: &'a Op, entry: &'a Entry) -> Vec<(&'a Op,
             .filter_map(|op| match &op.change {
                 Change::Transaction { entry }
                     if entry.action == Action::Edit
-                        && entry.coalesce.as_ref().is_some_and(|g| g.unit == grouping.unit) =>
+                        && entry
+                            .coalesce
+                            .as_ref()
+                            .is_some_and(|g| g.unit == grouping.unit) =>
                 {
                     Some((op, entry))
                 }
@@ -479,7 +483,9 @@ pub fn expand(
     let expected = if undo {
         entry.after
     } else {
-        edits.first().map_or(entry.before, |(_, first)| first.before)
+        edits
+            .first()
+            .map_or(entry.before, |(_, first)| first.before)
     };
     // An overlapping later edit that stands is a conflict even when the state of
     // this edit's touches still matches: an undo that restores that state moves
@@ -693,7 +699,16 @@ pub fn fingerprint(
         .into_iter()
         .filter(|key| !matches!(key, Touch::Slide(_)))
         .collect();
-    let base = digest_of(rest, |id| blocks.iter().find(|(node, _)| *node == id).map(|(_, block)| block), workbook);
+    let base = digest_of(
+        rest,
+        |id| {
+            blocks
+                .iter()
+                .find(|(node, _)| *node == id)
+                .map(|(_, block)| block)
+        },
+        workbook,
+    );
     if !touches_slides {
         return base;
     }

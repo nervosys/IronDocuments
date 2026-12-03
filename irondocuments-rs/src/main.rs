@@ -1515,7 +1515,10 @@ fn cmd_verify(
             }
             if let Some(now) = verdict["current_block"].as_u64() {
                 let moved = verdict["moved"].as_bool().unwrap_or(false);
-                println!("  now at block {now}{}", if moved { " (moved)" } else { "" });
+                println!(
+                    "  now at block {now}{}",
+                    if moved { " (moved)" } else { "" }
+                );
             }
             if verdict["provenance"]["edited_since_import"].as_bool() == Some(true) {
                 println!("  edited since import");
@@ -1739,9 +1742,16 @@ fn cmd_edit_state(file: &str) -> Result<(), PdfError> {
 #[cfg(feature = "cli")]
 fn cmd_history(action: HistoryCommands) -> Result<(), PdfError> {
     match action {
-        HistoryCommands::CellAuthor { file, sheet, row, column } => {
+        HistoryCommands::CellAuthor {
+            file,
+            sheet,
+            row,
+            column,
+        } => {
             let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
-            let author = editor.cell_author(sheet, row, column).map_err(PdfError::Unsupported)?;
+            let author = editor
+                .cell_author(sheet, row, column)
+                .map_err(PdfError::Unsupported)?;
             print_json(&author)
         }
         HistoryCommands::Conflicts { file, transaction } => {
@@ -1778,8 +1788,9 @@ fn now_millis() -> u64 {
 
 #[cfg(feature = "cli")]
 fn proposal_id(text: &str) -> Result<irondocuments::id::NodeId, PdfError> {
-    irondocuments::proposal::parse_id(text)
-        .ok_or_else(|| PdfError::Unsupported(format!("{text} is not a proposal id; use counter:actor")))
+    irondocuments::proposal::parse_id(text).ok_or_else(|| {
+        PdfError::Unsupported(format!("{text} is not a proposal id; use counter:actor"))
+    })
 }
 
 #[cfg(feature = "cli")]
@@ -1829,7 +1840,9 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
                 .map_err(refused)?;
             let bytes = editor.save(&file)?;
             guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
-            print_json(&serde_json::json!({"acceptance": acceptance, "path": output, "bytes": bytes.len()}))
+            print_json(
+                &serde_json::json!({"acceptance": acceptance, "path": output, "bytes": bytes.len()}),
+            )
         }
         ProposalCommands::Reject {
             file,
@@ -1849,7 +1862,9 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
                 .map_err(refused)?;
             let bytes = editor.save(&file)?;
             guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
-            print_json(&serde_json::json!({"rejection": rejection, "path": output, "bytes": bytes.len()}))
+            print_json(
+                &serde_json::json!({"rejection": rejection, "path": output, "bytes": bytes.len()}),
+            )
         }
         ProposalCommands::Withdraw { file, id, output } => {
             let id = proposal_id(&id)?;
@@ -1865,7 +1880,9 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
                 .map_err(refused)?;
             let bytes = editor.save(&file)?;
             guard.write_checked(&bytes, &irondocuments::file_io::verify_adf)?;
-            print_json(&serde_json::json!({"withdrawal": withdrawal, "path": output, "bytes": bytes.len()}))
+            print_json(
+                &serde_json::json!({"withdrawal": withdrawal, "path": output, "bytes": bytes.len()}),
+            )
         }
     }
 }
@@ -1915,9 +1932,8 @@ fn run_transaction(
     let transaction = irondocuments::editing::request(value, actor.id, timestamp)
         .map_err(|r| PdfError::Unsupported(r.because))?;
     let response = if propose {
-        let destination = output.ok_or_else(|| {
-            PdfError::Unsupported("a proposal is written to --output".into())
-        })?;
+        let destination = output
+            .ok_or_else(|| PdfError::Unsupported("a proposal is written to --output".into()))?;
         let receipt = editor
             .propose(actor, authority, transaction, rationale.unwrap_or(""))
             .map_err(refused)?;
@@ -1965,8 +1981,15 @@ fn cmd_style(
         .sheets
         .iter()
         .position(|other| other.name == args.sheet)
-        .or_else(|| args.sheet.parse::<usize>().ok().filter(|i| *i < book.sheets.len()))
-        .ok_or_else(|| PdfError::MissingPart(format!("no sheet named or numbered '{}'", args.sheet)))?;
+        .or_else(|| {
+            args.sheet
+                .parse::<usize>()
+                .ok()
+                .filter(|i| *i < book.sheets.len())
+        })
+        .ok_or_else(|| {
+            PdfError::MissingPart(format!("no sheet named or numbered '{}'", args.sheet))
+        })?;
 
     let scope = style_scope(args)?;
     let look = if args.clear {
@@ -1991,7 +2014,8 @@ fn cmd_style(
         "scope": serde_json::to_value(&scope).map_err(|e| PdfError::ExportError(e.to_string()))?,
     });
     if let Some(look) = look {
-        command["look"] = serde_json::to_value(&look).map_err(|e| PdfError::ExportError(e.to_string()))?;
+        command["look"] =
+            serde_json::to_value(&look).map_err(|e| PdfError::ExportError(e.to_string()))?;
     }
     let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
     let value = serde_json::json!({"base_revision": editor.state()["revision"].clone(), "commands": [command]});
@@ -2013,7 +2037,9 @@ fn style_scope(args: &StyleArgs) -> Result<irondocuments::cell_style::StyleScope
     }
     if let Some(range) = &args.range {
         let range = irondocuments::sheet::Range::parse(range).ok_or_else(|| {
-            PdfError::Unsupported(format!("--range {range:?} is not an A1 range such as B2:D9"))
+            PdfError::Unsupported(format!(
+                "--range {range:?} is not an A1 range such as B2:D9"
+            ))
         })?;
         return Ok(StyleScope::Cells { range });
     }
@@ -2024,11 +2050,17 @@ fn style_scope(args: &StyleArgs) -> Result<irondocuments::cell_style::StyleScope
                 .parse::<u32>()
                 .ok()
                 .filter(|n| *n >= 1)
-                .ok_or_else(|| PdfError::Unsupported(format!("--rows {rows:?} needs row numbers from 1, such as 1:10")))
+                .ok_or_else(|| {
+                    PdfError::Unsupported(format!(
+                        "--rows {rows:?} needs row numbers from 1, such as 1:10"
+                    ))
+                })
         };
         let (first, last) = (number(a)? - 1, number(b)? - 1);
         if last < first {
-            return Err(PdfError::Unsupported(format!("--rows {rows:?} ends before it starts")));
+            return Err(PdfError::Unsupported(format!(
+                "--rows {rows:?} ends before it starts"
+            )));
         }
         return Ok(StyleScope::Rows { first, last });
     }
@@ -2036,15 +2068,21 @@ fn style_scope(args: &StyleArgs) -> Result<irondocuments::cell_style::StyleScope
     let (a, b) = columns.split_once(':').unwrap_or((columns, columns));
     let column = |text: &str| {
         if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-            return Err(PdfError::Unsupported(format!("--columns {columns:?} needs column letters, such as A:C")));
+            return Err(PdfError::Unsupported(format!(
+                "--columns {columns:?} needs column letters, such as A:C"
+            )));
         }
         irondocuments::sheet::parse_a1(&format!("{text}1"))
             .map(|(_, column)| column)
-            .ok_or_else(|| PdfError::Unsupported(format!("--columns {columns:?} is not a column range")))
+            .ok_or_else(|| {
+                PdfError::Unsupported(format!("--columns {columns:?} is not a column range"))
+            })
     };
     let (first, last) = (column(a)?, column(b)?);
     if last < first {
-        return Err(PdfError::Unsupported(format!("--columns {columns:?} ends before it starts")));
+        return Err(PdfError::Unsupported(format!(
+            "--columns {columns:?} ends before it starts"
+        )));
     }
     Ok(StyleScope::Columns { first, last })
 }
@@ -2083,7 +2121,9 @@ fn look_from_flags(args: &StyleArgs) -> Result<irondocuments::cell_style::Style,
     // A name goes through the serde names the JSON form uses, so the two agree.
     fn named<T: serde::de::DeserializeOwned>(flag: &str, text: &str) -> Result<T, PdfError> {
         serde_json::from_value(serde_json::Value::String(text.to_string())).map_err(|_| {
-            PdfError::Unsupported(format!("--{flag} {text:?} is not a known name; see irondoc style --help"))
+            PdfError::Unsupported(format!(
+                "--{flag} {text:?} is not a known name; see irondoc style --help"
+            ))
         })
     }
     let size = match &args.size {
@@ -2093,7 +2133,11 @@ fn look_from_flags(args: &StyleArgs) -> Result<irondocuments::cell_style::Style,
                 .parse()
                 .ok()
                 .filter(|p: &f64| p.is_finite() && *p > 0.0 && *p <= 409.0)
-                .ok_or_else(|| PdfError::Unsupported(format!("--size {text:?} is not a size in points from 0 to 409")))?;
+                .ok_or_else(|| {
+                    PdfError::Unsupported(format!(
+                        "--size {text:?} is not a size in points from 0 to 409"
+                    ))
+                })?;
             (points * 100.0).round() as u16
         }
     };
@@ -2124,7 +2168,9 @@ fn look_from_flags(args: &StyleArgs) -> Result<irondocuments::cell_style::Style,
     let border = match (&args.border, &args.border_color) {
         (None, None) => Border::default(),
         (None, Some(_)) => {
-            return Err(PdfError::Unsupported("--border-color needs --border".into()));
+            return Err(PdfError::Unsupported(
+                "--border-color needs --border".into(),
+            ));
         }
         (Some(name), colour_text) => {
             let edge = Side {

@@ -10,8 +10,8 @@
 
 use irondocuments::adf::{AdfDoc, AdfWriter};
 use irondocuments::cell_style::{BorderStyle, Color, HAlign, Script, Style, Underline, VAlign};
-use irondocuments::document::Document;
 use irondocuments::doc::SemanticDoc;
+use irondocuments::document::Document;
 use irondocuments::sheet::Workbook;
 
 fn open(file: &str) -> Workbook {
@@ -92,23 +92,39 @@ fn column_defaults_are_runs_and_make_no_cells() {
     let sheet = &book.sheets[0];
     // Column E is bold and column G yellow, far below the sample rows.
     assert!(look(&book, 40, 4).font.bold, "column E default");
-    assert_eq!(look(&book, 40, 6).fill.fg, Color::Rgb([0xFF, 0xFF, 0]), "column G default");
+    assert_eq!(
+        look(&book, 40, 6).fill.fg,
+        Color::Rgb([0xFF, 0xFF, 0]),
+        "column G default"
+    );
     assert!(!look(&book, 40, 5).font.bold, "column F is not bold");
     // Nothing below the data has a cell of its own.
-    assert!(sheet.cells.iter().all(|cell| cell.row < 25), "no per-column cells below the data");
+    assert!(
+        sheet.cells.iter().all(|cell| cell.row < 25),
+        "no per-column cells below the data"
+    );
 }
 
 #[test]
 fn a_whole_formatted_sheet_is_one_run_and_no_cells() {
     let book = open("looks.ods");
-    let wide = book.sheets.iter().position(|sheet| sheet.name == "Wide").expect("Wide sheet");
+    let wide = book
+        .sheets
+        .iter()
+        .position(|sheet| sheet.name == "Wide")
+        .expect("Wide sheet");
     let cells = book.sheets[wide].cells.len();
     assert!(cells <= 2, "{cells} cells for a 16,384-column bold sheet");
     // LibreOffice wrote the bold of the sheet as runs of cells that repeat across
     // the 16,384 columns, and as a row run for the rows below them. Both are bold
     // at the far corner.
     assert!(book.effective_style(wide, 5_000, 12_000).unwrap().font.bold);
-    assert!(book.effective_style(wide, 1_000_000, 16_383).unwrap().font.bold);
+    assert!(
+        book.effective_style(wide, 1_000_000, 16_383)
+            .unwrap()
+            .font
+            .bold
+    );
     assert!(book.import_notes.is_empty(), "{:?}", book.import_notes);
 }
 
@@ -119,7 +135,11 @@ fn ods(styles: &str, table: &str) -> Vec<u8> {
         r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2"><office:automatic-styles>{styles}</office:automatic-styles><office:body><office:spreadsheet>{table}</office:spreadsheet></office:body></office:document-content>"#
     );
     irondocuments::testing::build_zip(&[
-        ("mimetype", b"application/vnd.oasis.opendocument.spreadsheet", true),
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.spreadsheet",
+            true,
+        ),
         ("content.xml", content.as_bytes(), true),
     ])
 }
@@ -133,10 +153,23 @@ fn a_row_default_is_a_run_for_the_rows_it_covers() {
     let bytes = ods(styles, table);
     let document = Document::open_with_hint(&bytes, Some("rows.ods")).unwrap();
     let book = irondocuments::agent_ops::workbook_of(document.data(), &document).unwrap();
-    assert!(book.effective_style(0, 0, 5).unwrap().font.bold, "row 1 is bold");
-    assert!(book.effective_style(0, 1, 700).unwrap().font.bold, "row 2 is bold");
-    assert!(!book.effective_style(0, 2, 5).unwrap().font.bold, "row 3 is plain");
-    assert!(book.sheets[0].cells.len() <= 1, "{} cells", book.sheets[0].cells.len());
+    assert!(
+        book.effective_style(0, 0, 5).unwrap().font.bold,
+        "row 1 is bold"
+    );
+    assert!(
+        book.effective_style(0, 1, 700).unwrap().font.bold,
+        "row 2 is bold"
+    );
+    assert!(
+        !book.effective_style(0, 2, 5).unwrap().font.bold,
+        "row 3 is plain"
+    );
+    assert!(
+        book.sheets[0].cells.len() <= 1,
+        "{} cells",
+        book.sheets[0].cells.len()
+    );
     assert!(book.import_notes.is_empty(), "{:?}", book.import_notes);
 }
 
@@ -183,7 +216,11 @@ fn parent_chains_inherit_their_properties() {
     // grouped note says so.
     assert!(look(&book, 1, 1).font.bold && look(&book, 1, 1).font.italic);
     assert_eq!(book.import_notes.len(), 1, "{:?}", book.import_notes);
-    assert!(book.import_notes[0].contains("reset to the default"), "{:?}", book.import_notes);
+    assert!(
+        book.import_notes[0].contains("reset to the default"),
+        "{:?}",
+        book.import_notes
+    );
 }
 
 #[test]

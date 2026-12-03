@@ -34,7 +34,11 @@ fn cli_and_mcp_evaluate_the_same_expression_without_writing() {
     let (ok, stdout, stderr) = run_cli(&["eval", path, "=SUM(A1:A2)*2"]);
     assert!(ok, "eval failed: {stderr}");
     let cli: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(cli["result"], json!({"type": "number", "value": 14.0}), "{cli}");
+    assert_eq!(
+        cli["result"],
+        json!({"type": "number", "value": 14.0}),
+        "{cli}"
+    );
     assert_eq!(cli["text"], "14");
 
     let mut mcp = Mcp::spawn(scratch.root());

@@ -51,12 +51,17 @@ fn plan(ids: &[NodeId]) -> Vec<(u64, Vec<(NodeId, Block)>)> {
                     let index = (seed >> 33) as usize % ids.len();
                     (
                         ids[index],
-                        Block::paragraph(format!("Edit {transaction}.{slot} to paragraph {index}.")),
+                        Block::paragraph(format!(
+                            "Edit {transaction}.{slot} to paragraph {index}."
+                        )),
                     )
                 })
                 .collect();
             if transaction == 2 {
-                replacements.push((ids[0], Block::paragraph("Edit 2.first, then again.".to_string())));
+                replacements.push((
+                    ids[0],
+                    Block::paragraph("Edit 2.first, then again.".to_string()),
+                ));
             }
             (transaction * 10 + 10, replacements)
         })
@@ -127,7 +132,8 @@ fn bulk_history_is_the_history_real_transactions_write() {
     apply_real(&mut real, &batches);
 
     let mut bulk = open(12);
-    bulk.append_replacements(editing::agent(), &batches).unwrap();
+    bulk.append_replacements(editing::agent(), &batches)
+        .unwrap();
 
     // The same state: content, history, fingerprints and revision.
     assert_eq!(real.state(), bulk.state());
@@ -173,6 +179,10 @@ fn a_batch_with_an_absent_target_changes_nothing() {
             Block::paragraph("never placed".to_string()),
         )],
     ));
-    assert!(editor.append_replacements(editing::agent(), &batch).is_err());
+    assert!(
+        editor
+            .append_replacements(editing::agent(), &batch)
+            .is_err()
+    );
     assert_eq!(editor.save(SOURCE).unwrap(), before);
 }

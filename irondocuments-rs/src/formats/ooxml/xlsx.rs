@@ -592,7 +592,10 @@ fn theme_slot(name: &str) -> Option<usize> {
 /// The indexed palette: the default, replaced by the file's own
 /// `<indexedColors>` when it states one.
 fn read_palette(bytes: &[u8]) -> Vec<[u8; 3]> {
-    let mut palette: Vec<[u8; 3]> = INDEXED_COLOURS.iter().map(|hex| constant_rgb(hex)).collect();
+    let mut palette: Vec<[u8; 3]> = INDEXED_COLOURS
+        .iter()
+        .map(|hex| constant_rgb(hex))
+        .collect();
     let mut custom: Vec<[u8; 3]> = Vec::new();
     let mut in_palette = false;
     let mut reader = Reader::new(bytes);
@@ -600,7 +603,12 @@ fn read_palette(bytes: &[u8]) -> Vec<[u8; 3]> {
         match event {
             Event::Start(element) if element.local == "indexedColors" => in_palette = true,
             Event::Start(element) if in_palette && element.local == "rgbColor" => {
-                custom.push(element.attr_local("rgb").and_then(hex_rgb).unwrap_or([0, 0, 0]));
+                custom.push(
+                    element
+                        .attr_local("rgb")
+                        .and_then(hex_rgb)
+                        .unwrap_or([0, 0, 0]),
+                );
             }
             Event::End(name) if crate::xml::local_name(&name) == "indexedColors" => {
                 in_palette = false;
@@ -694,7 +702,10 @@ fn read_colour(element: &Element, palette: &Palette) -> Color {
         return Color::Auto;
     }
     let cached = element.attr_local("rgb").and_then(hex_rgb);
-    if let Some(index) = element.attr_local("theme").and_then(|t| t.parse::<u8>().ok()) {
+    if let Some(index) = element
+        .attr_local("theme")
+        .and_then(|t| t.parse::<u8>().ok())
+    {
         let tint = element
             .attr_local("tint")
             .and_then(|t| t.parse::<f64>().ok())
@@ -724,9 +735,15 @@ fn read_colour(element: &Element, palette: &Palette) -> Color {
     if let Some(rgb) = cached {
         return Color::Rgb(rgb);
     }
-    if let Some(index) = element.attr_local("indexed").and_then(|t| t.parse::<usize>().ok()) {
+    if let Some(index) = element
+        .attr_local("indexed")
+        .and_then(|t| t.parse::<usize>().ok())
+    {
         // 64 and 65 are the system foreground and background, not palette entries.
-        return palette.indexed.get(index).map_or(Color::Auto, |rgb| Color::Rgb(*rgb));
+        return palette
+            .indexed
+            .get(index)
+            .map_or(Color::Auto, |rgb| Color::Rgb(*rgb));
     }
     Color::Auto
 }
@@ -874,7 +891,14 @@ fn read_fill(reader: &mut Reader, palette: &Palette) -> (Fill, Option<&'static s
             },
             None,
         ),
-        other => (Fill { pattern: other, fg, bg }, Some(loss::PATTERN_FILL)),
+        other => (
+            Fill {
+                pattern: other,
+                fg,
+                bg,
+            },
+            Some(loss::PATTERN_FILL),
+        ),
     }
 }
 
@@ -926,9 +950,7 @@ fn read_border(reader: &mut Reader, palette: &Palette) -> (Border, Option<&'stat
                 }
             }
             Event::End(name) => match crate::xml::local_name(&name) {
-                "left" | "start" | "right" | "end" | "top" | "bottom" | "diagonal" => {
-                    target = None
-                }
+                "left" | "start" | "right" | "end" | "top" | "bottom" | "diagonal" => target = None,
                 "border" => break,
                 _ => {}
             },
@@ -1027,7 +1049,12 @@ fn read_xf_entry(
     if flag(element, "quotePrefix") {
         losses.push(loss::CELL_OPTIONS);
     }
-    if element.attr_local("xfId").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) > 0 {
+    if element
+        .attr_local("xfId")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0)
+        > 0
+    {
         losses.push(loss::NAMED_STYLES);
     }
     let font = match fonts.get(index("fontId")) {
@@ -1224,7 +1251,9 @@ impl CellStyles {
                     "",
                     loss::STYLE_CAP,
                     &place,
-                    format!("a cell format beyond the 65,535 kept is kept as the default ({place})"),
+                    format!(
+                        "a cell format beyond the 65,535 kept is kept as the default ({place})"
+                    ),
                 );
                 0
             }
@@ -1364,7 +1393,14 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
 
         let rels = Rels::for_part(archive, &path);
         let links = read_hyperlinks(&bytes, &rels, &base);
-        let mut parsed = read_cells(&bytes, &shared, &mut styles, &links, &sheet.name, &mut notes);
+        let mut parsed = read_cells(
+            &bytes,
+            &shared,
+            &mut styles,
+            &links,
+            &sheet.name,
+            &mut notes,
+        );
         note_related_parts(archive, &path, &rels, &sheet.name, &mut notes);
         parsed.name = sheet.name;
         parsed.hidden = sheet.hidden;
@@ -1627,12 +1663,8 @@ fn read_cells(
                     && let Some(xf) = attr_i64(&element, "s").and_then(|xf| u32::try_from(xf).ok())
                     && xf != 0
                 {
-                    row_look = styles.look(
-                        xf,
-                        sheet_name,
-                        || format!("row {}", row_index + 1),
-                        notes,
-                    );
+                    row_look =
+                        styles.look(xf, sheet_name, || format!("row {}", row_index + 1), notes);
                     if row_look != 0 {
                         row_looks.insert(row_index as u32, row_look);
                     }
@@ -1686,8 +1718,7 @@ fn read_cells(
                 }
 
                 let style = attr_i64(&element, "s").and_then(|v| usize::try_from(v).ok());
-                let (value, formula, array, rich) =
-                    read_typed_cell(&mut reader, &element, shared);
+                let (value, formula, array, rich) = read_typed_cell(&mut reader, &element, shared);
                 let formula = match array {
                     None => formula,
                     Some(reference) => {
@@ -1956,10 +1987,16 @@ fn read_anchor_cell(reader: &mut Reader, start: &Element) -> Option<(u32, u32)> 
         match event {
             Event::End(name) if name == start.qname => break,
             Event::Start(child) if child.local == "col" => {
-                column = crate::xml::text_of(reader, &child.qname).trim().parse::<u32>().ok();
+                column = crate::xml::text_of(reader, &child.qname)
+                    .trim()
+                    .parse::<u32>()
+                    .ok();
             }
             Event::Start(child) if child.local == "row" => {
-                row = crate::xml::text_of(reader, &child.qname).trim().parse::<u32>().ok();
+                row = crate::xml::text_of(reader, &child.qname)
+                    .trim()
+                    .parse::<u32>()
+                    .ok();
             }
             _ => {}
         }

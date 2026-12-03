@@ -86,7 +86,11 @@ impl<'a> Part<'a> {
     fn relate(&mut self, kind: &str, target: &str, external: bool) -> String {
         self.relation_count += 1;
         let id = format!("rId{}", self.relation_count);
-        let mode = if external { " TargetMode=\"External\"" } else { "" };
+        let mode = if external {
+            " TargetMode=\"External\""
+        } else {
+            ""
+        };
         write!(
             self.relations,
             "<Relationship Id=\"{id}\" Type=\"{R}/{kind}\" Target=\"{target}\"{mode}/>"
@@ -124,7 +128,11 @@ impl<'a> Part<'a> {
                 )
             },
         );
-        let paragraphs = if paragraphs.is_empty() { "<a:p/>" } else { paragraphs };
+        let paragraphs = if paragraphs.is_empty() {
+            "<a:p/>"
+        } else {
+            paragraphs
+        };
         write!(
             self.shapes,
             "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name} {id}\"/>{locks}<p:nvPr>{role}</p:nvPr></p:nvSpPr>{properties}<p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:noAutofit/></a:bodyPr><a:lstStyle/>{paragraphs}</p:txBody></p:sp>"
@@ -147,7 +155,9 @@ impl<'a> Part<'a> {
         if style.background.is_some() {
             return Err(fail("PPTX export does not write text highlighting"));
         }
-        let size = style.size.unwrap_or(if style.code { CODE_SIZE } else { size });
+        let size = style
+            .size
+            .unwrap_or(if style.code { CODE_SIZE } else { size });
         if !size.is_finite() || !(1.0..=4000.0).contains(&size) {
             return Err(fail("PPTX font size is outside supported bounds"));
         }
@@ -172,13 +182,27 @@ impl<'a> Part<'a> {
         }
         let mut children = String::new();
         if let Some(rgb) = style.color {
-            if rgb.iter().any(|n| !n.is_finite() || !(0.0..=1.0).contains(n)) {
+            if rgb
+                .iter()
+                .any(|n| !n.is_finite() || !(0.0..=1.0).contains(n))
+            {
                 return Err(fail("PPTX color must be finite RGB in 0..1"));
             }
-            let hex: String = rgb.iter().map(|n| format!("{:02X}", (n * 255.0).round() as u8)).collect();
-            write!(children, "<a:solidFill><a:srgbClr val=\"{hex}\"/></a:solidFill>").unwrap();
+            let hex: String = rgb
+                .iter()
+                .map(|n| format!("{:02X}", (n * 255.0).round() as u8))
+                .collect();
+            write!(
+                children,
+                "<a:solidFill><a:srgbClr val=\"{hex}\"/></a:solidFill>"
+            )
+            .unwrap();
         }
-        if let Some(font) = style.font.as_deref().or(style.code.then_some("Courier New")) {
+        if let Some(font) = style
+            .font
+            .as_deref()
+            .or(style.code.then_some("Courier New"))
+        {
             write!(children, "<a:latin typeface=\"{}\"/>", xml(font)?).unwrap();
         }
         if let Some(href) = link {
@@ -221,7 +245,9 @@ impl<'a> Part<'a> {
                     }
                 }
                 Inline::Image(_) | Inline::FootnoteRef { .. } => {
-                    return Err(fail("PPTX export does not write pictures or footnotes inside text"));
+                    return Err(fail(
+                        "PPTX export does not write pictures or footnotes inside text",
+                    ));
                 }
             }
         }
@@ -276,7 +302,11 @@ impl<'a> Part<'a> {
                 self.paragraph(content, "<a:pPr><a:buNone/></a:pPr>", size, true, out)?;
                 Ok(lines(&inline_text(content), size, width) * size * 1.5)
             }
-            Block::Paragraph { content, align, indent } => {
+            Block::Paragraph {
+                content,
+                align,
+                indent,
+            } => {
                 if !indent.is_finite() || !(0.0..=4000.0).contains(indent) {
                     return Err(fail("PPTX paragraph indent is outside supported bounds"));
                 }
@@ -296,9 +326,18 @@ impl<'a> Part<'a> {
             Block::Code { text, .. } => {
                 let content = [Inline::Run(Run::styled(
                     text.trim_end(),
-                    TextStyle { code: true, ..TextStyle::default() },
+                    TextStyle {
+                        code: true,
+                        ..TextStyle::default()
+                    },
                 ))];
-                self.paragraph(&content, "<a:pPr><a:buNone/></a:pPr>", CODE_SIZE, false, out)?;
+                self.paragraph(
+                    &content,
+                    "<a:pPr><a:buNone/></a:pPr>",
+                    CODE_SIZE,
+                    false,
+                    out,
+                )?;
                 Ok(lines(text, CODE_SIZE, width) * CODE_SIZE * 1.5)
             }
             Block::List(list) => {
@@ -318,9 +357,9 @@ impl<'a> Part<'a> {
             Block::Quote { .. } => Err(fail("PPTX export does not write block quotes")),
             Block::Divider => Err(fail("PPTX export does not write dividers")),
             Block::PageBreak => Err(fail("PPTX export does not write page breaks")),
-            Block::Figure { .. } | Block::Frame(_) => {
-                Err(fail("PPTX export cannot put a picture or frame inside text"))
-            }
+            Block::Figure { .. } | Block::Frame(_) => Err(fail(
+                "PPTX export cannot put a picture or frame inside text",
+            )),
         }
     }
 
@@ -340,7 +379,11 @@ impl<'a> Part<'a> {
             "image/gif" => "gif",
             "image/bmp" => "bmp",
             "image/tiff" => "tiff",
-            _ => return Err(fail("PPTX export writes PNG, JPEG, GIF, BMP and TIFF pictures only")),
+            _ => {
+                return Err(fail(
+                    "PPTX export writes PNG, JPEG, GIF, BMP and TIFF pictures only",
+                ));
+            }
         };
         let found = media.iter().position(|(id, _)| *id == asset.id);
         let name = match found {
@@ -393,7 +436,12 @@ impl<'a> Part<'a> {
         if let Some(why) = frame.problem() {
             return Err(fail(why));
         }
-        let area = Area { x: frame.x, y: frame.y, width: frame.width, height: frame.height };
+        let area = Area {
+            x: frame.x,
+            y: frame.y,
+            width: frame.width,
+            height: frame.height,
+        };
         match frame.blocks.as_slice() {
             [Block::Figure { image, caption }] => {
                 if caption.is_some() {
@@ -405,7 +453,9 @@ impl<'a> Part<'a> {
                 let mut paragraphs = String::new();
                 for block in blocks {
                     if matches!(block, Block::Figure { .. }) {
-                        return Err(fail("a PPTX frame holds either text or one picture, not both"));
+                        return Err(fail(
+                            "a PPTX frame holds either text or one picture, not both",
+                        ));
                     }
                     self.text(block, area.width, &mut paragraphs)?;
                 }
@@ -423,13 +473,26 @@ impl<'a> Part<'a> {
     ) -> Result<(), PdfError> {
         let width = page.content_width().max(24.0);
         let mut top = page.margin_top;
-        if let Some(title) = section.title.as_deref().filter(|title| !title.trim().is_empty()) {
+        if let Some(title) = section
+            .title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+        {
             let size = HEADING_SIZES[1];
             let height = lines(title, size, width) * size * 1.5;
             let mut paragraph = String::new();
             let content = [Inline::Run(Run::plain(title))];
             self.paragraph(&content, "", size, true, &mut paragraph)?;
-            self.text_shape(Some("title"), Some(Area { x: page.margin_left, y: top, width, height }), &paragraph);
+            self.text_shape(
+                Some("title"),
+                Some(Area {
+                    x: page.margin_left,
+                    y: top,
+                    width,
+                    height,
+                }),
+                &paragraph,
+            );
             top += height + BODY_SIZE;
         }
 
@@ -444,14 +507,24 @@ impl<'a> Part<'a> {
                         return Err(fail("PPTX export does not write picture captions"));
                     }
                     if !paragraphs.is_empty() {
-                        let area = Area { x: page.margin_left, y: top, width, height: text_height };
+                        let area = Area {
+                            x: page.margin_left,
+                            y: top,
+                            width,
+                            height: text_height,
+                        };
                         self.text_shape(None, Some(area), &paragraphs);
                         top += text_height;
                         paragraphs.clear();
                         text_height = 0.0;
                     }
                     let (wide, high) = self.picture_size(image, width);
-                    let area = Area { x: page.margin_left, y: top, width: wide, height: high };
+                    let area = Area {
+                        x: page.margin_left,
+                        y: top,
+                        width: wide,
+                        height: high,
+                    };
                     self.picture(image, area, media)?;
                     top += high + BODY_SIZE * 0.5;
                 }
@@ -459,7 +532,12 @@ impl<'a> Part<'a> {
             }
         }
         if !paragraphs.is_empty() {
-            let area = Area { x: page.margin_left, y: top, width, height: text_height };
+            let area = Area {
+                x: page.margin_left,
+                y: top,
+                width,
+                height: text_height,
+            };
             self.text_shape(None, Some(area), &paragraphs);
         }
 
@@ -488,7 +566,11 @@ impl<'a> Part<'a> {
     }
 
     fn rels(&self) -> Vec<u8> {
-        format!("<Relationships xmlns=\"{PKG}\">{}</Relationships>", self.relations).into_bytes()
+        format!(
+            "<Relationships xmlns=\"{PKG}\">{}</Relationships>",
+            self.relations
+        )
+        .into_bytes()
     }
 }
 
@@ -512,16 +594,25 @@ const COLOR_MAP: &str = "bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1
 fn theme() -> Vec<u8> {
     let mut colors = String::new();
     for (name, value) in [
-        ("dk1", "000000"), ("lt1", "FFFFFF"), ("dk2", "1F2937"), ("lt2", "F3F4F6"),
-        ("accent1", "2563EB"), ("accent2", "DC2626"), ("accent3", "16A34A"),
-        ("accent4", "9333EA"), ("accent5", "0891B2"), ("accent6", "EA580C"),
-        ("hlink", "1D4ED8"), ("folHlink", "6D28D9"),
+        ("dk1", "000000"),
+        ("lt1", "FFFFFF"),
+        ("dk2", "1F2937"),
+        ("lt2", "F3F4F6"),
+        ("accent1", "2563EB"),
+        ("accent2", "DC2626"),
+        ("accent3", "16A34A"),
+        ("accent4", "9333EA"),
+        ("accent5", "0891B2"),
+        ("accent6", "EA580C"),
+        ("hlink", "1D4ED8"),
+        ("folHlink", "6D28D9"),
     ] {
         write!(colors, "<a:{name}><a:srgbClr val=\"{value}\"/></a:{name}>").unwrap();
     }
     let font = "<a:latin typeface=\"Arial\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/>";
     let fill = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>".repeat(3);
-    let line = "<a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln>".repeat(3);
+    let line =
+        "<a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln>".repeat(3);
     let effect = "<a:effectStyle><a:effectLst/></a:effectStyle>".repeat(3);
     format!(
         "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Plain\"><a:themeElements><a:clrScheme name=\"Plain\">{colors}</a:clrScheme><a:fontScheme name=\"Plain\"><a:majorFont>{font}</a:majorFont><a:minorFont>{font}</a:minorFont></a:fontScheme><a:fmtScheme name=\"Plain\"><a:fillStyleLst>{fill}</a:fillStyleLst><a:lnStyleLst>{line}</a:lnStyleLst><a:effectStyleLst>{effect}</a:effectStyleLst><a:bgFillStyleLst>{fill}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"
@@ -532,7 +623,11 @@ fn theme() -> Vec<u8> {
 fn relations(entries: &[(&str, &str, String)]) -> Vec<u8> {
     let mut out = format!("<Relationships xmlns=\"{PKG}\">");
     for (id, kind, target) in entries {
-        write!(out, "<Relationship Id=\"{id}\" Type=\"{R}/{kind}\" Target=\"{target}\"/>").unwrap();
+        write!(
+            out,
+            "<Relationship Id=\"{id}\" Type=\"{R}/{kind}\" Target=\"{target}\"/>"
+        )
+        .unwrap();
     }
     out.push_str("</Relationships>");
     out.into_bytes()
@@ -541,9 +636,14 @@ fn relations(entries: &[(&str, &str, String)]) -> Vec<u8> {
 /// Write a deck. Every section must be a slide of one size.
 pub fn pptx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
     if document.sections.is_empty()
-        || document.sections.iter().any(|section| section.kind != SectionKind::Slide)
+        || document
+            .sections
+            .iter()
+            .any(|section| section.kind != SectionKind::Slide)
     {
-        return Err(fail("PPTX export takes a presentation: every section must be a slide"));
+        return Err(fail(
+            "PPTX export takes a presentation: every section must be a slide",
+        ));
     }
     if !document.footnotes.is_empty() {
         return Err(fail("PPTX export does not write footnotes"));
@@ -557,7 +657,11 @@ pub fn pptx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
         margin_bottom: 36.0,
     };
     // A slide added in the editor states no size and takes the deck's.
-    let page = document.sections.iter().find_map(|s| s.page_size).unwrap_or(widescreen);
+    let page = document
+        .sections
+        .iter()
+        .find_map(|s| s.page_size)
+        .unwrap_or(widescreen);
     if document
         .sections
         .iter()
@@ -567,20 +671,35 @@ pub fn pptx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
         return Err(fail("PPTX has one slide size, and these slides differ"));
     }
     // PresentationML bounds a slide to 1 to 56 inches.
-    if ![page.width, page.height].iter().all(|v| (72.0..=4032.0).contains(v)) {
+    if ![page.width, page.height]
+        .iter()
+        .all(|v| (72.0..=4032.0).contains(v))
+    {
         return Err(fail("the slide size is outside what PPTX allows"));
     }
 
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut overrides = String::new();
     let declare = |name: &str, kind: &str, overrides: &mut String| {
-        write!(overrides, "<Override PartName=\"/{name}\" ContentType=\"{CONTENT}.{kind}+xml\"/>").unwrap();
+        write!(
+            overrides,
+            "<Override PartName=\"/{name}\" ContentType=\"{CONTENT}.{kind}+xml\"/>"
+        )
+        .unwrap();
     };
     let mut media: Vec<(String, String)> = Vec::new();
     let mut slide_ids = String::new();
     let mut presentation_rels = vec![
-        ("master".to_string(), "slideMaster", "slideMasters/slideMaster1.xml".to_string()),
-        ("notesMaster".to_string(), "notesMaster", "notesMasters/notesMaster1.xml".to_string()),
+        (
+            "master".to_string(),
+            "slideMaster",
+            "slideMasters/slideMaster1.xml".to_string(),
+        ),
+        (
+            "notesMaster".to_string(),
+            "notesMaster",
+            "notesMasters/notesMaster1.xml".to_string(),
+        ),
         ("theme".to_string(), "theme", "theme/theme1.xml".to_string()),
     ];
 
@@ -599,23 +718,45 @@ pub fn pptx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
                 notes.text(block, 400.0, &mut paragraphs)?;
             }
             notes.text_shape(Some("body"), None, &paragraphs);
-            slide.relate("notesSlide", &format!("../notesSlides/notesSlide{number}.xml"), false);
+            slide.relate(
+                "notesSlide",
+                &format!("../notesSlides/notesSlide{number}.xml"),
+                false,
+            );
             let name = format!("ppt/notesSlides/notesSlide{number}.xml");
             declare(&name, "presentationml.notesSlide", &mut overrides);
             parts.push((name, notes.finish("notes", "")));
-            parts.push((format!("ppt/notesSlides/_rels/notesSlide{number}.xml.rels"), notes.rels()));
+            parts.push((
+                format!("ppt/notesSlides/_rels/notesSlide{number}.xml.rels"),
+                notes.rels(),
+            ));
         }
 
         let name = format!("ppt/slides/slide{number}.xml");
         declare(&name, "presentationml.slide", &mut overrides);
         parts.push((name, slide.finish("sld", "")));
-        parts.push((format!("ppt/slides/_rels/slide{number}.xml.rels"), slide.rels()));
-        write!(slide_ids, "<p:sldId id=\"{}\" r:id=\"slide{number}\"/>", 255 + number).unwrap();
-        presentation_rels.push((format!("slide{number}"), "slide", format!("slides/slide{number}.xml")));
+        parts.push((
+            format!("ppt/slides/_rels/slide{number}.xml.rels"),
+            slide.rels(),
+        ));
+        write!(
+            slide_ids,
+            "<p:sldId id=\"{}\" r:id=\"slide{number}\"/>",
+            255 + number
+        )
+        .unwrap();
+        presentation_rels.push((
+            format!("slide{number}"),
+            "slide",
+            format!("slides/slide{number}.xml"),
+        ));
     }
 
     for (asset, name) in &media {
-        let bytes = document.asset(asset).map(|a| a.bytes.clone()).unwrap_or_default();
+        let bytes = document
+            .asset(asset)
+            .map(|a| a.bytes.clone())
+            .unwrap_or_default();
         parts.push((format!("ppt/media/{name}"), bytes));
     }
 
@@ -628,7 +769,10 @@ pub fn pptx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
         .map(|(id, kind, target)| (id.as_str(), *kind, target.clone()))
         .collect();
     parts.push(("ppt/presentation.xml".into(), presentation.into_bytes()));
-    parts.push(("ppt/_rels/presentation.xml.rels".into(), relations(&presentation_rels)));
+    parts.push((
+        "ppt/_rels/presentation.xml.rels".into(),
+        relations(&presentation_rels),
+    ));
 
     let master = format!(
         "<p:sldMaster {NS}><p:cSld>{}</p:cSld><p:clrMap {COLOR_MAP}/><p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"layout\"/></p:sldLayoutIdLst></p:sldMaster>",
@@ -642,20 +786,37 @@ pub fn pptx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
         "<p:notesMaster {NS}><p:cSld>{}</p:cSld><p:clrMap {COLOR_MAP}/></p:notesMaster>",
         tree("")
     );
-    parts.push(("ppt/slideMasters/slideMaster1.xml".into(), master.into_bytes()));
+    parts.push((
+        "ppt/slideMasters/slideMaster1.xml".into(),
+        master.into_bytes(),
+    ));
     parts.push((
         "ppt/slideMasters/_rels/slideMaster1.xml.rels".into(),
         relations(&[
-            ("layout", "slideLayout", "../slideLayouts/slideLayout1.xml".into()),
+            (
+                "layout",
+                "slideLayout",
+                "../slideLayouts/slideLayout1.xml".into(),
+            ),
             ("theme", "theme", "../theme/theme1.xml".into()),
         ]),
     ));
-    parts.push(("ppt/slideLayouts/slideLayout1.xml".into(), layout.into_bytes()));
+    parts.push((
+        "ppt/slideLayouts/slideLayout1.xml".into(),
+        layout.into_bytes(),
+    ));
     parts.push((
         "ppt/slideLayouts/_rels/slideLayout1.xml.rels".into(),
-        relations(&[("master", "slideMaster", "../slideMasters/slideMaster1.xml".into())]),
+        relations(&[(
+            "master",
+            "slideMaster",
+            "../slideMasters/slideMaster1.xml".into(),
+        )]),
     ));
-    parts.push(("ppt/notesMasters/notesMaster1.xml".into(), notes_master.into_bytes()));
+    parts.push((
+        "ppt/notesMasters/notesMaster1.xml".into(),
+        notes_master.into_bytes(),
+    ));
     parts.push((
         "ppt/notesMasters/_rels/notesMaster1.xml.rels".into(),
         relations(&[("theme", "theme", "../theme/theme2.xml".into())]),
@@ -664,9 +825,18 @@ pub fn pptx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
     parts.push(("ppt/theme/theme2.xml".into(), theme()));
     for (name, kind) in [
         ("ppt/presentation.xml", "presentationml.presentation.main"),
-        ("ppt/slideMasters/slideMaster1.xml", "presentationml.slideMaster"),
-        ("ppt/slideLayouts/slideLayout1.xml", "presentationml.slideLayout"),
-        ("ppt/notesMasters/notesMaster1.xml", "presentationml.notesMaster"),
+        (
+            "ppt/slideMasters/slideMaster1.xml",
+            "presentationml.slideMaster",
+        ),
+        (
+            "ppt/slideLayouts/slideLayout1.xml",
+            "presentationml.slideLayout",
+        ),
+        (
+            "ppt/notesMasters/notesMaster1.xml",
+            "presentationml.notesMaster",
+        ),
         ("ppt/theme/theme1.xml", "theme"),
         ("ppt/theme/theme2.xml", "theme"),
     ] {
@@ -695,7 +865,11 @@ pub fn pptx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
         "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>",
     );
     for extension in ["png", "jpeg", "gif", "bmp", "tiff"] {
-        write!(types, "<Default Extension=\"{extension}\" ContentType=\"image/{extension}\"/>").unwrap();
+        write!(
+            types,
+            "<Default Extension=\"{extension}\" ContentType=\"image/{extension}\"/>"
+        )
+        .unwrap();
     }
     write!(types, "<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>{overrides}</Types>").unwrap();
     parts.insert(0, ("[Content_Types].xml".into(), types.into_bytes()));

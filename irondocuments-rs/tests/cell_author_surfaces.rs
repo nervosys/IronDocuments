@@ -36,17 +36,35 @@ fn who_wrote_a_cell_is_the_same_on_every_surface() {
         assert_eq!(library["known"], known, "{library}");
 
         let (ok, stdout, stderr) = run_cli(&[
-            "history", "cell-author", path_str(&written),
-            "--row", &row.to_string(), "--column", &column.to_string(),
+            "history",
+            "cell-author",
+            path_str(&written),
+            "--row",
+            &row.to_string(),
+            "--column",
+            &column.to_string(),
         ]);
         assert!(ok, "{stderr}");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&stdout).unwrap(), library, "CLI");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stdout).unwrap(),
+            library,
+            "CLI"
+        );
 
         let tool = mcp
-            .tool("get_cell_author", json!({"path": path_str(&written), "sheet": 0, "row": row, "column": column}))
+            .tool(
+                "get_cell_author",
+                json!({"path": path_str(&written), "sheet": 0, "row": row, "column": column}),
+            )
             .unwrap();
         assert_eq!(tool, library, "MCP");
     }
     assert!(editor.cell_author(9, 0, 0).is_err());
-    assert!(mcp.tool("get_cell_author", json!({"path": path_str(&written), "sheet": 9, "row": 0, "column": 0})).is_err());
+    assert!(
+        mcp.tool(
+            "get_cell_author",
+            json!({"path": path_str(&written), "sheet": 9, "row": 0, "column": 0})
+        )
+        .is_err()
+    );
 }

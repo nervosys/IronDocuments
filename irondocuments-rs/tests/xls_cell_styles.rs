@@ -21,7 +21,10 @@ use irondocuments::doc::SemanticDoc;
 use irondocuments::sheet::Workbook;
 
 fn fixture(name: &str) -> Vec<u8> {
-    let path = format!("{}/tests/fixtures/lo/styles/{name}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/tests/fixtures/lo/styles/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
@@ -104,7 +107,10 @@ fn every_rich_look_reads_the_same_from_xls_as_from_xlsx() {
     }
     // Twenty-one of the samples compared have a look of their own: the test is not
     // comparing default cells with default cells.
-    assert!(non_default >= 20, "most samples have a look, found {non_default}");
+    assert!(
+        non_default >= 20,
+        "most samples have a look, found {non_default}"
+    );
 }
 
 #[test]
@@ -145,14 +151,23 @@ fn whole_column_and_row_formats_become_runs_not_cells() {
     let xlsx = read_xlsx(&fixture("lines.xlsx"));
     // Rows 2 and 5 are formatted (zero-based 1 and 4); columns B, E:F, and H to
     // the last column are formatted. BIFF8 stops at column IV (index 255).
-    assert_eq!(runs(&xls, "Lines"), (vec![(1, 1), (4, 4)], vec![(1, 1), (4, 5), (7, 255)]));
+    assert_eq!(
+        runs(&xls, "Lines"),
+        (vec![(1, 1), (4, 4)], vec![(1, 1), (4, 5), (7, 255)])
+    );
     assert_eq!(runs(&xlsx, "Lines").0, vec![(1, 1), (4, 4)]);
     assert_eq!(runs(&xlsx, "Lines").1, vec![(1, 1), (4, 5), (7, 16383)]);
     // The cells that repeat their row or column look are not stored: C2 takes row
     // 2's border, B6 takes column B's bold.
     let sheet = &xls.sheets[sheet_index(&xls, "Lines")];
-    assert!(sheet.cell(1, 2).is_none(), "C2 holds nothing and takes its row's look");
-    assert!(sheet.cell(5, 1).is_none(), "B6 holds nothing and takes its column's look");
+    assert!(
+        sheet.cell(1, 2).is_none(),
+        "C2 holds nothing and takes its row's look"
+    );
+    assert!(
+        sheet.cell(5, 1).is_none(),
+        "B6 holds nothing and takes its column's look"
+    );
     // F4 holds nothing but has a look its column does not give: a style-only cell.
     assert!(sheet.cell(3, 5).is_some_and(|cell| cell.is_style_only()));
     assert!(sheet.cell(5, 4).is_some_and(|cell| cell.is_style_only()));
@@ -170,9 +185,15 @@ fn indexed_colours_resolve_to_rgb_and_are_never_kept_as_indices() {
     assert_eq!(red.font.color, Color::Rgb([0xFF, 0x00, 0x00]));
     assert_eq!(red.font.color, look(&xlsx, "Rich", 2, 1).font.color);
     // B4 is xf 3: indexed 12, which is 0000FF.
-    assert_eq!(look(&xls, "Rich", 3, 1).font.color, Color::Rgb([0x00, 0x00, 0xFF]));
+    assert_eq!(
+        look(&xls, "Rich", 3, 1).font.color,
+        Color::Rgb([0x00, 0x00, 0xFF])
+    );
     // B9 is xf 8: a solid fill of indexed 13, which is FFFF00.
-    assert_eq!(look(&xls, "Rich", 8, 1).fill.fg, Color::Rgb([0xFF, 0xFF, 0x00]));
+    assert_eq!(
+        look(&xls, "Rich", 8, 1).fill.fg,
+        Color::Rgb([0xFF, 0xFF, 0x00])
+    );
     for index in 0..xls.styles.count() as u32 {
         let style = xls.style_at(index).expect("every index has a look");
         for color in [
@@ -212,7 +233,10 @@ fn borders_fills_and_fonts_read_the_same_from_xls_as_from_xlsx() {
     assert_eq!(strike, look(&xlsx, "Rich", 4, 1));
     // B7 is xf 6: double underline. B8 is xf 7: subscript.
     assert_eq!(look(&xls, "Rich", 6, 1).font.underline, Underline::Double);
-    assert_eq!(look(&xls, "Rich", 7, 1).font.script, irondocuments::cell_style::Script::Subscript);
+    assert_eq!(
+        look(&xls, "Rich", 7, 1).font.script,
+        irondocuments::cell_style::Script::Subscript
+    );
 }
 
 #[test]
@@ -263,7 +287,11 @@ fn a_plain_xls_has_no_styles_no_runs_and_no_notes() {
         assert!(sheet.column_styles.is_empty());
         assert!(sheet.cells.iter().all(|cell| cell.style == 0));
     }
-    assert!(workbook.import_notes.is_empty(), "{:?}", workbook.import_notes);
+    assert!(
+        workbook.import_notes.is_empty(),
+        "{:?}",
+        workbook.import_notes
+    );
     // Reading it again gives the same bytes: nothing about the styles varies.
     let first = AdfWriter::new().write_workbook(&workbook, &SemanticDoc::default(), "xls");
     let second = AdfWriter::new().write_workbook(&read_xls(&bytes), &SemanticDoc::default(), "xls");
@@ -277,13 +305,20 @@ fn a_styled_xls_survives_adf_save_and_reopen() {
     let back = AdfDoc::open(&bytes).unwrap().workbook().unwrap();
     assert_eq!(back.styles.count(), workbook.styles.count());
     for index in 0..workbook.styles.count() as u32 {
-        assert_eq!(back.style_at(index), workbook.style_at(index), "look {index}");
+        assert_eq!(
+            back.style_at(index),
+            workbook.style_at(index),
+            "look {index}"
+        );
     }
     for sheet in ["Rich", "Lines"] {
         assert_eq!(runs(&back, sheet), runs(&workbook, sheet), "{sheet} runs");
         for row in 0..8 {
             for column in 0..10 {
-                assert_eq!(look(&back, sheet, row, column), look(&workbook, sheet, row, column));
+                assert_eq!(
+                    look(&back, sheet, row, column),
+                    look(&workbook, sheet, row, column)
+                );
             }
         }
     }

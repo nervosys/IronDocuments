@@ -170,7 +170,8 @@ fn a_log_that_disagrees_with_the_provenance_is_not_trusted() {
     let document =
         irondocuments::document::Document::open_with_hint(MARKDOWN, Some("r.md")).unwrap();
     let semantic = document.semantic_view();
-    let mut bytes = agent_ops::write_adf(&semantic, "r.md", irondocuments::detect::Format::Markdown);
+    let mut bytes =
+        agent_ops::write_adf(&semantic, "r.md", irondocuments::detect::Format::Markdown);
     let impostor = irondocuments::adf::oplog::from_blocks(
         &[
             Block::paragraph("Something"),
@@ -200,9 +201,8 @@ fn the_cli_cites_by_node_across_an_insertion() {
     );
     std::fs::write(&source, MARKDOWN).unwrap();
     let exe = env!("CARGO_BIN_EXE_irondoc");
-    let irondoc = |args: &[&std::ffi::OsStr]| {
-        std::process::Command::new(exe).args(args).output().unwrap()
-    };
+    let irondoc =
+        |args: &[&std::ffi::OsStr]| std::process::Command::new(exe).args(args).output().unwrap();
     let os = |s: &'static str| std::ffi::OsStr::new(s);
 
     let state = irondoc(&[os("state"), source.as_os_str()]);
@@ -227,7 +227,11 @@ fn the_cli_cites_by_node_across_an_insertion() {
         os("--output"),
         output.as_os_str(),
     ]);
-    assert!(committed.status.success(), "{}", String::from_utf8_lossy(&committed.stderr));
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
 
     let spec = format!("{}:{}", alpha["counter"], alpha["actor"]);
     let verdict = irondoc(&[
@@ -238,14 +242,24 @@ fn the_cli_cites_by_node_across_an_insertion() {
         std::ffi::OsStr::new(&spec),
         os("--json"),
     ]);
-    assert!(verdict.status.success(), "{}", String::from_utf8_lossy(&verdict.stdout));
+    assert!(
+        verdict.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verdict.stdout)
+    );
     let verdict: Value = serde_json::from_slice(&verdict.stdout).unwrap();
     assert_eq!(verdict["status"], "matched", "{verdict}");
     assert_eq!(verdict["moved"], true);
     assert_eq!(verdict["current_block"], 2);
 
     // A malformed identity is a refusal, not a panic or a silent default.
-    let bad = irondoc(&[os("verify"), output.as_os_str(), os("x"), os("--node"), os("nonsense")]);
+    let bad = irondoc(&[
+        os("verify"),
+        output.as_os_str(),
+        os("x"),
+        os("--node"),
+        os("nonsense"),
+    ]);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("counter:actor"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -260,7 +274,10 @@ fn a_search_hit_names_the_node_it_found_after_an_insertion_above_it() {
     let found = agent_ops::search(&bytes, &document, "Alpha").unwrap();
     let hit = &found["hits"][0];
 
-    assert_eq!(hit["block"], 2, "current position, not import position: {hit}");
+    assert_eq!(
+        hit["block"], 2,
+        "current position, not import position: {hit}"
+    );
     assert_eq!(hit["node"]["counter"], alpha.counter, "{hit}");
     assert_eq!(hit["node"]["actor"], alpha.actor, "{hit}");
     // Citing that hit by node verifies; the pair is closed end to end.
@@ -271,7 +288,8 @@ fn a_search_hit_names_the_node_it_found_after_an_insertion_above_it() {
 
 #[test]
 fn a_search_hit_with_no_history_names_no_node() {
-    let document = irondocuments::document::Document::open_with_hint(MARKDOWN, Some("r.md")).unwrap();
+    let document =
+        irondocuments::document::Document::open_with_hint(MARKDOWN, Some("r.md")).unwrap();
     let bytes = agent_ops::write_adf(
         &document.semantic_view(),
         "r.md",

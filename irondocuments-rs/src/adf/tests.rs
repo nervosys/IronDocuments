@@ -811,7 +811,9 @@ fn altered_text_never_verifies_as_a_match() {
 /// `rich_workbook` with every kind of style: a content cell, a style-only cell,
 /// a theme-coloured look, a row run and a column run.
 fn styled_workbook() -> Workbook {
-    use crate::cell_style::{Align, Border, BorderStyle, Color, Fill, Font, HAlign, Side, Style, VAlign};
+    use crate::cell_style::{
+        Align, Border, BorderStyle, Color, Fill, Font, HAlign, Side, Style, VAlign,
+    };
 
     let mut workbook = rich_workbook();
     let bold = Style {
@@ -867,9 +869,17 @@ fn assert_same_styles(a: &Workbook, b: &Workbook) {
     assert_eq!(a.sheets.len(), b.sheets.len());
     for (x, y) in a.sheets.iter().zip(&b.sheets) {
         assert_eq!(x.row_styles, y.row_styles, "row runs of {}", x.name);
-        assert_eq!(x.column_styles, y.column_styles, "column runs of {}", x.name);
+        assert_eq!(
+            x.column_styles, y.column_styles,
+            "column runs of {}",
+            x.name
+        );
         let looks = |sheet: &Sheet| -> Vec<(u32, u32, u32)> {
-            sheet.cells.iter().map(|cell| (cell.row, cell.column, cell.style)).collect()
+            sheet
+                .cells
+                .iter()
+                .map(|cell| (cell.row, cell.column, cell.style))
+                .collect()
         };
         assert_eq!(looks(x), looks(y), "cell looks of {}", x.name);
     }
@@ -941,9 +951,18 @@ fn a_styled_workbook_is_stamped_minor_15_and_writes_only_the_styled_chunks() {
     assert!(file.oplog().unwrap().has_styles());
     // The table, and sheet 0's payload. Sheet 1 has no style and no chunk.
     assert_eq!(file.count_of(ChunkKind::Styles), 2);
-    assert!(file.chunk(ChunkKind::Styles, super::styles::TABLE_ID).is_some());
-    assert!(file.chunk(ChunkKind::Styles, super::styles::sheet_chunk_id(0)).is_some());
-    assert!(file.chunk(ChunkKind::Styles, super::styles::sheet_chunk_id(1)).is_none());
+    assert!(
+        file.chunk(ChunkKind::Styles, super::styles::TABLE_ID)
+            .is_some()
+    );
+    assert!(
+        file.chunk(ChunkKind::Styles, super::styles::sheet_chunk_id(0))
+            .is_some()
+    );
+    assert!(
+        file.chunk(ChunkKind::Styles, super::styles::sheet_chunk_id(1))
+            .is_none()
+    );
 }
 
 #[test]
@@ -964,7 +983,8 @@ fn a_minor_14_log_reader_refuses_the_style_base_marker_by_name() {
 
 #[test]
 fn a_tampered_style_base_digest_is_refused() {
-    let mut bytes = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    let mut bytes =
+        AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
     let header = Header::read(&bytes).unwrap();
     let footer_at = super::footer_offset(&header).unwrap();
     // The marker is the only operation, so its digest is the last 32 bytes of
@@ -983,7 +1003,8 @@ fn a_tampered_style_base_digest_is_refused() {
 
 #[test]
 fn a_styled_file_survives_a_sweep_of_byte_mutations() {
-    let original = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    let original =
+        AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
     for index in (0..original.len()).step_by(17) {
         let mut bytes = original.clone();
         bytes[index] ^= 0xFF;
@@ -996,7 +1017,8 @@ fn a_styled_file_survives_a_sweep_of_byte_mutations() {
 
 #[test]
 fn edits_to_a_styled_file_keep_its_styles_and_its_one_marker() {
-    let mut bytes = AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
+    let mut bytes =
+        AdfWriter::new().write_workbook(&styled_workbook(), &workbook_metadata(), "xlsx");
     let mut log = AdfDoc::open(&bytes).unwrap().oplog().unwrap();
     log.push(
         2,
@@ -1013,8 +1035,14 @@ fn edits_to_a_styled_file_keep_its_styles_and_its_one_marker() {
     let back = file.workbook().unwrap();
     assert_eq!(file.oplog().unwrap().style_base_digests().len(), 1);
     assert_eq!(back.sheets[0].cell(9, 9).unwrap().style, 0);
-    assert_eq!(back.effective_style(0, 0, 0), styled_workbook().effective_style(0, 0, 0));
-    assert_eq!(back.sheets[0].row_styles, styled_workbook().sheets[0].row_styles);
+    assert_eq!(
+        back.effective_style(0, 0, 0),
+        styled_workbook().effective_style(0, 0, 0)
+    );
+    assert_eq!(
+        back.sheets[0].row_styles,
+        styled_workbook().sheets[0].row_styles
+    );
     super::verify(&bytes).expect("the edited styled file verifies");
 }
 

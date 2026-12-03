@@ -182,10 +182,13 @@ pub fn typeset(document: &SemanticDoc) -> Typeset {
                 _ => false,
             };
             if editable {
-                let mut lines = flow.items[first..].iter_mut().filter_map(|item| match item {
-                    Item::Line(line) => Some(line),
-                    _ => None,
-                }).peekable();
+                let mut lines = flow.items[first..]
+                    .iter_mut()
+                    .filter_map(|item| match item {
+                        Item::Line(line) => Some(line),
+                        _ => None,
+                    })
+                    .peekable();
                 let mut first = true;
                 while let Some(line) = lines.next() {
                     line.source = Some(EditSource {
@@ -1357,7 +1360,10 @@ fn emit_page(page: Page, document: &SemanticDoc, output: &mut Typeset) {
             for item in &frame.items {
                 let top = part.cursor;
                 part.cursor += item.height();
-                part.placed.push(Placed { top, item: item.clone() });
+                part.placed.push(Placed {
+                    top,
+                    item: item.clone(),
+                });
             }
             part
         })
@@ -1377,8 +1383,14 @@ fn emit_page(page: Page, document: &SemanticDoc, output: &mut Typeset) {
                         &mut ops,
                         &mut output.annotations,
                     );
-                    if let Some(EditSource { section, block, first, last }) = line.source
-                        && let Some(offset) = line.pieces.first().and_then(|piece| piece.source_offset)
+                    if let Some(EditSource {
+                        section,
+                        block,
+                        first,
+                        last,
+                    }) = line.source
+                        && let Some(offset) =
+                            line.pieces.first().and_then(|piece| piece.source_offset)
                     {
                         let mut left = f64::INFINITY;
                         let mut right = f64::NEG_INFINITY;
@@ -1393,15 +1405,28 @@ fn emit_page(page: Page, document: &SemanticDoc, output: &mut Typeset) {
                                 part.left(right.max(left + 1.0)),
                                 part.flip(placed.top),
                             ];
-                            let runs = line.pieces.iter()
+                            let runs = line
+                                .pieces
+                                .iter()
                                 .filter(|piece| !piece.hidden && !piece.text.trim().is_empty())
-                                .zip(ops[first_op..].iter().enumerate().filter(|(_, op)| matches!(op, RenderOp::Text { .. })))
-                                .filter_map(|(piece, (index, _))| Some(EditRun {
-                                    display_op: first_op + index,
-                                    offset: piece.source_offset?,
-                                }))
+                                .zip(
+                                    ops[first_op..]
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, op)| matches!(op, RenderOp::Text { .. })),
+                                )
+                                .filter_map(|(piece, (index, _))| {
+                                    Some(EditRun {
+                                        display_op: first_op + index,
+                                        offset: piece.source_offset?,
+                                    })
+                                })
                                 .collect();
-                            let edit_line = EditLine { bounds, offset, runs };
+                            let edit_line = EditLine {
+                                bounds,
+                                offset,
+                                runs,
+                            };
                             if let Some(region) = edit_regions.last_mut()
                                 && (region.section, region.block) == (section, block)
                             {

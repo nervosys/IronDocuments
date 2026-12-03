@@ -197,7 +197,10 @@ pub fn evaluate(
         return Ok(Value::Error(CellError::Ref));
     }
     let mut engine = Engine::new(workbook);
-    if engine.unsupported_call(&expression, sheet, &mut Vec::new()).is_some() {
+    if engine
+        .unsupported_call(&expression, sheet, &mut Vec::new())
+        .is_some()
+    {
         return Ok(Value::Error(CellError::Name));
     }
     engine.here = Some((sheet, row, column));
@@ -1227,7 +1230,12 @@ impl<'a> Engine<'a> {
     /// whether the formula uses the function, not whether this evaluation
     /// reached it. Cell references are not followed, because a referenced cell
     /// answers for itself.
-    fn unsupported_call(&self, expr: &Expr, sheet: usize, looked_up: &mut Vec<String>) -> Option<String> {
+    fn unsupported_call(
+        &self,
+        expr: &Expr,
+        sheet: usize,
+        looked_up: &mut Vec<String>,
+    ) -> Option<String> {
         match expr {
             Expr::Call { name, args } => {
                 if !implements(name) {
@@ -3298,7 +3306,11 @@ fn fraction_parts(number: f64, whole: bool, denominator: Denominator) -> (u64, u
     // The rounding that a numerator takes at `scale`: half down, from the value.
     let round = |value: f64| -> u64 {
         let floor = value.floor();
-        (if value - floor > 0.5 { floor + 1.0 } else { floor }) as u64
+        (if value - floor > 0.5 {
+            floor + 1.0
+        } else {
+            floor
+        }) as u64
     };
     let (base, part) = match whole {
         true => (number.floor() as u64, number - number.floor()),
@@ -3384,7 +3396,8 @@ fn fraction(
 /// A digit string padded to `width` with figure spaces: on the left for a numerator, which
 /// right-aligns its digits, and on the right for a denominator, which left-aligns them.
 fn pad_figures(digits: &str, width: usize, left: bool) -> String {
-    let padding: String = std::iter::repeat_n(FIGURE_SPACE, width.saturating_sub(digits.len())).collect();
+    let padding: String =
+        std::iter::repeat_n(FIGURE_SPACE, width.saturating_sub(digits.len())).collect();
     match left {
         true => format!("{padding}{digits}"),
         false => format!("{digits}{padding}"),
@@ -6871,10 +6884,14 @@ mod tests {
         let table = include_str!("../tests/fixtures/lo/fraction_fill_text.tsv");
         let mut failures = Vec::new();
         for line in table.lines() {
-            let (formula, shown) = line.split_once('\t').expect("a tab between formula and text");
+            let (formula, shown) = line
+                .split_once('\t')
+                .expect("a tab between formula and text");
             let got = eval(formula);
             if got != txt(shown) {
-                failures.push(format!("{formula}: got {got:?}, LibreOffice shows {shown:?}"));
+                failures.push(format!(
+                    "{formula}: got {got:?}, LibreOffice shows {shown:?}"
+                ));
             }
         }
         assert!(
@@ -7207,7 +7224,11 @@ mod tests {
                 Ok(number) => Value::Number(number),
                 Err(_) => Value::Text(value.into()),
             };
-            assert_eq!(format_text(&value, format).unwrap(), shown, "TEXT of {format}");
+            assert_eq!(
+                format_text(&value, format).unwrap(),
+                shown,
+                "TEXT of {format}"
+            );
         }
     }
 }

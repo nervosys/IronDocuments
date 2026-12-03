@@ -28,11 +28,19 @@ enum Target {
     WorkbookCommands,
     /// First line: the text to find. Second line: its replacement.
     /// Every match, or only the first at or after the block `from`.
-    FindReplace { one: bool, from: Option<irondocuments::adf::oplog::OpId> },
+    FindReplace {
+        one: bool,
+        from: Option<irondocuments::adf::oplog::OpId>,
+    },
     /// The new name of the worksheet at this index.
     RenameSheet(usize),
     /// Set the height of `count` rows, or the width of columns, from `at`.
-    Resize { sheet: usize, axis: Axis, at: u32, count: u32 },
+    Resize {
+        sheet: usize,
+        axis: Axis,
+        at: u32,
+        count: u32,
+    },
     /// Show a hidden worksheet, named in the field.
     Unhide,
     /// The title of the slide with this id.
@@ -103,8 +111,12 @@ impl Draft {
             Target::WorkbookCommands => "Workbook commands (JSON)".into(),
             Target::FindReplace { .. } => "Find and replace".into(),
             Target::RenameSheet(_) => "Rename sheet".into(),
-            Target::Resize { axis: Axis::Row, .. } => "Row height".into(),
-            Target::Resize { axis: Axis::Column, .. } => "Column width".into(),
+            Target::Resize {
+                axis: Axis::Row, ..
+            } => "Row height".into(),
+            Target::Resize {
+                axis: Axis::Column, ..
+            } => "Column width".into(),
             Target::Unhide => "Unhide sheet".into(),
             Target::SlideTitle(_) => "Slide title".into(),
             Target::SlideNotes(_) => "Speaker notes".into(),
@@ -437,12 +449,15 @@ impl Draft {
                 if find.is_empty() {
                     return Err("Type the text to find on the first line.".into());
                 }
-                let mut plan = crate::actions::find_replace_plan(session, find, replace, true, None);
+                let mut plan =
+                    crate::actions::find_replace_plan(session, find, replace, true, None);
                 if *one && plan.matches > 0 {
                     // The first match from the selected block on, wrapping to the top.
-                    let before = from.map_or(0, |id| crate::actions::matches_before(session, id, find));
+                    let before =
+                        from.map_or(0, |id| crate::actions::matches_before(session, id, find));
                     let nth = if before < plan.matches { before + 1 } else { 1 };
-                    plan = crate::actions::find_replace_plan(session, find, replace, true, Some(nth));
+                    plan =
+                        crate::actions::find_replace_plan(session, find, replace, true, Some(nth));
                     plan.matches = plan.commands.len();
                 }
                 if plan.commands.is_empty() {
@@ -466,49 +481,102 @@ impl Draft {
                 }
                 let label = format!("Renamed the sheet to {name}.");
                 (
-                    vec![Command::RenameSheet { sheet: *sheet as u32, name, restore: None }],
+                    vec![Command::RenameSheet {
+                        sheet: *sheet as u32,
+                        name,
+                        restore: None,
+                    }],
                     label,
                     false,
                 )
             }
-            Target::Resize { sheet, axis, at, count } => {
+            Target::Resize {
+                sheet,
+                axis,
+                at,
+                count,
+            } => {
                 let typed = self.text.trim();
                 let size = if typed.is_empty() {
                     0.0
                 } else {
-                    typed.parse::<f64>().map_err(|_| "Type a number, or nothing for the default.")?
+                    typed
+                        .parse::<f64>()
+                        .map_err(|_| "Type a number, or nothing for the default.")?
                 };
-                let what = if *axis == Axis::Row { "Row height" } else { "Column width" };
-                let label = if size == 0.0 { format!("{what} returned to the default.") } else { format!("{what} set to {size}.") };
+                let what = if *axis == Axis::Row {
+                    "Row height"
+                } else {
+                    "Column width"
+                };
+                let label = if size == 0.0 {
+                    format!("{what} returned to the default.")
+                } else {
+                    format!("{what} set to {size}.")
+                };
                 let sizes = vec![size; *count as usize];
-                (vec![Command::Resize { sheet: *sheet as u32, axis: *axis, at: *at, sizes }], label, false)
+                (
+                    vec![Command::Resize {
+                        sheet: *sheet as u32,
+                        axis: *axis,
+                        at: *at,
+                        sizes,
+                    }],
+                    label,
+                    false,
+                )
             }
             Target::Unhide => {
                 let name = self.text.trim();
                 let sheet = session
                     .workbook()
-                    .and_then(|book| book.sheets.iter().position(|s| s.hidden && s.name.eq_ignore_ascii_case(name)))
+                    .and_then(|book| {
+                        book.sheets
+                            .iter()
+                            .position(|s| s.hidden && s.name.eq_ignore_ascii_case(name))
+                    })
                     .ok_or_else(|| format!("No hidden sheet is called {name}."))?;
                 (
-                    vec![Command::SetSheetHidden { sheet: sheet as u32, hidden: false }],
+                    vec![Command::SetSheetHidden {
+                        sheet: sheet as u32,
+                        hidden: false,
+                    }],
                     format!("Sheet {name} is shown."),
                     false,
                 )
             }
             Target::SlideTitle(id) => {
                 let title = self.text.trim().to_owned();
-                let label = if title.is_empty() { "Cleared the slide title.".to_owned() } else { format!("Slide title set to {title}.") };
+                let label = if title.is_empty() {
+                    "Cleared the slide title.".to_owned()
+                } else {
+                    format!("Slide title set to {title}.")
+                };
                 (
-                    vec![Command::SetSlideTitle { id: *id, title: (!title.is_empty()).then_some(title) }],
+                    vec![Command::SetSlideTitle {
+                        id: *id,
+                        title: (!title.is_empty()).then_some(title),
+                    }],
                     label,
                     false,
                 )
             }
             Target::FrameText(target, frame) => {
-                let blocks = self.text.trim_end().split('\n').map(Block::paragraph).collect();
-                let block = Block::Frame(irondocuments::doc::Frame { blocks, ..frame.clone() });
+                let blocks = self
+                    .text
+                    .trim_end()
+                    .split('\n')
+                    .map(Block::paragraph)
+                    .collect();
+                let block = Block::Frame(irondocuments::doc::Frame {
+                    blocks,
+                    ..frame.clone()
+                });
                 (
-                    vec![Command::ReplaceBlock { target: *target, block }],
+                    vec![Command::ReplaceBlock {
+                        target: *target,
+                        block,
+                    }],
                     "Text box updated. Undo reverts it.".to_owned(),
                     false,
                 )
@@ -525,13 +593,23 @@ impl Draft {
                     return Err("Type four numbers: left, top, width, height.".into());
                 };
                 (
-                    vec![Command::PlaceFrame { target: *target, x, y, width, height, z: None }],
+                    vec![Command::PlaceFrame {
+                        target: *target,
+                        x,
+                        y,
+                        width,
+                        height,
+                        z: None,
+                    }],
                     "Frame placed. Undo reverts it.".to_owned(),
                     false,
                 )
             }
             Target::SlideNotes(id) => (
-                vec![Command::SetSlideNotes { id: *id, notes: self.text.trim_end().to_owned() }],
+                vec![Command::SetSlideNotes {
+                    id: *id,
+                    notes: self.text.trim_end().to_owned(),
+                }],
                 "Speaker notes saved. Undo reverts them.".to_owned(),
                 false,
             ),
@@ -858,7 +936,9 @@ impl App {
             self.status = "Open a visible worksheet first.".into();
             return;
         };
-        let Some(session) = self.session() else { return };
+        let Some(session) = self.session() else {
+            return;
+        };
         let name = session
             .workbook()
             .and_then(|book| book.sheets.get(sheet))
@@ -877,18 +957,39 @@ impl App {
             self.status = "Open a visible worksheet first.".into();
             return;
         };
-        let Some(session) = self.session() else { return };
-        let Some(book) = session.workbook() else { return };
+        let Some(session) = self.session() else {
+            return;
+        };
+        let Some(book) = session.workbook() else {
+            return;
+        };
         let (at, last, sizes) = match axis {
-            Axis::Row => (range.first_row, range.last_row, &book.sheets[sheet].row_heights),
-            Axis::Column => (range.first_column, range.last_column, &book.sheets[sheet].column_widths),
+            Axis::Row => (
+                range.first_row,
+                range.last_row,
+                &book.sheets[sheet].row_heights,
+            ),
+            Axis::Column => (
+                range.first_column,
+                range.last_column,
+                &book.sheets[sheet].column_widths,
+            ),
         };
         let current = sizes
             .get(at as usize)
             .filter(|size| **size > 0.0)
             .map_or_else(String::new, |size| size.to_string());
-        let target = Target::Resize { sheet, axis, at, count: last - at + 1 };
-        self.draft = Some(Draft::new(target, command::revision(session.log()), current));
+        let target = Target::Resize {
+            sheet,
+            axis,
+            at,
+            count: last - at + 1,
+        };
+        self.draft = Some(Draft::new(
+            target,
+            command::revision(session.log()),
+            current,
+        ));
     }
 
     pub(super) fn begin_unhide(&mut self) {
@@ -901,8 +1002,14 @@ impl App {
             self.status = "No sheet is hidden.".into();
             return;
         };
-        let Some(session) = self.session() else { return };
-        self.draft = Some(Draft::new(Target::Unhide, command::revision(session.log()), name));
+        let Some(session) = self.session() else {
+            return;
+        };
+        self.draft = Some(Draft::new(
+            Target::Unhide,
+            command::revision(session.log()),
+            name,
+        ));
     }
 
     /// Edit the words of the picked text box, one paragraph per line.
@@ -917,7 +1024,9 @@ impl App {
             self.status = "This box has formatting that editing here would lose.".into();
             return;
         };
-        let Some(session) = self.session() else { return };
+        let Some(session) = self.session() else {
+            return;
+        };
         let revision = command::revision(session.log());
         self.draft = Some(Draft::new(Target::FrameText(id, frame), revision, text));
     }
@@ -928,7 +1037,9 @@ impl App {
             self.status = "Pick a frame first.".into();
             return;
         };
-        let Some(session) = self.session() else { return };
+        let Some(session) = self.session() else {
+            return;
+        };
         let text = format!("{} {} {} {}", frame.x, frame.y, frame.width, frame.height);
         let revision = command::revision(session.log());
         self.draft = Some(Draft::new(Target::FrameGeometry(id), revision, text));
@@ -936,7 +1047,9 @@ impl App {
 
     /// Start editing the title or the speaker notes of the slide on screen.
     pub(super) fn begin_slide_edit(&mut self, notes: bool) {
-        let Some(session) = self.session() else { return };
+        let Some(session) = self.session() else {
+            return;
+        };
         let slides = session.slides();
         let Some(slide) = slides.get(session.page().saturating_sub(1)) else {
             self.status = "Open a slide deck first.".into();
@@ -945,7 +1058,10 @@ impl App {
         let (target, text) = if notes {
             (Target::SlideNotes(slide.id), slide.notes.clone())
         } else {
-            (Target::SlideTitle(slide.id), slide.title.clone().unwrap_or_default())
+            (
+                Target::SlideTitle(slide.id),
+                slide.title.clone().unwrap_or_default(),
+            )
         };
         let revision = command::revision(session.log());
         self.draft = Some(Draft::new(target, revision, text));
@@ -957,7 +1073,10 @@ impl App {
             return;
         };
         self.draft = Some(Draft::new(
-            Target::FindReplace { one: false, from: None },
+            Target::FindReplace {
+                one: false,
+                from: None,
+            },
             command::revision(session.log()),
             String::new(),
         ));
@@ -1124,14 +1243,19 @@ impl App {
             Target::Calculator { .. } => ("Enter to calculate", "Calculate"),
             Target::WorkbookCommands => ("Ctrl+Enter to run  ·  Ctrl+V to paste", "Run"),
             Target::RenameSheet(_) => ("Enter to rename", "Rename"),
-            Target::Resize { axis: Axis::Row, .. } => ("Points. Empty for the default.", "Set"),
+            Target::Resize {
+                axis: Axis::Row, ..
+            } => ("Points. Empty for the default.", "Set"),
             Target::Resize { .. } => ("Characters. Empty for the default.", "Set"),
             Target::Unhide => ("Name of the hidden sheet", "Unhide"),
             Target::SlideTitle(_) => ("Enter to apply", "Apply"),
             Target::SlideNotes(_) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
             Target::FrameText(..) => ("One paragraph per line  ·  Ctrl+Enter to save", "Save"),
             Target::FrameGeometry(_) => ("Enter to place", "Place"),
-            Target::FindReplace { .. } => ("Line 1: find  ·  line 2: replace  ·  Ctrl+Enter", "Replace all"),
+            Target::FindReplace { .. } => (
+                "Line 1: find  ·  line 2: replace  ·  Ctrl+Enter",
+                "Replace all",
+            ),
             Target::Cell { .. } => ("Enter or Tab applies and moves", "Apply"),
             _ => ("Ctrl+Enter to apply", "Apply"),
         };

@@ -38,26 +38,47 @@ pub struct Entry {
 pub const EXCLUDED: &[(&str, &str)] = &[
     ("search_similar", "needs an embedding vector"),
     ("verify", "needs a quotation and a node"),
-    ("execute_transaction", "needs a typed transaction; edit in the outline"),
+    (
+        "execute_transaction",
+        "needs a typed transaction; edit in the outline",
+    ),
     ("preview_transaction", "needs a typed transaction"),
     ("preview_block_edit", "needs an operation and its text"),
     ("insert_block", "needs the text of a block; use the outline"),
-    ("replace_block", "needs a block and its new text; use the outline"),
-    ("open_bytes", "needs file bytes; the window opens files by path"),
-    ("restore_recovery", "needs a checkpoint; use Restore last session"),
+    (
+        "replace_block",
+        "needs a block and its new text; use the outline",
+    ),
+    (
+        "open_bytes",
+        "needs file bytes; the window opens files by path",
+    ),
+    (
+        "restore_recovery",
+        "needs a checkpoint; use Restore last session",
+    ),
     ("compact", "needs an output path and a retention count"),
     ("history_conflicts", "needs a transaction id"),
     ("preview_proposal", "needs a proposal id"),
     ("propose_transaction", "needs a typed transaction"),
     ("set_style", "needs a sheet scope and a look"),
-    ("accept_proposal", "needs a proposal id; a reviewer accepts from the queue"),
+    (
+        "accept_proposal",
+        "needs a proposal id; a reviewer accepts from the queue",
+    ),
     ("reject_proposal", "needs a proposal id and a reason"),
     ("withdraw_proposal", "needs a proposal id"),
     ("acknowledge_save", "needs a save token from a browser host"),
     ("cancel_save", "needs a save token from a browser host"),
     ("prepare_save", "returns bytes for a browser host"),
-    ("recovery_snapshot", "returns checkpoint bytes for a program"),
-    ("capabilities", "returns the full ontology for an agent to read"),
+    (
+        "recovery_snapshot",
+        "returns checkpoint bytes for a program",
+    ),
+    (
+        "capabilities",
+        "returns the full ontology for an agent to read",
+    ),
 ];
 
 /// Every entry the palette offers, in menu order, then the ribbon-only buttons,
@@ -74,8 +95,12 @@ pub fn entries() -> Vec<Entry> {
         })
         .collect();
     for button in ribbon::runnable_buttons() {
-        let known = CHROME_COMMANDS.iter().any(|command| command.id == button.id)
-            || entries.iter().any(|entry| entry.target == Target::Command(button.id));
+        let known = CHROME_COMMANDS
+            .iter()
+            .any(|command| command.id == button.id)
+            || entries
+                .iter()
+                .any(|entry| entry.target == Target::Command(button.id));
         if !known {
             entries.push(Entry {
                 label: button.label.to_string(),
@@ -117,10 +142,7 @@ fn humanise(action: &str) -> String {
 /// The entries whose label or id matches every word of `query`, ignoring case.
 /// An empty query matches everything, in list order.
 pub fn filter(query: &str) -> Vec<Entry> {
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     entries()
         .into_iter()
         .filter(|entry| {
@@ -144,9 +166,9 @@ mod tests {
                 }),
                 Target::Agent(name) => name == *action,
             });
-            let excluded = EXCLUDED.iter().any(|(name, reason)| {
-                name == action && !reason.trim().is_empty()
-            });
+            let excluded = EXCLUDED
+                .iter()
+                .any(|(name, reason)| name == action && !reason.trim().is_empty());
             assert!(
                 in_palette || excluded,
                 "{action} is neither in the command palette nor on the exclusion list"
@@ -157,7 +179,10 @@ mod tests {
     #[test]
     fn every_exclusion_names_a_real_action_and_is_not_also_offered() {
         for (name, reason) in EXCLUDED {
-            assert!(ACTIONS.contains(name), "{name} is excluded but is not an action");
+            assert!(
+                ACTIONS.contains(name),
+                "{name} is excluded but is not an action"
+            );
             assert!(!reason.trim().is_empty());
             assert!(
                 !entries().iter().any(|e| e.target == Target::Agent(name)),
@@ -174,7 +199,9 @@ mod tests {
                 continue;
             }
             assert!(
-                offered.iter().any(|e| e.target == Target::Command(command.id)),
+                offered
+                    .iter()
+                    .any(|e| e.target == Target::Command(command.id)),
                 "{} is missing from the palette",
                 command.id
             );
@@ -187,7 +214,9 @@ mod tests {
         for command in CHROME_COMMANDS {
             if matches!(command.binding, Binding::Planned { .. }) {
                 assert!(
-                    !offered.iter().any(|e| e.target == Target::Command(command.id)),
+                    !offered
+                        .iter()
+                        .any(|e| e.target == Target::Command(command.id)),
                     "planned {} is offered",
                     command.id
                 );
@@ -196,13 +225,18 @@ mod tests {
         for button in ribbon::all_buttons() {
             if matches!(button.binding, Binding::Planned { .. }) {
                 assert!(
-                    !offered.iter().any(|e| e.target == Target::Command(button.id)),
+                    !offered
+                        .iter()
+                        .any(|e| e.target == Target::Command(button.id)),
                     "planned ribbon button {} is offered",
                     button.id
                 );
             }
         }
-        assert!(filter("thesaurus").is_empty(), "a planned control is found by search");
+        assert!(
+            filter("thesaurus").is_empty(),
+            "a planned control is found by search"
+        );
         assert!(filter("insert table").is_empty());
     }
 

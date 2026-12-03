@@ -234,7 +234,10 @@ fn unmerge_needs_an_exact_merge_and_its_undo_merges_again() {
     let merged_state = workbook_of(&editor);
 
     let refusal = attempt(&mut editor, vec![unmerge(0, "A1:B1")]).unwrap_err();
-    assert!(refusal.contains("no merge covers exactly A1:B1"), "{refusal}");
+    assert!(
+        refusal.contains("no merge covers exactly A1:B1"),
+        "{refusal}"
+    );
 
     let unmerged = run(&mut editor, vec![unmerge(0, "A1:B2")]);
     assert!(workbook_of(&editor).sheets[0].merges.is_empty());
@@ -273,10 +276,12 @@ fn merge_commands_read_from_agent_json_in_both_range_forms() {
     .unwrap();
     assert!(matches!(unmerge, Command::UnmergeCells { ref restore, .. } if restore.is_empty()));
 
-    assert!(serde_json::from_value::<Command>(serde_json::json!({
-        "command": "merge_cells", "sheet": 0, "range": "not a range"
-    }))
-    .is_err());
+    assert!(
+        serde_json::from_value::<Command>(serde_json::json!({
+            "command": "merge_cells", "sheet": 0, "range": "not a range"
+        }))
+        .is_err()
+    );
 }
 
 #[test]
@@ -378,7 +383,11 @@ fn deleting_the_top_of_a_merge_moves_its_anchor_and_the_undo_restores_the_range(
 
     undo(&mut editor, receipt.transaction.unwrap());
     let undone = workbook_of(&editor);
-    assert_eq!(references(&undone), ["A2:B3"], "the merge is back where it was");
+    assert_eq!(
+        references(&undone),
+        ["A2:B3"],
+        "the merge is back where it was"
+    );
     assert_eq!(undone.sheets[0].cells, before.sheets[0].cells);
 }
 
@@ -412,7 +421,11 @@ fn merges_survive_save_and_reopen_and_export_to_both_office_formats() {
         let bytes = irondocuments::agent_ops::convert(&document, "m.adf", ext).unwrap();
         let exported = reopen(&bytes, &format!("out.{ext}"));
         assert_eq!(references(&exported), ["A1:B3"], "{ext} keeps the merge");
-        assert_eq!(exported.sheets[0].cell(3, 0), live.sheets[0].cell(3, 0), "{ext}");
+        assert_eq!(
+            exported.sheets[0].cell(3, 0),
+            live.sheets[0].cell(3, 0),
+            "{ext}"
+        );
     }
 }
 
@@ -436,7 +449,11 @@ fn a_redo_of_an_unmerge_in_the_middle_of_several_merges_works() {
     assert_eq!(references(&workbook_of(&editor)), ["A1:B1", "A5:B5"]);
 
     undo(&mut editor, unmerged.transaction.unwrap());
-    assert_eq!(references(&workbook_of(&editor)).len(), 3, "the merge is back");
+    assert_eq!(
+        references(&workbook_of(&editor)).len(),
+        3,
+        "the merge is back"
+    );
 
     run(
         &mut editor,

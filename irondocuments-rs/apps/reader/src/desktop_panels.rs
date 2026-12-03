@@ -39,7 +39,11 @@ impl App {
     pub(super) fn decide_one(&mut self, id: NodeId, accept: bool) {
         let proposal = serde_json::to_value(id).unwrap_or_default();
         let (action, params, done) = if accept {
-            ("accept_proposal", serde_json::json!({"proposal": proposal}), "accepted")
+            (
+                "accept_proposal",
+                serde_json::json!({"proposal": proposal}),
+                "accepted",
+            )
         } else {
             (
                 "reject_proposal",
@@ -54,7 +58,9 @@ impl App {
     pub(super) fn view_side_tabs(&self, area: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
         // The Slides tab belongs to a deck, so any other document has four.
-        let deck = self.session().is_some_and(|session| !session.slides().is_empty());
+        let deck = self
+            .session()
+            .is_some_and(|session| !session.slides().is_empty());
         let tabs: Vec<_> = SidePanel::ALL
             .iter()
             .filter(|(panel, _, _)| deck || *panel != SidePanel::Slides)
@@ -62,8 +68,20 @@ impl App {
         let width = area.width / tabs.len() as f32;
         for (i, (panel, label, id)) in tabs.into_iter().enumerate() {
             let rect = Rect::new(area.x + width * i as f32, area.y, width - 4.0, 26.0);
-            let background = if *panel == self.side_panel { palette.selection } else { palette.panel };
-            self.chip(label, id, Msg::SidePanel(*panel), rect, background, palette.text, frame);
+            let background = if *panel == self.side_panel {
+                palette.selection
+            } else {
+                palette.panel
+            };
+            self.chip(
+                label,
+                id,
+                Msg::SidePanel(*panel),
+                rect,
+                background,
+                palette.text,
+                frame,
+            );
         }
     }
 
@@ -75,7 +93,11 @@ impl App {
         };
         let proposals = session.proposals();
         if proposals.is_empty() {
-            self.panel_note("No proposals. Agents propose edits here; you accept or reject them.", area, frame);
+            self.panel_note(
+                "No proposals. Agents propose edits here; you accept or reject them.",
+                area,
+                frame,
+            );
             return;
         }
         let list = Rect::new(area.x, area.y, area.width, (area.height - 30.0).max(0.0));
@@ -84,7 +106,11 @@ impl App {
         let mut shown = 0;
         for proposal in proposals.iter().rev().skip(first) {
             let open = self.selected_proposal == Some(proposal.id);
-            let lines = if open { self.proposal_diff(session, proposal.id, &proposal.commands) } else { Vec::new() };
+            let lines = if open {
+                self.proposal_diff(session, proposal.id, &proposal.commands)
+            } else {
+                Vec::new()
+            };
             let height = ROW + lines.len() as f32 * 16.0;
             if y + height > list.bottom() && shown > 0 {
                 break;
@@ -97,10 +123,22 @@ impl App {
                 State::Rejected => "rejected",
                 State::Withdrawn => "withdrawn",
             };
-            let who = if proposal.proposer_is_agent { "Agent" } else { "Person" };
+            let who = if proposal.proposer_is_agent {
+                "Agent"
+            } else {
+                "Person"
+            };
             // The heading is the control that opens and closes the preview.
             let head = Rect::new(area.x, y, area.width, 36.0);
-            self.chip("", "proposal_row", Msg::SelectProposal(proposal.id), head, palette.panel, palette.text, frame);
+            self.chip(
+                "",
+                "proposal_row",
+                Msg::SelectProposal(proposal.id),
+                head,
+                palette.panel,
+                palette.text,
+                frame,
+            );
             Label::new(format!("{who} {}: {state}", proposal.proposer_name))
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
@@ -108,7 +146,11 @@ impl App {
             let note = if proposal.rationale.is_empty() {
                 format!("{} command(s)", proposal.commands.len())
             } else {
-                format!("{} ({} command(s))", proposal.rationale, proposal.commands.len())
+                format!(
+                    "{} ({} command(s))",
+                    proposal.rationale,
+                    proposal.commands.len()
+                )
             };
             let note = super::fit_title(frame.painter(), &note, area.width);
             Label::new(note)
@@ -118,49 +160,93 @@ impl App {
             let mut line_y = y + 40.0;
             for line in &lines {
                 let line = super::fit_title(frame.painter(), line, area.width);
-                Label::new(line)
-                    .fg(palette.text)
-                    .text_size(12.0)
-                    .render(Rect::new(area.x + 6.0, line_y, area.width - 6.0, 16.0), frame);
+                Label::new(line).fg(palette.text).text_size(12.0).render(
+                    Rect::new(area.x + 6.0, line_y, area.width - 6.0, 16.0),
+                    frame,
+                );
                 line_y += 16.0;
             }
             // A stale proposal cannot be applied, but it can be cleared away.
             if matches!(proposal.state, State::Pending | State::Stale) {
                 let half = (area.width - 8.0) / 2.0;
                 if proposal.state == State::Pending {
-                    self.chip("Accept", "proposal_accept", Msg::Decide(proposal.id, true),
-                        Rect::new(area.x, line_y, half, 26.0), palette.surface, palette.text, frame);
+                    self.chip(
+                        "Accept",
+                        "proposal_accept",
+                        Msg::Decide(proposal.id, true),
+                        Rect::new(area.x, line_y, half, 26.0),
+                        palette.surface,
+                        palette.text,
+                        frame,
+                    );
                 }
-                self.chip("Reject", "proposal_reject", Msg::Decide(proposal.id, false),
-                    Rect::new(area.x + half + 8.0, line_y, half, 26.0), palette.surface, palette.text, frame);
+                self.chip(
+                    "Reject",
+                    "proposal_reject",
+                    Msg::Decide(proposal.id, false),
+                    Rect::new(area.x + half + 8.0, line_y, half, 26.0),
+                    palette.surface,
+                    palette.text,
+                    frame,
+                );
             }
             y += height;
         }
-        self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, proposals.len(), shown, frame);
+        self.view_panel_scroll(
+            Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0),
+            first,
+            proposals.len(),
+            shown,
+            frame,
+        );
     }
 
     /// One line per change a proposal would make. The stored preview itemizes
     /// blocks, cells and looks; every other command is named from the request,
     /// first, so that deleting a sheet or a slide is never shown as nothing.
-    fn proposal_diff(&self, session: &super::Session, id: NodeId, commands: &[Command]) -> Vec<String> {
+    fn proposal_diff(
+        &self,
+        session: &super::Session,
+        id: NodeId,
+        commands: &[Command],
+    ) -> Vec<String> {
         use irondocuments::command::SemanticChange as C;
-        let mut lines: Vec<String> = commands.iter().filter_map(|command| describe(session, command)).collect();
+        let mut lines: Vec<String> = commands
+            .iter()
+            .filter_map(|command| describe(session, command))
+            .collect();
         match session.preview_proposal(id) {
             Err(_) => lines.push("The preview is not available.".into()),
             Ok(preview) => lines.extend(preview.diff.iter().map(|change| match change {
                 C::Block { before, after, .. } => {
                     let text = |block: &Option<Box<irondocuments::doc::Block>>| {
-                        block.as_ref().map_or("(none)".to_string(), |b| texts(&serde_json::to_value(b).unwrap_or_default()))
+                        block.as_ref().map_or("(none)".to_string(), |b| {
+                            texts(&serde_json::to_value(b).unwrap_or_default())
+                        })
                     };
                     format!("Block: {} -> {}", text(before), text(after))
                 }
-                C::Cell { row, column, before, after, .. } => {
+                C::Cell {
+                    row,
+                    column,
+                    before,
+                    after,
+                    ..
+                } => {
                     let show = |cell: &Option<irondocuments::sheet::Cell>| {
                         cell.as_ref().map_or("(empty)".to_string(), |c| {
-                            c.formula.as_ref().map_or_else(|| texts(&serde_json::to_value(&c.value).unwrap_or_default()), |f| format!("={f}"))
+                            c.formula.as_ref().map_or_else(
+                                || texts(&serde_json::to_value(&c.value).unwrap_or_default()),
+                                |f| format!("={f}"),
+                            )
                         })
                     };
-                    format!("{}: {} -> {}", irondocuments::sheet::a1(*row, *column), show(before), show(after))
+                    format!(
+                        "{}: {} -> {}",
+                        irondocuments::sheet::a1(*row, *column),
+                        show(before),
+                        show(after)
+                    )
                 }
                 C::Style { .. } => "Cell look changes".to_string(),
             })),
@@ -185,18 +271,44 @@ impl App {
             SidePanel::Agent => crate::actions::ACTIONS.len(),
             SidePanel::Details => 0,
         });
-        self.side_scroll = self.side_scroll.saturating_add_signed(by).min(rows.saturating_sub(1));
+        self.side_scroll = self
+            .side_scroll
+            .saturating_add_signed(by)
+            .min(rows.saturating_sub(1));
     }
 
     /// Up and Down for a list taller than its panel.
-    fn view_panel_scroll(&self, area: Rect, first: usize, total: usize, shown: usize, frame: &mut Frame<'_>) {
+    fn view_panel_scroll(
+        &self,
+        area: Rect,
+        first: usize,
+        total: usize,
+        shown: usize,
+        frame: &mut Frame<'_>,
+    ) {
         if first == 0 && first + shown >= total {
             return;
         }
         let palette = self.palette();
         let half = (area.width - 8.0) / 2.0;
-        self.chip("Up", "panel_up", Msg::SideScroll(-1), Rect::new(area.x, area.y, half, 24.0), palette.surface, palette.text, frame);
-        self.chip("Down", "panel_down", Msg::SideScroll(1), Rect::new(area.x + half + 8.0, area.y, half, 24.0), palette.surface, palette.text, frame);
+        self.chip(
+            "Up",
+            "panel_up",
+            Msg::SideScroll(-1),
+            Rect::new(area.x, area.y, half, 24.0),
+            palette.surface,
+            palette.text,
+            frame,
+        );
+        self.chip(
+            "Down",
+            "panel_down",
+            Msg::SideScroll(1),
+            Rect::new(area.x + half + 8.0, area.y, half, 24.0),
+            palette.surface,
+            palette.text,
+            frame,
+        );
     }
 
     pub(super) fn view_history(&self, area: Rect, frame: &mut Frame<'_>) {
@@ -224,20 +336,29 @@ impl App {
                 irondocuments::history::Action::Undo { .. } => "Undo",
                 irondocuments::history::Action::Redo { .. } => "Redo",
             };
-            let colour = if item.active { palette.text } else { palette.disabled };
-            let who = if item.actor == super::ACTOR_USER { "you" } else { "agent" };
+            let colour = if item.active {
+                palette.text
+            } else {
+                palette.disabled
+            };
+            let who = if item.actor == super::ACTOR_USER {
+                "you"
+            } else {
+                "agent"
+            };
             Label::new(format!("{what} by {who}"))
                 .fg(colour)
                 .text_size(BODY_TEXT)
                 .render(Rect::new(area.x, y, area.width, 18.0), frame);
             // An edit that later edits build on cannot be undone on its own,
             // so say so before the person tries.
-            let blockers = if item.active && matches!(item.action, irondocuments::history::Action::Edit) {
-                irondocuments::history::report(session.log(), session.workbook(), item.id)
-                    .map_or(0, |report| report.conflicts.len())
-            } else {
-                0
-            };
+            let blockers =
+                if item.active && matches!(item.action, irondocuments::history::Action::Edit) {
+                    irondocuments::history::report(session.log(), session.workbook(), item.id)
+                        .map_or(0, |report| report.conflicts.len())
+                } else {
+                    0
+                };
             let state = match (item.active, blockers) {
                 (false, _) => "undone".to_string(),
                 (true, 0) => "applied".to_string(),
@@ -251,7 +372,13 @@ impl App {
                 .render(Rect::new(area.x, y + 18.0, area.width, 16.0), frame);
             y += 40.0;
         }
-        self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, items.len(), shown, frame);
+        self.view_panel_scroll(
+            Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0),
+            first,
+            items.len(),
+            shown,
+            frame,
+        );
     }
 
     /// The slides in order. A click shows that slide.
@@ -269,7 +396,12 @@ impl App {
         const NOTES_HEIGHT: f32 = 120.0;
         const THUMB: f32 = 80.0;
         const ROW: f32 = THUMB * 0.5625 + 12.0;
-        let list = Rect::new(area.x, area.y, area.width, (area.height - 30.0 - NOTES_HEIGHT).max(0.0));
+        let list = Rect::new(
+            area.x,
+            area.y,
+            area.width,
+            (area.height - 30.0 - NOTES_HEIGHT).max(0.0),
+        );
         let first = self.side_scroll.min(slides.len() - 1);
         let mut y = list.y;
         let mut shown = 0;
@@ -279,33 +411,69 @@ impl App {
             }
             shown += 1;
             let current = slide.page == session.page();
-            let background = if current { palette.selection } else { palette.panel };
+            let background = if current {
+                palette.selection
+            } else {
+                palette.panel
+            };
             let row = Rect::new(area.x, y, area.width, ROW - 4.0);
-            self.chip("", "slide_row", Msg::GoToSlide(slide.page), row, background, palette.text, frame);
+            self.chip(
+                "",
+                "slide_row",
+                Msg::GoToSlide(slide.page),
+                row,
+                background,
+                palette.text,
+                frame,
+            );
             if let Ok(page) = session.display_list_of(slide.page) {
                 // The slide itself, small. Images draw as outlines at this size.
-                let transform = canvas::Transform::fit(&page, Rect::new(area.x + 4.0, y + 4.0, THUMB, THUMB * 0.5625), 1.0);
+                let transform = canvas::Transform::fit(
+                    &page,
+                    Rect::new(area.x + 4.0, y + 4.0, THUMB, THUMB * 0.5625),
+                    1.0,
+                );
                 canvas::paint_page(frame.painter(), &page, transform, &[], session.fonts());
             }
             let text_x = area.x + THUMB + 12.0;
             let text_width = (area.width - THUMB - 16.0).max(0.0);
-            let title = slide.title.clone().unwrap_or_else(|| "Untitled slide".into());
-            let title = super::fit_title(frame.painter(), &format!("{}  {title}", slide.page), text_width);
+            let title = slide
+                .title
+                .clone()
+                .unwrap_or_else(|| "Untitled slide".into());
+            let title = super::fit_title(
+                frame.painter(),
+                &format!("{}  {title}", slide.page),
+                text_width,
+            );
             Label::new(title)
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
                 .render(Rect::new(text_x, y + 6.0, text_width, 18.0), frame);
-            let note = if slide.notes.is_empty() { "no speaker notes".to_string() } else { "has speaker notes".to_string() };
+            let note = if slide.notes.is_empty() {
+                "no speaker notes".to_string()
+            } else {
+                "has speaker notes".to_string()
+            };
             Label::new(note)
                 .fg(palette.text_muted)
                 .text_size(12.0)
                 .render(Rect::new(text_x, y + 26.0, text_width, 16.0), frame);
             y += ROW;
         }
-        self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, slides.len(), shown, frame);
+        self.view_panel_scroll(
+            Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0),
+            first,
+            slides.len(),
+            shown,
+            frame,
+        );
 
         // The notes of the slide on screen, edited in place as one undo step.
-        let current = slides.iter().find(|slide| slide.page == session.page()).unwrap_or(&slides[0]);
+        let current = slides
+            .iter()
+            .find(|slide| slide.page == session.page())
+            .unwrap_or(&slides[0]);
         let top = area.bottom() - 30.0 - NOTES_HEIGHT + 6.0;
         Label::new("Speaker notes")
             .fg(palette.text_muted)
@@ -316,20 +484,42 @@ impl App {
             Label::new("none")
                 .fg(palette.text_muted)
                 .text_size(BODY_TEXT)
-                .render(Rect::new(area.x + 6.0, line_y, area.width - 12.0, 18.0), frame);
+                .render(
+                    Rect::new(area.x + 6.0, line_y, area.width - 12.0, 18.0),
+                    frame,
+                );
         }
         for line in current.notes.lines().take(3) {
             let line = super::fit_title(frame.painter(), line, area.width - 12.0);
             Label::new(line)
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
-                .render(Rect::new(area.x + 6.0, line_y, area.width - 12.0, 18.0), frame);
+                .render(
+                    Rect::new(area.x + 6.0, line_y, area.width - 12.0, 18.0),
+                    frame,
+                );
             line_y += 18.0;
         }
         let half = (area.width - 6.0) / 2.0;
         let buttons = area.bottom() - 30.0 - 28.0;
-        self.chip("Edit title", "slide_title", Msg::EditSlide(false), Rect::new(area.x, buttons, half, 26.0), palette.panel, palette.text, frame);
-        self.chip("Edit notes", "slide_notes", Msg::EditSlide(true), Rect::new(area.x + half + 6.0, buttons, half, 26.0), palette.panel, palette.text, frame);
+        self.chip(
+            "Edit title",
+            "slide_title",
+            Msg::EditSlide(false),
+            Rect::new(area.x, buttons, half, 26.0),
+            palette.panel,
+            palette.text,
+            frame,
+        );
+        self.chip(
+            "Edit notes",
+            "slide_notes",
+            Msg::EditSlide(true),
+            Rect::new(area.x + half + 6.0, buttons, half, 26.0),
+            palette.panel,
+            palette.text,
+            frame,
+        );
     }
 
     /// What agents can do here and what they have done: the action count from
@@ -338,12 +528,22 @@ impl App {
         let palette = self.palette();
         let mut rows = vec![
             ("Agent actions", crate::actions::ACTIONS.len().to_string()),
-            ("Ribbon buttons", crate::ribbon::all_buttons().count().to_string()),
-            ("Planned, not built", crate::ontology::PLANNED.len().to_string()),
+            (
+                "Ribbon buttons",
+                crate::ribbon::all_buttons().count().to_string(),
+            ),
+            (
+                "Planned, not built",
+                crate::ontology::PLANNED.len().to_string(),
+            ),
         ];
         match self.session() {
             Some(session) => {
-                let waiting = session.proposals().iter().filter(|p| p.state == State::Pending).count();
+                let waiting = session
+                    .proposals()
+                    .iter()
+                    .filter(|p| p.state == State::Pending)
+                    .count();
                 rows.push(("Proposals waiting", waiting.to_string()));
                 let last = irondocuments::history::items(session.log())
                     .into_iter()
@@ -352,7 +552,11 @@ impl App {
                 rows.push((
                     "Last agent edit",
                     last.map_or("none".to_string(), |item| {
-                        if item.active { "applied".into() } else { "undone".into() }
+                        if item.active {
+                            "applied".into()
+                        } else {
+                            "undone".into()
+                        }
                     }),
                 ));
             }
@@ -364,8 +568,14 @@ impl App {
         }
         let mut y = area.y;
         for (name, value) in rows {
-            Label::new(name).fg(palette.text_muted).text_size(12.0).render(Rect::new(area.x, y + 2.0, area.width - 70.0, 16.0), frame);
-            Label::new(value).fg(palette.text).text_size(BODY_TEXT).render(Rect::new(area.right() - 68.0, y, 68.0, 20.0), frame);
+            Label::new(name)
+                .fg(palette.text_muted)
+                .text_size(12.0)
+                .render(Rect::new(area.x, y + 2.0, area.width - 70.0, 16.0), frame);
+            Label::new(value)
+                .fg(palette.text)
+                .text_size(BODY_TEXT)
+                .render(Rect::new(area.right() - 68.0, y, 68.0, 20.0), frame);
             y += 24.0;
         }
         // The names an agent can call, from the dispatcher's own list.
@@ -389,7 +599,13 @@ impl App {
                 .render(Rect::new(area.x + 6.0, y, area.width - 6.0, 16.0), frame);
             y += 18.0;
         }
-        self.view_panel_scroll(Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0), first, actions.len(), shown, frame);
+        self.view_panel_scroll(
+            Rect::new(area.x, area.bottom() - 26.0, area.width, 26.0),
+            first,
+            actions.len(),
+            shown,
+            frame,
+        );
     }
 
     fn panel_note(&self, text: &str, area: Rect, frame: &mut Frame<'_>) {
@@ -407,17 +623,23 @@ fn describe(session: &super::Session, command: &Command) -> Option<String> {
         session
             .workbook()
             .and_then(|book| book.sheets.get(*index as usize))
-            .map_or_else(|| format!("sheet {}", index + 1), |sheet| sheet.name.clone())
+            .map_or_else(
+                || format!("sheet {}", index + 1),
+                |sheet| sheet.name.clone(),
+            )
     };
     let slide = |id: &u32| {
         session
             .slides()
             .iter()
             .find(|slide| slide.id == *id)
-            .map_or_else(|| "a slide".to_string(), |slide| match &slide.title {
-                Some(title) => format!("slide {} ({title})", slide.page),
-                None => format!("slide {}", slide.page),
-            })
+            .map_or_else(
+                || "a slide".to_string(),
+                |slide| match &slide.title {
+                    Some(title) => format!("slide {} ({title})", slide.page),
+                    None => format!("slide {}", slide.page),
+                },
+            )
     };
     let range = |range: &irondocuments::sheet::Range| {
         format!(
@@ -434,38 +656,94 @@ fn describe(session: &super::Session, command: &Command) -> Option<String> {
         | Command::ClearCell { .. }
         | Command::SetStyle { .. } => return None,
         Command::Recalculate => "Recalculate the workbook".into(),
-        Command::PlaceFrame { x, y, width, height, .. } => {
+        Command::PlaceFrame {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } => {
             format!("Place a slide frame at {x}, {y}, sized {width} by {height} points")
         }
         Command::RestoreBlock { .. } => "Restore a deleted block".into(),
-        Command::StructuralEdit { sheet: index, edit, .. } => {
+        Command::StructuralEdit {
+            sheet: index, edit, ..
+        } => {
             let edit = serde_json::to_value(edit).unwrap_or_default();
-            let verb = if edit["delete"] == true { "Delete" } else { "Insert" };
+            let verb = if edit["delete"] == true {
+                "Delete"
+            } else {
+                "Insert"
+            };
             let axis = edit["axis"].as_str().unwrap_or("row");
             let at = edit["at"].as_u64().unwrap_or(0) as u32;
-            let first = if axis == "row" { (at + 1).to_string() } else { irondocuments::sheet::column_name(at) };
-            format!("{verb} {} {axis}(s) at {first} on {}", edit["count"], sheet(index))
+            let first = if axis == "row" {
+                (at + 1).to_string()
+            } else {
+                irondocuments::sheet::column_name(at)
+            };
+            format!(
+                "{verb} {} {axis}(s) at {first} on {}",
+                edit["count"],
+                sheet(index)
+            )
         }
-        Command::MergeCells { sheet: index, range: cells, discard } => format!(
+        Command::MergeCells {
+            sheet: index,
+            range: cells,
+            discard,
+        } => format!(
             "Merge {} on {}{}",
             range(cells),
             sheet(index),
-            if *discard { ", discarding the other values" } else { "" },
+            if *discard {
+                ", discarding the other values"
+            } else {
+                ""
+            },
         ),
-        Command::UnmergeCells { sheet: index, range: cells, .. } => format!("Unmerge {} on {}", range(cells), sheet(index)),
+        Command::UnmergeCells {
+            sheet: index,
+            range: cells,
+            ..
+        } => format!("Unmerge {} on {}", range(cells), sheet(index)),
         Command::AddSheet { name, .. } => format!("Add sheet {name}"),
-        Command::RemoveSheet { sheet: index, .. } => format!("Delete sheet {} and its cells", sheet(index)),
-        Command::RenameSheet { sheet: index, name, .. } => format!("Rename sheet {} to {name}", sheet(index)),
-        Command::MoveSheet { sheet: index, to } => format!("Move sheet {} to position {}", sheet(index), to + 1),
-        Command::SetSheetHidden { sheet: index, hidden } => {
-            format!("{} sheet {}", if *hidden { "Hide" } else { "Show" }, sheet(index))
+        Command::RemoveSheet { sheet: index, .. } => {
+            format!("Delete sheet {} and its cells", sheet(index))
         }
-        Command::Resize { sheet: index, axis, at, sizes } => {
+        Command::RenameSheet {
+            sheet: index, name, ..
+        } => format!("Rename sheet {} to {name}", sheet(index)),
+        Command::MoveSheet { sheet: index, to } => {
+            format!("Move sheet {} to position {}", sheet(index), to + 1)
+        }
+        Command::SetSheetHidden {
+            sheet: index,
+            hidden,
+        } => {
+            format!(
+                "{} sheet {}",
+                if *hidden { "Hide" } else { "Show" },
+                sheet(index)
+            )
+        }
+        Command::Resize {
+            sheet: index,
+            axis,
+            at,
+            sizes,
+        } => {
             let (what, first) = match axis {
                 irondocuments::sheet_edit::Axis::Row => ("row height(s)", (at + 1).to_string()),
-                irondocuments::sheet_edit::Axis::Column => ("column width(s)", irondocuments::sheet::column_name(*at)),
+                irondocuments::sheet_edit::Axis::Column => {
+                    ("column width(s)", irondocuments::sheet::column_name(*at))
+                }
             };
-            format!("Set {} {what} from {first} on {}", sizes.len(), sheet(index))
+            format!(
+                "Set {} {what} from {first} on {}",
+                sizes.len(),
+                sheet(index)
+            )
         }
         Command::AddSlide { title, .. } => match title {
             Some(title) => format!("Add a slide titled {title}"),
@@ -475,7 +753,11 @@ fn describe(session: &super::Session, command: &Command) -> Option<String> {
         Command::DuplicateSlide { id } => format!("Duplicate {}", slide(id)),
         Command::MoveSlide { id, to } => format!("Move {} to position {}", slide(id), to + 1),
         Command::SetSlideTitle { id, title } => {
-            format!("Retitle {} to {}", slide(id), title.as_deref().unwrap_or("nothing"))
+            format!(
+                "Retitle {} to {}",
+                slide(id),
+                title.as_deref().unwrap_or("nothing")
+            )
         }
         Command::SetSlideNotes { id, .. } => format!("Change the speaker notes of {}", slide(id)),
         Command::Undo { .. } => "Undo an earlier edit".into(),
@@ -493,12 +775,18 @@ fn texts(value: &serde_json::Value) -> String {
             serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
             serde_json::Value::Object(map) => map
                 .iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "type" | "block" | "style" | "id" | "language"))
+                .filter(|(key, _)| {
+                    !matches!(key.as_str(), "type" | "block" | "style" | "id" | "language")
+                })
                 .for_each(|(_, v)| walk(v, out)),
             _ => {}
         }
     }
     let mut out = Vec::new();
     walk(value, &mut out);
-    if out.is_empty() { "(empty)".into() } else { out.join(" ") }
+    if out.is_empty() {
+        "(empty)".into()
+    } else {
+        out.join(" ")
+    }
 }

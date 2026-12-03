@@ -61,11 +61,9 @@ fn odf_colour(color: Color) -> Option<String> {
     let rgb = match color {
         Color::Auto => return None,
         Color::Rgb(rgb) | Color::Theme { rgb, .. } => rgb,
-        Color::Indexed(index) => {
-            crate::formats::ooxml::xlsx::INDEXED_COLOURS
-                .get(usize::from(index))
-                .map(|hex| crate::formats::ooxml::xlsx::constant_rgb(hex))?
-        }
+        Color::Indexed(index) => crate::formats::ooxml::xlsx::INDEXED_COLOURS
+            .get(usize::from(index))
+            .map(|hex| crate::formats::ooxml::xlsx::constant_rgb(hex))?,
     };
     Some(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
 }
@@ -133,7 +131,10 @@ fn cell_properties(style: &Style) -> String {
     // ODF counts degrees anticlockwise; 91 to 180 clockwise is 450 minus the angle.
     // 255 (stacked text) has no ODF form and is not written.
     match style.align.rotation {
-        1..=90 => out.push_str(&format!(" style:rotation-angle=\"{}\"", style.align.rotation)),
+        1..=90 => out.push_str(&format!(
+            " style:rotation-angle=\"{}\"",
+            style.align.rotation
+        )),
         91..=180 => out.push_str(&format!(
             " style:rotation-angle=\"{}\"",
             450 - u32::from(style.align.rotation)
@@ -177,7 +178,10 @@ fn text_properties(style: &Style) -> Result<String, PdfError> {
         out.push_str(&format!(" style:font-name=\"{}\"", escaped(name)?));
     }
     if font.size > 0 {
-        out.push_str(&format!(" fo:font-size=\"{}pt\"", f64::from(font.size) / 100.0));
+        out.push_str(&format!(
+            " fo:font-size=\"{}pt\"",
+            f64::from(font.size) / 100.0
+        ));
     }
     if font.bold {
         out.push_str(" fo:font-weight=\"bold\"");
@@ -212,7 +216,9 @@ fn text_properties(style: &Style) -> Result<String, PdfError> {
 /// number format. It has no parent: ODF then starts from the default cell style,
 /// and every property the look states is written here.
 fn look_style(name: &str, style: &Style, data_style: Option<usize>) -> Result<String, PdfError> {
-    let data = data_style.map_or(String::new(), |index| format!(" style:data-style-name=\"N{index}\""));
+    let data = data_style.map_or(String::new(), |index| {
+        format!(" style:data-style-name=\"N{index}\"")
+    });
     let mut out = format!("<style:style style:name=\"{name}\" style:family=\"table-cell\"{data}>");
     let cell = cell_properties(style);
     if !cell.is_empty() {
@@ -344,11 +350,12 @@ fn named_expressions(
     names: &[&crate::sheet::DefinedName],
     base_sheet: &str,
 ) -> Result<(), PdfError> {
-    let base = if base_sheet.chars().all(|c| c.is_alphanumeric() || c == '_') && !base_sheet.is_empty() {
-        format!("${base_sheet}.$A$1")
-    } else {
-        format!("$'{}'.$A$1", base_sheet.replace('\'', "''"))
-    };
+    let base =
+        if base_sheet.chars().all(|c| c.is_alphanumeric() || c == '_') && !base_sheet.is_empty() {
+            format!("${base_sheet}.$A$1")
+        } else {
+            format!("$'{}'.$A$1", base_sheet.replace('\'', "''"))
+        };
     body.push_str("<table:named-expressions>");
     for name in names {
         body.push_str(&format!(
@@ -375,7 +382,11 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     {
         return Err(fail("a defined name is scoped to a missing sheet"));
     }
-    if workbook.defined_names.iter().any(|n| n.name.trim().is_empty()) {
+    if workbook
+        .defined_names
+        .iter()
+        .any(|n| n.name.trim().is_empty())
+    {
         return Err(fail("a defined name is empty"));
     }
     if workbook.sheets.len() > 128 {
@@ -500,9 +511,10 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                 && !format_index.contains_key(format)
             {
                 let code = ods_format_code(format).map_err(|why| fail(&why))?;
-                let sections = crate::formats::odf::numbers::parse_sections(&code).map_err(
-                    |why| fail(&format!("ODS number format '{format}' is refused: {why}")),
-                )?;
+                let sections =
+                    crate::formats::odf::numbers::parse_sections(&code).map_err(|why| {
+                        fail(&format!("ODS number format '{format}' is refused: {why}"))
+                    })?;
                 format_index.insert(format.clone(), formats.len());
                 formats.push(sections);
             }
@@ -619,12 +631,18 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         }
         body = body.replacen(
             "<office:automatic-styles>",
-            &format!("<office:font-face-decls>{decls}</office:font-face-decls><office:automatic-styles>"),
+            &format!(
+                "<office:font-face-decls>{decls}</office:font-face-decls><office:automatic-styles>"
+            ),
             1,
         );
     }
-    for (index, ((sheet, (rows, columns)), merge_map)) in
-        workbook.sheets.iter().zip(extents).zip(merge_maps).enumerate()
+    for (index, ((sheet, (rows, columns)), merge_map)) in workbook
+        .sheets
+        .iter()
+        .zip(extents)
+        .zip(merge_maps)
+        .enumerate()
     {
         body.push_str(&format!(
             "<table:table table:name=\"{}\"{}>",
@@ -1194,13 +1212,18 @@ mod tests {
         let content = String::from_utf8(archive.read("content.xml").unwrap()).unwrap();
         assert!(content.contains("table:formula=\"of:=[.A1]\""), "{content}");
         assert!(content.contains("table:style-name=\"CG\""), "{content}");
-        assert!(content.contains(
-            "<style:style style:name=\"CG\" style:family=\"table-cell\"/>"
-        ));
+        assert!(content.contains("<style:style style:name=\"CG\" style:family=\"table-cell\"/>"));
         let doc = crate::document::Document::open(&bytes).unwrap();
         let restored = crate::agent_ops::workbook_of(&bytes, &doc).unwrap();
         assert_eq!(restored.sheets[0].cell(0, 1).unwrap().number_format, None);
-        assert_eq!(restored.sheets[0].cell(0, 0).unwrap().number_format.as_deref(), Some("0%"));
+        assert_eq!(
+            restored.sheets[0]
+                .cell(0, 0)
+                .unwrap()
+                .number_format
+                .as_deref(),
+            Some("0%")
+        );
     }
 
     #[test]

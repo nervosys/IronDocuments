@@ -813,7 +813,10 @@ mod builtin_tests {
             (41, r#"_(* #,##0_);_(* \(#,##0\);_(* "-"_);_(@_)"#),
             (42, r#"_("$"* #,##0_);_("$"* \(#,##0\);_("$"* "-"_);_(@_)"#),
             (43, r#"_(* #,##0.00_);_(* \(#,##0.00\);_(* "-"??_);_(@_)"#),
-            (44, r#"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"#),
+            (
+                44,
+                r#"_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)"#,
+            ),
         ] {
             assert_eq!(builtin_format_code(id), Some(code), "id {id}");
             crate::formats::odf::numbers::parse_sections(code)
@@ -827,7 +830,11 @@ mod builtin_tests {
     fn locale_specific_dates_have_no_code_and_keep_their_id() {
         for id in [27, 31, 36, 50, 58] {
             assert_eq!(builtin_format_code(id), None, "id {id}");
-            assert_eq!(stored_builtin_format(id, None), Some(format!("builtin:{id}")), "id {id}");
+            assert_eq!(
+                stored_builtin_format(id, None),
+                Some(format!("builtin:{id}")),
+                "id {id}"
+            );
         }
         for id in [0, 23, 24, 26, 59] {
             assert_eq!(builtin_format_code(id), None, "id {id}");
@@ -841,7 +848,10 @@ mod builtin_tests {
     fn stored_formats_keep_dates_and_let_a_custom_code_win() {
         assert_eq!(stored_builtin_format(14, None), Some("builtin:14".into()));
         assert_eq!(stored_builtin_format(4, None), Some("#,##0.00".into()));
-        assert_eq!(stored_builtin_format(14, Some("yyyy-mm-dd")), Some("yyyy-mm-dd".into()));
+        assert_eq!(
+            stored_builtin_format(14, Some("yyyy-mm-dd")),
+            Some("yyyy-mm-dd".into())
+        );
         assert_eq!(stored_builtin_format(4, Some("General")), None);
         assert_eq!(stored_builtin_format(4, Some("  ")), None);
     }
@@ -991,12 +1001,23 @@ mod general_text_tests {
     /// The exact form keeps every digit a stored value needs.
     #[test]
     fn exact_form_round_trips_every_value() {
-        for value in [0.1 + 0.2, 1.0 / 3.0, 1e-300, 1e21, 2f64.powi(70), 1e-15, -0.00001] {
+        for value in [
+            0.1 + 0.2,
+            1.0 / 3.0,
+            1e-300,
+            1e21,
+            2f64.powi(70),
+            1e-15,
+            -0.00001,
+        ] {
             let text = format_number_exact(value);
             assert_eq!(text.parse::<f64>().ok(), Some(value), "{text}");
         }
         assert_eq!(format_number_exact(0.1 + 0.2), "0.30000000000000004");
-        assert_eq!(format_number_text("0.30000000000000004"), "0.30000000000000004");
+        assert_eq!(
+            format_number_text("0.30000000000000004"),
+            "0.30000000000000004"
+        );
         assert_eq!(format_number_text("#DIV/0!"), "#DIV/0!");
     }
 

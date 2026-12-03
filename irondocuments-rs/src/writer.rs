@@ -133,7 +133,11 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     );
     // Excel opens the first sheet unless told otherwise, and it must not be a
     // hidden one.
-    let first_shown = workbook.sheets.iter().position(|sheet| !sheet.hidden).unwrap_or(0);
+    let first_shown = workbook
+        .sheets
+        .iter()
+        .position(|sheet| !sheet.hidden)
+        .unwrap_or(0);
     let views = if first_shown == 0 {
         String::new()
     } else {

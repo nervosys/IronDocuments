@@ -451,7 +451,10 @@ fn a_truncated_file_never_opens_and_recovery_keeps_a_verified_prefix_at_every_of
         }
         if cut >= table_end {
             let kept = op_ids(&recover(&full[..cut]).unwrap().bytes).len();
-            assert!(kept >= kept_before, "recovery kept fewer operations at a longer cut");
+            assert!(
+                kept >= kept_before,
+                "recovery kept fewer operations at a longer cut"
+            );
             kept_before = kept;
         }
     }
@@ -496,7 +499,11 @@ fn a_large_document_is_truncated_at_every_chunk_boundary_and_at_sampled_offsets(
     }
     cuts.extend((0..full.len()).step_by(997));
     cuts.retain(|cut| *cut < full.len());
-    assert!(cuts.len() > 40, "expected many cut points, got {}", cuts.len());
+    assert!(
+        cuts.len() > 40,
+        "expected many cut points, got {}",
+        cuts.len()
+    );
 
     for cut in cuts {
         check_truncation(&full, cut, &full_ops, table_end);
@@ -514,8 +521,14 @@ fn cutting_only_the_footer_is_restored_with_the_same_content() {
         assert!(recovered.report.footer_restored);
         assert!(recovered.report.exact);
         assert_eq!(recovered.report.lost_at_least, 0);
-        assert!(same_content(&full, &recovered.bytes), "cut {cut} changed the content");
-        assert_eq!(recovered.bytes, full, "cut {cut} did not rebuild the original bytes");
+        assert!(
+            same_content(&full, &recovered.bytes),
+            "cut {cut} changed the content"
+        );
+        assert_eq!(
+            recovered.bytes, full,
+            "cut {cut} did not rebuild the original bytes"
+        );
     }
 }
 
@@ -548,8 +561,15 @@ fn a_flipped_byte_is_refused_or_changes_nothing_at_every_offset() {
             "byte {index} is covered by a check yet a flip there was accepted"
         );
     }
-    assert!(!undetected.is_empty(), "the profile word must be among the gaps");
-    assert!(undetected.iter().all(|index| (60..64).contains(index) || uncovered.contains(index)));
+    assert!(
+        !undetected.is_empty(),
+        "the profile word must be among the gaps"
+    );
+    assert!(
+        undetected
+            .iter()
+            .all(|index| (60..64).contains(index) || uncovered.contains(index))
+    );
 }
 
 #[test]
@@ -602,12 +622,23 @@ fn the_cli_recovers_a_truncated_file_to_a_new_path_and_never_overwrites() {
     fs::write(&damaged, &full[..cut]).unwrap();
     let exe = env!("CARGO_BIN_EXE_irondoc");
 
-    let run = Command::new(exe).arg("recover").arg(&damaged).output().unwrap();
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let run = Command::new(exe)
+        .arg("recover")
+        .arg(&damaged)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let report: Value = serde_json::from_slice(&run.stdout).unwrap();
     assert_eq!(report["outcome"], "log_truncated");
     let kept = report["operations"]["recovered"].as_u64().unwrap();
-    assert!(kept < op_ids(&full).len() as u64, "a cut log should lose operations");
+    assert!(
+        kept < op_ids(&full).len() as u64,
+        "a cut log should lose operations"
+    );
 
     let recovered_path = scratch.file("report.recovered.adf");
     assert_eq!(report["path"], recovered_path.display().to_string());

@@ -67,7 +67,9 @@ fn reference_order(log: &OpLog, parent: NodeId) -> Vec<NodeId> {
     let inserts: Vec<(NodeId, Option<NodeId>)> = log
         .ops()
         .filter_map(|op| match &op.change {
-            Change::Insert { parent: p, left, .. } if *p == parent => Some((op.id, *left)),
+            Change::Insert {
+                parent: p, left, ..
+            } if *p == parent => Some((op.id, *left)),
             _ => None,
         })
         .collect();
@@ -138,7 +140,11 @@ fn multi_edit_log() -> OpLog {
     for round in 0..40u64 {
         let ids = live_node_ids(&editor);
         let target = ids[(round as usize * 7) % ids.len()];
-        let actor = if round % 3 == 0 { USER_ACTOR } else { AGENT_ACTOR };
+        let actor = if round % 3 == 0 {
+            USER_ACTOR
+        } else {
+            AGENT_ACTOR
+        };
         let commands = match round % 5 {
             0 => json!([{"command": "replace_block", "target": target,
                 "block": serde_json::to_value(Block::paragraph(format!("Round {round}."))).unwrap()}]),
@@ -160,7 +166,10 @@ fn multi_edit_log() -> OpLog {
 /// different content, merged. Each replace of a node is concurrent with the
 /// other branch's, so the winner is decided by operation id alone.
 fn merged_concurrent_log() -> OpLog {
-    let base = Editor::open(DECK, Some("deck.html")).unwrap().save("deck.adf").unwrap();
+    let base = Editor::open(DECK, Some("deck.html"))
+        .unwrap()
+        .save("deck.adf")
+        .unwrap();
     let ids = live_node_ids(&Editor::open(&base, Some("deck.adf")).unwrap());
     let mut branch_a = Editor::open(&base, Some("deck.adf")).unwrap();
     let mut branch_b = Editor::open(&base, Some("deck.adf")).unwrap();
@@ -181,8 +190,14 @@ fn merged_concurrent_log() -> OpLog {
             100 + step * 10,
         );
     }
-    let a = AdfDoc::open(&branch_a.save("deck.adf").unwrap()).unwrap().oplog().unwrap();
-    let b = AdfDoc::open(&branch_b.save("deck.adf").unwrap()).unwrap().oplog().unwrap();
+    let a = AdfDoc::open(&branch_a.save("deck.adf").unwrap())
+        .unwrap()
+        .oplog()
+        .unwrap();
+    let b = AdfDoc::open(&branch_b.save("deck.adf").unwrap())
+        .unwrap()
+        .oplog()
+        .unwrap();
     let mut merged = a.clone();
     for actor in b.actors() {
         merged.register_actor(actor.clone());
@@ -228,7 +243,9 @@ fn assert_matches_reference(log: &OpLog, label: &str) {
                 _ => None,
             };
             assert_eq!(
-                winning.get(&op.id).map(|block| serde_json::to_value(block).unwrap()),
+                winning
+                    .get(&op.id)
+                    .map(|block| serde_json::to_value(block).unwrap()),
                 expected.map(|block| serde_json::to_value(block).unwrap()),
                 "{label}: winning block differs for insert {:?}",
                 op.id

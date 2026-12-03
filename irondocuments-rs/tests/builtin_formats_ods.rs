@@ -17,10 +17,26 @@ use std::process::Command;
 /// for it, and the code that id means. A date id keeps its `builtin:N` spelling, because
 /// the file's locale decides what that date shows.
 const EXPRESSED: [(u32, &str, &str); 18] = [
-    (5, r##""$"#,##0_);("$"#,##0)"##, r##""$"#,##0_);("$"#,##0)"##),
-    (6, r##""$"#,##0_);[Red]("$"#,##0)"##, r##""$"#,##0_);[Red]("$"#,##0)"##),
-    (7, r##""$"#,##0.00_);("$"#,##0.00)"##, r##""$"#,##0.00_);("$"#,##0.00)"##),
-    (8, r##""$"#,##0.00_);[Red]("$"#,##0.00)"##, r##""$"#,##0.00_);[Red]("$"#,##0.00)"##),
+    (
+        5,
+        r##""$"#,##0_);("$"#,##0)"##,
+        r##""$"#,##0_);("$"#,##0)"##,
+    ),
+    (
+        6,
+        r##""$"#,##0_);[Red]("$"#,##0)"##,
+        r##""$"#,##0_);[Red]("$"#,##0)"##,
+    ),
+    (
+        7,
+        r##""$"#,##0.00_);("$"#,##0.00)"##,
+        r##""$"#,##0.00_);("$"#,##0.00)"##,
+    ),
+    (
+        8,
+        r##""$"#,##0.00_);[Red]("$"#,##0.00)"##,
+        r##""$"#,##0.00_);[Red]("$"#,##0.00)"##,
+    ),
     (11, "0.00E+00", "0.00E+00"),
     (14, "builtin:14", "m/d/yyyy"),
     (15, "builtin:15", "d-mmm-yy"),
@@ -129,7 +145,8 @@ fn libreoffice_shows_the_export_as_it_shows_the_original() {
     let Some(soffice) = soffice() else {
         return;
     };
-    let work = std::env::temp_dir().join(format!("irondocs-builtin-formats-{}", std::process::id()));
+    let work =
+        std::env::temp_dir().join(format!("irondocs-builtin-formats-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     let profile = work.join("profile");
     std::fs::create_dir_all(&work).unwrap();
@@ -158,7 +175,10 @@ fn an_id_the_writer_cannot_express_is_refused_by_name_not_written_as_general() {
     let bytes = fixture("builtin_refused.xlsx");
     let document = Document::open_with_hint(&bytes, Some("builtin_refused.xlsx")).unwrap();
     let refused = irondocuments::agent_ops::convert(&document, "builtin_refused.xlsx", "ods");
-    let why = format!("{:?}", refused.expect_err("a locale-specific id is refused"));
+    let why = format!(
+        "{:?}",
+        refused.expect_err("a locale-specific id is refused")
+    );
     // The first refused cell is the CJK date at row 1.
     assert!(why.contains("builtin:27"), "{why}");
     assert!(why.contains("locale-specific"), "{why}");
@@ -182,4 +202,3 @@ fn a_libreoffice_written_ods_reads_to_the_same_codes() {
         assert_eq!(plain(&got), plain(code), "built-in id {id}");
     }
 }
-

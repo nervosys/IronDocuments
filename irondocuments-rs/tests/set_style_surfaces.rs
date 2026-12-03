@@ -101,10 +101,19 @@ fn the_cli_applies_the_look_reads_it_back_and_an_undo_restores_the_default() {
 
     // `sheet` reads the look back on every cell the scope styles.
     let sheet = cli_json(&["sheet", text(&applied), "--format", "json"]);
-    assert_eq!(cell_at(&sheet, 0, 0).expect("A1 exists")["style"], expected_look());
-    assert_eq!(cell_at(&sheet, 1, 1).expect("B2 exists")["style"], expected_look());
+    assert_eq!(
+        cell_at(&sheet, 0, 0).expect("A1 exists")["style"],
+        expected_look()
+    );
+    assert_eq!(
+        cell_at(&sheet, 1, 1).expect("B2 exists")["style"],
+        expected_look()
+    );
     // The empty cells in the scope carry the look too, as style-only records.
-    assert_eq!(cell_at(&sheet, 0, 1).expect("B1 exists")["style"], expected_look());
+    assert_eq!(
+        cell_at(&sheet, 0, 1).expect("B1 exists")["style"],
+        expected_look()
+    );
 
     // The library reads the same look from the same file.
     let bytes = std::fs::read(&applied).unwrap();
@@ -141,7 +150,10 @@ fn the_cli_applies_the_look_reads_it_back_and_an_undo_restores_the_default() {
     assert!(ok, "undo failed: {stderr}");
     let after = cli_json(&["sheet", text(&undone), "--format", "json"]);
     assert!(
-        cell_at(&after, 0, 0).expect("A1 exists").get("style").is_none(),
+        cell_at(&after, 0, 0)
+            .expect("A1 exists")
+            .get("style")
+            .is_none(),
         "undo restores the default look: {after}"
     );
     assert!(cell_at(&after, 0, 1).is_none_or(|cell| cell.get("style").is_none()));
@@ -183,7 +195,10 @@ fn a_bad_style_request_is_refused_before_anything_is_written() {
         "--output",
         text(&target),
     ]);
-    assert!(!ok && !target.exists(), "a sheet that does not exist is refused");
+    assert!(
+        !ok && !target.exists(),
+        "a sheet that does not exist is refused"
+    );
 }
 
 #[test]
@@ -211,7 +226,10 @@ fn a_cli_proposal_changes_nothing_until_accepted_and_then_matches_the_direct_app
 
     let before = cli_json(&["sheet", text(&proposed), "--format", "json"]);
     assert!(
-        cell_at(&before, 0, 0).expect("A1 exists").get("style").is_none(),
+        cell_at(&before, 0, 0)
+            .expect("A1 exists")
+            .get("style")
+            .is_none(),
         "a proposal changes no content"
     );
 
@@ -227,7 +245,10 @@ fn a_cli_proposal_changes_nothing_until_accepted_and_then_matches_the_direct_app
     assert!(ok, "accept failed: {stderr}");
     let accepted_json = cli_json(&["sheet", text(&accepted), "--format", "json"]);
     let direct_json = cli_json(&["sheet", text(&direct), "--format", "json"]);
-    assert_eq!(cell_at(&accepted_json, 0, 0).unwrap()["style"], expected_look());
+    assert_eq!(
+        cell_at(&accepted_json, 0, 0).unwrap()["style"],
+        expected_look()
+    );
     assert_eq!(
         cell_at(&accepted_json, 0, 0),
         cell_at(&direct_json, 0, 0),
@@ -270,7 +291,11 @@ fn mcp_proposes_a_look_that_reads_back_as_the_cli_does_and_survives_a_reopen() {
         .tool("list_proposals", json!({"path": text(&output)}))
         .expect("list_proposals");
     assert_eq!(listed["proposals"][0]["state"], "pending");
-    assert!(listed["proposals"][0]["commands"].to_string().contains("set_style"));
+    assert!(
+        listed["proposals"][0]["commands"]
+            .to_string()
+            .contains("set_style")
+    );
 
     // A reviewer accepts it on the CLI. MCP and CLI then read the same cell.
     let id = &proposal["proposal"]["id"];

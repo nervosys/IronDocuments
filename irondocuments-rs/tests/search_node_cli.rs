@@ -16,7 +16,8 @@ const MARKDOWN: &[u8] = b"# Report\n\nAlpha paragraph.\n\nBeta paragraph.\n";
 
 #[test]
 fn the_node_a_search_hit_returns_verifies_on_the_cli_unchanged() {
-    let dir = std::env::temp_dir().join(format!("irondocuments-search-node-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("irondocuments-search-node-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("report.adf");
 
@@ -44,7 +45,11 @@ fn the_node_a_search_hit_returns_verifies_on_the_cli_unchanged() {
     let os = |s: &'static str| OsStr::new(s);
 
     let found = run(&[os("search"), file.as_os_str(), os("Alpha"), os("--json")]);
-    assert!(found.status.success(), "{}", String::from_utf8_lossy(&found.stderr));
+    assert!(
+        found.status.success(),
+        "{}",
+        String::from_utf8_lossy(&found.stderr)
+    );
     let found: Value = serde_json::from_slice(&found.stdout).unwrap();
     let hit = &found["hits"][0];
     assert_eq!(hit["block"], 2, "{hit}");
@@ -58,7 +63,11 @@ fn the_node_a_search_hit_returns_verifies_on_the_cli_unchanged() {
         OsStr::new(&node),
         os("--json"),
     ]);
-    assert!(verdict.status.success(), "{}", String::from_utf8_lossy(&verdict.stdout));
+    assert!(
+        verdict.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verdict.stdout)
+    );
     let verdict: Value = serde_json::from_slice(&verdict.stdout).unwrap();
     assert_eq!(verdict["status"], "matched", "{verdict}");
     assert_eq!(verdict["current_block"], 2, "{verdict}");

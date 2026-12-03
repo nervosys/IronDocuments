@@ -126,7 +126,11 @@ fn formats_of(workbook: &Workbook, rows: usize) -> Vec<Option<String>> {
 }
 
 fn assert_formats(workbook: &Workbook, what: &str) {
-    for (index, (row, got)) in ROWS.iter().zip(formats_of(workbook, ROWS.len())).enumerate() {
+    for (index, (row, got)) in ROWS
+        .iter()
+        .zip(formats_of(workbook, ROWS.len()))
+        .enumerate()
+    {
         let got = got.unwrap_or_else(|| panic!("{what}: row {index} lost its format"));
         assert_eq!(plain(&got), plain(&code_of(row)), "{what}: row {index}");
     }
@@ -134,12 +138,18 @@ fn assert_formats(workbook: &Workbook, what: &str) {
 
 /// The rows LibreOffice's fixture holds: all but the currency rows.
 fn libreoffice_rows() -> Vec<&'static Row> {
-    ROWS.iter().filter(|row| !code_of(row).contains('$')).collect()
+    ROWS.iter()
+        .filter(|row| !code_of(row).contains('$'))
+        .collect()
 }
 
 fn assert_libreoffice_formats(workbook: &Workbook, what: &str) {
     let rows = libreoffice_rows();
-    for (index, (row, got)) in rows.iter().zip(formats_of(workbook, rows.len())).enumerate() {
+    for (index, (row, got)) in rows
+        .iter()
+        .zip(formats_of(workbook, rows.len()))
+        .enumerate()
+    {
         let got = got.unwrap_or_else(|| panic!("{what}: row {index} lost its format"));
         assert_eq!(plain(&got), plain(&code_of(row)), "{what}: row {index}");
     }
@@ -147,7 +157,10 @@ fn assert_libreoffice_formats(workbook: &Workbook, what: &str) {
 
 #[test]
 fn the_workbook_reads_each_row_as_its_code() {
-    assert_formats(&open(&fixture("fraction_fill.xlsx"), "fraction_fill.xlsx"), "xlsx");
+    assert_formats(
+        &open(&fixture("fraction_fill.xlsx"), "fraction_fill.xlsx"),
+        "xlsx",
+    );
 }
 
 #[test]
@@ -163,7 +176,10 @@ fn an_ods_export_reads_back_with_the_same_formats() {
 #[test]
 fn a_libreoffice_written_ods_reads_to_the_same_formats() {
     let bytes = fixture("fraction_fill_libreoffice.ods");
-    assert_libreoffice_formats(&open(&bytes, "fraction_fill_libreoffice.ods"), "LibreOffice");
+    assert_libreoffice_formats(
+        &open(&bytes, "fraction_fill_libreoffice.ods"),
+        "LibreOffice",
+    );
 }
 
 /// Exporting what LibreOffice wrote and reading it back gives the same formats again.
@@ -190,7 +206,10 @@ fn a_fraction_the_model_cannot_express_is_refused_by_name() {
     let bytes = irondocuments::writer::xlsx(&workbook).unwrap();
     let document = Document::open_with_hint(&bytes, Some("refused.xlsx")).unwrap();
     let refused = convert(&document, "refused.xlsx", "ods");
-    let why = format!("{:?}", refused.expect_err("a five-digit denominator is refused"));
+    let why = format!(
+        "{:?}",
+        refused.expect_err("a five-digit denominator is refused")
+    );
     assert!(why.contains("denominator"), "{why}");
 }
 

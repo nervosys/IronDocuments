@@ -303,19 +303,34 @@ mod tests {
         assert_eq!(to_odf("SUM(A1:B2)+C3"), "of:=SUM([.A1:.B2])+[.C3]");
         assert_eq!(to_odf("Data!A2*2"), "of:=[$Data.A2]*2");
         assert_eq!(to_odf("'My Sheet'!$A$1"), "of:=[$'My Sheet'.$A$1]");
-        assert_eq!(to_odf("IF(A1>0,\"a,b\",LOG10(A1))"), "of:=IF([.A1]>0;\"a,b\";LOG10([.A1]))");
+        assert_eq!(
+            to_odf("IF(A1>0,\"a,b\",LOG10(A1))"),
+            "of:=IF([.A1]>0;\"a,b\";LOG10([.A1]))"
+        );
         assert_eq!(to_odf("Sheet2!A1:B2"), "of:=[$Sheet2.A1:.B2]");
     }
 
     #[test]
     fn odf_to_engine() {
-        assert_eq!(from_odf("of:=SUM([.A1:.B2])+[.C3]").unwrap(), "SUM(A1:B2)+C3");
+        assert_eq!(
+            from_odf("of:=SUM([.A1:.B2])+[.C3]").unwrap(),
+            "SUM(A1:B2)+C3"
+        );
         assert_eq!(from_odf("of:=[$Data.A2]*2").unwrap(), "Data!A2*2");
-        assert_eq!(from_odf("of:=[$'My Sheet'.$A$1]").unwrap(), "'My Sheet'!$A$1");
-        assert_eq!(from_odf("of:=IF([.A1]>0;\"a;b\";1)").unwrap(), "IF(A1>0,\"a;b\",1)");
+        assert_eq!(
+            from_odf("of:=[$'My Sheet'.$A$1]").unwrap(),
+            "'My Sheet'!$A$1"
+        );
+        assert_eq!(
+            from_odf("of:=IF([.A1]>0;\"a;b\";1)").unwrap(),
+            "IF(A1>0,\"a;b\",1)"
+        );
         assert_eq!(from_odf("of:=[$Sheet2.A1:.B2]").unwrap(), "Sheet2!A1:B2");
         // LibreOffice's form, with no `$` on the sheet name of a range.
-        assert_eq!(from_odf("of:=SUM([Sales.$G$3:.$G$14])").unwrap(), "SUM(Sales!$G$3:$G$14)");
+        assert_eq!(
+            from_odf("of:=SUM([Sales.$G$3:.$G$14])").unwrap(),
+            "SUM(Sales!$G$3:$G$14)"
+        );
         // An Excel 2010 function written in LibreOffice's namespace is the function itself.
         assert_eq!(
             from_odf("of:=COM.MICROSOFT.MAXIFS([.A1:.A3];[.B1:.B3];\">1\")").unwrap(),
@@ -341,10 +356,22 @@ mod tests {
         // An empty argument is a `;` with nothing between, which is how
         // LibreOffice writes it, and it comes back as the same `,`.
         assert_eq!(to_odf("IF(A1,,2)"), "of:=IF([.A1];;2)");
-        assert_eq!(to_odf("VLOOKUP(A1,B1:C5,2,)"), "of:=VLOOKUP([.A1];[.B1:.C5];2;)");
+        assert_eq!(
+            to_odf("VLOOKUP(A1,B1:C5,2,)"),
+            "of:=VLOOKUP([.A1];[.B1:.C5];2;)"
+        );
         assert_eq!(from_odf("of:=IF([.A1];;2)").unwrap(), "IF(A1,,2)");
-        assert_eq!(from_odf("of:=VLOOKUP([.A1];[.B1:.C5];2;)").unwrap(), "VLOOKUP(A1,B1:C5,2,)");
-        for f in ["IF(A1,,2)", "VLOOKUP(A1,B1:C5,2,)", "SUM(,1,)", "F(,)", "F()"] {
+        assert_eq!(
+            from_odf("of:=VLOOKUP([.A1];[.B1:.C5];2;)").unwrap(),
+            "VLOOKUP(A1,B1:C5,2,)"
+        );
+        for f in [
+            "IF(A1,,2)",
+            "VLOOKUP(A1,B1:C5,2,)",
+            "SUM(,1,)",
+            "F(,)",
+            "F()",
+        ] {
             assert_eq!(from_odf(&to_odf(f)).unwrap(), f, "{f}");
         }
     }

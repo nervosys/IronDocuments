@@ -97,8 +97,12 @@ fn docx_preserves_significant_whitespace_between_runs() {
 fn docx_keeps_a_trailing_space_written_without_xml_space() {
     // Word writes "1.1 License. " with no xml:space marker and displays the
     // space; trimming the run welded the sentence to the next run.
-    let zip = docx(r#"<w:p><w:r><w:t>1.1 License. </w:t></w:r><w:r><w:t>Subject</w:t></w:r></w:p>"#);
-    assert_eq!(to_markdown(&open(&zip, Format::Docx)), "1.1 License. Subject\n");
+    let zip =
+        docx(r#"<w:p><w:r><w:t>1.1 License. </w:t></w:r><w:r><w:t>Subject</w:t></w:r></w:p>"#);
+    assert_eq!(
+        to_markdown(&open(&zip, Format::Docx)),
+        "1.1 License. Subject\n"
+    );
 }
 
 #[test]
@@ -107,7 +111,10 @@ fn docx_keeps_a_symbol_font_character_as_its_code() {
     let zip = docx(
         r#"<w:p><w:r><w:t>Programs</w:t></w:r><w:r><w:sym w:font="Wingdings" w:char="F034"/></w:r><w:r><w:t>MS</w:t></w:r></w:p>"#,
     );
-    assert_eq!(to_markdown(&open(&zip, Format::Docx)), "Programs\u{F034}MS\n");
+    assert_eq!(
+        to_markdown(&open(&zip, Format::Docx)),
+        "Programs\u{F034}MS\n"
+    );
 }
 
 #[test]
@@ -1579,9 +1586,8 @@ fn ledger_workbook() -> Vec<u8> {
         r#"<comments xmlns="{MAIN}"><authors><author>Ann</author></authors><commentList><comment ref="A1" authorId="0"/><comment ref="B2" authorId="0"/></commentList></comments>"#
     );
     let drawing = r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:twoCellAnchor><xdr:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>8</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to></xdr:twoCellAnchor><xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="1" cy="1"/></xdr:absoluteAnchor></xdr:wsDr>"#;
-    let table = format!(
-        r#"<table xmlns="{MAIN}" id="1" name="Stock" displayName="Stock" ref="H1:I3"/>"#
-    );
+    let table =
+        format!(r#"<table xmlns="{MAIN}" id="1" name="Stock" displayName="Stock" ref="H1:I3"/>"#);
     let pivot = format!(
         r#"<pivotTableDefinition xmlns="{MAIN}" name="Totals"><location ref="K1:L4" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/></pivotTableDefinition>"#
     );
@@ -1641,5 +1647,9 @@ fn xlsx_with_plain_cells_gives_no_import_notes() {
         r#"<sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1" t="inlineStr"><is><t>plain</t></is></c></row></sheetData>"#,
     );
     let (workbook, _) = super::parse_workbook(&zip, Format::Xlsx).unwrap();
-    assert!(workbook.import_notes.is_empty(), "{:?}", workbook.import_notes);
+    assert!(
+        workbook.import_notes.is_empty(),
+        "{:?}",
+        workbook.import_notes
+    );
 }

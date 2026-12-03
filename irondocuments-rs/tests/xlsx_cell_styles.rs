@@ -45,7 +45,9 @@ fn sheet_xml(cols: &str, data: &str) -> String {
         true => String::new(),
         false => format!("<cols>{cols}</cols>"),
     };
-    format!(r#"<worksheet xmlns="{MAIN}" xmlns:r="{REL}">{cols}<sheetData>{data}</sheetData></worksheet>"#)
+    format!(
+        r#"<worksheet xmlns="{MAIN}" xmlns:r="{REL}">{cols}<sheetData>{data}</sheetData></worksheet>"#
+    )
 }
 
 /// A complete package with one worksheet, the given styles and, when given, a theme.
@@ -155,7 +157,11 @@ fn plain_workbook_has_no_styles_and_no_notes() {
     assert!(workbook.sheets[0].row_styles.is_empty());
     assert!(workbook.sheets[0].column_styles.is_empty());
     assert!(workbook.sheets[0].cells.iter().all(|cell| cell.style == 0));
-    assert!(workbook.import_notes.is_empty(), "{:?}", workbook.import_notes);
+    assert!(
+        workbook.import_notes.is_empty(),
+        "{:?}",
+        workbook.import_notes
+    );
 
     // The model it reads to is the model a hand-built workbook of the same
     // cells has, so the ADF bytes are the same too.
@@ -199,7 +205,14 @@ fn bold_italic_colour_fill_border_alignment_are_imported() {
     // is the fill.
     let formatted = look(&workbook, 0, 3);
     assert_eq!(formatted.fill.fg, Color::Rgb([0xFF, 0xFF, 0]));
-    assert_eq!(workbook.sheets[0].cell(0, 3).unwrap().number_format.as_deref(), Some("0.00"));
+    assert_eq!(
+        workbook.sheets[0]
+            .cell(0, 3)
+            .unwrap()
+            .number_format
+            .as_deref(),
+        Some("0.00")
+    );
 
     // A cell with its default look is the default look, not a new one.
     assert_eq!(look(&workbook, 0, 4), Style::default());
@@ -207,7 +220,11 @@ fn bold_italic_colour_fill_border_alignment_are_imported() {
 
     // Four distinct looks, and the default.
     assert_eq!(workbook.styles.count(), 5);
-    assert!(workbook.import_notes.is_empty(), "{:?}", workbook.import_notes);
+    assert!(
+        workbook.import_notes.is_empty(),
+        "{:?}",
+        workbook.import_notes
+    );
 }
 
 #[test]
@@ -271,7 +288,10 @@ fn indexed_colour_uses_the_files_own_palette() {
         r#"<row r="1"><c r="A1" s="1"><v>1</v></c><c r="B1" s="2"><v>2</v></c></row>"#,
     );
     let workbook = read(&package(&data, &styles, None));
-    assert_eq!(look(&workbook, 0, 0).fill.fg, Color::Rgb([0x12, 0x34, 0x56]));
+    assert_eq!(
+        look(&workbook, 0, 0).fill.fg,
+        Color::Rgb([0x12, 0x34, 0x56])
+    );
     assert_eq!(look(&workbook, 0, 1).fill.fg, Color::Rgb([0xFF, 0, 0]));
 }
 
@@ -301,9 +321,15 @@ fn a_whole_formatted_column_is_one_run_and_no_cells() {
     // C5 is a style-only cell with its own look.
     let c5 = sheet.cell(4, 2).expect("C5 is a style-only cell");
     assert!(c5.is_style_only());
-    assert!(look(&workbook, 4, 1).font.bold, "B5 is bold through the column");
+    assert!(
+        look(&workbook, 4, 1).font.bold,
+        "B5 is bold through the column"
+    );
     assert!(look(&workbook, 900_000, 1).font.bold, "far below the data");
-    assert!(!look(&workbook, 4, 0).font.bold, "column A is outside the run");
+    assert!(
+        !look(&workbook, 4, 0).font.bold,
+        "column A is outside the run"
+    );
     // The used range is content-based: the style-only cell does not extend it.
     assert_eq!(sheet.extent(), (1, 2));
 }
@@ -323,12 +349,27 @@ fn a_formatted_row_is_a_row_run_only_when_custom_format_says_so() {
     let workbook = read(&package(&data, &styles, None));
     let sheet = &workbook.sheets[0];
     assert_eq!(sheet.row_styles.len(), 2);
-    assert_eq!((sheet.row_styles[0].first, sheet.row_styles[0].last), (2, 2));
-    assert_eq!((sheet.row_styles[1].first, sheet.row_styles[1].last), (5, 5));
+    assert_eq!(
+        (sheet.row_styles[0].first, sheet.row_styles[0].last),
+        (2, 2)
+    );
+    assert_eq!(
+        (sheet.row_styles[1].first, sheet.row_styles[1].last),
+        (5, 5)
+    );
     assert!(look(&workbook, 2, 7).font.italic);
-    assert!(!look(&workbook, 3, 7).font.italic, "row 4 has no customFormat");
-    assert!(!look(&workbook, 5, 0).font.italic, "a cell with no s is the default look, even in a formatted row");
-    assert!(look(&workbook, 5, 9).font.italic, "a cell-less column of a formatted row is formatted");
+    assert!(
+        !look(&workbook, 3, 7).font.italic,
+        "row 4 has no customFormat"
+    );
+    assert!(
+        !look(&workbook, 5, 0).font.italic,
+        "a cell with no s is the default look, even in a formatted row"
+    );
+    assert!(
+        look(&workbook, 5, 9).font.italic,
+        "a cell-less column of a formatted row is formatted"
+    );
     // A row with no cell is no cell.
     assert!(sheet.cell(2, 0).is_none());
 }
@@ -361,10 +402,19 @@ fn over_cap_looks_fall_back_to_the_default_with_one_note() {
         ));
     }
     let workbook = read(&package(&sheet_xml("", &data), &styles, None));
-    assert_eq!(workbook.styles.count(), 65_535, "the most looks the table holds");
+    assert_eq!(
+        workbook.styles.count(),
+        65_535,
+        "the most looks the table holds"
+    );
 
     let capped: Vec<_> = notes_about(&workbook, "65,535");
-    assert_eq!(capped.len(), 1, "one grouped note: {:?}", workbook.import_notes);
+    assert_eq!(
+        capped.len(),
+        1,
+        "one grouped note: {:?}",
+        workbook.import_notes
+    );
     assert!(capped[0].contains("65"), "{capped:?}");
 
     // The first look past the cap is the default; the last is also the default.
@@ -455,7 +505,10 @@ fn an_empty_cell_reset_inside_a_formatted_row_is_noted() {
     let workbook = read(&package(&data, &styles, None));
     assert_eq!(notes_about(&workbook, "reset to the default").len(), 1);
     assert!(workbook.sheets[0].cell(1, 2).is_none());
-    assert!(look(&workbook, 1, 2).font.bold, "C2 keeps the row format, as the file says");
+    assert!(
+        look(&workbook, 1, 2).font.bold,
+        "C2 keeps the row format, as the file says"
+    );
 }
 
 #[test]
@@ -466,7 +519,11 @@ fn a_styled_workbook_survives_adf_save_and_reopen() {
     let back = AdfDoc::open(&bytes).unwrap().workbook().unwrap();
     assert_eq!(back.styles.count(), workbook.styles.count());
     for index in 0..workbook.styles.count() as u32 {
-        assert_eq!(back.style_at(index), workbook.style_at(index), "look {index}");
+        assert_eq!(
+            back.style_at(index),
+            workbook.style_at(index),
+            "look {index}"
+        );
     }
     for (row, column) in [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)] {
         assert_eq!(look(&back, row, column), look(&workbook, row, column));
@@ -512,7 +569,10 @@ fn the_xlsx_writer_keeps_row_and_column_runs() {
     );
     let original = read(&package(&data, &styles, None));
     let back = read(&irondocuments::writer::xlsx(&original).unwrap());
-    assert_eq!(back.sheets[0].column_styles, original.sheets[0].column_styles);
+    assert_eq!(
+        back.sheets[0].column_styles,
+        original.sheets[0].column_styles
+    );
     assert_eq!(back.sheets[0].row_styles, original.sheets[0].row_styles);
     assert!(look(&back, 1, 9).font.bold);
     assert!(look(&back, 40, 2).font.bold);
@@ -527,7 +587,12 @@ fn an_unstyled_workbook_is_written_as_it_always_was() {
         let zip = irondocuments::container::zip::ZipArchive::open(&bytes).unwrap();
         String::from_utf8(zip.read("xl/styles.xml").unwrap()).unwrap()
     };
-    assert!(styles.contains(r#"<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>"#), "{styles}");
+    assert!(
+        styles.contains(
+            r#"<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>"#
+        ),
+        "{styles}"
+    );
     assert!(styles.contains(r#"<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>"#), "{styles}");
 }
 
@@ -536,7 +601,9 @@ fn a_look_built_through_the_model_survives_xlsx_export() {
     // The model's own font and fill, not read from a file: each field is written
     // and read back.
     let mut workbook = Workbook::default();
-    workbook.sheets.push(irondocuments::sheet::Sheet::new("Sheet1"));
+    workbook
+        .sheets
+        .push(irondocuments::sheet::Sheet::new("Sheet1"));
     let style = Style {
         font: Font {
             name: Some("Georgia".into()),
@@ -612,7 +679,11 @@ fn a_libreoffice_written_styled_workbook_reads_back() {
     assert!(aligned.align.wrap);
     assert_eq!(aligned.align.indent, 2);
     assert_eq!(look(&workbook, 0, 3).fill.fg, Color::Rgb([0xFF, 0xFF, 0]));
-    assert!(workbook.import_notes.is_empty(), "{:?}", workbook.import_notes);
+    assert!(
+        workbook.import_notes.is_empty(),
+        "{:?}",
+        workbook.import_notes
+    );
 }
 
 /// Writes the LibreOffice fixture read back and exported by this crate, to the
@@ -676,7 +747,10 @@ fn a_million_row_formatted_column_allocates_no_cells() {
         elapsed
     );
     if std::env::var("IRONDOCUMENTS_MILLION_CONTROL").is_err() {
-        assert!(sheet.cells.is_empty(), "no cell is materialised for a format alone");
+        assert!(
+            sheet.cells.is_empty(),
+            "no cell is materialised for a format alone"
+        );
         assert_eq!(sheet.column_styles.len(), 1);
         assert!(look(&workbook, 999_999, 1).font.bold);
     }

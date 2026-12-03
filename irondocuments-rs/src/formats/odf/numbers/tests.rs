@@ -255,7 +255,10 @@ fn an_empty_currency_symbol_with_no_locale_is_read_as_dollar_and_noted() {
     .unwrap();
     assert_eq!(format.unwrap().0, "$#,##0.00");
     assert_eq!(assumed.as_deref(), Some("N"));
-    assert_eq!(ASSUMED_SYMBOL_NOTE, "currency symbol not stored in the file; assumed $");
+    assert_eq!(
+        ASSUMED_SYMBOL_NOTE,
+        "currency symbol not stored in the file; assumed $"
+    );
 }
 
 #[test]
@@ -617,8 +620,14 @@ fn the_section_that_holds_a_value_and_its_sign_follow_libreoffice() {
     assert_eq!(shown("[<-5]0;0.0", -10.0), (0, Sign::Minus));
     assert_eq!(shown("[<-5]0;0.0", -5.0), (1, Sign::Absolute));
     assert_eq!(shown("[>100]\"big \"0;0.00", -1234.5), (1, Sign::Absolute));
-    assert_eq!(shown("[<0]\"neg \"0;[>100]\"big \"0;0", 150.0), (1, Sign::Absolute));
-    assert_eq!(shown("[<0]\"neg \"0;[>100]\"big \"0;0", -5.0), (0, Sign::Minus));
+    assert_eq!(
+        shown("[<0]\"neg \"0;[>100]\"big \"0;0", 150.0),
+        (1, Sign::Absolute)
+    );
+    assert_eq!(
+        shown("[<0]\"neg \"0;[>100]\"big \"0;0", -5.0),
+        (0, Sign::Minus)
+    );
 }
 
 #[test]

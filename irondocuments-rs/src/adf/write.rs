@@ -20,8 +20,9 @@ use super::wire::Writer;
 use crate::doc::holds_frame;
 
 use super::{
-    ChunkEntry, ChunkKind, Header, MINOR_WITH_COALESCING, MINOR_WITH_PROPOSALS, MINOR_WITH_SCHEMA3_RETRY,
-    MINOR_WITH_SECTIONS, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR, chunk_flags,
+    ChunkEntry, ChunkKind, Header, MINOR_WITH_COALESCING, MINOR_WITH_PROPOSALS,
+    MINOR_WITH_SCHEMA3_RETRY, MINOR_WITH_SECTIONS, MINOR_WITHOUT_SECTIONS, Profile, VERSION_MAJOR,
+    chunk_flags,
 };
 
 /// The minor a file needs for `log`: 18 when it holds a slide frame, 17 when it moves, hides or resizes a

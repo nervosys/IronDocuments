@@ -45,12 +45,7 @@ fn agent_authority(can_edit: bool) -> EditAuthority {
 }
 
 /// Run one transaction as `actor` against the current revision.
-fn try_apply(
-    editor: &mut Editor,
-    actor: u64,
-    commands: Value,
-    at: u64,
-) -> Result<Value, Refusal> {
+fn try_apply(editor: &mut Editor, actor: u64, commands: Value, at: u64) -> Result<Value, Refusal> {
     let state = editor.state();
     let value = json!({"base_revision": state["revision"], "commands": commands});
     let request = editing::request(&value, actor, at)?;
@@ -162,7 +157,9 @@ fn prose_scenario() -> Scenario {
                 let anchor = if sections[section].is_empty() {
                     Value::Null
                 } else {
-                    sections[section][rng.next(sections[section].len())].0.clone()
+                    sections[section][rng.next(sections[section].len())]
+                        .0
+                        .clone()
                 };
                 json!([{"command": "insert_block", "section": section, "after": anchor,
                     "block": serde_json::to_value(Block::paragraph(format!("Inserted {committed}."))).unwrap()}])
@@ -218,7 +215,12 @@ fn prose_scenario() -> Scenario {
             "block": serde_json::to_value(Block::paragraph("Proposed by the agent.")).unwrap()}]});
     let proposal_request = editing::request(&proposal_value, AGENT_ACTOR, 9_999).unwrap();
     let receipt = editor
-        .propose(editing::agent(), agent_authority(false), proposal_request, "pending review")
+        .propose(
+            editing::agent(),
+            agent_authority(false),
+            proposal_request,
+            "pending review",
+        )
         .unwrap();
     let proposal = json!({"id": receipt.id});
 
@@ -246,7 +248,10 @@ fn transactions(bytes: &[u8]) -> usize {
 fn prose_history_compacts_to_the_same_document_with_stable_ids() {
     let scenario = prose_scenario();
     let bytes = scenario.bytes.clone();
-    assert!(transactions(&bytes) > 200, "the workload committed 200 edits");
+    assert!(
+        transactions(&bytes) > 200,
+        "the workload committed 200 edits"
+    );
 
     let before = Editor::open(&bytes, None).unwrap();
     let state_before = before.state();
@@ -278,7 +283,11 @@ fn prose_history_compacts_to_the_same_document_with_stable_ids() {
     // Equal content, ids stable.
     let after = Editor::open(&out, None).unwrap();
     let state_after = after.state();
-    assert_eq!(live(&state_after), live_before, "live blocks and ids are unchanged");
+    assert_eq!(
+        live(&state_after),
+        live_before,
+        "live blocks and ids are unchanged"
+    );
     assert_eq!(state_after["sections"], state_before["sections"]);
 
     // The citation still verifies, and reports the same node.
@@ -295,8 +304,10 @@ fn prose_history_compacts_to_the_same_document_with_stable_ids() {
             let id = &item["id"];
             let cut = report.cut.as_ref().unwrap();
             let (counter, actor) = cut.split_once(':').unwrap();
-            (id["counter"].as_u64().unwrap(), id["actor"].as_u64().unwrap())
-                >= (counter.parse().unwrap(), actor.parse().unwrap())
+            (
+                id["counter"].as_u64().unwrap(),
+                id["actor"].as_u64().unwrap(),
+            ) >= (counter.parse().unwrap(), actor.parse().unwrap())
         })
         .cloned()
         .collect();
@@ -310,7 +321,10 @@ fn prose_history_compacts_to_the_same_document_with_stable_ids() {
         .expect("a kept edit is in effect")
         .clone();
     let mut editor = Editor::open(&out, None).unwrap();
-    let content = (state_after["blocks"].clone(), state_after["sections"].clone());
+    let content = (
+        state_after["blocks"].clone(),
+        state_after["sections"].clone(),
+    );
     let undone = try_apply(
         &mut editor,
         USER_ACTOR,
@@ -325,7 +339,13 @@ fn prose_history_compacts_to_the_same_document_with_stable_ids() {
         90_001,
     )
     .expect("redo of the kept edit");
-    assert_eq!((editor.state()["blocks"].clone(), editor.state()["sections"].clone()), content);
+    assert_eq!(
+        (
+            editor.state()["blocks"].clone(),
+            editor.state()["sections"].clone()
+        ),
+        content
+    );
 
     // Undo of a dropped transaction is refused, and says it was compacted.
     let dropped = state_before["history"][0]["id"].clone();
@@ -355,13 +375,18 @@ fn prose_history_compacts_to_the_same_document_with_stable_ids() {
     let token = state_after["revision"].clone();
     assert_eq!(Editor::open(&out, None).unwrap().state()["revision"], token);
     let reopened = Editor::open(&out, None).unwrap().save("deck.html").unwrap();
-    assert_eq!(Editor::open(&reopened, None).unwrap().state()["revision"], token);
+    assert_eq!(
+        Editor::open(&reopened, None).unwrap().state()["revision"],
+        token
+    );
 
     // The pending proposal survives with its id, and is still pending.
     let queue = after.proposals();
     assert!(
-        queue.iter().any(|p| p.id.counter == scenario.proposal["id"]["counter"].as_u64().unwrap()
-            && p.id.actor == scenario.proposal["id"]["actor"].as_u64().unwrap()),
+        queue.iter().any(
+            |p| p.id.counter == scenario.proposal["id"]["counter"].as_u64().unwrap()
+                && p.id.actor == scenario.proposal["id"]["actor"].as_u64().unwrap()
+        ),
         "proposal survives"
     );
 
@@ -377,7 +402,10 @@ fn prose_history_compacts_to_the_same_document_with_stable_ids() {
     // The compacted file is readable by the current reader and recovers cleanly.
     AdfDoc::open(&out).unwrap();
     let recovered = irondocuments::adf::recover::recover(&out).unwrap();
-    assert_eq!(recovered.report.outcome, irondocuments::adf::recover::Outcome::Intact);
+    assert_eq!(
+        recovered.report.outcome,
+        irondocuments::adf::recover::Outcome::Intact
+    );
     assert_eq!(Header::read(&out).unwrap().version_minor, 13);
 }
 
@@ -388,7 +416,10 @@ fn compacting_twice_with_the_same_policy_changes_nothing() {
     assert!(report.changed);
     let (twice, again) = compaction::compact(&once, Policy { keep_last: 20 }).unwrap();
     assert!(!again.changed, "{again:?}");
-    assert_eq!(twice, once, "the second compaction returns the input unchanged");
+    assert_eq!(
+        twice, once,
+        "the second compaction returns the input unchanged"
+    );
 }
 
 #[test]
@@ -408,8 +439,9 @@ fn a_recovery_check_failure_writes_nothing() {
         .unwrap()
         .save("other.md")
         .unwrap();
-    let error = compaction::compact_with(&bytes, Policy { keep_last: 20 }, |out| *out = other.clone())
-        .expect_err("a mismatched result is refused");
+    let error =
+        compaction::compact_with(&bytes, Policy { keep_last: 20 }, |out| *out = other.clone())
+            .expect_err("a mismatched result is refused");
     let message = error.to_string();
     assert!(message.contains("recovery check failed"), "{message}");
     assert!(message.contains("nothing was written"), "{message}");
@@ -505,7 +537,10 @@ fn workbook_scenario() -> (Vec<u8>, Value) {
 fn workbook_history_compacts_to_the_same_workbook_layout_merges_and_frozen_panes() {
     let (bytes, state_before) = workbook_scenario();
     let before_workbook = serde_json::to_value(agent_ops_workbook(&bytes)).unwrap();
-    assert!(before_workbook["sheets"][0]["frozen"].is_array(), "frozen panes are present");
+    assert!(
+        before_workbook["sheets"][0]["frozen"].is_array(),
+        "frozen panes are present"
+    );
 
     let (out, report) = compaction::compact(&bytes, Policy { keep_last: 10 }).unwrap();
     assert!(report.changed, "{report:?}");
@@ -513,7 +548,10 @@ fn workbook_history_compacts_to_the_same_workbook_layout_merges_and_frozen_panes
     assert!(report.verification.as_ref().unwrap().workbook_compared);
 
     let after = Editor::open(&out, None).unwrap().state();
-    assert_eq!(after["workbook"], state_before["workbook"], "the workbook is unchanged");
+    assert_eq!(
+        after["workbook"], state_before["workbook"],
+        "the workbook is unchanged"
+    );
     assert_eq!(
         serde_json::to_value(agent_ops_workbook(&out)).unwrap(),
         before_workbook
@@ -560,7 +598,11 @@ fn a_styled_workbook_compacts_with_its_styles_and_its_marker() {
     let mut sheet = Sheet::new("Plan");
     for row in 0..12u32 {
         for column in 0..3u32 {
-            sheet.set(Cell::new(row, column, CellValue::Number(f64::from(row * 10 + column))));
+            sheet.set(Cell::new(
+                row,
+                column,
+                CellValue::Number(f64::from(row * 10 + column)),
+            ));
         }
     }
     let mut workbook = Workbook::default();
@@ -592,7 +634,10 @@ fn a_styled_workbook_compacts_with_its_styles_and_its_marker() {
     assert!(committed > 10, "{committed} edits committed");
     let saved = editor.save("plan.adf").unwrap();
     let before = agent_ops_workbook(&saved);
-    assert_eq!(before.effective_style(0, 0, 0), workbook.effective_style(0, 0, 0));
+    assert_eq!(
+        before.effective_style(0, 0, 0),
+        workbook.effective_style(0, 0, 0)
+    );
 
     let (out, report) = compaction::compact(&saved, Policy { keep_last: 5 }).unwrap();
     assert!(report.changed, "{report:?}");
@@ -604,11 +649,25 @@ fn a_styled_workbook_compacts_with_its_styles_and_its_marker() {
     );
     assert_eq!(after.styles.count(), before.styles.count());
     assert_eq!(after.sheets[0].row_styles, before.sheets[0].row_styles);
-    assert_eq!(after.sheets[0].column_styles, before.sheets[0].column_styles);
-    assert_eq!(after.effective_style(0, 0, 0), before.effective_style(0, 0, 0));
-    assert_eq!(after.effective_style(0, 4, 4), before.effective_style(0, 4, 4));
     assert_eq!(
-        AdfDoc::open(&out).unwrap().oplog().unwrap().style_base_digests().len(),
+        after.sheets[0].column_styles,
+        before.sheets[0].column_styles
+    );
+    assert_eq!(
+        after.effective_style(0, 0, 0),
+        before.effective_style(0, 0, 0)
+    );
+    assert_eq!(
+        after.effective_style(0, 4, 4),
+        before.effective_style(0, 4, 4)
+    );
+    assert_eq!(
+        AdfDoc::open(&out)
+            .unwrap()
+            .oplog()
+            .unwrap()
+            .style_base_digests()
+            .len(),
         1,
         "one marker, and it survived the fold"
     );
@@ -647,7 +706,13 @@ fn the_compacted_file_keeps_the_document_identity() {
 fn an_uncompacted_file_is_not_stamped_with_the_compaction_minor() {
     let bytes = prose_scenario().bytes;
     assert_eq!(Header::read(&bytes).unwrap().version_minor, 11);
-    assert!(!AdfDoc::open(&bytes).unwrap().oplog().unwrap().has_compaction());
+    assert!(
+        !AdfDoc::open(&bytes)
+            .unwrap()
+            .oplog()
+            .unwrap()
+            .has_compaction()
+    );
 }
 
 /// A scratch directory removed on drop, unique per process and test.
@@ -704,7 +769,11 @@ fn the_cli_dry_run_writes_nothing_and_every_write_is_create_only_or_guarded() {
         .args(["--keep-last", "20", "--dry-run"])
         .output()
         .unwrap();
-    assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
     let report: Value = serde_json::from_slice(&dry.stdout).unwrap();
     assert_eq!(report["dry_run"], true);
     assert_eq!(report["changed"], true);
@@ -719,12 +788,22 @@ fn the_cli_dry_run_writes_nothing_and_every_write_is_create_only_or_guarded() {
         .args(["--keep-last", "20"])
         .output()
         .unwrap();
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let written = scratch.file("deck.compacted.adf");
     let compacted = std::fs::read(&written).unwrap();
-    assert_eq!(std::fs::read(&input).unwrap(), bytes, "the input is untouched");
     assert_eq!(
-        compaction::compact(&bytes, Policy { keep_last: 20 }).unwrap().0,
+        std::fs::read(&input).unwrap(),
+        bytes,
+        "the input is untouched"
+    );
+    assert_eq!(
+        compaction::compact(&bytes, Policy { keep_last: 20 })
+            .unwrap()
+            .0,
         compacted,
         "the CLI writes what the library produces"
     );
@@ -747,10 +826,22 @@ fn the_cli_dry_run_writes_nothing_and_every_write_is_create_only_or_guarded() {
         .args(["--keep-last", "5", "--in-place"])
         .output()
         .unwrap();
-    assert!(in_place.status.success(), "{}", String::from_utf8_lossy(&in_place.stderr));
+    assert!(
+        in_place.status.success(),
+        "{}",
+        String::from_utf8_lossy(&in_place.stderr)
+    );
     let backup = scratch.file("deck.pre-compact.adf");
-    assert_eq!(std::fs::read(&backup).unwrap(), bytes, "the backup is the original");
-    assert_ne!(std::fs::read(&input).unwrap(), bytes, "the input was replaced");
+    assert_eq!(
+        std::fs::read(&backup).unwrap(),
+        bytes,
+        "the backup is the original"
+    );
+    assert_ne!(
+        std::fs::read(&input).unwrap(),
+        bytes,
+        "the input was replaced"
+    );
     assert!(AdfDoc::open(&std::fs::read(&input).unwrap()).is_ok());
     assert_eq!(transactions(&std::fs::read(&input).unwrap()), 5);
 
@@ -763,7 +854,11 @@ fn the_cli_dry_run_writes_nothing_and_every_write_is_create_only_or_guarded() {
         .args(["--keep-last", "2", "--in-place", "--discard-backup"])
         .output()
         .unwrap();
-    assert!(discard.status.success(), "{}", String::from_utf8_lossy(&discard.stderr));
+    assert!(
+        discard.status.success(),
+        "{}",
+        String::from_utf8_lossy(&discard.stderr)
+    );
     assert!(!backup.exists(), "the backup is removed");
     assert_eq!(transactions(&std::fs::read(&input).unwrap()), 2);
 
@@ -802,9 +897,15 @@ fn an_interrupted_compacted_write_leaves_the_target_byte_identical() {
             false,
         );
         assert!(staged.is_err() || staged.unwrap().commit(|| Ok(())).is_err());
-        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL", "at offset {written}");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"ORIGINAL",
+            "at offset {written}"
+        );
         assert!(
-            irondocuments::file_io::staging_leftovers(&target).unwrap().is_empty(),
+            irondocuments::file_io::staging_leftovers(&target)
+                .unwrap()
+                .is_empty(),
             "no temporary survives a failed write at {written}"
         );
     }
@@ -825,7 +926,11 @@ fn an_interrupted_compacted_write_leaves_the_target_byte_identical() {
     .and_then(|staged| staged.commit(|| Ok(())));
     assert!(result.is_err(), "a short write is refused");
     assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL");
-    assert!(irondocuments::file_io::staging_leftovers(&target).unwrap().is_empty());
+    assert!(
+        irondocuments::file_io::staging_leftovers(&target)
+            .unwrap()
+            .is_empty()
+    );
 
     // The complete write commits, and the result is the compacted file.
     irondocuments::file_io::write_atomic_checked(

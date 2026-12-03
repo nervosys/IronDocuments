@@ -9,7 +9,7 @@
 //! Only the public API is used. Coordinates are zero-based `(row, column)`, as
 //! in the crate; the comments give the A1 form.
 
-use irondocuments::sheet::{a1, parse_a1, Cell, DefinedName, Range, Sheet, Value, Workbook};
+use irondocuments::sheet::{Cell, DefinedName, Range, Sheet, Value, Workbook, a1, parse_a1};
 
 fn num(n: f64) -> Value {
     Value::Number(n)
@@ -35,7 +35,9 @@ fn sum_rows(f: &str) -> (u32, u32) {
         .strip_prefix("SUM(")
         .and_then(|s| s.strip_suffix(')'))
         .unwrap_or_else(|| panic!("not a SUM: {f}"));
-    let (from, to) = inner.split_once(':').unwrap_or_else(|| panic!("not a range: {f}"));
+    let (from, to) = inner
+        .split_once(':')
+        .unwrap_or_else(|| panic!("not a range: {f}"));
     let (r1, _) = parse_a1(from).unwrap_or_else(|| panic!("bad ref in {f}"));
     let (r2, _) = parse_a1(to).unwrap_or_else(|| panic!("bad ref in {f}"));
     (r1.min(r2), r1.max(r2))
@@ -56,7 +58,10 @@ fn absolute_refs_shift_on_insert_and_keep_their_dollars() {
         Some("$A$5*2+A5+$A5+A$5"),
         "every reference to row 3 moves to row 5, absolute or not"
     );
-    assert!(wb.sheets[0].cell(9, 1).is_none(), "the cell itself moved down");
+    assert!(
+        wb.sheets[0].cell(9, 1).is_none(),
+        "the cell itself moved down"
+    );
 }
 
 #[test]
@@ -195,7 +200,11 @@ fn delete_at_row_zero_with_a_range_starting_there() {
     wb.delete_rows(0, 0, 1).unwrap();
 
     let s = &wb.sheets[0];
-    assert_eq!(s.cell(0, 0).unwrap().value, num(2.0), "old row 2 is now row 1");
+    assert_eq!(
+        s.cell(0, 0).unwrap().value,
+        num(2.0),
+        "old row 2 is now row 1"
+    );
     assert_eq!(s.cell(1, 0).unwrap().value, num(3.0));
     assert_eq!(formula(&wb, 0, 8, 1).as_deref(), Some("SUM(A1:A2)"));
     assert_eq!(
@@ -219,7 +228,11 @@ fn delete_count_beyond_the_sheet_removes_everything_below_at() {
     wb.delete_rows(0, 2, 1000).unwrap();
 
     let s = &wb.sheets[0];
-    assert_eq!(s.cells.len(), 3, "rows 0 and 1 of column A, plus the formula");
+    assert_eq!(
+        s.cells.len(),
+        3,
+        "rows 0 and 1 of column A, plus the formula"
+    );
     assert!(s.cells.iter().all(|c| c.row < 2));
     assert_eq!(
         formula(&wb, 0, 0, 1).as_deref(),
@@ -350,7 +363,11 @@ fn only_the_edited_sheets_references_move() {
     let mut wb = book(vec![s, t, u]);
     wb.insert_rows(0, 0, 1).unwrap();
 
-    assert_eq!(formula(&wb, 0, 10, 0).as_deref(), Some("A4"), "own ref moves");
+    assert_eq!(
+        formula(&wb, 0, 10, 0).as_deref(),
+        Some("A4"),
+        "own ref moves"
+    );
     assert_eq!(
         formula(&wb, 0, 10, 1).as_deref(),
         Some("T!A3"),
@@ -370,7 +387,9 @@ fn cells_stay_sorted_and_findable_through_mixed_edits() {
     let mut s = Sheet::new("S");
     let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
     for _ in 0..200 {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let row = ((seed >> 33) % 60) as u32;
         let column = ((seed >> 17) % 12) as u32;
         s.set(Cell::new(row, column, num(seed as f64)));
@@ -385,11 +404,15 @@ fn cells_stay_sorted_and_findable_through_mixed_edits() {
 
     let cells = &wb.sheets[0].cells;
     assert!(
-        cells.windows(2).all(|w| (w[0].row, w[0].column) < (w[1].row, w[1].column)),
+        cells
+            .windows(2)
+            .all(|w| (w[0].row, w[0].column) < (w[1].row, w[1].column)),
         "sorted and unique"
     );
     for c in cells {
-        let found = wb.sheets[0].cell(c.row, c.column).expect("binary search finds it");
+        let found = wb.sheets[0]
+            .cell(c.row, c.column)
+            .expect("binary search finds it");
         assert_eq!(found.value, c.value);
     }
 }
@@ -404,7 +427,10 @@ fn an_existing_ref_error_stays_an_error_while_live_refs_move() {
 
     wb.insert_rows(0, 0, 1).unwrap();
 
-    assert_eq!(formula(&wb, 0, 10, 0).as_deref(), Some("#REF!+A4+SUM(#REF!)"));
+    assert_eq!(
+        formula(&wb, 0, 10, 0).as_deref(),
+        Some("#REF!+A4+SUM(#REF!)")
+    );
 }
 
 #[test]

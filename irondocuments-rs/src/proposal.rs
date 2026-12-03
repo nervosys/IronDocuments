@@ -221,7 +221,11 @@ fn view_of(
         .find(|(_, _, outcome)| matches!(outcome, ProposalOutcome::Accepted { .. }))
         .or_else(|| recorded.first());
     let (state, resolved_by, transaction, reason) = match chosen {
-        None if *base == current || base.is_some_and(|token| crate::compaction::folds_into_current(log, token, current)) => {
+        None if *base == current
+            || base.is_some_and(|token| {
+                crate::compaction::folds_into_current(log, token, current)
+            }) =>
+        {
             (State::Pending, None, None, None)
         }
         None => (State::Stale, None, None, None),

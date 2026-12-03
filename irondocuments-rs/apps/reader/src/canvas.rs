@@ -543,7 +543,14 @@ pub fn paint_page(
     textures: &[Texture],
     fonts: &crate::glyphs::FontSet,
 ) {
-    paint_page_in(painter, list, transform, textures, fonts, transform.page_rect(list));
+    paint_page_in(
+        painter,
+        list,
+        transform,
+        textures,
+        fonts,
+        transform.page_rect(list),
+    );
 }
 
 /// Paint only where the page is visible within its document viewport.
@@ -555,7 +562,9 @@ pub fn paint_page_in(
     fonts: &crate::glyphs::FontSet,
     viewport: Rect,
 ) {
-    paint_page_ops_in(painter, list, transform, textures, fonts, viewport, &list.ops);
+    paint_page_ops_in(
+        painter, list, transform, textures, fonts, viewport, &list.ops,
+    );
 }
 
 /// Paint a page whose operations can be borrowed from more than one buffer.
@@ -691,7 +700,8 @@ pub fn paint_page_ops_in<'a>(
                 // to the width the document reserved, so at least runs keep
                 // their slots and do not overlap.
                 if *rot == 0.0 {
-                    let style = fit_horizontal_text(painter, text, *width as f32 * transform.scale, style);
+                    let style =
+                        fit_horizontal_text(painter, text, *width as f32 * transform.scale, style);
                     let at = transform.point(*x, *y);
                     painter.text(Position::new(at.x, at.y - style.font_size), text, &style);
                     continue;

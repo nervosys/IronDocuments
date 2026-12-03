@@ -104,16 +104,34 @@ pub enum Denominator {
 /// A date or time field. `long` is the two-digit or full-name form.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Field {
-    Day { long: bool },
-    Weekday { long: bool },
-    Month { long: bool, textual: bool },
-    Year { long: bool },
-    Hours { long: bool },
+    Day {
+        long: bool,
+    },
+    Weekday {
+        long: bool,
+    },
+    Month {
+        long: bool,
+        textual: bool,
+    },
+    Year {
+        long: bool,
+    },
+    Hours {
+        long: bool,
+    },
     /// Elapsed hours, `[h]` or `[hh]`: the whole hours past 24 that a time totals.
-    Elapsed { long: bool },
-    Minutes { long: bool },
+    Elapsed {
+        long: bool,
+    },
+    Minutes {
+        long: bool,
+    },
     /// Seconds, with `decimals` places after the point (`ss.0`).
-    Seconds { long: bool, decimals: u32 },
+    Seconds {
+        long: bool,
+        decimals: u32,
+    },
     AmPm,
 }
 
@@ -187,8 +205,7 @@ fn minute_position(pieces: &[Piece], at: usize) -> bool {
     matches!(
         before,
         Some(Piece::Field(Field::Hours { .. } | Field::Elapsed { .. }))
-    )
-        || matches!(after, Some(Piece::Field(Field::Seconds { .. })))
+    ) || matches!(after, Some(Piece::Field(Field::Seconds { .. })))
 }
 
 /// Turns month fields that stand beside an hour or second into minutes, as Excel does.
@@ -276,9 +293,7 @@ fn validate(pieces: &[Piece]) -> Result<Family, String> {
                     {
                         return Err("fractions need 1 or 2 denominator digits".into());
                     }
-                    Denominator::Fixed(value)
-                        if *value == 0 || *value > MAX_FIXED_DENOMINATOR =>
-                    {
+                    Denominator::Fixed(value) if *value == 0 || *value > MAX_FIXED_DENOMINATOR => {
                         return Err("a fixed denominator above 999 is not implemented".into());
                     }
                     _ => {}
@@ -493,7 +508,10 @@ fn push_fraction(
         ));
     };
     // The whole part: a number with no decimals or grouping, then one literal space.
-    let whole = match (pieces.len().checked_sub(2).map(|at| &pieces[at]), pieces.last()) {
+    let whole = match (
+        pieces.len().checked_sub(2).map(|at| &pieces[at]),
+        pieces.last(),
+    ) {
         (
             Some(Piece::Number {
                 min_int,
@@ -685,7 +703,10 @@ fn parse_pieces(code: &str) -> Result<Vec<Piece>, String> {
             at += 2;
         } else if c == '.'
             && chars.get(at + 1) == Some(&'0')
-            && matches!(pieces.last(), Some(Piece::Field(Field::Seconds { decimals: 0, .. })))
+            && matches!(
+                pieces.last(),
+                Some(Piece::Field(Field::Seconds { decimals: 0, .. }))
+            )
         {
             // `ss.0`: the zeros after a seconds field are its decimal places.
             let run = chars[at + 1..].iter().take_while(|&&x| x == '0').count();
@@ -798,7 +819,10 @@ pub fn render_code(pieces: &[Piece]) -> String {
                     out.push('.');
                     if *blank_decimals {
                         out.extend(std::iter::repeat_n('0', *min_decimals as usize));
-                        out.extend(std::iter::repeat_n('?', (*decimals - *min_decimals) as usize));
+                        out.extend(std::iter::repeat_n(
+                            '?',
+                            (*decimals - *min_decimals) as usize,
+                        ));
                     } else {
                         out.extend(std::iter::repeat_n('0', *decimals as usize));
                     }
@@ -1374,10 +1398,22 @@ fn piece_xml(piece: &Piece) -> String {
         } => format!(
             "<number:number number:decimal-places=\"{decimals}\" number:min-decimal-places=\"{min_decimals}\" number:min-integer-digits=\"{min_int}\"{}{}{}/>",
             // LibreOffice writes grouping only when it is on; the default is off.
-            if *grouping { " number:grouping=\"true\"" } else { "" },
+            if *grouping {
+                " number:grouping=\"true\""
+            } else {
+                ""
+            },
             // `?` places show a space for a missing digit, as LibreOffice writes them.
-            if *blanks > 0 { format!(" loext:max-blank-integer-digits=\"{blanks}\"") } else { String::new() },
-            if *blank_decimals { " number:decimal-replacement=\" \"" } else { "" }
+            if *blanks > 0 {
+                format!(" loext:max-blank-integer-digits=\"{blanks}\"")
+            } else {
+                String::new()
+            },
+            if *blank_decimals {
+                " number:decimal-replacement=\" \""
+            } else {
+                ""
+            }
         ),
         Piece::Fraction {
             whole,
@@ -1391,7 +1427,11 @@ fn piece_xml(piece: &Piece) -> String {
                 Some(digits) => format!(" number:min-integer-digits=\"{digits}\""),
                 None => String::new(),
             };
-            let zeros = if *zeros { " loext:zeros-numerator-digits=\"1\"" } else { "" };
+            let zeros = if *zeros {
+                " loext:zeros-numerator-digits=\"1\""
+            } else {
+                ""
+            };
             let denominator = match denominator {
                 Denominator::Digits(digits) => format!(
                     " number:min-denominator-digits=\"{digits}\" number:max-denominator-value=\"{}\"",
@@ -1711,8 +1751,8 @@ impl Open {
                     ));
                 }
             }
-            self.symbol_located = e.attr_local("language").is_some()
-                || e.attr_local("country").is_some();
+            self.symbol_located =
+                e.attr_local("language").is_some() || e.attr_local("country").is_some();
             self.text = Some(String::new());
         } else if let Some(name) = FIELD_ELEMENTS.into_iter().find(|name| e.is(NUMBER, name)) {
             if !matches!(self.kind, Kind::Date | Kind::Time) {
@@ -1749,7 +1789,9 @@ impl Open {
                 if !key.starts_with("xmlns")
                     && !matches!(key.as_str(), "style:condition" | "style:apply-style-name")
                 {
-                    return Err(format!("conditional style attribute '{key}' is not implemented"));
+                    return Err(format!(
+                        "conditional style attribute '{key}' is not implemented"
+                    ));
                 }
             }
             let condition = e
@@ -1855,7 +1897,8 @@ impl Open {
                 });
             }
         }
-        if !self.maps.is_empty() && !matches!(self.kind, Kind::Number | Kind::Currency | Kind::Text) {
+        if !self.maps.is_empty() && !matches!(self.kind, Kind::Number | Kind::Currency | Kind::Text)
+        {
             return Err(
                 "conditional formats other than numbers and text are not implemented".into(),
             );
@@ -1917,7 +1960,9 @@ fn number_element(e: &Element) -> Result<Piece, String> {
     let blank_decimals = match e.attr_local("decimal-replacement") {
         None => false,
         Some(" ") => true,
-        Some(_) => return Err("a decimal replacement other than a space is not implemented".into()),
+        Some(_) => {
+            return Err("a decimal replacement other than a space is not implemented".into());
+        }
     };
     if min_decimals > decimals || (min_decimals < decimals && !blank_decimals) {
         return Err(
@@ -2429,14 +2474,16 @@ impl Catalog {
                                         "a currency symbol with no text, the locale's currency, is not implemented".into()
                                     });
                                 }
-                                Some((language, country)) => match locale_currency(language, country) {
-                                    Some(symbol) => style.text = Some(symbol.into()),
-                                    None => {
-                                        style.reason.get_or_insert_with(|| {
+                                Some((language, country)) => {
+                                    match locale_currency(language, country) {
+                                        Some(symbol) => style.text = Some(symbol.into()),
+                                        None => {
+                                            style.reason.get_or_insert_with(|| {
                                             format!("the locale's currency for {language}-{country} is not implemented")
                                         });
+                                        }
                                     }
-                                },
+                                }
                             }
                         }
                         style.finish_text();
@@ -2465,10 +2512,7 @@ impl Catalog {
     /// The format of a cell style, as [`resolve`](Self::resolve), and the name of its data
     /// style when that style's currency symbol was assumed (see [`ASSUMED_SYMBOL_NOTE`]).
     /// The name is the data style the file names, so a caller notes each style once.
-    pub fn resolve_noted(
-        &self,
-        name: &str,
-    ) -> Result<Resolved, String> {
+    pub fn resolve_noted(&self, name: &str) -> Result<Resolved, String> {
         if self.overflow {
             return Err("the workbook has more than 4096 number or cell styles".into());
         }
@@ -2657,7 +2701,10 @@ mod built_in_time_tests {
         assert!(parse_code("[m]:ss").is_err());
         assert!(parse_code("[s]").is_err());
         let why = parse_code("[h]/d").unwrap_err();
-        assert!(why.contains("elapsed hours cannot be shown with a date"), "{why}");
+        assert!(
+            why.contains("elapsed hours cannot be shown with a date"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -2673,16 +2720,17 @@ mod built_in_time_tests {
         assert!(xml.contains("<number:hours/>"), "{xml}");
         // A time without elapsed hours keeps the plain style.
         let plain = ods_style_xml("N1", &parse_code("h:mm:ss").unwrap()).unwrap();
-        assert!(plain.starts_with(r#"<number:time-style style:name="N1">"#), "{plain}");
+        assert!(
+            plain.starts_with(r#"<number:time-style style:name="N1">"#),
+            "{plain}"
+        );
     }
 
     #[test]
     fn fractional_seconds_write_their_decimal_places() {
         let xml = ods_style_xml("N2", &parse_code("mm:ss.0").unwrap()).unwrap();
         assert!(
-            xml.contains(
-                r#"<number:seconds number:style="long" number:decimal-places="1"/>"#
-            ),
+            xml.contains(r#"<number:seconds number:style="long" number:decimal-places="1"/>"#),
             "{xml}"
         );
     }
@@ -2690,7 +2738,10 @@ mod built_in_time_tests {
     #[test]
     fn the_date_and_time_built_ins_write_their_date_or_time_style() {
         let date = ods_style_xml("N3", &parse_code("m/d/yyyy").unwrap()).unwrap();
-        assert!(date.starts_with(r#"<number:date-style style:name="N3">"#), "{date}");
+        assert!(
+            date.starts_with(r#"<number:date-style style:name="N3">"#),
+            "{date}"
+        );
         assert!(
             date.contains(
                 r#"<number:month/><number:text>/</number:text><number:day/><number:text>/</number:text><number:year number:style="long"/>"#

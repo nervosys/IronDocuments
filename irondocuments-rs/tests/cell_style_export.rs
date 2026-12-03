@@ -15,7 +15,7 @@
 //! - an unstyled workbook writes no look styles.
 
 use irondocuments::cell_style::{
-    Align, BorderStyle, Border, Color, Fill, Font, HAlign, Script, Side, Style, Underline, VAlign,
+    Align, Border, BorderStyle, Color, Fill, Font, HAlign, Script, Side, Style, Underline, VAlign,
 };
 use irondocuments::container::zip::ZipArchive;
 use irondocuments::document::Document;
@@ -257,7 +257,8 @@ fn positions() -> Vec<(u32, u32)> {
 }
 
 fn look(book: &Workbook, row: u32, column: u32) -> Style {
-    book.effective_style(0, row, column).expect("sheet 0 exists")
+    book.effective_style(0, row, column)
+        .expect("sheet 0 exists")
 }
 
 fn read_ods(bytes: &[u8]) -> Workbook {
@@ -324,12 +325,30 @@ fn ods_round_trip_keeps_every_look_and_format() {
 fn ods_writes_the_looks_as_automatic_styles_and_default_cell_styles() {
     let bytes = irondocuments::writer::ods(&fixture()).unwrap();
     let content = content_xml(&bytes);
-    assert!(content.contains("<style:style style:name=\"X1\" style:family=\"table-cell\">"), "{content}");
-    assert!(content.contains("fo:background-color=\"#ffff00\""), "{content}");
-    assert!(content.contains("style:text-underline-type=\"double\""), "{content}");
-    assert!(content.contains("style:rotation-angle=\"330\""), "{content}");
-    assert!(content.contains("table:default-cell-style-name=\"X"), "{content}");
-    assert!(content.contains("table:number-rows-repeated=\"1000\""), "{content}");
+    assert!(
+        content.contains("<style:style style:name=\"X1\" style:family=\"table-cell\">"),
+        "{content}"
+    );
+    assert!(
+        content.contains("fo:background-color=\"#ffff00\""),
+        "{content}"
+    );
+    assert!(
+        content.contains("style:text-underline-type=\"double\""),
+        "{content}"
+    );
+    assert!(
+        content.contains("style:rotation-angle=\"330\""),
+        "{content}"
+    );
+    assert!(
+        content.contains("table:default-cell-style-name=\"X"),
+        "{content}"
+    );
+    assert!(
+        content.contains("table:number-rows-repeated=\"1000\""),
+        "{content}"
+    );
 }
 
 #[test]
@@ -400,13 +419,26 @@ fn xlsx_writes_theme_colours_as_references_and_reads_them_back() {
     let bytes = irondocuments::writer::xlsx(&book).unwrap();
     let zip = ZipArchive::open(&bytes).unwrap();
     let styles = String::from_utf8(zip.read("xl/styles.xml").unwrap()).unwrap();
-    assert!(styles.contains(r#"<color theme="4" tint="0.4" rgb="FF8FAADC"/>"#), "{styles}");
-    assert!(styles.contains(r#"<fgColor theme="0" tint="-0.25" rgb="FFBFBFBF"/>"#), "{styles}");
+    assert!(
+        styles.contains(r#"<color theme="4" tint="0.4" rgb="FF8FAADC"/>"#),
+        "{styles}"
+    );
+    assert!(
+        styles.contains(r#"<fgColor theme="0" tint="-0.25" rgb="FFBFBFBF"/>"#),
+        "{styles}"
+    );
 
     let back = read_xlsx(&bytes);
     let got = look(&back, 0, 0);
     assert_eq!(got.font.color, theme, "the theme reference survives");
-    assert_eq!(got.fill.fg, Color::Theme { index: 0, tint: -250, rgb: [0xBF, 0xBF, 0xBF] });
+    assert_eq!(
+        got.fill.fg,
+        Color::Theme {
+            index: 0,
+            tint: -250,
+            rgb: [0xBF, 0xBF, 0xBF]
+        }
+    );
     assert_eq!(got.border.bottom.color, theme);
     assert!(back.import_notes.is_empty(), "{:?}", back.import_notes);
 }
@@ -456,9 +488,18 @@ fn soffice() -> Option<PathBuf> {
 }
 
 /// `soffice --convert-to {format}` of `input`, into `out`. Returns the written file.
-fn libreoffice_convert(soffice: &Path, input: &Path, profile: &Path, out: &Path, format: &str) -> PathBuf {
+fn libreoffice_convert(
+    soffice: &Path,
+    input: &Path,
+    profile: &Path,
+    out: &Path,
+    format: &str,
+) -> PathBuf {
     std::fs::create_dir_all(out).unwrap();
-    let profile_url = format!("file:///{}", profile.display().to_string().replace('\\', "/"));
+    let profile_url = format!(
+        "file:///{}",
+        profile.display().to_string().replace('\\', "/")
+    );
     let status = Command::new(soffice)
         .arg("--headless")
         .arg("--norestore")
@@ -535,7 +576,9 @@ fn libreoffice_shows_the_exported_looks_as_the_model_holds_them() {
         want.font.script = Script::Baseline;
         let got = as_model_states(&look(&shown, row, column), &want);
         if got != want {
-            differences.push(format!("row {row} column {column}:\n  shown  {got:?}\n  model  {want:?}"));
+            differences.push(format!(
+                "row {row} column {column}:\n  shown  {got:?}\n  model  {want:?}"
+            ));
         }
     }
     let _ = std::fs::remove_dir_all(&work);

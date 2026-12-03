@@ -60,10 +60,7 @@ const KNOWN_DIFFERENCES_LIBREOFFICE: &[(&str, &str)] = &[
         "fixture-word-slides.pptx",
         "K1: a picture's alt text is read as text when the picture has no caption (doc.rs, Block::Figure). LibreOffice does not give alt text as text.",
     ),
-    (
-        "fixture-lo-slides.pptx",
-        "K1: as fixture-word-slides.pptx.",
-    ),
+    ("fixture-lo-slides.pptx", "K1: as fixture-word-slides.pptx."),
     (
         "indep-airsim-figures.pptx",
         "K1: picture alt text (descr) is read as text, including 'Image result for ...' values the author pasted as alt text.",
@@ -72,10 +69,7 @@ const KNOWN_DIFFERENCES_LIBREOFFICE: &[(&str, &str)] = &[
         "fixture-word-spans.docx",
         "K2: a table cell with a nested table is flattened onto one line (doc.rs, cell text joined with spaces), so 'Inner Y' and the paragraph after the nested table read as 'Inner Y 17%'.",
     ),
-    (
-        "fixture-lo-spans.docx",
-        "K2: as fixture-word-spans.docx.",
-    ),
+    ("fixture-lo-spans.docx", "K2: as fixture-word-spans.docx."),
     (
         "indep-darpa-template-blank.docx",
         "K3: w:br line breaks are read as spaces; LibreOffice writes separate lines. Same words in the same order.",
@@ -113,26 +107,11 @@ const KNOWN_DIFFERENCES_NAIVE: &[(&str, &str)] = &[
         "fixture-word-deck.pptx",
         "N1: the naive reader reads the slide-number field's cached text (\"2\") from the slide; the reader does not.",
     ),
-    (
-        "fixture-lo-deck.pptx",
-        "N1: as fixture-word-deck.pptx.",
-    ),
-    (
-        "fixture-word-spread.pptx",
-        "N1: as fixture-word-deck.pptx.",
-    ),
-    (
-        "fixture-word-talk.pptx",
-        "N1: as fixture-word-deck.pptx.",
-    ),
-    (
-        "fixture-lo-spread.pptx",
-        "N1: as fixture-word-deck.pptx.",
-    ),
-    (
-        "fixture-lo-talk.pptx",
-        "N1: as fixture-word-deck.pptx.",
-    ),
+    ("fixture-lo-deck.pptx", "N1: as fixture-word-deck.pptx."),
+    ("fixture-word-spread.pptx", "N1: as fixture-word-deck.pptx."),
+    ("fixture-word-talk.pptx", "N1: as fixture-word-deck.pptx."),
+    ("fixture-lo-spread.pptx", "N1: as fixture-word-deck.pptx."),
+    ("fixture-lo-talk.pptx", "N1: as fixture-word-deck.pptx."),
     (
         "fixture-word-features.docx",
         "N2: the naive reader does not read footnotes or endnotes, and reads text boxes in XML order.",
@@ -157,10 +136,7 @@ const KNOWN_DIFFERENCES_NAIVE: &[(&str, &str)] = &[
         "fixture-word-spans.docx",
         "K2: nested table flattened (see KNOWN_DIFFERENCES_LIBREOFFICE).",
     ),
-    (
-        "fixture-lo-spans.docx",
-        "K2: as fixture-word-spans.docx.",
-    ),
+    ("fixture-lo-spans.docx", "K2: as fixture-word-spans.docx."),
     (
         "indep-darpa-template-blank.docx",
         "N3: the naive reader does not treat w:br as a break; '(REQUIRED)' and 'Maximum' weld together.",
@@ -292,14 +268,25 @@ fn strip_list_marker(line: &str) -> &str {
     };
     let bullet = matches!(
         first,
-        "•" | "◦" | "▪" | "●" | "○" | "■" | "-" | "–" | "—" | "·" | "*" | "➢" | "➔" | "►" | "‣"
-            | "\u{f0b7}" | "\u{f0a7}" | "\u{f0d8}"
+        "•" | "◦"
+            | "▪"
+            | "●"
+            | "○"
+            | "■"
+            | "-"
+            | "–"
+            | "—"
+            | "·"
+            | "*"
+            | "➢"
+            | "➔"
+            | "►"
+            | "‣"
+            | "\u{f0b7}"
+            | "\u{f0a7}"
+            | "\u{f0d8}"
     );
-    if bullet {
-        rest.trim_start()
-    } else {
-        line
-    }
+    if bullet { rest.trim_start() } else { line }
 }
 
 /// The first place two line sequences part ways, for a short diff reason.
@@ -325,11 +312,7 @@ fn first_difference(ours: &[String], reference: &[String]) -> String {
     let kind = if same_multiset {
         "same lines in a different order".to_string()
     } else {
-        format!(
-            "{} ours vs {} reference lines",
-            ours.len(),
-            reference.len()
-        )
+        format!("{} ours vs {} reference lines", ours.len(), reference.len())
     };
     format!(
         "{kind}; first difference at line {}: ours {} reference {}",
@@ -418,7 +401,10 @@ fn libreoffice_texts(
     let profile = work.join("profile");
     let profile_url = format!(
         "file:///{}",
-        profile.to_string_lossy().replace('\\', "/").trim_start_matches('/')
+        profile
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
     );
 
     let mut staged = Vec::new();
@@ -434,10 +420,8 @@ fn libreoffice_texts(
     }
 
     let mut texts = vec![None; files.len()];
-    for (wanted_extension, filter, out_ext) in [
-        ("docx", "fodt", "fodt"),
-        ("pptx", "fodp", "fodp"),
-    ] {
+    for (wanted_extension, filter, out_ext) in [("docx", "fodt", "fodt"), ("pptx", "fodp", "fodp")]
+    {
         let batch: Vec<&PathBuf> = staged
             .iter()
             .filter(|(_, ext, _)| ext == wanted_extension)
@@ -465,9 +449,9 @@ fn libreoffice_texts(
             }
             let stem = path.file_stem().expect("staged stem");
             let produced = output.join(format!("{}.{out_ext}", stem.to_string_lossy()));
-            texts[*index] = std::fs::read(&produced).ok().map(|raw| {
-                String::from_utf8_lossy(&raw).into_owned()
-            });
+            texts[*index] = std::fs::read(&produced)
+                .ok()
+                .map(|raw| String::from_utf8_lossy(&raw).into_owned());
         }
     }
     let _ = std::fs::remove_dir_all(&profile);
@@ -519,7 +503,10 @@ fn fodp_paragraphs(xml: &str) -> String {
                 if !tag.ends_with('/') {
                     in_field = Some(field);
                 }
-            } else if in_field.is_some() && name.starts_with('/') && in_field.map(|f| &name[1..] == f).unwrap_or(false) {
+            } else if in_field.is_some()
+                && name.starts_with('/')
+                && in_field.map(|f| &name[1..] == f).unwrap_or(false)
+            {
                 in_field = None;
             } else if in_page && (name == "text:p" || name == "text:h") {
                 if !tag.ends_with('/') {
@@ -625,18 +612,34 @@ fn fodt_paragraphs(xml: &str) -> String {
                     if opens {
                         para_depth += 1;
                     }
-                    let target = if note_depth > 0 { &mut notes } else { &mut body };
+                    let target = if note_depth > 0 {
+                        &mut notes
+                    } else {
+                        &mut body
+                    };
                     target.push('\n');
                 }
                 "/text:p" | "/text:h" if in_body && tracked_depth == 0 => {
                     para_depth = para_depth.saturating_sub(1);
-                    let target = if note_depth > 0 { &mut notes } else { &mut body };
+                    let target = if note_depth > 0 {
+                        &mut notes
+                    } else {
+                        &mut body
+                    };
                     target.push('\n');
                 }
                 "text:s" | "text:tab" | "text:line-break"
-                    if para_depth > 0 && citation_depth == 0 && binary_depth == 0 && annotation_depth == 0 && deleting.is_empty() =>
+                    if para_depth > 0
+                        && citation_depth == 0
+                        && binary_depth == 0
+                        && annotation_depth == 0
+                        && deleting.is_empty() =>
                 {
-                    let target = if note_depth > 0 { &mut notes } else { &mut body };
+                    let target = if note_depth > 0 {
+                        &mut notes
+                    } else {
+                        &mut body
+                    };
                     match name {
                         "text:s" => {
                             let count = attribute(tag, "text:c")
@@ -653,8 +656,19 @@ fn fodt_paragraphs(xml: &str) -> String {
             i = close + 1;
         } else {
             let next = xml[i..].find('<').map(|p| p + i).unwrap_or(xml.len());
-            if in_body && para_depth > 0 && tracked_depth == 0 && citation_depth == 0 && binary_depth == 0 && annotation_depth == 0 && deleting.is_empty() {
-                let target = if note_depth > 0 { &mut notes } else { &mut body };
+            if in_body
+                && para_depth > 0
+                && tracked_depth == 0
+                && citation_depth == 0
+                && binary_depth == 0
+                && annotation_depth == 0
+                && deleting.is_empty()
+            {
+                let target = if note_depth > 0 {
+                    &mut notes
+                } else {
+                    &mut body
+                };
                 target.push_str(&unescape(&xml[i..next]));
             }
             i = next;
@@ -670,7 +684,9 @@ fn deleted_change_ids(xml: &str) -> Vec<String> {
     let mut rest = xml;
     while let Some(start) = rest.find("<text:changed-region") {
         let region = &rest[start..];
-        let end = region.find("</text:changed-region>").unwrap_or(region.len());
+        let end = region
+            .find("</text:changed-region>")
+            .unwrap_or(region.len());
         let region = &region[..end];
         if region.contains("<text:deletion") {
             let head_end = region.find('>').unwrap_or(region.len());
@@ -771,17 +787,24 @@ fn elements<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
         let after = &rest[start + open.len()..];
         // Skip `<w:pPr>` and similar: the name must end at a space, '>' or '/'.
         let boundary = after.chars().next();
-        if !matches!(boundary, Some(' ') | Some('>') | Some('/') | Some('\t') | Some('\n') | Some('\r')) {
+        if !matches!(
+            boundary,
+            Some(' ') | Some('>') | Some('/') | Some('\t') | Some('\n') | Some('\r')
+        ) {
             rest = after;
             continue;
         }
-        let Some(open_end) = after.find('>') else { break };
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
         if after[..open_end].ends_with('/') {
             rest = &after[open_end + 1..];
             continue;
         }
         let body_start = start + open.len() + open_end + 1;
-        let Some(end) = rest[body_start..].find(&close) else { break };
+        let Some(end) = rest[body_start..].find(&close) else {
+            break;
+        };
         found.push(&rest[body_start..body_start + end]);
         rest = &rest[body_start + end + close.len()..];
     }
@@ -818,12 +841,16 @@ fn run_text(paragraph: &str, text_tag: &str, tab_tag: &str) -> String {
         let (position, is_tab) = next;
         if is_tab {
             out.push('\t');
-            let Some(end) = rest[position..].find('>') else { break };
+            let Some(end) = rest[position..].find('>') else {
+                break;
+            };
             rest = &rest[position + end + 1..];
             continue;
         }
         let after = &rest[position..];
-        let Some(open_end) = after.find('>') else { break };
+        let Some(open_end) = after.find('>') else {
+            break;
+        };
         let body_start = position + open_end + 1;
         if after[..open_end].ends_with('/') {
             rest = &rest[body_start..];
@@ -921,7 +948,10 @@ fn real_documents_match_an_independent_reference() {
         return;
     };
     let files = list_corpus(&dir);
-    assert!(!files.is_empty(), "no .docx or .pptx files in IRON_REAL_DOCS");
+    assert!(
+        !files.is_empty(),
+        "no .docx or .pptx files in IRON_REAL_DOCS"
+    );
 
     let forced_naive = std::env::var("IRON_REAL_REF").is_ok_and(|v| v == "naive");
     let soffice = if forced_naive { None } else { find_soffice() };
@@ -961,7 +991,11 @@ fn real_documents_match_an_independent_reference() {
                     None,
                 ),
                 Some(text) => (lines_of(&fodt_paragraphs(text)), None, None),
-                None => (Vec::new(), None, Some("LibreOffice produced no output".to_string())),
+                None => (
+                    Vec::new(),
+                    None,
+                    Some("LibreOffice produced no output".to_string()),
+                ),
             },
             Reference::Naive => {
                 if is_pptx {
@@ -983,7 +1017,8 @@ fn real_documents_match_an_independent_reference() {
             let dump = PathBuf::from(dump);
             let _ = std::fs::create_dir_all(&dump);
             if let Ok(ours) = &ours {
-                let _ = std::fs::write(dump.join(format!("{name}.ours.txt")), ours.lines.join("\n"));
+                let _ =
+                    std::fs::write(dump.join(format!("{name}.ours.txt")), ours.lines.join("\n"));
             }
             let _ = std::fs::write(dump.join(format!("{name}.ref.txt")), ref_lines.join("\n"));
         }
@@ -1036,9 +1071,9 @@ fn real_documents_match_an_independent_reference() {
         let known = known_list.iter().find(|(name, _)| *name == row.name);
         match (&row.verdict, known) {
             (Verdict::Match, None) => {}
-            (Verdict::Match, Some((name, _))) => unexpected.push(format!(
-                "{name} now matches; remove it from the known list"
-            )),
+            (Verdict::Match, Some((name, _))) => {
+                unexpected.push(format!("{name} now matches; remove it from the known list"))
+            }
             (_, Some(_)) => {}
             (Verdict::Failed(reason) | Verdict::Differs(reason), None) => {
                 unexpected.push(format!("{}: {reason}", row.name))
@@ -1072,14 +1107,21 @@ fn print_report(rows: &[Row], reference: Reference) {
             truncate(&row.producer, 26),
             row.ours_lines,
             row.ref_lines,
-            row.ours_sections.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
-            row.ref_sections.map(|n| n.to_string()).unwrap_or_else(|| "-".into()),
+            row.ours_sections
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".into()),
+            row.ref_sections
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".into()),
             result
         );
         if !reason.is_empty() {
             println!("    {reason}");
         }
     }
-    let matched = rows.iter().filter(|r| matches!(r.verdict, Verdict::Match)).count();
+    let matched = rows
+        .iter()
+        .filter(|r| matches!(r.verdict, Verdict::Match))
+        .count();
     println!("{matched} of {} match", rows.len());
 }

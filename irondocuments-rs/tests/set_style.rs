@@ -63,7 +63,10 @@ fn open(wb: &Workbook) -> Editor {
     Editor::open(&irondocuments::writer::xlsx(wb).unwrap(), Some("s.xlsx")).unwrap()
 }
 
-fn try_run(editor: &mut Editor, commands: Vec<Command>) -> Result<irondocuments::command::ChangeSet, String> {
+fn try_run(
+    editor: &mut Editor,
+    commands: Vec<Command>,
+) -> Result<irondocuments::command::ChangeSet, String> {
     let revision = serde_json::from_value(editor.state()["revision"].clone()).unwrap();
     editor
         .execute(
@@ -138,23 +141,40 @@ fn snapshot(wb: &Workbook) -> String {
 }
 
 fn runs(wb: &Workbook) -> String {
-    format!("rows {:?} columns {:?}", wb.sheets[0].row_styles, wb.sheets[0].column_styles)
+    format!(
+        "rows {:?} columns {:?}",
+        wb.sheets[0].row_styles, wb.sheets[0].column_styles
+    )
 }
 
 #[test]
 fn a_range_look_is_visible_after_reopen_and_keeps_content() {
     let mut editor = open(&styled_book());
-    run(&mut editor, vec![set_style(cells(0, 0, 2, 1), Some(bold()))]);
+    run(
+        &mut editor,
+        vec![set_style(cells(0, 0, 2, 1), Some(bold()))],
+    );
     let after = reopened(&editor);
-    assert_eq!(after.sheets[0].cell(0, 0).unwrap().value, Value::Text("Title".into()));
+    assert_eq!(
+        after.sheets[0].cell(0, 0).unwrap().value,
+        Value::Text("Title".into())
+    );
     assert_eq!(after.effective_style(0, 0, 0), Some(bold()));
     // B2 did not exist: the change creates a style-only cell and shows its look.
     assert_eq!(after.effective_style(0, 1, 1), Some(bold()));
     assert!(after.sheets[0].cell(0, 1).unwrap().value.is_empty());
     // Outside the range nothing moved.
     assert_eq!(after.effective_style(0, 4, 1), Some(italic_red()));
-    assert_eq!(after.effective_style(0, 3, 0), Some(Style::default()), "row 4 is outside the range");
-    assert_eq!(after.effective_style(0, 2, 0), Some(bold()), "row 3 keeps its own look");
+    assert_eq!(
+        after.effective_style(0, 3, 0),
+        Some(Style::default()),
+        "row 4 is outside the range"
+    );
+    assert_eq!(
+        after.effective_style(0, 2, 0),
+        Some(bold()),
+        "row 3 keeps its own look"
+    );
     assert_eq!(after.effective_style(0, 5, 0), Some(Style::default()));
 }
 
@@ -165,16 +185,27 @@ fn undo_and_redo_of_a_range_are_exact_after_reopen() {
 
     // The range holds existing looks (A1 bold, row 3 bold, B5 italic red) and
     // absent cells, so the undo has to put back both kinds.
-    let forward = run(&mut editor, vec![set_style(cells(0, 0, 4, 2), Some(italic_red()))]);
+    let forward = run(
+        &mut editor,
+        vec![set_style(cells(0, 0, 4, 2), Some(italic_red()))],
+    );
     let transaction = forward.transaction.unwrap();
     let applied = snapshot(&reopened(&editor));
     assert_ne!(applied, before);
 
     undo(&mut editor, transaction);
-    assert_eq!(snapshot(&reopened(&editor)), before, "undo restores every look");
+    assert_eq!(
+        snapshot(&reopened(&editor)),
+        before,
+        "undo restores every look"
+    );
 
     redo(&mut editor, transaction);
-    assert_eq!(snapshot(&reopened(&editor)), applied, "redo repeats the change exactly");
+    assert_eq!(
+        snapshot(&reopened(&editor)),
+        applied,
+        "redo repeats the change exactly"
+    );
 }
 
 #[test]
@@ -185,7 +216,10 @@ fn a_default_look_removes_style_only_cells_and_undo_brings_them_back() {
     let forward = run(&mut editor, vec![set_style(cells(0, 0, 0, 0), None)]);
     let after = reopened(&editor);
     assert_eq!(after.effective_style(0, 0, 0), Some(Style::default()));
-    assert_eq!(after.sheets[0].cell(0, 0).unwrap().value, Value::Text("Title".into()));
+    assert_eq!(
+        after.sheets[0].cell(0, 0).unwrap().value,
+        Value::Text("Title".into())
+    );
 
     undo(&mut editor, forward.transaction.unwrap());
     assert_eq!(snapshot(&reopened(&editor)), before);
@@ -197,7 +231,10 @@ fn a_row_look_replaces_the_run_and_its_undo_restores_the_runs_exactly() {
     let before_runs = runs(&reopened(&editor));
     let forward = run(
         &mut editor,
-        vec![set_style(StyleScope::Rows { first: 1, last: 3 }, Some(italic_red()))],
+        vec![set_style(
+            StyleScope::Rows { first: 1, last: 3 },
+            Some(italic_red()),
+        )],
     );
     let after = reopened(&editor);
     // B3 does not exist, so it shows the row's new look. A3 exists with no look
@@ -207,7 +244,11 @@ fn a_row_look_replaces_the_run_and_its_undo_restores_the_runs_exactly() {
     assert_eq!(after.effective_style(0, 5, 0), Some(Style::default()));
 
     undo(&mut editor, forward.transaction.unwrap());
-    assert_eq!(runs(&reopened(&editor)), before_runs, "the runs are the same as before");
+    assert_eq!(
+        runs(&reopened(&editor)),
+        before_runs,
+        "the runs are the same as before"
+    );
 }
 
 #[test]
@@ -215,10 +256,16 @@ fn a_column_look_is_one_run_and_redo_matches_the_first_change() {
     let mut editor = open(&styled_book());
     let forward = run(
         &mut editor,
-        vec![set_style(StyleScope::Columns { first: 1, last: 2 }, Some(bold()))],
+        vec![set_style(
+            StyleScope::Columns { first: 1, last: 2 },
+            Some(bold()),
+        )],
     );
     let applied = runs(&reopened(&editor));
-    assert!(applied.contains("columns [StyleRun { first: 1, last: 2"), "{applied}");
+    assert!(
+        applied.contains("columns [StyleRun { first: 1, last: 2"),
+        "{applied}"
+    );
 
     let transaction = forward.transaction.unwrap();
     undo(&mut editor, transaction);
@@ -240,8 +287,11 @@ fn a_default_over_an_empty_cell_in_a_styled_row_is_refused_by_name() {
 #[test]
 fn a_cell_scope_above_the_area_limit_is_refused_by_name() {
     let mut editor = open(&styled_book());
-    let refused = try_run(&mut editor, vec![set_style(cells(0, 0, 999, 999), Some(bold()))])
-        .expect_err("a million cells are refused");
+    let refused = try_run(
+        &mut editor,
+        vec![set_style(cells(0, 0, 999, 999), Some(bold()))],
+    )
+    .expect_err("a million cells are refused");
     assert!(refused.contains("1000000"), "{refused}");
     assert!(refused.contains("250000"), "{refused}");
 }
@@ -249,7 +299,10 @@ fn a_cell_scope_above_the_area_limit_is_refused_by_name() {
 #[test]
 fn a_style_change_is_one_target_and_conflicts_with_a_later_cell_edit() {
     let mut editor = open(&styled_book());
-    let forward = run(&mut editor, vec![set_style(cells(0, 0, 1, 1), Some(bold()))]);
+    let forward = run(
+        &mut editor,
+        vec![set_style(cells(0, 0, 1, 1), Some(bold()))],
+    );
     let transaction = forward.transaction.unwrap();
     run(
         &mut editor,
@@ -264,7 +317,10 @@ fn a_style_change_is_one_target_and_conflicts_with_a_later_cell_edit() {
     assert!(!report.undoable);
     assert_eq!(report.conflicts.len(), 1);
     let attempt = try_run(&mut editor, vec![Command::Undo { transaction }]);
-    assert!(attempt.is_err(), "the undo is refused while the later edit stands");
+    assert!(
+        attempt.is_err(),
+        "the undo is refused while the later edit stands"
+    );
     assert_eq!(reopened(&editor).effective_style(0, 0, 0), Some(bold()));
 }
 
@@ -272,7 +328,10 @@ fn a_style_change_is_one_target_and_conflicts_with_a_later_cell_edit() {
 fn a_structural_insert_after_a_style_change_undoes_and_redoes_exactly_after_reopen() {
     use irondocuments::sheet_edit::{Axis, Structure};
     let mut editor = open(&styled_book());
-    let styled = run(&mut editor, vec![set_style(cells(4, 0, 4, 1), Some(bold()))]);
+    let styled = run(
+        &mut editor,
+        vec![set_style(cells(4, 0, 4, 1), Some(bold()))],
+    );
     let styled_snapshot = snapshot(&reopened(&editor));
 
     let inserted = run(
@@ -301,16 +360,27 @@ fn a_structural_insert_after_a_style_change_undoes_and_redoes_exactly_after_reop
     assert_ne!(snapshot(&reopened(&editor)), styled_snapshot);
 
     redo(&mut editor, styled.transaction.unwrap());
-    assert_eq!(snapshot(&reopened(&editor)), styled_snapshot, "redo of the style change");
+    assert_eq!(
+        snapshot(&reopened(&editor)),
+        styled_snapshot,
+        "redo of the style change"
+    );
     redo(&mut editor, inserted.transaction.unwrap());
-    assert_eq!(snapshot(&reopened(&editor)), snapshot(&moved), "redo of the insert");
+    assert_eq!(
+        snapshot(&reopened(&editor)),
+        snapshot(&moved),
+        "redo of the insert"
+    );
 }
 
 #[test]
 fn compaction_keeps_a_style_change_and_its_look() {
-    use irondocuments::compaction::{compact, Policy};
+    use irondocuments::compaction::{Policy, compact};
     let mut editor = open(&styled_book());
-    run(&mut editor, vec![set_style(cells(0, 1, 1, 1), Some(bold()))]);
+    run(
+        &mut editor,
+        vec![set_style(cells(0, 1, 1, 1), Some(bold()))],
+    );
     for value in 0..4 {
         run(
             &mut editor,
@@ -325,7 +395,15 @@ fn compaction_keeps_a_style_change_and_its_look() {
     assert!(report.changed, "{report:?}");
     let document = Document::open_with_hint(&compacted, Some("s.adf")).unwrap();
     let wb = irondocuments::agent_ops::workbook_of(document.data(), &document).unwrap();
-    assert_eq!(wb.effective_style(0, 0, 1), Some(bold()), "the folded look survives");
-    assert_eq!(wb.effective_style(0, 1, 1), Some(bold()), "so does the absent cell's look");
+    assert_eq!(
+        wb.effective_style(0, 0, 1),
+        Some(bold()),
+        "the folded look survives"
+    );
+    assert_eq!(
+        wb.effective_style(0, 1, 1),
+        Some(bold()),
+        "so does the absent cell's look"
+    );
     assert_eq!(wb.effective_style(0, 4, 1), Some(italic_red()));
 }

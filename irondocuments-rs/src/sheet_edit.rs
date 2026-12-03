@@ -29,8 +29,8 @@
 //! Not handled, and left untouched rather than guessed at: whole-column and
 //! whole-row references (`A:A`, `1:1`), and 3-D references across sheets.
 
-use crate::cell_style::{run_at, set_run, shift_runs, Style, StyleError, StyleRun, StyleTable};
-use crate::sheet::{column_name, Cell, DefinedName, Range, Sheet, Workbook};
+use crate::cell_style::{Style, StyleError, StyleRun, StyleTable, run_at, set_run, shift_runs};
+use crate::sheet::{Cell, DefinedName, Range, Sheet, Workbook, column_name};
 use serde::{Deserialize, Serialize};
 
 /// Spreadsheet bounds shared with the cell commands.
@@ -69,20 +69,33 @@ pub struct Structure {
 impl Structure {
     fn edit(self) -> Edit {
         if self.delete {
-            Edit::Delete { at: self.at, count: self.count }
+            Edit::Delete {
+                at: self.at,
+                count: self.count,
+            }
         } else {
-            Edit::Insert { at: self.at, count: self.count }
+            Edit::Insert {
+                at: self.at,
+                count: self.count,
+            }
         }
     }
 
     /// The edit that undoes this one's movement (cells lost to a delete are
     /// not recoverable from this alone; see `Workbook::apply_structure`).
     pub fn inverse(self) -> Structure {
-        Structure { delete: !self.delete, ..self }
+        Structure {
+            delete: !self.delete,
+            ..self
+        }
     }
 
     pub fn limit(self) -> u32 {
-        if self.axis == Axis::Row { MAX_ROWS } else { MAX_COLUMNS }
+        if self.axis == Axis::Row {
+            MAX_ROWS
+        } else {
+            MAX_COLUMNS
+        }
     }
 
     /// Reject arguments that cannot be a real edit of a worksheet.
@@ -232,8 +245,8 @@ fn check_merges(merges: &[Range]) -> Result<(), String> {
         {
             return Err("a merged range is outside supported worksheet bounds".into());
         }
-        let cells = u64::from(m.last_row - m.first_row + 1)
-            * u64::from(m.last_column - m.first_column + 1);
+        let cells =
+            u64::from(m.last_row - m.first_row + 1) * u64::from(m.last_column - m.first_column + 1);
         if cells < 2 {
             return Err("a merged range must cover at least two cells".into());
         }
@@ -342,7 +355,10 @@ fn parse_ref(word: &str) -> Option<Cellref> {
         Some(r) => (true, r),
         None => (false, word),
     };
-    let letters: String = rest.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let letters: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
     if letters.is_empty() || letters.len() > 3 {
         return None;
     }
@@ -567,7 +583,11 @@ fn shift_heights(heights: &mut Vec<f64>, edit: Edit) {
 fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
     let mut kept = Vec::with_capacity(sheet.cells.len());
     for mut cell in std::mem::take(&mut sheet.cells) {
-        let coord = if axis == Axis::Row { cell.row } else { cell.column };
+        let coord = if axis == Axis::Row {
+            cell.row
+        } else {
+            cell.column
+        };
         if let Some(v) = edit.point(coord) {
             if axis == Axis::Row {
                 cell.row = v;
@@ -627,7 +647,9 @@ fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
             Edit::Delete { at, count } => {
                 let (at, end) = (at as usize, at as usize + count as usize);
                 if at < sheet.column_widths.len() {
-                    sheet.column_widths.drain(at..end.min(sheet.column_widths.len()));
+                    sheet
+                        .column_widths
+                        .drain(at..end.min(sheet.column_widths.len()));
                 }
             }
         }
@@ -644,7 +666,9 @@ fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
             shift_runs(&mut sheet.row_styles, at, count, true);
         }
         (Axis::Column, Edit::Insert { at, count }) => {
-            let inherited = at.checked_sub(1).map_or(0, |left| run_at(&sheet.column_styles, left));
+            let inherited = at
+                .checked_sub(1)
+                .map_or(0, |left| run_at(&sheet.column_styles, left));
             shift_runs(&mut sheet.column_styles, at, count, false);
             if inherited != 0 {
                 set_run(&mut sheet.column_styles, at, at + count - 1, inherited);
@@ -667,7 +691,11 @@ fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
             }
             Edit::Delete { at, count } => n - n.min(at.saturating_add(count)).saturating_sub(at),
         };
-        sheet.frozen = Some(if axis == Axis::Row { (n2, cols) } else { (rows, n2) });
+        sheet.frozen = Some(if axis == Axis::Row {
+            (n2, cols)
+        } else {
+            (rows, n2)
+        });
     }
 }
 
@@ -716,7 +744,11 @@ impl Sheet {
             Axis::Column => (&mut self.column_widths, &mut self.hidden_columns),
         };
         let total = hidden.len() + layout.hidden.len();
-        if layout.hidden.iter().any(|&(position, _)| position as usize >= total) {
+        if layout
+            .hidden
+            .iter()
+            .any(|&(position, _)| position as usize >= total)
+        {
             return Err("a hidden entry in the layout names a position past the list".into());
         }
         if let Some(pane) = frozen {
@@ -750,7 +782,12 @@ impl Sheet {
 }
 
 /// Rewrite a defined name's target for an edit of `target_name`.
-pub fn rewrite_defined_name(refers_to: &str, scoped_to_target: bool, target_name: &str, s: Structure) -> String {
+pub fn rewrite_defined_name(
+    refers_to: &str,
+    scoped_to_target: bool,
+    target_name: &str,
+    s: Structure,
+) -> String {
     rewrite(refers_to, scoped_to_target, target_name, s.axis, s.edit())
 }
 
@@ -786,7 +823,8 @@ impl Workbook {
             sh.apply_structure(index == sheet, &name, s);
         }
         for dn in &mut self.defined_names {
-            dn.refers_to = rewrite_defined_name(&dn.refers_to, dn.sheet == Some(sheet as u32), &name, s);
+            dn.refers_to =
+                rewrite_defined_name(&dn.refers_to, dn.sheet == Some(sheet as u32), &name, s);
         }
         if let Some(layout) = layout {
             self.sheets[sheet].apply_layout(s, layout)?;
@@ -808,7 +846,11 @@ impl Workbook {
     /// Read from `before`, the workbook prior to the edit. The delete itself
     /// keeps none of it, so this is the only copy. `None` for an insert, and
     /// for a delete whose layout cannot be carried exactly (a non-finite size).
-    pub fn inverse_layout(before: &Workbook, sheet: usize, s: Structure) -> Option<StructureLayout> {
+    pub fn inverse_layout(
+        before: &Workbook,
+        sheet: usize,
+        s: Structure,
+    ) -> Option<StructureLayout> {
         if !s.delete {
             return None;
         }
@@ -878,7 +920,9 @@ impl Workbook {
         }
         let mut after = before.clone();
         if after.apply_structure(sheet, s, &[], None).is_err()
-            || after.apply_structure(sheet, s.inverse(), &[], None).is_err()
+            || after
+                .apply_structure(sheet, s.inverse(), &[], None)
+                .is_err()
         {
             return Vec::new();
         }
@@ -893,12 +937,7 @@ impl Workbook {
         out
     }
 
-    fn structural(
-        &mut self,
-        sheet: usize,
-        axis: Axis,
-        edit: Edit,
-    ) -> Result<(), String> {
+    fn structural(&mut self, sheet: usize, axis: Axis, edit: Edit) -> Result<(), String> {
         let count = match edit {
             Edit::Insert { count, .. } | Edit::Delete { count, .. } => count,
         };
@@ -955,7 +994,9 @@ impl Sheet {
         let anchor = (range.first_row, range.first_column);
         self.cells
             .iter()
-            .filter(|cell| range.contains(cell.row, cell.column) && (cell.row, cell.column) != anchor)
+            .filter(|cell| {
+                range.contains(cell.row, cell.column) && (cell.row, cell.column) != anchor
+            })
             .cloned()
             .collect()
     }
@@ -966,7 +1007,8 @@ impl Sheet {
         let covered = self.covered_cells(range);
         let positions: std::collections::HashSet<(u32, u32)> =
             covered.iter().map(|cell| (cell.row, cell.column)).collect();
-        self.cells.retain(|cell| !positions.contains(&(cell.row, cell.column)));
+        self.cells
+            .retain(|cell| !positions.contains(&(cell.row, cell.column)));
         self.merges.push(range);
         covered
     }
@@ -1011,7 +1053,10 @@ impl Workbook {
             ));
         }
         worksheet.add_merge(range);
-        Ok(covered.into_iter().map(|cell| (sheet as u32, cell)).collect())
+        Ok(covered
+            .into_iter()
+            .map(|cell| (sheet as u32, cell))
+            .collect())
     }
 
     /// Unmerge the merge that is exactly `range` on sheet `sheet`, then set
@@ -1064,18 +1109,25 @@ pub const MAX_SHEET_NAME: usize = 31;
 /// Checks a worksheet name against Excel's rules, so a workbook saved by this
 /// build opens under the same names in Excel and LibreOffice. `others` are the
 /// names already in use; they are compared without regard to case, as Excel does.
-pub fn check_sheet_name<'a>(name: &str, others: impl Iterator<Item = &'a str>) -> Result<(), String> {
+pub fn check_sheet_name<'a>(
+    name: &str,
+    others: impl Iterator<Item = &'a str>,
+) -> Result<(), String> {
     if name.is_empty() {
         return Err("a sheet name cannot be empty".into());
     }
     if name.encode_utf16().count() > MAX_SHEET_NAME {
-        return Err(format!("sheet name {name:?} is longer than {MAX_SHEET_NAME} characters"));
+        return Err(format!(
+            "sheet name {name:?} is longer than {MAX_SHEET_NAME} characters"
+        ));
     }
     if let Some(bad) = name
         .chars()
         .find(|c| matches!(c, '[' | ']' | ':' | '*' | '?' | '/' | '\\') || c.is_control())
     {
-        return Err(format!("sheet name {name:?} contains {bad:?}, which a sheet name cannot hold"));
+        return Err(format!(
+            "sheet name {name:?} contains {bad:?}, which a sheet name cannot hold"
+        ));
     }
     // Excel allows an apostrophe inside a name, but a formula quotes such a name by
     // doubling the apostrophe, and the formula reader does not take that form yet.
@@ -1099,7 +1151,9 @@ pub fn check_sheet_name<'a>(name: &str, others: impl Iterator<Item = &'a str>) -
 pub fn sheet_qualifier(name: &str) -> String {
     let bare = !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
         && parse_ref(name).is_none();
     if bare {
         name.to_string()
@@ -1206,15 +1260,18 @@ fn retarget(formula: &str, sheet: &str, replace: &mut dyn FnMut(&str) -> String)
 /// filter before [`retarget`], which is the exact test.
 fn mentions(formula: &str, name: &str) -> bool {
     let (text, name) = (formula.as_bytes(), name.as_bytes());
-    !name.is_empty() && text.windows(name.len()).any(|w| w.eq_ignore_ascii_case(name))
+    !name.is_empty()
+        && text
+            .windows(name.len())
+            .any(|w| w.eq_ignore_ascii_case(name))
 }
 
 /// Whether two defined-name lists hold the same names, targets and scopes.
 fn same_names(a: &[DefinedName], b: &[DefinedName]) -> bool {
     a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.name == y.name && x.refers_to == y.refers_to && x.sheet == y.sheet
-        })
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.name == y.name && x.refers_to == y.refers_to && x.sheet == y.sheet)
 }
 
 /// One change to the set of worksheets, as the operation log records it.
@@ -1235,7 +1292,12 @@ pub enum SheetEdit {
     /// Set the heights (points) of rows, or the widths (characters) of columns,
     /// of the sheet at `index`, one size for each from `at`. `0` states none, so
     /// the default applies. ADF 1.17.
-    Resize { index: u32, axis: Axis, at: u32, sizes: Vec<f64> },
+    Resize {
+        index: u32,
+        axis: Axis,
+        at: u32,
+        sizes: Vec<f64>,
+    },
 }
 
 impl SheetEdit {
@@ -1254,12 +1316,18 @@ impl SheetEdit {
 
     /// Whether this is one of the kinds a reader older than ADF 1.17 cannot read.
     pub fn is_layout(&self) -> bool {
-        matches!(self, SheetEdit::Move { .. } | SheetEdit::SetHidden { .. } | SheetEdit::Resize { .. })
+        matches!(
+            self,
+            SheetEdit::Move { .. } | SheetEdit::SetHidden { .. } | SheetEdit::Resize { .. }
+        )
     }
 
     /// Whether the edit leaves every cell address meaning the cell it meant.
     pub fn keeps_addresses(&self) -> bool {
-        matches!(self, SheetEdit::Rename { .. } | SheetEdit::SetHidden { .. } | SheetEdit::Resize { .. })
+        matches!(
+            self,
+            SheetEdit::Rename { .. } | SheetEdit::SetHidden { .. } | SheetEdit::Resize { .. }
+        )
     }
 }
 
@@ -1332,7 +1400,8 @@ impl Workbook {
                 }
             }
         }
-        self.defined_names.retain(|dn| dn.sheet != Some(index as u32));
+        self.defined_names
+            .retain(|dn| dn.sheet != Some(index as u32));
         for dn in &mut self.defined_names {
             dn.refers_to = retarget(&dn.refers_to, &name, &mut |_| "#REF!".to_string());
             if dn.sheet.is_some_and(|s| s as usize > index) {
@@ -1393,7 +1462,9 @@ impl Workbook {
     pub fn move_sheet(&mut self, index: usize, to: usize) -> Result<(), String> {
         let count = self.sheets.len();
         if index >= count || to >= count {
-            return Err(format!("a sheet cannot move between positions {index} and {to} of {count}"));
+            return Err(format!(
+                "a sheet cannot move between positions {index} and {to} of {count}"
+            ));
         }
         if index == to {
             return Err("the sheet is already at that position".into());
@@ -1422,9 +1493,18 @@ impl Workbook {
             return Err(format!("no sheet at index {index}"));
         };
         if sheet.hidden == hidden {
-            return Err(format!("the sheet is already {}", if hidden { "hidden" } else { "shown" }));
+            return Err(format!(
+                "the sheet is already {}",
+                if hidden { "hidden" } else { "shown" }
+            ));
         }
-        if hidden && !self.sheets.iter().enumerate().any(|(i, other)| i != index && !other.hidden) {
+        if hidden
+            && !self
+                .sheets
+                .iter()
+                .enumerate()
+                .any(|(i, other)| i != index && !other.hidden)
+        {
             return Err("a workbook keeps at least one visible sheet".into());
         }
         self.sheets[index].hidden = hidden;
@@ -1432,13 +1512,27 @@ impl Workbook {
     }
 
     /// Set the heights of rows or the widths of columns from `at`.
-    pub fn resize(&mut self, index: usize, axis: Axis, at: u32, sizes: &[f64]) -> Result<(), String> {
+    pub fn resize(
+        &mut self,
+        index: usize,
+        axis: Axis,
+        at: u32,
+        sizes: &[f64],
+    ) -> Result<(), String> {
         if index >= self.sheets.len() {
             return Err(format!("no sheet at index {index}"));
         }
         let (limit, largest, what) = match axis {
-            Axis::Row => (MAX_ROWS, MAX_ROW_HEIGHT, "a row height is 0 to 409.5 points"),
-            Axis::Column => (MAX_COLUMNS, MAX_COLUMN_WIDTH, "a column width is 0 to 255 characters"),
+            Axis::Row => (
+                MAX_ROWS,
+                MAX_ROW_HEIGHT,
+                "a row height is 0 to 409.5 points",
+            ),
+            Axis::Column => (
+                MAX_COLUMNS,
+                MAX_COLUMN_WIDTH,
+                "a column width is 0 to 255 characters",
+            ),
         };
         if sizes.is_empty() || sizes.len() > MAX_RESIZE {
             return Err("a resize names 1 to 16384 rows or columns".into());
@@ -1495,7 +1589,11 @@ impl Workbook {
 
     /// Apply one logged sheet edit, then put back what `restore` holds. Refusals
     /// leave the workbook unchanged: every check runs before the first change.
-    pub fn apply_sheet_edit(&mut self, edit: &SheetEdit, restore: &SheetRestore) -> Result<(), String> {
+    pub fn apply_sheet_edit(
+        &mut self,
+        edit: &SheetEdit,
+        restore: &SheetRestore,
+    ) -> Result<(), String> {
         let count_after = match edit {
             SheetEdit::Add { .. } => self.sheets.len() + 1,
             SheetEdit::Remove { .. } => self.sheets.len().saturating_sub(1),
@@ -1513,14 +1611,23 @@ impl Workbook {
             }
         }
         match edit {
-            SheetEdit::Add { index, sheet } => self.add_sheet(*index as usize, sheet.as_ref().clone())?,
+            SheetEdit::Add { index, sheet } => {
+                self.add_sheet(*index as usize, sheet.as_ref().clone())?
+            }
             SheetEdit::Remove { index } => {
                 self.remove_sheet(*index as usize)?;
             }
             SheetEdit::Rename { index, name } => self.rename_sheet(*index as usize, name)?,
             SheetEdit::Move { index, to } => self.move_sheet(*index as usize, *to as usize)?,
-            SheetEdit::SetHidden { index, hidden } => self.set_sheet_hidden(*index as usize, *hidden)?,
-            SheetEdit::Resize { index, axis, at, sizes } => self.resize(*index as usize, *axis, *at, sizes)?,
+            SheetEdit::SetHidden { index, hidden } => {
+                self.set_sheet_hidden(*index as usize, *hidden)?
+            }
+            SheetEdit::Resize {
+                index,
+                axis,
+                at,
+                sizes,
+            } => self.resize(*index as usize, *axis, *at, sizes)?,
         }
         for (target, cell) in &restore.cells {
             self.sheets[*target as usize].set(cell.clone());
@@ -1561,9 +1668,20 @@ pub fn sheet_inverse(
                 .name
                 .clone(),
         },
-        SheetEdit::Move { index, to } => SheetEdit::Move { index: *to, to: *index },
-        SheetEdit::SetHidden { index, hidden } => SheetEdit::SetHidden { index: *index, hidden: !hidden },
-        SheetEdit::Resize { index, axis, at, sizes } => {
+        SheetEdit::Move { index, to } => SheetEdit::Move {
+            index: *to,
+            to: *index,
+        },
+        SheetEdit::SetHidden { index, hidden } => SheetEdit::SetHidden {
+            index: *index,
+            hidden: !hidden,
+        },
+        SheetEdit::Resize {
+            index,
+            axis,
+            at,
+            sizes,
+        } => {
             let sheet = before
                 .sheets
                 .get(*index as usize)
@@ -1650,7 +1768,10 @@ mod tests {
     fn qualified_refs_follow_only_their_sheet() {
         let e = INS2;
         assert_eq!(rewrite("S!A3+T!A3", false, "S", Axis::Row, e), "S!A4+T!A3");
-        assert_eq!(rewrite("'My S'!A3", false, "my s", Axis::Row, e), "'My S'!A4");
+        assert_eq!(
+            rewrite("'My S'!A3", false, "my s", Axis::Row, e),
+            "'My S'!A4"
+        );
         // Unqualified on another sheet means that sheet.
         assert_eq!(rewrite("A3", false, "S", Axis::Row, e), "A3");
     }
@@ -1664,7 +1785,10 @@ mod tests {
             rw("XLOOKUP(A3,B3:B5,C3:C5,,0)", Axis::Row, INS2),
             "XLOOKUP(A4,B4:B6,C4:C6,,0)"
         );
-        assert_eq!(rw("VLOOKUP(A3,B3:C5,2,)", Axis::Row, INS2), "VLOOKUP(A4,B4:C6,2,)");
+        assert_eq!(
+            rw("VLOOKUP(A3,B3:C5,2,)", Axis::Row, INS2),
+            "VLOOKUP(A4,B4:C6,2,)"
+        );
         assert_eq!(rw("SUM(,A3,)", Axis::Row, INS2), "SUM(,A4,)");
         assert_eq!(rw("SUM(A3,,A5)", Axis::Row, DEL2), "SUM(#REF!,,A3)");
         assert_eq!(rw("F(,)", Axis::Row, INS2), "F(,)");
@@ -1674,12 +1798,22 @@ mod tests {
         let mut s = Sheet::new("S");
         s.set(Cell::new(0, 0, crate::sheet::Value::Number(1.0)));
         s.set(Cell::new(2, 0, crate::sheet::Value::Number(5.0)));
-        s.set(Cell::computed(3, 0, "SUM(A1:A3)", crate::sheet::Value::Number(6.0)));
+        s.set(Cell::computed(
+            3,
+            0,
+            "SUM(A1:A3)",
+            crate::sheet::Value::Number(6.0),
+        ));
         s.merges.push(Range::parse("B3:C4").unwrap());
         s.hidden_rows = vec![1, 2];
         s.frozen = Some((2, 0));
         let mut t = Sheet::new("T");
-        t.set(Cell::computed(0, 0, "S!A3", crate::sheet::Value::Number(5.0)));
+        t.set(Cell::computed(
+            0,
+            0,
+            "S!A3",
+            crate::sheet::Value::Number(5.0),
+        ));
         Workbook {
             styles: Default::default(),
             sheets: vec![s, t],
@@ -1702,16 +1836,26 @@ mod tests {
         assert_eq!(s.merges[0].reference(), "B5:C6");
         assert_eq!(s.hidden_rows, vec![3, 4]);
         assert_eq!(s.frozen, Some((4, 0)));
-        assert_eq!(wb.sheets[1].cell(0, 0).unwrap().formula.as_deref(), Some("S!A5"));
+        assert_eq!(
+            wb.sheets[1].cell(0, 0).unwrap().formula.as_deref(),
+            Some("S!A5")
+        );
         assert_eq!(wb.defined_names[0].refers_to, "S!$A$5");
-        assert!(s.cells.windows(2).all(|w| (w[0].row, w[0].column) < (w[1].row, w[1].column)));
+        assert!(
+            s.cells
+                .windows(2)
+                .all(|w| (w[0].row, w[0].column) < (w[1].row, w[1].column))
+        );
     }
 
     #[test]
     fn delete_rows_removes_cells_and_errors_dangling_refs() {
         let mut wb = book();
         wb.delete_rows(0, 2, 1).unwrap();
-        assert_eq!(wb.sheets[1].cell(0, 0).unwrap().formula.as_deref(), Some("#REF!"));
+        assert_eq!(
+            wb.sheets[1].cell(0, 0).unwrap().formula.as_deref(),
+            Some("#REF!")
+        );
         assert_eq!(wb.defined_names[0].refers_to, "#REF!");
         let s = &wb.sheets[0];
         assert_eq!(s.cell(2, 0).unwrap().formula.as_deref(), Some("SUM(A1:A2)"));
@@ -1763,7 +1907,8 @@ mod tests {
         let layout = Workbook::inverse_layout(before, 0, s);
         let mut wb = before.clone();
         wb.apply_structure(0, s, &[], None).unwrap();
-        wb.apply_structure(0, s.inverse(), &restore, layout.as_ref()).unwrap();
+        wb.apply_structure(0, s.inverse(), &restore, layout.as_ref())
+            .unwrap();
         wb
     }
 
@@ -1772,7 +1917,10 @@ mod tests {
         assert_eq!(after.row_heights, before.row_heights, "row heights");
         assert_eq!(after.column_widths, before.column_widths, "column widths");
         assert_eq!(after.hidden_rows, before.hidden_rows, "hidden rows");
-        assert_eq!(after.hidden_columns, before.hidden_columns, "hidden columns");
+        assert_eq!(
+            after.hidden_columns, before.hidden_columns,
+            "hidden columns"
+        );
         assert_eq!(after.frozen, before.frozen, "frozen pane");
     }
 
@@ -1850,15 +1998,60 @@ mod tests {
     fn undoing_a_delete_restores_the_layout_exactly() {
         let before = laid_out();
         let cases = [
-            Structure { axis: Axis::Row, delete: true, at: 1, count: 2 },
-            Structure { axis: Axis::Row, delete: true, at: 0, count: 6 },
-            Structure { axis: Axis::Row, delete: true, at: 4, count: 5 }, // reaches past the end
-            Structure { axis: Axis::Row, delete: true, at: 9, count: 2 }, // wholly past the end
-            Structure { axis: Axis::Row, delete: true, at: 2, count: 1 },
-            Structure { axis: Axis::Column, delete: true, at: 0, count: 1 },
-            Structure { axis: Axis::Column, delete: true, at: 2, count: 4 }, // reaches past the end
-            Structure { axis: Axis::Column, delete: true, at: 3, count: 1 }, // at the end
-            Structure { axis: Axis::Column, delete: true, at: 9, count: 1 },
+            Structure {
+                axis: Axis::Row,
+                delete: true,
+                at: 1,
+                count: 2,
+            },
+            Structure {
+                axis: Axis::Row,
+                delete: true,
+                at: 0,
+                count: 6,
+            },
+            Structure {
+                axis: Axis::Row,
+                delete: true,
+                at: 4,
+                count: 5,
+            }, // reaches past the end
+            Structure {
+                axis: Axis::Row,
+                delete: true,
+                at: 9,
+                count: 2,
+            }, // wholly past the end
+            Structure {
+                axis: Axis::Row,
+                delete: true,
+                at: 2,
+                count: 1,
+            },
+            Structure {
+                axis: Axis::Column,
+                delete: true,
+                at: 0,
+                count: 1,
+            },
+            Structure {
+                axis: Axis::Column,
+                delete: true,
+                at: 2,
+                count: 4,
+            }, // reaches past the end
+            Structure {
+                axis: Axis::Column,
+                delete: true,
+                at: 3,
+                count: 1,
+            }, // at the end
+            Structure {
+                axis: Axis::Column,
+                delete: true,
+                at: 9,
+                count: 1,
+            },
         ];
         for s in cases {
             let undone = delete_then_undo(&before, s);
@@ -1872,7 +2065,12 @@ mod tests {
         // With no widths stated, an unlayered insert would invent zero widths.
         let before = book();
         for at in [0, 1, 3] {
-            let s = Structure { axis: Axis::Column, delete: true, at, count: 2 };
+            let s = Structure {
+                axis: Axis::Column,
+                delete: true,
+                at,
+                count: 2,
+            };
             assert_same_sheet(&delete_then_undo(&before, s).sheets[0], &before.sheets[0]);
         }
     }
@@ -1880,7 +2078,12 @@ mod tests {
     #[test]
     fn redo_of_the_delete_after_an_undo_matches_the_first_delete() {
         let before = laid_out();
-        let s = Structure { axis: Axis::Row, delete: true, at: 1, count: 2 };
+        let s = Structure {
+            axis: Axis::Row,
+            delete: true,
+            at: 1,
+            count: 2,
+        };
         let mut once = before.clone();
         once.apply_structure(0, s, &[], None).unwrap();
         let undone = delete_then_undo(&before, s);
@@ -1891,28 +2094,56 @@ mod tests {
 
     #[test]
     fn an_insert_has_no_layout_to_restore() {
-        let s = Structure { axis: Axis::Row, delete: false, at: 1, count: 2 };
+        let s = Structure {
+            axis: Axis::Row,
+            delete: false,
+            at: 1,
+            count: 2,
+        };
         assert!(Workbook::inverse_layout(&laid_out(), 0, s).is_none());
     }
 
     #[test]
     fn a_layout_is_refused_on_a_delete_and_when_it_does_not_fit_the_edit() {
         let before = laid_out();
-        let s = Structure { axis: Axis::Row, delete: true, at: 1, count: 2 };
+        let s = Structure {
+            axis: Axis::Row,
+            delete: true,
+            at: 1,
+            count: 2,
+        };
         let layout = Workbook::inverse_layout(&before, 0, s).unwrap();
         let mut wb = before.clone();
-        assert!(wb.apply_structure(0, s, &[], Some(&layout)).is_err(), "only an insert restores");
+        assert!(
+            wb.apply_structure(0, s, &[], Some(&layout)).is_err(),
+            "only an insert restores"
+        );
 
         let insert = s.inverse();
         let mut bad = layout.clone();
         bad.sizes.push(1.0);
-        assert!(wb.clone().apply_structure(0, insert, &[], Some(&bad)).is_err(), "sizes past the edit");
+        assert!(
+            wb.clone()
+                .apply_structure(0, insert, &[], Some(&bad))
+                .is_err(),
+            "sizes past the edit"
+        );
         let mut bad = layout.clone();
         bad.hidden = vec![(1, 0)];
-        assert!(wb.clone().apply_structure(0, insert, &[], Some(&bad)).is_err(), "hidden outside the edit");
+        assert!(
+            wb.clone()
+                .apply_structure(0, insert, &[], Some(&bad))
+                .is_err(),
+            "hidden outside the edit"
+        );
         let mut bad = layout.clone();
         bad.sizes = vec![f64::NAN, 0.0];
-        assert!(wb.clone().apply_structure(0, insert, &[], Some(&bad)).is_err(), "non-finite sizes");
+        assert!(
+            wb.clone()
+                .apply_structure(0, insert, &[], Some(&bad))
+                .is_err(),
+            "non-finite sizes"
+        );
         assert!(wb.apply_structure(0, insert, &[], Some(&layout)).is_ok());
     }
 
@@ -1946,13 +2177,13 @@ mod batch_tests {
         }
         let mut b = a.clone();
         let edits: Vec<((u32, u32), Option<f64>)> = vec![
-            ((5, 0), Some(50.0)),  // replace
-            ((7, 0), None),        // clear existing
-            ((3, 1), Some(31.0)),  // new, mid
-            ((99, 0), Some(990.0)),// new, tail
-            ((0, 0), None),        // clear first
-            ((50, 3), None),       // clear absent
-            ((5, 0), Some(51.0)),  // later edit of same cell wins
+            ((5, 0), Some(50.0)),   // replace
+            ((7, 0), None),         // clear existing
+            ((3, 1), Some(31.0)),   // new, mid
+            ((99, 0), Some(990.0)), // new, tail
+            ((0, 0), None),         // clear first
+            ((50, 3), None),        // clear absent
+            ((5, 0), Some(51.0)),   // later edit of same cell wins
         ];
         let mut batch = BTreeMap::new();
         for (key, v) in &edits {
@@ -2009,7 +2240,8 @@ mod style_tests {
         let layout = Workbook::inverse_layout(before, 0, s);
         let mut wb = before.clone();
         wb.apply_structure(0, s, &[], None).unwrap();
-        wb.apply_structure(0, s.inverse(), &restore, layout.as_ref()).unwrap();
+        wb.apply_structure(0, s.inverse(), &restore, layout.as_ref())
+            .unwrap();
         wb
     }
 
@@ -2034,12 +2266,19 @@ mod style_tests {
         // and the two pieces are one run again.
         assert_eq!(
             after.sheets[0].column_styles,
-            vec![StyleRun { first: 0, last: 2, xf: bold_xf }]
+            vec![StyleRun {
+                first: 0,
+                last: 2,
+                xf: bold_xf
+            }]
         );
         // Rows are not touched by a column delete.
         assert_eq!(after.sheets[0].row_styles, before.sheets[0].row_styles);
         let undone = delete_then_undo(&before, s);
-        assert_eq!(undone.sheets[0].column_styles, before.sheets[0].column_styles);
+        assert_eq!(
+            undone.sheets[0].column_styles,
+            before.sheets[0].column_styles
+        );
         assert_eq!(undone.sheets[0].row_styles, before.sheets[0].row_styles);
         assert_eq!(undone.sheets[0].cells, before.sheets[0].cells);
     }
@@ -2054,7 +2293,11 @@ mod style_tests {
         // The row run 2..=5 loses rows 3 and 4 and keeps 2 and 5, now 2..=3.
         assert_eq!(
             after.sheets[0].row_styles,
-            vec![StyleRun { first: 2, last: 3, xf: bold_xf }]
+            vec![StyleRun {
+                first: 2,
+                last: 3,
+                xf: bold_xf
+            }]
         );
         // The style-only cell in row 3 was deleted with its row.
         assert!(after.sheets[0].cell(3, 0).is_none());
@@ -2071,8 +2314,10 @@ mod style_tests {
         wb.insert_rows(0, 3, 2).unwrap();
         wb.insert_columns(0, 2, 1).unwrap();
         // Undo in the executor's order: the inverse of each insert is a delete.
-        wb.apply_structure(0, delete(Axis::Column, 2, 1), &[], None).unwrap();
-        wb.apply_structure(0, delete(Axis::Row, 3, 2), &[], None).unwrap();
+        wb.apply_structure(0, delete(Axis::Column, 2, 1), &[], None)
+            .unwrap();
+        wb.apply_structure(0, delete(Axis::Row, 3, 2), &[], None)
+            .unwrap();
         assert_eq!(wb.sheets[0].row_styles, before.sheets[0].row_styles);
         assert_eq!(wb.sheets[0].column_styles, before.sheets[0].column_styles);
     }

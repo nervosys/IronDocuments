@@ -29,13 +29,13 @@
 
 use crate::detect::{self, Format};
 use crate::doc::{self, SemanticDoc};
-use std::sync::OnceLock;
 use crate::engine::{self, DisplayList, PageImage, StructNode};
 use crate::typeset;
 use crate::{
     FullExtraction, PdfDocument, PdfError, PdfMetadata, SemanticChunk, figures, formula, layout,
     sanitize, tables,
 };
+use std::sync::OnceLock;
 
 /// What the geometry of a document is made of.
 #[derive(Debug)]
@@ -50,8 +50,18 @@ struct Layout {
 
 /// Lay out a parsed document: the typesetter's pages, and the geometry and
 /// metadata that follow from them.
-fn layout_of(semantic: &SemanticDoc, format: Format, data_len: usize, notes_on_page: bool) -> Layout {
-    let laid_out = if notes_on_page || semantic.sections.iter().all(|section| section.notes.is_empty()) {
+fn layout_of(
+    semantic: &SemanticDoc,
+    format: Format,
+    data_len: usize,
+    notes_on_page: bool,
+) -> Layout {
+    let laid_out = if notes_on_page
+        || semantic
+            .sections
+            .iter()
+            .all(|section| section.notes.is_empty())
+    {
         typeset::typeset(semantic)
     } else {
         // Speaker notes stay in the structure, and so in every export and
@@ -202,9 +212,9 @@ impl Document {
     pub fn semantic_view(&self) -> std::borrow::Cow<'_, SemanticDoc> {
         match &self.semantic {
             Some(semantic) => std::borrow::Cow::Borrowed(semantic),
-            None => {
-                std::borrow::Cow::Owned(structured_to_semantic(&self.layout().geometric.to_structured()))
-            }
+            None => std::borrow::Cow::Owned(structured_to_semantic(
+                &self.layout().geometric.to_structured(),
+            )),
         }
     }
 
@@ -272,7 +282,9 @@ impl Document {
     pub fn to_html(&self) -> String {
         match &self.semantic {
             Some(semantic) => doc::to_html(semantic),
-            None => doc::to_html(&structured_to_semantic(&self.layout().geometric.to_structured())),
+            None => doc::to_html(&structured_to_semantic(
+                &self.layout().geometric.to_structured(),
+            )),
         }
     }
 
@@ -412,7 +424,8 @@ impl Document {
 
     /// A page's device-space display list, ready for a rasterizer.
     pub fn display_list(&self, page_number: usize) -> Result<DisplayList, PdfError> {
-        self.display_list_view(page_number).map(std::borrow::Cow::into_owned)
+        self.display_list_view(page_number)
+            .map(std::borrow::Cow::into_owned)
     }
 
     /// Borrow cached layout for a typeset page. PDF extraction produces an
@@ -434,12 +447,18 @@ impl Document {
 
     /// The actual paper and margins used for a reflowable page.
     pub fn page_layout(&self, page_number: usize) -> Option<crate::doc::PageSize> {
-        self.layout().typeset.as_ref()?.page_sizes.get(page_number.checked_sub(1)?).copied()
+        self.layout()
+            .typeset
+            .as_ref()?
+            .page_sizes
+            .get(page_number.checked_sub(1)?)
+            .copied()
     }
 
     /// Authored text regions for a page, using one-based page numbering.
     pub fn edit_regions(&self, page_number: usize) -> &[crate::typeset::EditRegion] {
-        page_number.checked_sub(1)
+        page_number
+            .checked_sub(1)
             .and_then(|index| self.layout().typeset.as_ref()?.edit_regions.get(index))
             .map_or(&[], Vec::as_slice)
     }
@@ -462,7 +481,10 @@ impl Document {
             Some(laid_out) => laid_out.placed_images(),
             None => engine::extract_placed_images(&self.data)?,
         };
-        Ok(figures::extract_figures_from(&placed, &self.layout().geometric))
+        Ok(figures::extract_figures_from(
+            &placed,
+            &self.layout().geometric,
+        ))
     }
 
     /// Best-effort LaTeX for detected formulas.

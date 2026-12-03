@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::cell_style::{resolve_look, StyleError, StyleTable};
+use crate::cell_style::{StyleError, StyleTable, resolve_look};
 use crate::doc::{Asset, Footnote, Section, SemanticDoc};
 use crate::sheet::{DefinedName, Sheet, Workbook};
 use crate::sheet_edit::{MAX_COLUMNS, MAX_ROWS};
@@ -159,9 +159,8 @@ impl<'a> AdfDoc<'a> {
         if self.header.flags & FLAG_FOOTER == 0 {
             return Ok(());
         }
-        let at = footer_offset(&self.header).ok_or(AdfError::Malformed(
-            "footer offset overflows",
-        ))?;
+        let at =
+            footer_offset(&self.header).ok_or(AdfError::Malformed("footer offset overflows"))?;
         let footer_end = at.checked_add(FOOTER_LEN).ok_or(AdfError::Truncated)?;
         let footer = self.bytes.get(at..footer_end).ok_or(AdfError::Truncated)?;
         let table = self.header.chunk_table_offset as usize;
@@ -497,7 +496,11 @@ impl<'a> AdfDoc<'a> {
     /// The file a stale term index is rebuilt into, from a semantic view and,
     /// for a workbook, the replayed workbook the caller already holds. Callers
     /// that search several times reuse both instead of decoding them again.
-    pub fn rebuilt_index_file(&self, semantic: &SemanticDoc, workbook: Option<&Workbook>) -> Vec<u8> {
+    pub fn rebuilt_index_file(
+        &self,
+        semantic: &SemanticDoc,
+        workbook: Option<&Workbook>,
+    ) -> Vec<u8> {
         match workbook {
             Some(workbook) => super::AdfWriter::new().write_workbook(workbook, semantic, "adf"),
             None => super::AdfWriter::new().write(semantic, "adf"),
@@ -562,7 +565,8 @@ impl<'a> AdfDoc<'a> {
             } else {
                 Vec::new()
             };
-            let current: Vec<crate::doc::Block> = live.into_iter().map(|(_, block)| block).collect();
+            let current: Vec<crate::doc::Block> =
+                live.into_iter().map(|(_, block)| block).collect();
             if encode(&snapshot)? != encode(&current)? {
                 return Ok(false);
             }
@@ -616,7 +620,8 @@ impl<'a> AdfDoc<'a> {
         let log = self.oplog()?;
         if !log.is_empty() && self.profile() == Profile::Document {
             for (section, live) in log.sections_with_ids() {
-                let blocks: Vec<crate::doc::Block> = live.into_iter().map(|(_, block)| block).collect();
+                let blocks: Vec<crate::doc::Block> =
+                    live.into_iter().map(|(_, block)| block).collect();
                 match section {
                     0 => match document.sections.first_mut() {
                         Some(first) => first.blocks = blocks,
@@ -710,7 +715,9 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
                 names
                     .get(target as usize)
                     .cloned()
-                    .ok_or(AdfError::Malformed("structural operation names a missing worksheet"))
+                    .ok_or(AdfError::Malformed(
+                        "structural operation names a missing worksheet",
+                    ))
             },
             log,
             &mut styles,
@@ -779,9 +786,9 @@ pub(crate) fn replay_sheet(
                     ));
                 }
                 if let Some(layout) = layout {
-                    layout
-                        .validate(*edit)
-                        .map_err(|_| AdfError::Malformed("structural layout does not fit its edit"))?;
+                    layout.validate(*edit).map_err(|_| {
+                        AdfError::Malformed("structural layout does not fit its edit")
+                    })?;
                 }
                 sheet.apply_batch(&mut pending);
                 let target_name = if *target == index {

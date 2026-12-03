@@ -56,13 +56,17 @@ fn ungrouped_scenario() -> Vec<u8> {
                 "block": serde_json::to_value(Block::paragraph(text)).unwrap()}]
         });
         let request = editing::request(&value, USER_ACTOR, timestamp).unwrap();
-        editor.execute(user(), authority(USER_ACTOR), request).unwrap();
+        editor
+            .execute(user(), authority(USER_ACTOR), request)
+            .unwrap();
     }
     let state = editor.state();
     let undo = json!({"base_revision": state["revision"],
         "commands": [{"command": "undo", "transaction": state["history"][1]["id"]}]});
     let request = editing::request(&undo, USER_ACTOR, 6_000).unwrap();
-    editor.execute(user(), authority(USER_ACTOR), request).unwrap();
+    editor
+        .execute(user(), authority(USER_ACTOR), request)
+        .unwrap();
     editor.save("report.md").unwrap()
 }
 
@@ -80,8 +84,7 @@ fn ungrouped_documents_save_byte_identical_to_the_pre_coalescing_build() {
     );
     // Captured on the build before undo units (HEAD b0caef3).
     assert_eq!(
-        digest,
-        "c6c86235286c89873e61998a29d5ad98190515a222b9fe0f9b7457ae07e222c2",
+        digest, "c6c86235286c89873e61998a29d5ad98190515a222b9fe0f9b7457ae07e222c2",
         "ungrouped save changed: {digest}"
     );
 }
@@ -170,7 +173,9 @@ fn latest_edit(editor: &Editor, active: bool) -> Value {
 
 /// The unit an edit belongs to, as a string, or `None` if it was not coalesced.
 fn unit_of(item: &Value) -> Option<String> {
-    item.get("unit").filter(|unit| !unit.is_null()).map(|unit| unit.to_string())
+    item.get("unit")
+        .filter(|unit| !unit.is_null())
+        .map(|unit| unit.to_string())
 }
 
 /// Undo the latest edit in effect, as a plain Undo click does.
@@ -198,8 +203,15 @@ fn twenty_keystrokes_in_a_window_are_one_undo_unit() {
     let mut editor = fresh();
     let target = first_block(&editor);
     for i in 1..=20_u64 {
-        replace(&mut editor, USER_ACTOR, &target, &format!("Edit {i:02}"), i * 100, Some("typing"))
-            .unwrap();
+        replace(
+            &mut editor,
+            USER_ACTOR,
+            &target,
+            &format!("Edit {i:02}"),
+            i * 100,
+            Some("typing"),
+        )
+        .unwrap();
     }
     let all = edits(&editor);
     assert_eq!(all.len(), 20);
@@ -225,11 +237,26 @@ fn a_gap_longer_than_the_window_starts_a_new_unit() {
     let target = first_block(&editor);
     // Each edit is within the window of the one before, so they chain into one unit.
     for (i, at) in [0_u64, 1_000, 2_000].into_iter().enumerate() {
-        replace(&mut editor, USER_ACTOR, &target, &format!("Edit {:02}", i + 1), at, Some("g"))
-            .unwrap();
+        replace(
+            &mut editor,
+            USER_ACTOR,
+            &target,
+            &format!("Edit {:02}", i + 1),
+            at,
+            Some("g"),
+        )
+        .unwrap();
     }
     // 2 s after the last member: outside the 1.5 s window, so a new unit.
-    replace(&mut editor, USER_ACTOR, &target, "Edit 04", 4_000, Some("g")).unwrap();
+    replace(
+        &mut editor,
+        USER_ACTOR,
+        &target,
+        "Edit 04",
+        4_000,
+        Some("g"),
+    )
+    .unwrap();
     let units: BTreeSet<String> = edits(&editor).iter().filter_map(unit_of).collect();
     assert_eq!(units.len(), 2, "the expired window split the run");
 
@@ -253,7 +280,9 @@ fn a_caller_can_shorten_the_window() {
         "coalesce": {"group": "g", "window_ms": 500}
     });
     let request = editing::request(&value, USER_ACTOR, 1_000).unwrap();
-    editor.execute(user(), authority(USER_ACTOR), request).unwrap();
+    editor
+        .execute(user(), authority(USER_ACTOR), request)
+        .unwrap();
     let units: BTreeSet<String> = edits(&editor).iter().filter_map(unit_of).collect();
     assert_eq!(units.len(), 2);
 }
@@ -267,7 +296,15 @@ fn a_different_actor_or_group_splits_the_unit() {
     replace(&mut editor, AGENT_ACTOR, &target, "Agent edit", 100, None).unwrap();
     replace(&mut editor, USER_ACTOR, &target, "Edit 02", 200, Some("g")).unwrap();
     // Same actor, different group, inside the window: a new unit.
-    replace(&mut editor, USER_ACTOR, &target, "Edit 03", 300, Some("other")).unwrap();
+    replace(
+        &mut editor,
+        USER_ACTOR,
+        &target,
+        "Edit 03",
+        300,
+        Some("other"),
+    )
+    .unwrap();
     let user_units: Vec<Option<String>> = edits(&editor)
         .iter()
         .filter(|item| item["actor"] == USER_ACTOR)
@@ -304,7 +341,11 @@ fn an_intervening_edit_by_another_actor_refuses_the_unit_undo() {
     // An edit after the intervening one is its own unit, not a join.
     replace(&mut editor, USER_ACTOR, &target, "Edit 03", 250, Some("g")).unwrap();
     let units: BTreeSet<String> = edits(&editor).iter().filter_map(unit_of).collect();
-    assert_eq!(units.len(), 2, "the user's first unit and the new one differ");
+    assert_eq!(
+        units.len(),
+        2,
+        "the user's first unit and the new one differ"
+    );
 }
 
 #[test]
@@ -316,7 +357,11 @@ fn the_latest_member_is_the_only_undoable_handle_for_a_unit() {
     let first = first.transaction.unwrap();
     let first_json = json!({"counter": first.counter, "actor": first.actor});
     let error = act_on(&mut editor, "undo", &first_json, 200).unwrap_err();
-    assert!(error.because.contains("latest transaction"), "{}", error.because);
+    assert!(
+        error.because.contains("latest transaction"),
+        "{}",
+        error.because
+    );
     assert!(text(&editor).contains("Edit 02"), "nothing was undone");
 }
 
@@ -344,7 +389,15 @@ fn an_agent_never_coalesces_without_the_field() {
     let mut editor = fresh();
     let target = first_block(&editor);
     for i in 1..=3_u64 {
-        replace(&mut editor, AGENT_ACTOR, &target, &format!("Agent {i}"), i * 10, None).unwrap();
+        replace(
+            &mut editor,
+            AGENT_ACTOR,
+            &target,
+            &format!("Agent {i}"),
+            i * 10,
+            None,
+        )
+        .unwrap();
     }
     let all = edits(&editor);
     assert_eq!(all.len(), 3);
@@ -371,9 +424,8 @@ fn coalescing_is_refused_for_what_it_cannot_group() {
             "commands": [{"command": "replace_block", "target": target,
                 "block": serde_json::to_value(Block::paragraph("x")).unwrap()}]});
         value["coalesce"] = extra["coalesce"].clone();
-        let outcome = editing::request(&value, USER_ACTOR, 1).and_then(|request| {
-            editor.execute(user(), authority(USER_ACTOR), request)
-        });
+        let outcome = editing::request(&value, USER_ACTOR, 1)
+            .and_then(|request| editor.execute(user(), authority(USER_ACTOR), request));
         assert!(outcome.is_err(), "refused: {value}");
     }
     // An insert, and two blocks, are not one target.
@@ -382,9 +434,19 @@ fn coalescing_is_refused_for_what_it_cannot_group() {
         "commands": [{"command": "insert_block", "after": null,
             "block": serde_json::to_value(Block::paragraph("new")).unwrap()}]});
     let request = editing::request(&insert, USER_ACTOR, 1).unwrap();
-    let error = editor.execute(user(), authority(USER_ACTOR), request).unwrap_err();
-    assert!(error.because.contains("coalesce applies only"), "{}", error.because);
-    assert_eq!(history(&editor).len(), before, "refused requests change no history");
+    let error = editor
+        .execute(user(), authority(USER_ACTOR), request)
+        .unwrap_err();
+    assert!(
+        error.because.contains("coalesce applies only"),
+        "{}",
+        error.because
+    );
+    assert_eq!(
+        history(&editor).len(),
+        before,
+        "refused requests change no history"
+    );
 }
 
 #[test]
@@ -398,8 +460,14 @@ fn a_grouped_undo_or_redo_request_is_refused() {
         "coalesce": {"group": "g"},
         "commands": [{"command": "undo", "transaction": edit}]});
     let request = editing::request(&value, USER_ACTOR, 1).unwrap();
-    let error = editor.execute(user(), authority(USER_ACTOR), request).unwrap_err();
-    assert!(error.because.contains("not to undo or redo"), "{}", error.because);
+    let error = editor
+        .execute(user(), authority(USER_ACTOR), request)
+        .unwrap_err();
+    assert!(
+        error.because.contains("not to undo or redo"),
+        "{}",
+        error.because
+    );
 }
 
 // ----------------------------------------------------------------------------
@@ -411,8 +479,15 @@ fn grouped_entries_survive_save_and_reopen_and_undo_still_works() {
     let mut editor = fresh();
     let target = first_block(&editor);
     for i in 1..=3_u64 {
-        replace(&mut editor, USER_ACTOR, &target, &format!("Edit {i:02}"), i * 100, Some("g"))
-            .unwrap();
+        replace(
+            &mut editor,
+            USER_ACTOR,
+            &target,
+            &format!("Edit {i:02}"),
+            i * 100,
+            Some("g"),
+        )
+        .unwrap();
     }
     let saved = editor.save("report.md").unwrap();
     assert_eq!(
@@ -451,7 +526,10 @@ fn an_older_independent_edit_can_be_undone_while_a_later_one_stands() {
 
     act_on(&mut editor, "undo", &older, 3).unwrap();
     let state = text(&editor);
-    assert!(state.contains("Original.") && state.contains("B one"), "{state}");
+    assert!(
+        state.contains("Original.") && state.contains("B one"),
+        "{state}"
+    );
 }
 
 #[test]
@@ -465,7 +543,10 @@ fn an_older_coalesced_unit_can_be_undone_while_a_later_edit_on_another_block_sta
     let head = edits(&editor)[1]["id"].clone();
     act_on(&mut editor, "undo", &head, 300).unwrap();
     let state = text(&editor);
-    assert!(state.contains("Original.") && state.contains("B one"), "{state}");
+    assert!(
+        state.contains("Original.") && state.contains("B one"),
+        "{state}"
+    );
 }
 
 #[test]
@@ -479,20 +560,33 @@ fn a_conflicting_later_edit_refuses_the_older_undo_and_is_named() {
 
     let report = editor.history_conflicts(serde_json_id(&older)).unwrap();
     assert!(!report.undoable);
-    assert!(report.reason.as_deref().unwrap_or("").contains("later edits changed"));
+    assert!(
+        report
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("later edits changed")
+    );
     assert_eq!(report.conflicts.len(), 1);
     assert_eq!(report.conflicts[0].transaction, serde_json_id(&later));
     assert!(!report.conflicts[0].targets.is_empty());
 
     let error = act_on(&mut editor, "undo", &older, 3).unwrap_err();
-    assert!(error.because.contains(&id_string(&later)), "{}", error.because);
+    assert!(
+        error.because.contains(&id_string(&later)),
+        "{}",
+        error.because
+    );
     assert!(text(&editor).contains("A two"), "nothing was undone");
 
     // Undo the later edit first, and the older one is free again.
     undo_latest(&mut editor, 4).unwrap();
     let report = editor.history_conflicts(serde_json_id(&older)).unwrap();
     assert!(report.undoable, "{:?}", report.reason);
-    assert!(report.conflicts.is_empty(), "an undone edit no longer conflicts");
+    assert!(
+        report.conflicts.is_empty(),
+        "an undone edit no longer conflicts"
+    );
     act_on(&mut editor, "undo", &older, 5).unwrap();
     assert!(text(&editor).contains("Original."));
 }
@@ -506,13 +600,23 @@ fn history_conflicts_answers_for_undone_and_unknown_transactions() {
     undo_latest(&mut editor, 2).unwrap();
     let report = editor.history_conflicts(edit).unwrap();
     assert!(!report.undoable);
-    assert_eq!(report.reason.as_deref(), Some("the transaction is already undone"));
+    assert_eq!(
+        report.reason.as_deref(),
+        Some("the transaction is already undone")
+    );
 
-    let missing = irondocuments::id::NodeId { counter: 999, actor: 9 };
+    let missing = irondocuments::id::NodeId {
+        counter: 999,
+        actor: 9,
+    };
     assert!(editor.history_conflicts(missing).is_err());
     // The undo entry itself is not an edit.
     let undo_entry = history(&editor).last().unwrap()["id"].clone();
-    assert!(editor.history_conflicts(serde_json_id(&undo_entry)).is_err());
+    assert!(
+        editor
+            .history_conflicts(serde_json_id(&undo_entry))
+            .is_err()
+    );
 }
 
 #[test]
@@ -526,7 +630,11 @@ fn a_conflicting_later_edit_refuses_a_redo_too() {
     replace(&mut editor, AGENT_ACTOR, &a, "Agent", 300, None).unwrap();
     let agent_edit = history(&editor).last().unwrap()["id"].clone();
     let error = redo_latest(&mut editor, 400).unwrap_err();
-    assert!(error.because.contains(&id_string(&agent_edit)), "{}", error.because);
+    assert!(
+        error.because.contains(&id_string(&agent_edit)),
+        "{}",
+        error.because
+    );
 }
 
 fn serde_json_id(value: &Value) -> irondocuments::id::NodeId {
@@ -562,7 +670,8 @@ fn set_cell(
     timestamp: u64,
     group: Option<&str>,
 ) -> Result<ChangeSet, Refusal> {
-    let revision: Option<Revision> = serde_json::from_value(editor.state()["revision"].clone()).unwrap();
+    let revision: Option<Revision> =
+        serde_json::from_value(editor.state()["revision"].clone()).unwrap();
     let request = Transaction {
         idempotency_key: None,
         actor: USER_ACTOR,
@@ -582,7 +691,11 @@ fn set_cell(
 
 #[test]
 fn repeated_cell_edits_in_a_window_are_one_undo_unit() {
-    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let mut editor = Editor::open(
+        &irondocuments::writer::xlsx(&book()).unwrap(),
+        Some("b.xlsx"),
+    )
+    .unwrap();
     for i in 1..=5_u64 {
         set_cell(&mut editor, 0, 0, (i * 10) as f64, i * 100, Some("cells")).unwrap();
     }
@@ -598,7 +711,11 @@ fn repeated_cell_edits_in_a_window_are_one_undo_unit() {
 
 #[test]
 fn a_cell_group_does_not_span_two_cells() {
-    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let mut editor = Editor::open(
+        &irondocuments::writer::xlsx(&book()).unwrap(),
+        Some("b.xlsx"),
+    )
+    .unwrap();
     set_cell(&mut editor, 0, 0, 10.0, 0, Some("cells")).unwrap();
     // The same group on another cell is a different target, so it starts its own unit.
     let second = set_cell(&mut editor, 1, 0, 20.0, 10, Some("cells")).unwrap();

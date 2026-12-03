@@ -725,7 +725,7 @@ pub(super) fn decode_rk(raw: u32) -> f64 {
     if scaled { value / 100.0 } else { value }
 }
 
-use crate::formats::{format_number_exact, format_number};
+use crate::formats::{format_number, format_number_exact};
 
 /// A number as its cell shows it: a date where the format says so, otherwise
 /// the number itself.

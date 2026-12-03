@@ -19,13 +19,23 @@ fn a_libreoffice_name_for_a_deleted_target_imports_as_ref() {
     ))
     .unwrap();
     let mut wb = reopen(&bytes, "deleted_names.ods");
-    let gone = wb.defined_names.iter().find(|dn| dn.name == "Gone").unwrap();
+    let gone = wb
+        .defined_names
+        .iter()
+        .find(|dn| dn.name == "Gone")
+        .unwrap();
     assert_eq!(gone.refers_to, "#REF!");
     assert_eq!(gone.sheet, None);
 
     irondocuments::calc::recalculate(&mut wb);
     let data = &wb.sheets[0];
-    assert_eq!(data.cell(1, 0).unwrap().value, Value::Error(irondocuments::sheet::CellError::Ref));
-    assert_eq!(data.cell(2, 0).unwrap().value, Value::Error(irondocuments::sheet::CellError::Ref));
+    assert_eq!(
+        data.cell(1, 0).unwrap().value,
+        Value::Error(irondocuments::sheet::CellError::Ref)
+    );
+    assert_eq!(
+        data.cell(2, 0).unwrap().value,
+        Value::Error(irondocuments::sheet::CellError::Ref)
+    );
     assert_eq!(data.cell(3, 0).unwrap().value, Value::Number(2.0));
 }

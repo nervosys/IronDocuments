@@ -106,11 +106,25 @@ fn state_digest(out: &mut String, label: &str, editor: &Editor) {
 }
 
 fn undo(transaction_id: NodeId, base: Option<Revision>, timestamp: u64) -> Transaction {
-    transaction(USER_ACTOR, base, timestamp, vec![Command::Undo { transaction: transaction_id }])
+    transaction(
+        USER_ACTOR,
+        base,
+        timestamp,
+        vec![Command::Undo {
+            transaction: transaction_id,
+        }],
+    )
 }
 
 fn redo(transaction_id: NodeId, base: Option<Revision>, timestamp: u64) -> Transaction {
-    transaction(USER_ACTOR, base, timestamp, vec![Command::Redo { transaction: transaction_id }])
+    transaction(
+        USER_ACTOR,
+        base,
+        timestamp,
+        vec![Command::Redo {
+            transaction: transaction_id,
+        }],
+    )
 }
 
 fn grid_bytes() -> Vec<u8> {
@@ -154,7 +168,9 @@ fn workbook_transcript(out: &mut String) {
     let mut commands = Vec::new();
     let mut seed = 0x5EED_u64;
     for i in 0..60u64 {
-        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1442695040888963407);
         let draw = seed >> 33;
         let (row, column) = match i % 3 {
             0 => ((draw % 40) as u32, (draw / 40 % 10) as u32),
@@ -168,7 +184,13 @@ fn workbook_transcript(out: &mut String) {
     }
     let base = editor.revision();
     let ts = next(10);
-    let first = run(out, &mut editor, "t1 scatter", transaction(AGENT_ACTOR, base, ts, commands)).and_then(|c| c.transaction);
+    let first = run(
+        out,
+        &mut editor,
+        "t1 scatter",
+        transaction(AGENT_ACTOR, base, ts, commands),
+    )
+    .and_then(|c| c.transaction);
     state_digest(out, "t1", &editor);
 
     // Recalculate, with a formula over a freshly written cell, and a text cell.
@@ -236,7 +258,11 @@ fn workbook_transcript(out: &mut String) {
             AGENT_ACTOR,
             base,
             ts,
-            vec![Command::MergeCells { sheet: 0, range, discard: false }],
+            vec![Command::MergeCells {
+                sheet: 0,
+                range,
+                discard: false,
+            }],
         ),
     )
     .and_then(|c| c.transaction);
@@ -251,7 +277,12 @@ fn workbook_transcript(out: &mut String) {
             AGENT_ACTOR,
             base,
             ts,
-            vec![Command::UnmergeCells { restore_looks: Vec::new(), sheet: 0, range, restore: Vec::new() }],
+            vec![Command::UnmergeCells {
+                restore_looks: Vec::new(),
+                sheet: 0,
+                range,
+                restore: Vec::new(),
+            }],
         ),
     )
     .and_then(|c| c.transaction);
@@ -267,7 +298,11 @@ fn workbook_transcript(out: &mut String) {
             USER_ACTOR,
             base,
             ts,
-            vec![Command::ClearCell { sheet: 0, row: 5, column: 3 }],
+            vec![Command::ClearCell {
+                sheet: 0,
+                row: 5,
+                column: 3,
+            }],
         ),
     )
     .and_then(|c| c.transaction);
@@ -329,29 +364,69 @@ fn workbook_transcript(out: &mut String) {
     // and the typing unit.
     let base = editor.revision();
     let ts = next(10);
-    run(out, &mut editor, "u1 undo typing", undo(typing_unit.unwrap(), base, ts));
+    run(
+        out,
+        &mut editor,
+        "u1 undo typing",
+        undo(typing_unit.unwrap(), base, ts),
+    );
     state_digest(out, "u1", &editor);
     let base = editor.revision();
     let ts = next(10);
-    run(out, &mut editor, "u2 undo unmerge", undo(fifth.unwrap(), base, ts));
+    run(
+        out,
+        &mut editor,
+        "u2 undo unmerge",
+        undo(fifth.unwrap(), base, ts),
+    );
     let base = editor.revision();
     let ts = next(10);
-    run(out, &mut editor, "u3 undo merge", undo(fourth.unwrap(), base, ts));
+    run(
+        out,
+        &mut editor,
+        "u3 undo merge",
+        undo(fourth.unwrap(), base, ts),
+    );
     let base = editor.revision();
     let ts = next(10);
-    run(out, &mut editor, "u4 redo merge", redo(fourth.unwrap(), base, ts));
+    run(
+        out,
+        &mut editor,
+        "u4 redo merge",
+        redo(fourth.unwrap(), base, ts),
+    );
     let base = editor.revision();
     let ts = next(10);
-    run(out, &mut editor, "u5 undo clear", undo(sixth.unwrap(), base, ts));
+    run(
+        out,
+        &mut editor,
+        "u5 undo clear",
+        undo(sixth.unwrap(), base, ts),
+    );
     let base = editor.revision();
     let ts = next(10);
-    run(out, &mut editor, "u6 undo structure", undo(third.unwrap(), base, ts));
+    run(
+        out,
+        &mut editor,
+        "u6 undo structure",
+        undo(third.unwrap(), base, ts),
+    );
     let base = editor.revision();
     let ts = next(10);
-    run(out, &mut editor, "u7 undo recalc", undo(second.unwrap(), base, ts));
+    run(
+        out,
+        &mut editor,
+        "u7 undo recalc",
+        undo(second.unwrap(), base, ts),
+    );
     let base = editor.revision();
     let ts = next(10);
-    run(out, &mut editor, "u8 undo scatter", undo(first.unwrap(), base, ts));
+    run(
+        out,
+        &mut editor,
+        "u8 undo scatter",
+        undo(first.unwrap(), base, ts),
+    );
     state_digest(out, "u8", &editor);
 
     // Save, reopen the saved bytes, and compact them.
@@ -447,50 +522,40 @@ fn prose_transcript(out: &mut String) {
     )
     .and_then(|c| c.transaction);
     let base = editor.revision();
-    let typed = run(
-        out,
-        &mut editor,
-        "p4 typing",
-        {
-            let mut tx = transaction(
-                USER_ACTOR,
-                base,
-                400,
-                vec![Command::ReplaceBlock {
-                    target: ids[10],
-                    block: Block::paragraph("Typing one."),
-                }],
-            );
-            tx.coalesce = Some(Coalesce {
-                group: "block-10".into(),
-                window_ms: Some(5_000),
-            });
-            tx
-        },
-    )
+    let typed = run(out, &mut editor, "p4 typing", {
+        let mut tx = transaction(
+            USER_ACTOR,
+            base,
+            400,
+            vec![Command::ReplaceBlock {
+                target: ids[10],
+                block: Block::paragraph("Typing one."),
+            }],
+        );
+        tx.coalesce = Some(Coalesce {
+            group: "block-10".into(),
+            window_ms: Some(5_000),
+        });
+        tx
+    })
     .and_then(|c| c.transaction);
     let base = editor.revision();
-    run(
-        out,
-        &mut editor,
-        "p5 typing",
-        {
-            let mut tx = transaction(
-                USER_ACTOR,
-                base,
-                900,
-                vec![Command::ReplaceBlock {
-                    target: ids[10],
-                    block: Block::paragraph("Typing two."),
-                }],
-            );
-            tx.coalesce = Some(Coalesce {
-                group: "block-10".into(),
-                window_ms: Some(5_000),
-            });
-            tx
-        },
-    );
+    run(out, &mut editor, "p5 typing", {
+        let mut tx = transaction(
+            USER_ACTOR,
+            base,
+            900,
+            vec![Command::ReplaceBlock {
+                target: ids[10],
+                block: Block::paragraph("Typing two."),
+            }],
+        );
+        tx.coalesce = Some(Coalesce {
+            group: "block-10".into(),
+            window_ms: Some(5_000),
+        });
+        tx
+    });
     state_digest(out, "p5", &editor);
 
     // Proposals: queued, rejected, then one accepted as an ordinary edit.
@@ -561,7 +626,11 @@ fn prose_transcript(out: &mut String) {
     let base = editor.revision();
     let inserted_tx = editor.state()["history"]
         .as_array()
-        .and_then(|items| items.iter().find(|item| item["operations"][0] == serde_json::to_value(inserted).unwrap_or(Value::Null)))
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item["operations"][0] == serde_json::to_value(inserted).unwrap_or(Value::Null)
+            })
+        })
         .and_then(|item| serde_json::from_value::<NodeId>(item["id"].clone()).ok());
     if let Some(id) = inserted_tx {
         run(out, &mut editor, "p11 undo insert", undo(id, base, 620));
@@ -623,7 +692,8 @@ fn multi_edit_histories_match_the_pinned_golden_digest() {
     }
     let digest = hex(&sha256(text.as_bytes()));
     assert_eq!(
-        digest, GOLDEN,
+        digest,
+        GOLDEN,
         "the transcript changed; actual digest {digest} ({} bytes of transcript)",
         text.len()
     );

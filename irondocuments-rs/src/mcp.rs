@@ -344,7 +344,11 @@ fn run_tool_in(
                     .and_then(|n| u32::try_from(n).ok())
                     .ok_or_else(|| format!("missing required argument: {key}"))
             };
-            return to_json(&editor.cell_author(number("sheet")?, number("row")?, number("column")?)?);
+            return to_json(&editor.cell_author(
+                number("sheet")?,
+                number("row")?,
+                number("column")?,
+            )?);
         }
         if name == "history_conflicts" {
             let value = args
@@ -705,7 +709,10 @@ fn compact_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<Strin
         .get("keep_last")
         .and_then(Value::as_u64)
         .map_or(crate::compaction::DEFAULT_KEEP_LAST, |n| n as usize);
-    let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+    let dry_run = args
+        .get("dry_run")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     #[cfg(target_arch = "wasm32")]
     {
         let _ = (source, keep_last, dry_run);
@@ -714,11 +721,9 @@ fn compact_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<Strin
     #[cfg(not(target_arch = "wasm32"))]
     {
         let data = std::fs::read(&source).map_err(|e| format!("cannot read {path}: {e}"))?;
-        let (bytes, report) = crate::compaction::compact(
-            &data,
-            crate::compaction::Policy { keep_last },
-        )
-        .map_err(|e| e.to_string())?;
+        let (bytes, report) =
+            crate::compaction::compact(&data, crate::compaction::Policy { keep_last })
+                .map_err(|e| e.to_string())?;
         let mut report = serde_json::to_value(&report).map_err(|e| e.to_string())?;
         report["dry_run"] = json!(dry_run);
         report["written"] = Value::Null;
@@ -961,7 +966,11 @@ mod sandbox_tests {
         assert_eq!(report["exact"], false);
         let bytes = fs::read(&output).unwrap();
         assert!(crate::adf::AdfDoc::open(&bytes).is_ok());
-        assert_eq!(fs::read(&damaged).unwrap(), &saved[..cut], "input is only read");
+        assert_eq!(
+            fs::read(&damaged).unwrap(),
+            &saved[..cut],
+            "input is only read"
+        );
     }
 
     #[test]

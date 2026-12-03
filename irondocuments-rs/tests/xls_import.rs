@@ -89,7 +89,10 @@ fn assert_matches_oracle(ours: &Workbook, oracle: &Workbook) {
             let our_cell = ours
                 .cell(oracle_cell.row, oracle_cell.column)
                 .unwrap_or_else(|| panic!("{at}: missing from the import"));
-            assert_eq!(our_cell.number_format, oracle_cell.number_format, "{at} number format");
+            assert_eq!(
+                our_cell.number_format, oracle_cell.number_format,
+                "{at} number format"
+            );
             assert_eq!(our_cell.href, oracle_cell.href, "{at} link");
             assert_eq!(
                 our_cell.formula.as_deref().map(normal_formula),
@@ -149,7 +152,9 @@ fn functions_agree_with_libreoffice_formula_by_formula() {
     let mut ours = ours;
     ours.defined_names.retain(|d| !d.name.starts_with("_xlfn"));
     let mut oracle = oracle;
-    oracle.defined_names.retain(|d| !d.name.starts_with("_xlfn"));
+    oracle
+        .defined_names
+        .retain(|d| !d.name.starts_with("_xlfn"));
     assert_matches_oracle(&ours, &oracle);
 }
 
@@ -251,7 +256,9 @@ fn built_in_names_import_once_under_their_xlnm_spelling() {
 fn a_function_placeholder_is_not_carried_into_the_workbook() {
     let wb = load("functions.xls").unwrap();
     assert!(
-        !wb.defined_names.iter().any(|d| d.name.starts_with("_xlfn.")),
+        !wb.defined_names
+            .iter()
+            .any(|d| d.name.starts_with("_xlfn.")),
         "{:?}",
         wb.defined_names
     );
@@ -262,7 +269,11 @@ fn a_function_placeholder_is_not_carried_into_the_workbook() {
         .iter()
         .filter_map(|c| c.formula.clone())
         .collect();
-    for call in ["IFERROR(1/0,0)", "SUMIFS(A1:A5,A1:A5,\">2\")", "AVERAGEIF(A1:A5,\">2\")"] {
+    for call in [
+        "IFERROR(1/0,0)",
+        "SUMIFS(A1:A5,A1:A5,\">2\")",
+        "AVERAGEIF(A1:A5,\">2\")",
+    ] {
         assert!(texts.iter().any(|t| t == call), "no {call} in {texts:?}");
     }
     // NA() in LibreOffice's file is a error literal, which the reader keeps as
@@ -272,5 +283,8 @@ fn a_function_placeholder_is_not_carried_into_the_workbook() {
         .iter()
         .find(|c| c.formula.as_deref() == Some("#N/A"))
         .expect("the NA() cell");
-    assert!(matches!(na.value, Value::Error(CellError::Name) | Value::Error(CellError::NotAvailable)));
+    assert!(matches!(
+        na.value,
+        Value::Error(CellError::Name) | Value::Error(CellError::NotAvailable)
+    ));
 }

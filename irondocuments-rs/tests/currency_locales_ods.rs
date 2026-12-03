@@ -184,7 +184,8 @@ fn libreoffice_shows_each_currency_export_as_it_shows_the_original() {
     let Some(soffice) = soffice() else {
         return;
     };
-    let work = std::env::temp_dir().join(format!("irondocs-currency-locales-{}", std::process::id()));
+    let work =
+        std::env::temp_dir().join(format!("irondocs-currency-locales-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     let profile = work.join("profile");
     std::fs::create_dir_all(&work).unwrap();
@@ -236,7 +237,8 @@ fn libreoffice_still_shows_former_currencies_for_the_euro_locales() {
     let Some(soffice) = soffice() else {
         return;
     };
-    let work = std::env::temp_dir().join(format!("irondocs-currency-former-{}", std::process::id()));
+    let work =
+        std::env::temp_dir().join(format!("irondocs-currency-former-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     let profile = work.join("profile");
     std::fs::create_dir_all(&work).unwrap();
@@ -305,7 +307,8 @@ fn libreoffice_shows_the_assumed_dollar_as_a_dollar_with_the_digits() {
     let Some(soffice) = soffice() else {
         return;
     };
-    let work = std::env::temp_dir().join(format!("irondocs-currency-assumed-{}", std::process::id()));
+    let work =
+        std::env::temp_dir().join(format!("irondocs-currency-assumed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     let profile = work.join("profile");
     std::fs::create_dir_all(&work).unwrap();
@@ -333,13 +336,21 @@ fn libreoffice_shows_the_assumed_dollar_as_a_dollar_with_the_digits() {
             fields
                 .into_iter()
                 .skip(1)
-                .map(|f| f.chars().filter(|c| !matches!(c, ',' | ' ' | '\u{a0}' | '\u{202f}')).collect())
+                .map(|f| {
+                    f.chars()
+                        .filter(|c| !matches!(c, ',' | ' ' | '\u{a0}' | '\u{202f}'))
+                        .collect()
+                })
                 .collect()
         })
         .collect();
     let expected = [
-        ["$1234.50", "$1235", "$1235", "$1234.50", "$1234.50", "$1235", "$1234.50"],
-        ["-$98.25", "($98)", "($98)", "($98.25)", "($98.25)", "$(98)", "$(98.25)"],
+        [
+            "$1234.50", "$1235", "$1235", "$1234.50", "$1234.50", "$1235", "$1234.50",
+        ],
+        [
+            "-$98.25", "($98)", "($98)", "($98.25)", "($98.25)", "$(98)", "$(98.25)",
+        ],
         ["$0.50", "$1", "$1", "$0.50", "$0.50", "$1", "$0.50"],
     ];
     assert_eq!(rows.len(), expected.len(), "{shown}");

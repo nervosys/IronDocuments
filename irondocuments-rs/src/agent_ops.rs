@@ -266,12 +266,18 @@ fn original_nodes_in(
     if let Some(nodes) = crate::compaction::lineage_for(log, section) {
         return nodes;
     }
-    let count = adf.section(section).map_or(0, |section| section.blocks.len());
+    let count = adf
+        .section(section)
+        .map_or(0, |section| section.blocks.len());
     let parent = section_parent(section);
     let originals: Vec<_> = log
         .ops()
         .filter_map(|op| match &op.change {
-            Change::Insert { parent: under, block, .. } if *under == parent => Some((op.id, block)),
+            Change::Insert {
+                parent: under,
+                block,
+                ..
+            } if *under == parent => Some((op.id, block)),
             _ => None,
         })
         .take(count)
@@ -361,29 +367,29 @@ impl<'a> NodeVerifier<'a> {
 
     /// The answer for quotation `text` of `node`, as [`verify_node`] gives it.
     pub fn verify(&mut self, text: &str, node: crate::id::NodeId) -> Result<Value, PdfError> {
-            // The node's section is the parent its insert hangs under. Positions below
-            // are within that section.
-            let parent = self.log.parent_of(node);
-            let section = parent.and_then(crate::adf::oplog::section_of_parent);
-            let home = section.unwrap_or(0);
-            if !self.originals.contains_key(&home) {
-                let nodes = original_nodes_in(&self.adf, &self.log, &self.rows, home);
-                self.originals.insert(home, nodes);
-            }
-            let log = &self.log;
-            let live: &[(crate::id::NodeId, doc::Block)] = match parent {
-                Some(parent) => self
-                    .live
-                    .entry(parent)
-                    .or_insert_with(|| log.materialize_with_ids(parent))
-                    .as_slice(),
-                None => &[],
-            };
-            let current = live.iter().position(|(id, _)| *id == node);
-            let deleted = self.deleted.contains(&node);
-            let named = json!({ "counter": node.counter, "actor": node.actor });
+        // The node's section is the parent its insert hangs under. Positions below
+        // are within that section.
+        let parent = self.log.parent_of(node);
+        let section = parent.and_then(crate::adf::oplog::section_of_parent);
+        let home = section.unwrap_or(0);
+        if !self.originals.contains_key(&home) {
+            let nodes = original_nodes_in(&self.adf, &self.log, &self.rows, home);
+            self.originals.insert(home, nodes);
+        }
+        let log = &self.log;
+        let live: &[(crate::id::NodeId, doc::Block)] = match parent {
+            Some(parent) => self
+                .live
+                .entry(parent)
+                .or_insert_with(|| log.materialize_with_ids(parent))
+                .as_slice(),
+            None => &[],
+        };
+        let current = live.iter().position(|(id, _)| *id == node);
+        let deleted = self.deleted.contains(&node);
+        let named = json!({ "counter": node.counter, "actor": node.actor });
 
-            if current.is_none() && !deleted && !self.ids.contains(&node) {
+        if current.is_none() && !deleted && !self.ids.contains(&node) {
             return Ok(json!({
                 "status": "unknown_node",
                 "node": named,
@@ -504,13 +510,16 @@ pub fn eval(
                 .iter()
                 .position(|candidate| candidate.name == name)
                 .or(by_index)
-                .ok_or_else(|| PdfError::MissingPart(format!("no sheet named or numbered '{name}'")))?
+                .ok_or_else(|| {
+                    PdfError::MissingPart(format!("no sheet named or numbered '{name}'"))
+                })?
         }
     };
     let (row, column) = match cell {
         None => (0, 0),
-        Some(reference) => crate::sheet::parse_a1(reference)
-            .ok_or_else(|| PdfError::MissingPart(format!("'{reference}' is not an A1 cell reference")))?,
+        Some(reference) => crate::sheet::parse_a1(reference).ok_or_else(|| {
+            PdfError::MissingPart(format!("'{reference}' is not an A1 cell reference"))
+        })?,
     };
     let value = crate::calc::evaluate(&workbook, index, row, column, formula)
         .map_err(|error| PdfError::MissingPart(format!("formula error: {error}")))?;
@@ -576,8 +585,12 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
         "markdown" | "md" | "gfm" => document.to_markdown().into_bytes(),
         "html" => document.to_html().into_bytes(),
         "text" | "txt" => document.extract_text().into_bytes(),
-        "typ" | "typst" => crate::formats::source::text(&document.semantic_view(), Format::Typst)?.as_bytes().to_vec(),
-        "tex" | "latex" => crate::formats::source::text(&document.semantic_view(), Format::Latex)?.as_bytes().to_vec(),
+        "typ" | "typst" => crate::formats::source::text(&document.semantic_view(), Format::Typst)?
+            .as_bytes()
+            .to_vec(),
+        "tex" | "latex" => crate::formats::source::text(&document.semantic_view(), Format::Latex)?
+            .as_bytes()
+            .to_vec(),
         // Derived where the format has no authored structure, so a PDF -- the
         // format most likely to be imported for retrieval -- converts rather
         // than being refused for lacking a model it never had.

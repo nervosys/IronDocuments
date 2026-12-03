@@ -317,7 +317,10 @@ impl Session {
                     page: index + 1,
                     title: slide.title,
                     blocks: counts.get(&slide.id).copied().unwrap_or_else(|| {
-                        snapshot.sections.get(slide.id as usize).map_or(0, |s| s.blocks.len())
+                        snapshot
+                            .sections
+                            .get(slide.id as usize)
+                            .map_or(0, |s| s.blocks.len())
                     }),
                     notes: slide.notes,
                 })
@@ -421,7 +424,10 @@ impl Session {
     }
 
     /// The geometry of any page, for a thumbnail.
-    pub fn display_list_of(&self, page: usize) -> Result<std::borrow::Cow<'_, DisplayList>, PdfError> {
+    pub fn display_list_of(
+        &self,
+        page: usize,
+    ) -> Result<std::borrow::Cow<'_, DisplayList>, PdfError> {
         self.document.display_list_view(page)
     }
 
@@ -442,7 +448,8 @@ impl Session {
 
     /// Geometry used to lay out a block in this section.
     pub fn edit_page_size(&self, section: u32) -> irondocuments::doc::PageSize {
-        self.document.semantic()
+        self.document
+            .semantic()
             .and_then(|doc| doc.sections.get(section as usize))
             .and_then(|section| section.page_size)
             .unwrap_or_default()
@@ -453,7 +460,11 @@ impl Session {
     }
 
     pub fn page_dimensions(&self) -> Option<(f64, f64)> {
-        let page = self.document.geometric().pages.get(self.page.checked_sub(1)?)?;
+        let page = self
+            .document
+            .geometric()
+            .pages
+            .get(self.page.checked_sub(1)?)?;
         Some((page.width, page.height))
     }
 
@@ -586,8 +597,19 @@ impl Session {
     }
 
     /// Who last wrote a cell, as the CLI and MCP report it.
-    pub fn cell_author(&self, sheet: u32, row: u32, column: u32) -> Result<serde_json::Value, String> {
-        irondocuments::history::cell_author_json(&self.log, self.workbook.as_ref(), sheet, row, column)
+    pub fn cell_author(
+        &self,
+        sheet: u32,
+        row: u32,
+        column: u32,
+    ) -> Result<serde_json::Value, String> {
+        irondocuments::history::cell_author_json(
+            &self.log,
+            self.workbook.as_ref(),
+            sheet,
+            row,
+            column,
+        )
     }
 
     // ------------------------------------------------------------------
@@ -701,7 +723,10 @@ impl Session {
                 .sections_with_ids()
                 .into_iter()
                 .map(|(section, blocks)| {
-                    (section as usize, blocks.into_iter().map(|(id, _)| id).collect())
+                    (
+                        section as usize,
+                        blocks.into_iter().map(|(id, _)| id).collect(),
+                    )
                 })
                 .collect()
         };
@@ -872,8 +897,15 @@ impl Session {
         after: Option<OpId>,
         block: Block,
     ) -> Result<OpId, Refusal> {
-        self.apply_commands(author, vec![Command::InsertBlock { after, block, section: None }])
-            .map(|receipt| receipt.operations[0])
+        self.apply_commands(
+            author,
+            vec![Command::InsertBlock {
+                after,
+                block,
+                section: None,
+            }],
+        )
+        .map(|receipt| receipt.operations[0])
     }
 
     /// Replace a node's content.
@@ -910,11 +942,10 @@ impl Session {
             let base = self.base_workbook().map_err(|error| Refusal {
                 because: format!("the workbook cannot be rebuilt for merging: {error}"),
             })?;
-            let workbook = irondocuments::adf::read::replay_workbook(base, &log).map_err(|error| {
-                Refusal {
+            let workbook =
+                irondocuments::adf::read::replay_workbook(base, &log).map_err(|error| Refusal {
                     because: format!("the merged history cannot be replayed: {error}"),
-                }
-            })?;
+                })?;
             self.workbook = Some(workbook);
         }
         self.log = log;
@@ -1091,10 +1122,7 @@ impl Session {
         keep_last: usize,
     ) -> Result<(Vec<u8>, irondocuments::compaction::Report), PdfError> {
         let bytes = self.save_bytes()?;
-        irondocuments::compaction::compact(
-            &bytes,
-            irondocuments::compaction::Policy { keep_last },
-        )
+        irondocuments::compaction::compact(&bytes, irondocuments::compaction::Policy { keep_last })
     }
 
     /// The native path the document was opened from or last saved to, if any.
@@ -1294,7 +1322,9 @@ impl Session {
                 .log
                 .sections_with_ids()
                 .into_iter()
-                .map(|(section, list)| (section, list.into_iter().map(|(_, block)| block).collect()))
+                .map(|(section, list)| {
+                    (section, list.into_iter().map(|(_, block)| block).collect())
+                })
                 .collect();
             let template = semantic.sections.first().cloned().unwrap_or_default();
             let mut originals: Vec<Option<irondocuments::doc::Section>> =
@@ -1414,8 +1444,12 @@ impl Session {
             "markdown" | "md" => irondocuments::doc::to_markdown(&semantic),
             "html" => irondocuments::doc::to_html(&semantic),
             "text" | "txt" => semantic.text(),
-            "typ" | "typst" => irondocuments::formats::source::text(&semantic, Format::Typst)?.to_owned(),
-            "tex" | "latex" => irondocuments::formats::source::text(&semantic, Format::Latex)?.to_owned(),
+            "typ" | "typst" => {
+                irondocuments::formats::source::text(&semantic, Format::Typst)?.to_owned()
+            }
+            "tex" | "latex" => {
+                irondocuments::formats::source::text(&semantic, Format::Latex)?.to_owned()
+            }
             other => {
                 return Err(PdfError::Unsupported(format!(
                     "export target '{other}' (expected markdown, html, text, typst or latex)"
@@ -1606,10 +1640,17 @@ mod tests {
             "/../../tests/fixtures/lo/styles/inherit.ods"
         );
         let opened = Session::open_file(std::path::Path::new(path)).unwrap();
-        assert_eq!(opened.title(), "Untitled", "fixture gained a title; pick another");
+        assert_eq!(
+            opened.title(),
+            "Untitled",
+            "fixture gained a title; pick another"
+        );
         assert_eq!(opened.display_title(), "inherit");
         // A new, unsaved document has no file to name it after.
-        assert_eq!(Session::create("document").unwrap().display_title(), "Untitled");
+        assert_eq!(
+            Session::create("document").unwrap().display_title(),
+            "Untitled"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1873,7 +1914,10 @@ mod tests {
     }
 
     fn text_at(session: &Session, row: u32, column: u32) -> Option<String> {
-        match &session.workbook().unwrap().sheets[0].cell(row, column)?.value {
+        match &session.workbook().unwrap().sheets[0]
+            .cell(row, column)?
+            .value
+        {
             irondocuments::sheet::Value::Text(text) => Some(text.clone()),
             _ => None,
         }
@@ -2126,7 +2170,13 @@ mod tests {
         assert!(opened.blocks().is_empty());
         assert!(
             opened
-                .delete_block(ACTOR_USER, irondocuments::id::NodeId { counter: 1, actor: 1 })
+                .delete_block(
+                    ACTOR_USER,
+                    irondocuments::id::NodeId {
+                        counter: 1,
+                        actor: 1
+                    }
+                )
                 .is_err()
         );
         let native = opened.save().unwrap();

@@ -107,7 +107,10 @@ fn names(wb: &Workbook) -> Vec<String> {
 
 /// The formulas on a sheet, in reading order.
 fn formulas(sheet: &Sheet) -> Vec<String> {
-    sheet.formulas().filter_map(|cell| cell.formula.clone()).collect()
+    sheet
+        .formulas()
+        .filter_map(|cell| cell.formula.clone())
+        .collect()
 }
 
 fn add(name: &str, index: Option<u32>) -> Command {
@@ -247,7 +250,10 @@ fn refused_names_and_positions_leave_the_workbook_unchanged() {
     ];
     for (command, reason) in cases {
         let refusal = attempt(&mut editor, vec![command]).expect_err("the edit is refused");
-        assert!(refusal.contains(reason), "{refusal} should mention {reason}");
+        assert!(
+            refusal.contains(reason),
+            "{refusal} should mention {reason}"
+        );
         assert_eq!(state(&editor), before, "a refusal changes nothing");
     }
 }
@@ -265,11 +271,8 @@ fn a_workbook_keeps_at_least_one_sheet() {
 fn a_transaction_with_a_refused_sheet_edit_applies_none_of_it() {
     let mut editor = open(&book());
     let before = state(&editor);
-    let refusal = attempt(
-        &mut editor,
-        vec![add("Notes", None), add("Notes", None)],
-    )
-    .expect_err("the second add repeats the first name");
+    let refusal = attempt(&mut editor, vec![add("Notes", None), add("Notes", None)])
+        .expect_err("the second add repeats the first name");
     assert!(refusal.contains("already named"), "{refusal}");
     assert_eq!(state(&editor), before);
 }
@@ -279,17 +282,25 @@ fn undo_and_redo_restore_each_sheet_edit_exactly() {
     let mut editor = open(&rich_book());
     let original = state(&editor);
 
-    let added = run(&mut editor, vec![add("Notes", Some(1))]).transaction.unwrap();
+    let added = run(&mut editor, vec![add("Notes", Some(1))])
+        .transaction
+        .unwrap();
     let with_notes = state(&editor);
     undo(&mut editor, added);
     assert_eq!(state(&editor), original, "undo of an add removes the sheet");
     redo(&mut editor, added);
     assert_eq!(state(&editor), with_notes, "redo of an add puts it back");
 
-    let renamed = run(&mut editor, vec![rename(0, "Q1 Sales")]).transaction.unwrap();
+    let renamed = run(&mut editor, vec![rename(0, "Q1 Sales")])
+        .transaction
+        .unwrap();
     let after_rename = state(&editor);
     undo(&mut editor, renamed);
-    assert_eq!(state(&editor), with_notes, "undo of a rename restores every formula");
+    assert_eq!(
+        state(&editor),
+        with_notes,
+        "undo of a rename restores every formula"
+    );
     redo(&mut editor, renamed);
     assert_eq!(state(&editor), after_rename);
 }
@@ -350,7 +361,10 @@ fn the_saved_file_reopens_with_the_same_sheets_and_formulas() {
     assert_eq!(minor, 14, "a file holding a sheet edit is stamped minor 14");
     let reopened = reopen(&saved, "m.adf");
     assert_eq!(names(&reopened), names(&live));
-    assert_eq!(serde_json::to_value(&reopened).unwrap(), serde_json::to_value(&live).unwrap());
+    assert_eq!(
+        serde_json::to_value(&reopened).unwrap(),
+        serde_json::to_value(&live).unwrap()
+    );
 }
 
 #[test]
@@ -434,7 +448,11 @@ fn a_replica_skips_a_sheet_edit_that_no_longer_has_its_sheet() {
         },
     );
     let replayed = replay_workbook(base, &log).expect("both edits replay");
-    assert_eq!(names(&replayed), ["Data"], "the rename finds no sheet and is skipped on every replica");
+    assert_eq!(
+        names(&replayed),
+        ["Data"],
+        "the rename finds no sheet and is skipped on every replica"
+    );
 }
 
 /// Timing of add, rename and remove on a workbook of one million cells, through
@@ -445,7 +463,11 @@ fn timing_on_a_million_cells() {
     let mut big = Sheet::new("Big");
     for row in 0..1000u32 {
         for column in 0..1000u32 {
-            big.set(Cell::new(row, column, Value::Number(f64::from(row * 1000 + column))));
+            big.set(Cell::new(
+                row,
+                column,
+                Value::Number(f64::from(row * 1000 + column)),
+            ));
         }
     }
     let mut small = Sheet::new("Small");
@@ -510,7 +532,10 @@ fn writes_sheet_edits_for_libreoffice() {
         return;
     };
     let mut renamed = open(&book());
-    run(&mut renamed, vec![rename(0, "Q1 Sales"), add("Notes", None)]);
+    run(
+        &mut renamed,
+        vec![rename(0, "Q1 Sales"), add("Notes", None)],
+    );
     let live = workbook_of(&renamed);
     std::fs::write(
         format!("{dir}/sheet_renamed.xlsx"),
@@ -554,9 +579,11 @@ fn compacting_a_file_with_sheet_edits_keeps_its_sheets_and_formulas() {
     let live = workbook_of(&editor);
     let saved = editor.save("m.adf").unwrap();
 
-    let (compacted, report) =
-        irondocuments::compaction::compact(&saved, irondocuments::compaction::Policy { keep_last: 1 })
-            .expect("the sheet edits compact");
+    let (compacted, report) = irondocuments::compaction::compact(
+        &saved,
+        irondocuments::compaction::Policy { keep_last: 1 },
+    )
+    .expect("the sheet edits compact");
     assert!(report.transactions_dropped > 0, "older edits are folded");
     let reopened = reopen(&compacted, "m.adf");
     assert_eq!(
@@ -580,8 +607,11 @@ fn text_that_looks_like_a_reference_is_left_alone_by_a_rename() {
     );
     run(&mut editor, vec![Command::Recalculate]);
     let live = workbook_of(&editor);
-    assert_eq!(live.sheets[1].cell(4, 0).unwrap().value, Value::Text("Data!A1Title".into()),
-        "the text joins the value of Ledger!A1, which is Title");
+    assert_eq!(
+        live.sheets[1].cell(4, 0).unwrap().value,
+        Value::Text("Data!A1Title".into()),
+        "the text joins the value of Ledger!A1, which is Title"
+    );
 }
 
 #[test]
@@ -597,8 +627,18 @@ fn an_apostrophe_in_a_sheet_name_is_refused() {
 /// `#REF!`, as a file written by a producer that lacks the sheet would hold.
 fn book_with_dangling() -> Workbook {
     let mut wb = book();
-    wb.sheets[1].set(Cell::computed(4, 0, "Notes!A1+1", Value::Error(CellError::Ref)));
-    wb.sheets[1].set(Cell::computed(5, 0, "SUM(Notes!A1:A2)", Value::Error(CellError::Ref)));
+    wb.sheets[1].set(Cell::computed(
+        4,
+        0,
+        "Notes!A1+1",
+        Value::Error(CellError::Ref),
+    ));
+    wb.sheets[1].set(Cell::computed(
+        5,
+        0,
+        "SUM(Notes!A1:A2)",
+        Value::Error(CellError::Ref),
+    ));
     wb.defined_names.push(DefinedName {
         name: "Memo".into(),
         refers_to: "Notes!$A$1".into(),
@@ -608,7 +648,11 @@ fn book_with_dangling() -> Workbook {
 }
 
 fn value_at(editor: &Editor, sheet: usize, row: u32) -> Value {
-    workbook_of(editor).sheets[sheet].cell(row, 0).unwrap().value.clone()
+    workbook_of(editor).sheets[sheet]
+        .cell(row, 0)
+        .unwrap()
+        .value
+        .clone()
 }
 
 #[test]
@@ -627,7 +671,10 @@ fn a_dangling_reference_stays_ref_when_a_sheet_of_its_name_is_added() {
         "the references were written against no sheet, so they do not start to resolve"
     );
     assert_eq!(live.defined_names[1].refers_to, "#REF!");
-    assert_eq!(formulas(&live.sheets[1])[..4], formulas_of(&before_add, 1)[..4]);
+    assert_eq!(
+        formulas(&live.sheets[1])[..4],
+        formulas_of(&before_add, 1)[..4]
+    );
 
     run(&mut editor, vec![Command::Recalculate]);
     assert_eq!(value_at(&editor, 1, 4), Value::Error(CellError::Ref));
@@ -700,20 +747,32 @@ fn undo_and_redo_restore_dangling_references_exactly() {
     let mut editor = open(&book_with_dangling());
     let original = state(&editor);
 
-    let added = run(&mut editor, vec![add("Notes", None)]).transaction.unwrap();
+    let added = run(&mut editor, vec![add("Notes", None)])
+        .transaction
+        .unwrap();
     let with_notes = state(&editor);
     assert_ne!(with_notes, original);
     undo(&mut editor, added);
-    assert_eq!(state(&editor), original, "undo of the add gives back Notes!A1 and the name");
+    assert_eq!(
+        state(&editor),
+        original,
+        "undo of the add gives back Notes!A1 and the name"
+    );
     redo(&mut editor, added);
     assert_eq!(state(&editor), with_notes);
 
     let mut editor = open(&book_with_dangling());
     let original = state(&editor);
-    let renamed = run(&mut editor, vec![rename(0, "Notes")]).transaction.unwrap();
+    let renamed = run(&mut editor, vec![rename(0, "Notes")])
+        .transaction
+        .unwrap();
     let after_rename = state(&editor);
     undo(&mut editor, renamed);
-    assert_eq!(state(&editor), original, "undo of the rename restores the dangling text");
+    assert_eq!(
+        state(&editor),
+        original,
+        "undo of the rename restores the dangling text"
+    );
     redo(&mut editor, renamed);
     assert_eq!(state(&editor), after_rename);
 }
@@ -745,7 +804,11 @@ fn undo_of_a_removal_keeps_the_sheets_own_references_valid() {
     let removed = run(&mut editor, vec![remove(2)]).transaction.unwrap();
     assert_eq!(formulas(&workbook_of(&editor).sheets[1])[4], "#REF!");
     undo(&mut editor, removed);
-    assert_eq!(state(&editor), original, "the restored sheet's own references are as they were");
+    assert_eq!(
+        state(&editor),
+        original,
+        "the restored sheet's own references are as they were"
+    );
 
     run(&mut editor, vec![Command::Recalculate]);
     assert_eq!(value_at(&editor, 2, 0), Value::Number(50.0));

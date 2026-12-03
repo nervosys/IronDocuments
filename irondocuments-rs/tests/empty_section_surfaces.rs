@@ -64,8 +64,16 @@ fn on_every_surface(
     let from_library = library(start, request, &library_out).unwrap();
     let from_cli = cli.transact(start, request, &cli_out).unwrap();
     let from_mcp = mcp.transact(start, request, &mcp_out).unwrap();
-    assert_eq!(receipt(&from_library), receipt(&from_cli), "library and CLI receipts");
-    assert_eq!(receipt(&from_cli), receipt(&from_mcp), "CLI and MCP receipts");
+    assert_eq!(
+        receipt(&from_library),
+        receipt(&from_cli),
+        "library and CLI receipts"
+    );
+    assert_eq!(
+        receipt(&from_cli),
+        receipt(&from_mcp),
+        "CLI and MCP receipts"
+    );
 
     let library_state = library_state(&library_out);
     let cli_state = cli.state(&cli_out).unwrap();
@@ -81,7 +89,10 @@ fn on_every_surface(
     let cli_minor = Header::read(&std::fs::read(&cli_out).unwrap())
         .unwrap()
         .version_minor;
-    assert_eq!(minor, cli_minor, "library and CLI stamp the same file minor");
+    assert_eq!(
+        minor, cli_minor,
+        "library and CLI stamp the same file minor"
+    );
     library_state
 }
 

@@ -75,8 +75,8 @@ pub mod oplog;
 pub mod provenance;
 pub mod read;
 pub mod recover;
-pub mod styles;
 pub mod sha256;
+pub mod styles;
 pub mod wire;
 pub mod write;
 

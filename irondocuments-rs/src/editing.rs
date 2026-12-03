@@ -86,7 +86,10 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
     if prose
         && let Some(semantic) = &semantic
         && !semantic.sections.is_empty()
-        && semantic.sections.iter().all(|s| s.kind == crate::doc::SectionKind::Slide)
+        && semantic
+            .sections
+            .iter()
+            .all(|s| s.kind == crate::doc::SectionKind::Slide)
     {
         log.set_slide_base(
             semantic
@@ -263,7 +266,12 @@ impl Editor {
         proposal::withdraw(&mut self.log, proposer, authority, id, timestamp)
     }
     /// Who last wrote a cell, counted from 0. Read-only.
-    pub fn cell_author(&self, sheet: u32, row: u32, column: u32) -> Result<serde_json::Value, String> {
+    pub fn cell_author(
+        &self,
+        sheet: u32,
+        row: u32,
+        column: u32,
+    ) -> Result<serde_json::Value, String> {
         crate::history::cell_author_json(&self.log, self.workbook.as_ref(), sheet, row, column)
     }
     /// Whether an edit can be undone now, and which later edits in effect stand
@@ -302,7 +310,9 @@ impl Editor {
             because: because.into(),
         };
         if self.workbook.is_some() {
-            return Err(refuse("workbooks take typed cell commands, not block replacements"));
+            return Err(refuse(
+                "workbooks take typed cell commands, not block replacements",
+            ));
         }
         if actor.id == 0 {
             return Err(refuse("actor zero is reserved for the root"));
@@ -361,7 +371,8 @@ impl Editor {
                 retry: None,
                 coalesce: None,
             };
-            self.log.push(actor.id, *timestamp, Change::Transaction { entry });
+            self.log
+                .push(actor.id, *timestamp, Change::Transaction { entry });
             self.log.register_actor(actor.clone());
         }
         Ok(())

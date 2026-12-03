@@ -42,12 +42,12 @@ mod desktop_details;
 mod desktop_edit;
 mod desktop_live;
 mod desktop_panels;
-use desktop_panels::SidePanel;
 use desktop_backend::{Activity, Backend};
 use desktop_edit::{EditorRow, InlineCaret, InlineTarget};
 use desktop_live::{InlineExit, InlineMetrics, InlinePageMove, InlineRow, LivePage};
-mod desktop_sheet;
+use desktop_panels::SidePanel;
 mod desktop_frames;
+mod desktop_sheet;
 
 /// Height of one outline row, matching what the list widget draws.
 const OUTLINE_ROW_HEIGHT: f32 = 24.0;
@@ -56,7 +56,9 @@ const OUTLINE_INDENT: f32 = 16.0;
 /// One outline row per block: how deep it sits, whether it is a heading, and its
 /// text. A heading sits one step inside the nearest shallower heading, so a
 /// skipped level does not leave a gap; other blocks sit under the current one.
-fn outline_rows<'a>(blocks: impl Iterator<Item = &'a irondocuments::doc::Block>) -> Vec<(usize, bool, String)> {
+fn outline_rows<'a>(
+    blocks: impl Iterator<Item = &'a irondocuments::doc::Block>,
+) -> Vec<(usize, bool, String)> {
     let mut open: Vec<u8> = Vec::new();
     blocks
         .map(|block| {
@@ -93,8 +95,14 @@ const RED_FONT: &str = "#C00000";
 const YELLOW_FILL: &str = "#FFEE00";
 /// Stable agent ids for the ribbon's tabs.
 const RIBBON_TAB_IDS: [&str; 8] = [
-    "ribbon_tab_0", "ribbon_tab_1", "ribbon_tab_2", "ribbon_tab_3", "ribbon_tab_4",
-    "ribbon_tab_5", "ribbon_tab_6", "ribbon_tab_7",
+    "ribbon_tab_0",
+    "ribbon_tab_1",
+    "ribbon_tab_2",
+    "ribbon_tab_3",
+    "ribbon_tab_4",
+    "ribbon_tab_5",
+    "ribbon_tab_6",
+    "ribbon_tab_7",
 ];
 
 /// Stable agent ids for the tab and palette controls. Dewey wants a `'static`
@@ -103,11 +111,23 @@ const TAB_IDS: [&str; 8] = [
     "tab_0", "tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7",
 ];
 const TAB_CLOSE_IDS: [&str; 8] = [
-    "tab_close_0", "tab_close_1", "tab_close_2", "tab_close_3", "tab_close_4", "tab_close_5",
-    "tab_close_6", "tab_close_7",
+    "tab_close_0",
+    "tab_close_1",
+    "tab_close_2",
+    "tab_close_3",
+    "tab_close_4",
+    "tab_close_5",
+    "tab_close_6",
+    "tab_close_7",
 ];
 const PALETTE_IDS: [&str; PALETTE_ROWS] = [
-    "palette_0", "palette_1", "palette_2", "palette_3", "palette_4", "palette_5", "palette_6",
+    "palette_0",
+    "palette_1",
+    "palette_2",
+    "palette_3",
+    "palette_4",
+    "palette_5",
+    "palette_6",
     "palette_7",
 ];
 
@@ -133,9 +153,9 @@ const MENUS: [(&str, &str); 5] = [
 
 /// The file types the open dialog offers first.
 const OPENABLE: &[&str] = &[
-    "adf", "pdf", "docx", "docm", "doc", "odt", "rtf", "xlsx", "xlsm", "ods", "xls",
-    "pptx", "pptm", "ppsx", "ppt", "odp", "md", "markdown", "html", "htm", "txt", "csv",
-    "tsv", "epub", "typ", "tex", "latex",
+    "adf", "pdf", "docx", "docm", "doc", "odt", "rtf", "xlsx", "xlsm", "ods", "xls", "pptx",
+    "pptm", "ppsx", "ppt", "odp", "md", "markdown", "html", "htm", "txt", "csv", "tsv", "epub",
+    "typ", "tex", "latex",
 ];
 
 /// The operating system's dialogs, through `rfd`. Only the desktop binary has
@@ -535,7 +555,9 @@ impl App {
             },
             workspace_for,
         );
-        if self.draft.is_none() && let Some(tab) = self.tabs.active() {
+        if self.draft.is_none()
+            && let Some(tab) = self.tabs.active()
+        {
             self.draft = self.failed_drafts.remove(tab.recovery_id());
         }
         self.hits.clear();
@@ -603,7 +625,11 @@ impl App {
 
     fn export_target(&self) -> &'static str {
         use irondocuments::detect::Format;
-        if self.tabs.active().is_some_and(|tab| tab.preview_title.is_some()) {
+        if self
+            .tabs
+            .active()
+            .is_some_and(|tab| tab.preview_title.is_some())
+        {
             return "pdf";
         }
         if let Some(format) = self.session().and_then(Session::typesetting_source) {
@@ -628,7 +654,8 @@ impl App {
     }
 
     fn suggested_tab_name(&self, index: Option<usize>, extension: &str) -> String {
-        let title = index.and_then(|index| self.tabs.get(index))
+        let title = index
+            .and_then(|index| self.tabs.get(index))
             .map_or_else(|| "Untitled".to_string(), Tab::title);
         let stem: String = title
             .chars()
@@ -672,11 +699,17 @@ impl App {
             None
         };
         if self.backend.is_some() {
-            return self.submit_tab(index, Activity::Save { close_after }, None, move |session, _| {
-                session.save_file(target.as_deref())
-                    .map(|(path, length)| format!("Saved {length} bytes to {}", path.display()))
-                    .map_err(|why| format!("Could not save: {why}"))
-            });
+            return self.submit_tab(
+                index,
+                Activity::Save { close_after },
+                None,
+                move |session, _| {
+                    session
+                        .save_file(target.as_deref())
+                        .map(|(path, length)| format!("Saved {length} bytes to {}", path.display()))
+                        .map_err(|why| format!("Could not save: {why}"))
+                },
+            );
         }
         let outcome = match self.tabs.get_mut(index).and_then(Tab::session_mut) {
             Some(session) => session.save_file(target.as_deref()),
@@ -924,7 +957,11 @@ impl App {
                 .ok_or("Native recovery is unavailable")?;
             if action == "discard_checkpoint" {
                 let id = params["id"].as_str().ok_or("A recovery ID is required")?;
-                if self.tabs.iter().any(|tab| tab.recovery_id == id && tab.is_busy()) {
+                if self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.recovery_id == id && tab.is_busy())
+                {
                     return Err("This tab is working. Try again shortly.".into());
                 }
                 store.remove(id).map_err(|e| e.to_string())?;
@@ -965,13 +1002,18 @@ impl App {
     fn open_path(&mut self, path: &str) {
         let canonical = Path::new(path).canonicalize().ok();
         if !self.activate_open_file(canonical.as_deref(), path) {
-            self.finish_open(path, Session::open_file(Path::new(path)).map_err(|e| e.to_string()));
+            self.finish_open(
+                path,
+                Session::open_file(Path::new(path)).map_err(|e| e.to_string()),
+            );
         }
     }
 
     fn activate_open_file(&mut self, canonical: Option<&Path>, path: &str) -> bool {
         let existing = canonical.and_then(|canonical| {
-            self.tabs.iter().position(|tab| tab.save_path() == Some(canonical))
+            self.tabs
+                .iter()
+                .position(|tab| tab.save_path() == Some(canonical))
         });
         if let Some(index) = existing {
             if self.tabs.activate(index) {
@@ -1036,7 +1078,9 @@ impl App {
             {
                 continue;
             }
-            let Some(tab) = self.tabs.get_mut(index) else { continue; };
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
             let (ready, head, dirty) = match tab.session() {
                 Some(session) => (
                     session.autosave_target_ready(),
@@ -1055,7 +1099,8 @@ impl App {
             }
             if self.backend.is_some() {
                 self.submit_tab(index, Activity::Autosave, None, |session, _| {
-                    session.save_file(None)
+                    session
+                        .save_file(None)
                         .map(|(path, _)| format!("Autosaved to {}", path.display()))
                         .map_err(|why| format!("Autosave failed: {why}."))
                 });
@@ -1115,7 +1160,9 @@ impl App {
 
     /// Write an export to a path the person picks.
     fn export_to_dialog(&mut self, to: &str) {
-        let Some(index) = self.tabs.active_index() else { return };
+        let Some(index) = self.tabs.active_index() else {
+            return;
+        };
         let Some(session) = self.session() else {
             self.status = "This tab is working. Try again shortly.".into();
             return;
@@ -1181,7 +1228,14 @@ impl Model for App {
             return Command::None;
         }
         self.inline_page_move = None;
-        if matches!(msg, Msg::DraftKey(_) | Msg::DraftText(_) | Msg::PasteDraft | Msg::MoveInlineCaret(_) | Msg::EditCaret(_)) {
+        if matches!(
+            msg,
+            Msg::DraftKey(_)
+                | Msg::DraftText(_)
+                | Msg::PasteDraft
+                | Msg::MoveInlineCaret(_)
+                | Msg::EditCaret(_)
+        ) {
             self.caret_blink_started = std::time::Instant::now();
         }
         if self.inline_active()
@@ -1327,7 +1381,11 @@ impl Model for App {
             Msg::ToggleMarginGuides => self.page_view.margins = !self.page_view.margins,
             Msg::ToggleDocumentDetails => self.toggle_document_details(),
             Msg::ToggleDark => {
-                self.mode = if self.mode == Mode::Dark { Mode::Light } else { Mode::Dark };
+                self.mode = if self.mode == Mode::Dark {
+                    Mode::Light
+                } else {
+                    Mode::Dark
+                };
             }
             Msg::ShowThemes => self.open_menu = Some("Themes"),
             Msg::ChooseTheme(mode) => {
@@ -1380,7 +1438,10 @@ impl Model for App {
                     .and_then(|session| session.editable_blocks(self.prose_section()))
                     .map_or(0, |blocks| blocks.len());
                 if let Some(tab) = self.tabs.active_mut() {
-                    tab.outline_scroll = tab.outline_scroll.saturating_add_signed(by).min(rows.saturating_sub(1));
+                    tab.outline_scroll = tab
+                        .outline_scroll
+                        .saturating_add_signed(by)
+                        .min(rows.saturating_sub(1));
                 }
             }
             Msg::SelectSection(section) => {
@@ -1388,7 +1449,9 @@ impl Model for App {
                     tab.prose_section = section;
                     tab.selected = None;
                     tab.outline_scroll = 0;
-                    if let Some(session) = tab.session_mut() && session.is_presentation() {
+                    if let Some(session) = tab.session_mut()
+                        && session.is_presentation()
+                    {
                         session.go_to_page(section as usize + 1);
                     }
                 }
@@ -1399,8 +1462,14 @@ impl Model for App {
             Msg::EditPageText => {
                 if let Some(session) = self.session() {
                     let target = session.edit_regions().first().map_or_else(
-                        || InlineTarget { section: self.prose_section(), block: None },
-                        |region| InlineTarget { section: region.section, block: Some(region.block) },
+                        || InlineTarget {
+                            section: self.prose_section(),
+                            block: None,
+                        },
+                        |region| InlineTarget {
+                            section: region.section,
+                            block: Some(region.block),
+                        },
                     );
                     self.begin_inline_edit(target);
                 }
@@ -1459,7 +1528,9 @@ impl Model for App {
                     && let Some(session) = tab.session_mut()
                     && session.format() != irondocuments::detect::Format::Pdf
                     && session.typesetting_source().is_none()
-                    && let Some(id) = session.editable_blocks(section).and_then(|blocks| blocks.get(index).map(|(id, _)| *id))
+                    && let Some(id) = session
+                        .editable_blocks(section)
+                        .and_then(|blocks| blocks.get(index).map(|(id, _)| *id))
                 {
                     match session.delete_block(ACTOR_USER, id) {
                         Ok(_) => {
@@ -1474,12 +1545,22 @@ impl Model for App {
             }
             Msg::Undo | Msg::Redo => {
                 let redo = msg == Msg::Redo;
-                if self.backend.is_some() && let Some(index) = self.tabs.active_index() {
+                if self.backend.is_some()
+                    && let Some(index) = self.tabs.active_index()
+                {
                     if self.submit_tab(index, Activity::Edit, None, move |session, _| {
-                        session.undo_or_redo(ACTOR_USER, redo)
-                            .map(|_| if redo { "Redid a transaction.".into() } else { "Undid a transaction.".into() })
+                        session
+                            .undo_or_redo(ACTOR_USER, redo)
+                            .map(|_| {
+                                if redo {
+                                    "Redid a transaction.".into()
+                                } else {
+                                    "Undid a transaction.".into()
+                                }
+                            })
                             .map_err(|why| why.because)
-                    }) && let Some(tab) = self.tabs.get_mut(index) {
+                    }) && let Some(tab) = self.tabs.get_mut(index)
+                    {
                         tab.selected = None;
                     }
                     return Command::None;
@@ -1546,8 +1627,8 @@ impl Model for App {
                 if let Some(palette) = &mut self.command_palette
                     && count > 0
                 {
-                    palette.selected = (palette.selected as isize + step).rem_euclid(count as isize)
-                        as usize;
+                    palette.selected =
+                        (palette.selected as isize + step).rem_euclid(count as isize) as usize;
                 }
             }
             Msg::PaletteRun(index) => {
@@ -1630,7 +1711,16 @@ impl Model for App {
         params: &serde_json::Value,
     ) -> serde_json::Value {
         if self.draft.is_some()
-            && matches!(action, "create" | "open" | "open_bytes" | "switch_tab" | "close" | "restore_latest_recovery" | "restore_checkpoint")
+            && matches!(
+                action,
+                "create"
+                    | "open"
+                    | "open_bytes"
+                    | "switch_tab"
+                    | "close"
+                    | "restore_latest_recovery"
+                    | "restore_checkpoint"
+            )
         {
             return serde_json::json!({"error":"Apply or cancel the active desktop edit first."});
         }
@@ -1680,7 +1770,8 @@ impl App {
             Event::Tick => Some(Msg::AutosaveTick),
             Event::Mouse(ref mouse) if mouse.is_click() && self.presenting => Some(Msg::NextPage),
             Event::Mouse(ref mouse)
-                if self.grab.is_some() && matches!(mouse.kind, dewey::event::MouseEventKind::Release(_)) =>
+                if self.grab.is_some()
+                    && matches!(mouse.kind, dewey::event::MouseEventKind::Release(_)) =>
             {
                 Some(Msg::DropFrame(mouse.position))
             }
@@ -1695,7 +1786,9 @@ impl App {
                 let hit = match hit {
                     Some(Msg::EditInline(target)) => Some(
                         self.inline_caret_at(target, mouse.position, true)
-                            .map_or(Msg::EditInline(target), |caret| Msg::EditInlineAt(target, caret))
+                            .map_or(Msg::EditInline(target), |caret| {
+                                Msg::EditInlineAt(target, caret)
+                            }),
                     ),
                     hit => hit,
                 };
@@ -1706,7 +1799,9 @@ impl App {
                                 return Some(Msg::MoveInlineCaret(caret));
                             }
                             None => {
-                                if let Some(caret) = self.inline_caret_at(target, mouse.position, false) {
+                                if let Some(caret) =
+                                    self.inline_caret_at(target, mouse.position, false)
+                                {
                                     return Some(Msg::MoveInlineCaret(caret));
                                 }
                             }
@@ -1714,19 +1809,35 @@ impl App {
                         }
                         return Some(Msg::FinishInline(hit.map(Box::new)));
                     }
-                    return hit.filter(|msg| matches!(msg, Msg::CommitDraft | Msg::ReplaceOne | Msg::CancelDraft))
-                        .or_else(|| self.editor_rows.borrow().iter().find_map(|row| row.caret(mouse.position)).map(Msg::EditCaret));
+                    return hit
+                        .filter(|msg| {
+                            matches!(msg, Msg::CommitDraft | Msg::ReplaceOne | Msg::CancelDraft)
+                        })
+                        .or_else(|| {
+                            self.editor_rows
+                                .borrow()
+                                .iter()
+                                .find_map(|row| row.caret(mouse.position))
+                                .map(Msg::EditCaret)
+                        });
                 }
                 match hit {
-                    Some(Msg::PickFrame(index)) => return Some(Msg::GrabFrame(index, false, mouse.position)),
-                    Some(Msg::SizeFrame(index)) => return Some(Msg::GrabFrame(index, true, mouse.position)),
+                    Some(Msg::PickFrame(index)) => {
+                        return Some(Msg::GrabFrame(index, false, mouse.position));
+                    }
+                    Some(Msg::SizeFrame(index)) => {
+                        return Some(Msg::GrabFrame(index, true, mouse.position));
+                    }
                     _ => {}
                 }
                 if hit.is_some() {
                     return hit;
                 }
                 // A click on empty space lets go of the picked frame.
-                if self.picked_frame().is_some() && self.open_menu.is_none() && self.command_palette.is_none() {
+                if self.picked_frame().is_some()
+                    && self.open_menu.is_none()
+                    && self.command_palette.is_none()
+                {
                     return Some(Msg::UnpickFrame);
                 }
                 // The close prompt must be answered with its buttons.
@@ -1753,7 +1864,9 @@ impl App {
                 if self.draft.is_none()
                     && self.pane == Pane::Outline
                     && matches!(mouse.kind, dewey::event::MouseEventKind::Scroll { .. })
-                    && self.pointer.is_some_and(|position| self.outline_rect.borrow().contains(position)) =>
+                    && self
+                        .pointer
+                        .is_some_and(|position| self.outline_rect.borrow().contains(position)) =>
             {
                 let dewey::event::MouseEventKind::Scroll { delta_y, .. } = mouse.kind else {
                     return None;
@@ -1765,7 +1878,9 @@ impl App {
                 if self.draft.is_none()
                     && matches!(mouse.kind, dewey::event::MouseEventKind::Scroll { .. })
                     && self.pointer.is_some_and(|position| {
-                        chrome::shell(self.last_area.get(), self.inspector_open).inspector.contains(position)
+                        chrome::shell(self.last_area.get(), self.inspector_open)
+                            .inspector
+                            .contains(position)
                     }) =>
             {
                 let dewey::event::MouseEventKind::Scroll { delta_y, .. } = mouse.kind else {
@@ -1773,14 +1888,27 @@ impl App {
                 };
                 (delta_y != 0.0).then(|| Msg::SideScroll(-delta_y.signum() as isize))
             }
-            Event::Mouse(mouse) if self.draft.is_none() && self.pane == Pane::Page && self.active_cell().is_some() => {
+            Event::Mouse(mouse)
+                if self.draft.is_none()
+                    && self.pane == Pane::Page
+                    && self.active_cell().is_some() =>
+            {
                 let dewey::event::MouseEventKind::Scroll { delta_x, delta_y } = mouse.kind else {
                     return None;
                 };
                 let content = chrome::shell(self.last_area.get(), self.inspector_open).content;
-                self.pointer.filter(|&position| content.contains(position))?;
+                self.pointer
+                    .filter(|&position| content.contains(position))?;
                 // `signum` of zero is one, so a still axis is named apart.
-                let step = |delta: f32, by: i32| if delta > 0.0 { -by } else if delta < 0.0 { by } else { 0 };
+                let step = |delta: f32, by: i32| {
+                    if delta > 0.0 {
+                        -by
+                    } else if delta < 0.0 {
+                        by
+                    } else {
+                        0
+                    }
+                };
                 Some(Msg::ScrollGrid(step(delta_y, 3), step(delta_x, 1)))
             }
             // Dropping files onto the window opens each in its own tab. Dewey's
@@ -1798,7 +1926,10 @@ impl App {
     fn key_message(&self, code: KeyCode, modifiers: KeyModifiers) -> Option<Msg> {
         if self.draft.is_some() {
             let control = modifiers.contains(KeyModifiers::CONTROL);
-            if !control && let Some(message) = self.cell_commit_key(code, modifiers.contains(KeyModifiers::SHIFT)) {
+            if !control
+                && let Some(message) =
+                    self.cell_commit_key(code, modifiers.contains(KeyModifiers::SHIFT))
+            {
                 return Some(message);
             }
             return self.draft_key(code, control);
@@ -1811,17 +1942,23 @@ impl App {
         if self.presenting {
             return match code {
                 KeyCode::Esc => Some(Msg::EndPresent),
-                KeyCode::Right | KeyCode::Down | KeyCode::PageDown | KeyCode::Enter | KeyCode::Char(' ' | 'n') => {
-                    Some(Msg::NextPage)
-                }
-                KeyCode::Left | KeyCode::Up | KeyCode::PageUp | KeyCode::Backspace | KeyCode::Char('p') => {
-                    Some(Msg::PreviousPage)
-                }
+                KeyCode::Right
+                | KeyCode::Down
+                | KeyCode::PageDown
+                | KeyCode::Enter
+                | KeyCode::Char(' ' | 'n') => Some(Msg::NextPage),
+                KeyCode::Left
+                | KeyCode::Up
+                | KeyCode::PageUp
+                | KeyCode::Backspace
+                | KeyCode::Char('p') => Some(Msg::PreviousPage),
                 _ => None,
             };
         }
         match code {
-            KeyCode::F(5) if modifiers.contains(KeyModifiers::SHIFT) => return Some(Msg::Ribbon("slide_from_current")),
+            KeyCode::F(5) if modifiers.contains(KeyModifiers::SHIFT) => {
+                return Some(Msg::Ribbon("slide_from_current"));
+            }
             KeyCode::F(5) => return Some(Msg::Ribbon("slide_from_start")),
             _ => {}
         }
@@ -1830,7 +1967,11 @@ impl App {
             && self.active_cell().is_some()
             && matches!(code, KeyCode::PageUp | KeyCode::PageDown)
         {
-            return Some(Msg::StepSheet(if code == KeyCode::PageDown { 1 } else { -1 }));
+            return Some(Msg::StepSheet(if code == KeyCode::PageDown {
+                1
+            } else {
+                -1
+            }));
         }
         if modifiers.contains(KeyModifiers::CONTROL)
             && let Some(message) = ctrl_message(code, modifiers)
@@ -1922,7 +2063,11 @@ impl App {
             return Some(Msg::PaletteText(text.to_string()));
         }
         if self.pane != Pane::Search {
-            if self.pane == Pane::Page && self.active_cell().is_some() && self.open_menu.is_none() && self.confirm_close.is_none() {
+            if self.pane == Pane::Page
+                && self.active_cell().is_some()
+                && self.open_menu.is_none()
+                && self.confirm_close.is_none()
+            {
                 return Some(Msg::EditCell(Some(text.to_owned())));
             }
             return None;
@@ -1943,7 +2088,15 @@ impl App {
         frame: &mut Frame<'_>,
     ) {
         let palette = self.palette();
-        self.chip(label, agent_id, msg, area, palette.raised, palette.text, frame);
+        self.chip(
+            label,
+            agent_id,
+            msg,
+            area,
+            palette.raised,
+            palette.text,
+            frame,
+        );
     }
 
     /// A control with explicit colours. Every clickable region goes through
@@ -2033,7 +2186,11 @@ impl App {
             let label = layout.menu(i);
             let active = self.open_menu == Some(menu)
                 || (menu == "View" && self.open_menu == Some("Themes"));
-            let background = if active { palette.selection } else { palette.surface };
+            let background = if active {
+                palette.selection
+            } else {
+                palette.surface
+            };
             self.chip(
                 menu,
                 agent_id,
@@ -2050,8 +2207,17 @@ impl App {
         // While the palette is open the bar shows the selection colour, so it
         // reads as the control that opened what is on screen.
         if let Some(bar) = layout.command {
-            self.view_quick_access(layout.menu(MENUS.len() - 1).right() + 8.0, bar.x - 8.0, area, frame);
-            let background = if self.command_palette.is_some() { palette.selection } else { palette.panel };
+            self.view_quick_access(
+                layout.menu(MENUS.len() - 1).right() + 8.0,
+                bar.x - 8.0,
+                area,
+                frame,
+            );
+            let background = if self.command_palette.is_some() {
+                palette.selection
+            } else {
+                palette.panel
+            };
             let label = if bar.width >= 250.0 {
                 "Find or run a command  (Ctrl+K)"
             } else if bar.width >= 96.0 {
@@ -2059,8 +2225,18 @@ impl App {
             } else {
                 "Ctrl+K"
             };
-            self.chip(label, "command_bar", Msg::OpenPalette, bar, background, palette.text, frame);
-            self.tips.borrow_mut().push((bar, "Find a command (Ctrl+K)".into()));
+            self.chip(
+                label,
+                "command_bar",
+                Msg::OpenPalette,
+                bar,
+                background,
+                palette.text,
+                frame,
+            );
+            self.tips
+                .borrow_mut()
+                .push((bar, "Find a command (Ctrl+K)".into()));
         }
     }
 
@@ -2077,7 +2253,15 @@ impl App {
             let Some(command) = ribbon::registry_entry(id) else {
                 continue;
             };
-            self.chip("", id, Msg::Run(id), rect, palette.surface, palette.text, frame);
+            self.chip(
+                "",
+                id,
+                Msg::Run(id),
+                rect,
+                palette.surface,
+                palette.text,
+                frame,
+            );
             ribbon::draw_glyph(frame.painter(), glyph, rect, palette.text);
             self.tips
                 .borrow_mut()
@@ -2096,7 +2280,12 @@ impl App {
 
     fn view_ribbon_controls(&self, content: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
-        let row = Rect::new(content.x, content.y, content.width, chrome::RIBBON_TAB_ROW.min(content.height));
+        let row = Rect::new(
+            content.x,
+            content.y,
+            content.width,
+            chrome::RIBBON_TAB_ROW.min(content.height),
+        );
         frame.painter().fill_rect(row, palette.surface, 0.0);
         frame.painter().line(
             Position::new(row.x, row.bottom() - 0.5),
@@ -2116,9 +2305,21 @@ impl App {
         let rects = ribbon::tab_rects(self.workspace, row);
         for (index, (name, rect)) in ribbon::tabs(self.workspace).iter().zip(rects).enumerate() {
             let selected = index == active;
-            let background = if selected { palette.raised } else { palette.surface };
+            let background = if selected {
+                palette.raised
+            } else {
+                palette.surface
+            };
             let agent = RIBBON_TAB_IDS[index.min(RIBBON_TAB_IDS.len() - 1)];
-            self.chip(name, agent, Msg::RibbonTab(index), rect, background, palette.text, frame);
+            self.chip(
+                name,
+                agent,
+                Msg::RibbonTab(index),
+                rect,
+                background,
+                palette.text,
+                frame,
+            );
             if selected {
                 frame.painter().fill_rect(
                     Rect::new(rect.x, rect.bottom() - 2.0, rect.width, 2.0),
@@ -2140,13 +2341,26 @@ impl App {
             palette.border,
             1.0,
         );
-        let layout = ribbon::layout(self.workspace, self.ribbon_tab_name(), band, self.ribbon_scroll);
+        let layout = ribbon::layout(
+            self.workspace,
+            self.ribbon_tab_name(),
+            band,
+            self.ribbon_scroll,
+        );
         frame.painter().push_clip(layout.viewport);
         for (name, group) in &layout.groups {
             Label::new(*name)
                 .fg(palette.text_muted)
                 .text_size(11.0)
-                .render(Rect::new(group.x + 8.0, band.y + 50.0, (group.width - 16.0).max(0.0), 16.0), frame);
+                .render(
+                    Rect::new(
+                        group.x + 8.0,
+                        band.y + 50.0,
+                        (group.width - 16.0).max(0.0),
+                        16.0,
+                    ),
+                    frame,
+                );
         }
         for placed in layout.visible() {
             self.view_ribbon_button(&placed, frame);
@@ -2154,9 +2368,30 @@ impl App {
         frame.painter().pop_clip();
         if layout.overflow {
             let left = Rect::new(band.x, band.y, ribbon::ARROW_WIDTH, band.height);
-            let right = Rect::new(band.right() - ribbon::ARROW_WIDTH, band.y, ribbon::ARROW_WIDTH, band.height);
-            self.chip("<", "ribbon_scroll_left", Msg::RibbonScroll(-ribbon::SCROLL_STEP), left, palette.surface, palette.text, frame);
-            self.chip(">", "ribbon_scroll_right", Msg::RibbonScroll(ribbon::SCROLL_STEP), right, palette.surface, palette.text, frame);
+            let right = Rect::new(
+                band.right() - ribbon::ARROW_WIDTH,
+                band.y,
+                ribbon::ARROW_WIDTH,
+                band.height,
+            );
+            self.chip(
+                "<",
+                "ribbon_scroll_left",
+                Msg::RibbonScroll(-ribbon::SCROLL_STEP),
+                left,
+                palette.surface,
+                palette.text,
+                frame,
+            );
+            self.chip(
+                ">",
+                "ribbon_scroll_right",
+                Msg::RibbonScroll(ribbon::SCROLL_STEP),
+                right,
+                palette.surface,
+                palette.text,
+                frame,
+            );
         }
     }
 
@@ -2168,7 +2403,11 @@ impl App {
         let button = placed.button;
         let rect = placed.rect;
         let planned = matches!(button.binding, Binding::Planned { .. });
-        let colour = if planned { palette.disabled } else { palette.text };
+        let colour = if planned {
+            palette.disabled
+        } else {
+            palette.text
+        };
         let tip = ribbon::button_tooltip(button);
         self.tips.borrow_mut().push((rect, tip.clone()));
         if planned {
@@ -2178,7 +2417,15 @@ impl App {
                 .fg(palette.surface)
                 .render(rect, frame);
         } else {
-            self.chip("", button.id, Msg::Run(button.id), rect, palette.panel, palette.text, frame);
+            self.chip(
+                "",
+                button.id,
+                Msg::Run(button.id),
+                rect,
+                palette.panel,
+                palette.text,
+                frame,
+            );
         }
         ribbon::draw_glyph(
             frame.painter(),
@@ -2189,13 +2436,15 @@ impl App {
         let style = Style::new().text_size(11.0).resolved_text();
         let text = fit_title(frame.painter(), button.label, rect.width - 4.0);
         let width = frame.painter().measure_text(&text, &style).width;
-        Label::new(text)
-            .fg(colour)
-            .text_size(11.0)
-            .render(
-                Rect::new(rect.x + (rect.width - width) / 2.0, rect.y + 26.0, width + 2.0, 16.0),
-                frame,
-            );
+        Label::new(text).fg(colour).text_size(11.0).render(
+            Rect::new(
+                rect.x + (rect.width - width) / 2.0,
+                rect.y + 26.0,
+                width + 2.0,
+                16.0,
+            ),
+            frame,
+        );
     }
 
     /// The hover text of the toolbar or ribbon control under the pointer, drawn
@@ -2219,7 +2468,10 @@ impl App {
         Label::new(text.as_str())
             .fg(palette.text)
             .text_size(BODY_TEXT)
-            .render(Rect::new(panel.x + 6.0, panel.y, panel.width - 6.0, panel.height), frame);
+            .render(
+                Rect::new(panel.x + 6.0, panel.y, panel.width - 6.0, panel.height),
+                frame,
+            );
     }
 
     /// Run a ribbon button. Each one calls the same action a menu item or an
@@ -2240,10 +2492,14 @@ impl App {
             "cell_italic" => self.restyle(label, |look| flip(look, "italic")),
             "cell_strike" => self.restyle(label, |look| flip(look, "strike")),
             "cell_underline" => self.restyle(label, |look| {
-                let none = look["font"]["underline"].as_str().is_some_and(|value| value.eq_ignore_ascii_case("none"));
+                let none = look["font"]["underline"]
+                    .as_str()
+                    .is_some_and(|value| value.eq_ignore_ascii_case("none"));
                 look["font"]["underline"] = serde_json::json!(if none { "single" } else { "none" });
             }),
-            "cell_red_font" => self.restyle(label, |look| look["font"]["color"] = serde_json::json!(RED_FONT)),
+            "cell_red_font" => self.restyle(label, |look| {
+                look["font"]["color"] = serde_json::json!(RED_FONT)
+            }),
             "cell_yellow_fill" => self.restyle(label, |look| {
                 look["fill"] = serde_json::json!({"pattern": 1, "fg": YELLOW_FILL, "bg": "auto"});
             }),
@@ -2260,9 +2516,15 @@ impl App {
                     look["border"][edge] = serde_json::json!({"style": "none", "color": "auto"});
                 }
             }),
-            "cell_align_left" => self.restyle(label, |look| look["align"]["horizontal"] = serde_json::json!("left")),
-            "cell_align_centre" => self.restyle(label, |look| look["align"]["horizontal"] = serde_json::json!("center")),
-            "cell_align_right" => self.restyle(label, |look| look["align"]["horizontal"] = serde_json::json!("right")),
+            "cell_align_left" => self.restyle(label, |look| {
+                look["align"]["horizontal"] = serde_json::json!("left")
+            }),
+            "cell_align_centre" => self.restyle(label, |look| {
+                look["align"]["horizontal"] = serde_json::json!("center")
+            }),
+            "cell_align_right" => self.restyle(label, |look| {
+                look["align"]["horizontal"] = serde_json::json!("right")
+            }),
             "cell_wrap" => self.restyle(label, |look| flip_in(look, "align", "wrap")),
             "cell_num_general" => self.number_format(label, None),
             "cell_num_number" => self.number_format(label, Some("0.00")),
@@ -2270,19 +2532,29 @@ impl App {
             "cell_num_date" => self.number_format(label, Some("yyyy-mm-dd")),
             "cell_clear" => {
                 if let Some((sheet, row, column)) = self.active_cell() {
-                    self.spreadsheet_write(label, serde_json::json!({
-                        "command": "clear_cell", "sheet": sheet, "row": row, "column": column,
-                    }));
+                    self.spreadsheet_write(
+                        label,
+                        serde_json::json!({
+                            "command": "clear_cell", "sheet": sheet, "row": row, "column": column,
+                        }),
+                    );
                 }
             }
             "cell_insert_row" | "cell_insert_column" | "cell_delete_row" | "cell_delete_column" => {
                 if let Some((sheet, row, column)) = self.active_cell() {
-                    let (axis, at) = if id.ends_with("row") { ("row", row) } else { ("column", column) };
+                    let (axis, at) = if id.ends_with("row") {
+                        ("row", row)
+                    } else {
+                        ("column", column)
+                    };
                     let delete = id.starts_with("cell_delete");
-                    self.spreadsheet_write(label, serde_json::json!({
-                        "command": "structural_edit", "sheet": sheet,
-                        "edit": {"axis": axis, "delete": delete, "at": at, "count": 1},
-                    }));
+                    self.spreadsheet_write(
+                        label,
+                        serde_json::json!({
+                            "command": "structural_edit", "sheet": sheet,
+                            "edit": {"axis": axis, "delete": delete, "at": at, "count": 1},
+                        }),
+                    );
                 }
             }
             "cell_merge" | "cell_unmerge" => {
@@ -2299,21 +2571,38 @@ impl App {
                     self.status = "Select two or more cells to merge (Shift+arrows).".into();
                     return;
                 }
-                let command = if id == "cell_merge" { "merge_cells" } else { "unmerge_cells" };
-                self.spreadsheet_write(label, serde_json::json!({
-                    "command": command, "sheet": sheet, "range": name,
-                }));
+                let command = if id == "cell_merge" {
+                    "merge_cells"
+                } else {
+                    "unmerge_cells"
+                };
+                self.spreadsheet_write(
+                    label,
+                    serde_json::json!({
+                        "command": command, "sheet": sheet, "range": name,
+                    }),
+                );
             }
             "cell_add_sheet" => {
-                let names: Vec<String> = self.tabs.active()
+                let names: Vec<String> = self
+                    .tabs
+                    .active()
                     .and_then(|tab| tab.session()?.workbook())
-                    .map(|book| book.sheets.iter().map(|sheet| sheet.name.to_lowercase()).collect())
+                    .map(|book| {
+                        book.sheets
+                            .iter()
+                            .map(|sheet| sheet.name.to_lowercase())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let name = (names.len() + 1..)
                     .map(|n| format!("Sheet{n}"))
                     .find(|name| !names.contains(&name.to_lowercase()))
                     .unwrap_or_default();
-                self.spreadsheet_write(label, serde_json::json!({"command": "add_sheet", "name": name}));
+                self.spreadsheet_write(
+                    label,
+                    serde_json::json!({"command": "add_sheet", "name": name}),
+                );
             }
             "cell_rename_sheet" => self.begin_rename_sheet(),
             "cell_row_height" => self.begin_resize(irondocuments::sheet_edit::Axis::Row),
@@ -2328,25 +2617,35 @@ impl App {
             "cell_unhide_sheet" => self.begin_unhide(),
             "cell_delete_sheet" => {
                 if let Some((sheet, _, _)) = self.active_cell() {
-                    self.spreadsheet_write(label, serde_json::json!({"command": "remove_sheet", "sheet": sheet}));
+                    self.spreadsheet_write(
+                        label,
+                        serde_json::json!({"command": "remove_sheet", "sheet": sheet}),
+                    );
                 }
             }
-            "cell_recalc" => self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"})),
+            "cell_recalc" => {
+                self.spreadsheet_write(label, serde_json::json!({"command": "recalculate"}))
+            }
             "slide_notes" => self.begin_slide_edit(true),
             "slide_text_box" => self.add_text_box(),
             "slide_arrange" => self.begin_frame_geometry(),
             "slide_from_start" | "slide_from_current" => {
-                let has_slides = self.session().is_some_and(|session| !session.slides().is_empty());
+                let has_slides = self
+                    .session()
+                    .is_some_and(|session| !session.slides().is_empty());
                 if !has_slides {
                     self.status = "Open a slide deck first.".into();
                     return;
                 }
-                if id == "slide_from_start" && let Some(session) = self.session_mut() {
+                if id == "slide_from_start"
+                    && let Some(session) = self.session_mut()
+                {
                     session.go_to_page(1);
                 }
                 self.presenting = true;
             }
-            "slide_new" | "slide_duplicate" | "slide_delete" | "slide_move_up" | "slide_move_down" => self.slide_structure(id, label),
+            "slide_new" | "slide_duplicate" | "slide_delete" | "slide_move_up"
+            | "slide_move_down" => self.slide_structure(id, label),
             "doc_style_normal" => self.set_block_style(label, 0),
             "doc_style_heading_1" => self.set_block_style(label, 1),
             "doc_style_heading_2" => self.set_block_style(label, 2),
@@ -2361,22 +2660,38 @@ impl App {
             ),
             "doc_insert_heading_1" | "doc_insert_heading_2" | "doc_insert_heading_3" => {
                 let level = id.bytes().last().map_or(1, |digit| digit - b'0');
-                self.insert_typed_block(label, serde_json::json!(irondocuments::doc::Block::heading(level, "Heading")))
+                self.insert_typed_block(
+                    label,
+                    serde_json::json!(irondocuments::doc::Block::heading(level, "Heading")),
+                )
             }
-            "doc_insert_list" => self.insert_typed_block(label, serde_json::json!({
-                "block": "list",
-                "ordered": false,
-                "items": [{"blocks": [irondocuments::doc::Block::paragraph("List item")]}],
-            })),
-            "doc_page_break" => self.insert_typed_block(label, serde_json::json!({"block": "page_break"})),
-            "doc_divider" => self.insert_typed_block(label, serde_json::json!({"block": "divider"})),
-            "doc_insert_quote" => self.insert_typed_block(label, serde_json::json!({
-                "block": "quote",
-                "blocks": [irondocuments::doc::Block::paragraph("Quotation")],
-            })),
-            "doc_insert_code" => self.insert_typed_block(label, serde_json::json!({
-                "block": "code", "language": null, "text": "code",
-            })),
+            "doc_insert_list" => self.insert_typed_block(
+                label,
+                serde_json::json!({
+                    "block": "list",
+                    "ordered": false,
+                    "items": [{"blocks": [irondocuments::doc::Block::paragraph("List item")]}],
+                }),
+            ),
+            "doc_page_break" => {
+                self.insert_typed_block(label, serde_json::json!({"block": "page_break"}))
+            }
+            "doc_divider" => {
+                self.insert_typed_block(label, serde_json::json!({"block": "divider"}))
+            }
+            "doc_insert_quote" => self.insert_typed_block(
+                label,
+                serde_json::json!({
+                    "block": "quote",
+                    "blocks": [irondocuments::doc::Block::paragraph("Quotation")],
+                }),
+            ),
+            "doc_insert_code" => self.insert_typed_block(
+                label,
+                serde_json::json!({
+                    "block": "code", "language": null, "text": "code",
+                }),
+            ),
             _ => self.status = format!("{label} is not wired yet."),
         }
     }
@@ -2390,11 +2705,13 @@ impl App {
         };
         // The whole selection takes the look; a toggle follows the active cell.
         let range = match self.selection_range() {
-            Some((_, r)) if (r.first_row, r.first_column) != (r.last_row, r.last_column) => format!(
-                "{}:{}",
-                irondocuments::sheet::a1(r.first_row, r.first_column),
-                irondocuments::sheet::a1(r.last_row, r.last_column),
-            ),
+            Some((_, r)) if (r.first_row, r.first_column) != (r.last_row, r.last_column) => {
+                format!(
+                    "{}:{}",
+                    irondocuments::sheet::a1(r.first_row, r.first_column),
+                    irondocuments::sheet::a1(r.last_row, r.last_column),
+                )
+            }
             _ => irondocuments::sheet::a1(row, column),
         };
         let mut look = self.active_look();
@@ -2412,7 +2729,11 @@ impl App {
             "scope": {"scope": "cells", "range": range},
             "look": look,
         }]);
-        self.workbook_transaction(base, commands, format!("{label} applied to {range}. Undo reverts it."));
+        self.workbook_transaction(
+            base,
+            commands,
+            format!("{label} applied to {range}. Undo reverts it."),
+        );
     }
 
     /// Set the active cell's number format, by writing the cell's own value back
@@ -2426,20 +2747,29 @@ impl App {
         // transaction. Empty cells are left empty: a format is a property of
         // a cell that holds a value.
         let range = self.selection_range().map(|(_, range)| range);
-        let (first_row, first_column, last_row, last_column) = range.map_or(
-            (row, column, row, column),
-            |r| (r.first_row, r.first_column, r.last_row, r.last_column),
-        );
+        let (first_row, first_column, last_row, last_column) = range
+            .map_or((row, column, row, column), |r| {
+                (r.first_row, r.first_column, r.last_row, r.last_column)
+            });
         let format = match code {
             Some(code) => serde_json::json!(code),
             None => serde_json::Value::Null,
         };
         let mut commands = Vec::new();
-        if let Some(book) = self.session().and_then(Session::workbook).and_then(|book| book.sheets.get(sheet)) {
-            for cell in book.cells.iter().filter(|c| (first_row..=last_row).contains(&c.row) && (first_column..=last_column).contains(&c.column)) {
+        if let Some(book) = self
+            .session()
+            .and_then(Session::workbook)
+            .and_then(|book| book.sheets.get(sheet))
+        {
+            for cell in book.cells.iter().filter(|c| {
+                (first_row..=last_row).contains(&c.row)
+                    && (first_column..=last_column).contains(&c.column)
+            }) {
                 if let Ok(mut cell) = serde_json::to_value(cell) {
                     cell["number_format"] = format.clone();
-                    commands.push(serde_json::json!({"command": "set_cell", "sheet": sheet, "cell": cell}));
+                    commands.push(
+                        serde_json::json!({"command": "set_cell", "sheet": sheet, "cell": cell}),
+                    );
                 }
             }
         }
@@ -2469,9 +2799,13 @@ impl App {
     /// `execute_transaction` command as the person, so it is one undo step and
     /// the same call an agent proposes.
     fn slide_structure(&mut self, id: &str, label: &str) {
-        let Some(session) = self.session() else { return };
+        let Some(session) = self.session() else {
+            return;
+        };
         let slides = session.slides();
-        let Some(base) = self.base_revision() else { return };
+        let Some(base) = self.base_revision() else {
+            return;
+        };
         if slides.is_empty() {
             self.status = format!("{label}: open a slide deck first.");
             return;
@@ -2513,9 +2847,12 @@ impl App {
                 format!("Moved slide {} down.", index + 1),
             ),
         };
-        let result = self.run_for_person("execute_transaction", &serde_json::json!({
-            "base_revision": base, "commands": [command],
-        }));
+        let result = self.run_for_person(
+            "execute_transaction",
+            &serde_json::json!({
+                "base_revision": base, "commands": [command],
+            }),
+        );
         self.status = outcome(&result, done);
         if result.get("error").is_none() {
             self.run_for_person("goto_page", &serde_json::json!({"page": page}));
@@ -2539,27 +2876,44 @@ impl App {
         }
         let done = if commands[0]["command"] == "recalculate" {
             "Recalculated the workbook.".into()
-        } else if commands[0]["command"] == "move_sheet" || commands[0]["command"] == "set_sheet_hidden" {
+        } else if commands[0]["command"] == "move_sheet"
+            || commands[0]["command"] == "set_sheet_hidden"
+        {
             // These act on the sheet, not on a cell.
             format!("{label}: done. Undo reverts it.")
         } else {
-            format!("{label} applied to {}.", irondocuments::sheet::a1(row, column))
+            format!(
+                "{label} applied to {}.",
+                irondocuments::sheet::a1(row, column)
+            )
         };
         self.workbook_transaction(base, serde_json::json!(commands), done);
     }
 
-    fn workbook_transaction(&mut self, base: serde_json::Value, commands: serde_json::Value, done: String) {
-        if self.backend.is_some() && let Some(index) = self.tabs.active_index() {
+    fn workbook_transaction(
+        &mut self,
+        base: serde_json::Value,
+        commands: serde_json::Value,
+        done: String,
+    ) {
+        if self.backend.is_some()
+            && let Some(index) = self.tabs.active_index()
+        {
             self.submit_tab(index, Activity::Edit, None, move |session, _| {
-                let commands = serde_json::from_value(commands).map_err(|error| error.to_string())?;
-                session.apply_commands(ACTOR_USER, commands)
+                let commands =
+                    serde_json::from_value(commands).map_err(|error| error.to_string())?;
+                session
+                    .apply_commands(ACTOR_USER, commands)
                     .map(|_| done)
                     .map_err(|why| why.because)
             });
         } else {
-            let result = self.run_for_person("execute_transaction", &serde_json::json!({
-                "base_revision": base, "commands": commands,
-            }));
+            let result = self.run_for_person(
+                "execute_transaction",
+                &serde_json::json!({
+                    "base_revision": base, "commands": commands,
+                }),
+            );
             self.status = outcome(&result, done);
         }
     }
@@ -2571,10 +2925,15 @@ impl App {
             self.status = format!("{label}: select a block in the outline first.");
             return;
         };
-        let Some((id, block)) = self.session()
-            .filter(|session| session.format() != irondocuments::detect::Format::Pdf && session.typesetting_source().is_none())
+        let Some((id, block)) = self
+            .session()
+            .filter(|session| {
+                session.format() != irondocuments::detect::Format::Pdf
+                    && session.typesetting_source().is_none()
+            })
             .and_then(|session| session.editable_blocks(self.prose_section()))
-            .and_then(|blocks| blocks.into_iter().nth(index)) else {
+            .and_then(|blocks| blocks.into_iter().nth(index))
+        else {
             self.status = format!("{label}: the selected block is gone.");
             return;
         };
@@ -2587,7 +2946,10 @@ impl App {
             format!("{} {text}", "#".repeat(level))
         };
         let target = serde_json::json!({"counter": id.counter, "actor": id.actor});
-        let result = self.run_for_person("replace_block", &serde_json::json!({"target": target, "markdown": markdown}));
+        let result = self.run_for_person(
+            "replace_block",
+            &serde_json::json!({"target": target, "markdown": markdown}),
+        );
         self.status = outcome(&result, format!("{label} applied to the selected block."));
     }
 
@@ -2622,7 +2984,11 @@ impl App {
             return;
         };
         let (action, params, done) = if accept {
-            ("accept_proposal", serde_json::json!({"proposal": id}), "accepted")
+            (
+                "accept_proposal",
+                serde_json::json!({"proposal": id}),
+                "accepted",
+            )
         } else {
             (
                 "reject_proposal",
@@ -2665,7 +3031,8 @@ impl App {
     /// The revision on screen, as a token an edit can be checked against.
     fn base_revision(&self) -> Option<serde_json::Value> {
         self.session().map(|session| {
-            serde_json::to_value(irondocuments::command::revision(session.log())).unwrap_or_default()
+            serde_json::to_value(irondocuments::command::revision(session.log()))
+                .unwrap_or_default()
         })
     }
 
@@ -2684,25 +3051,51 @@ impl App {
             return;
         }
         let active = self.tabs.active_index();
-        let layout = chrome::TabLayout::new(area, self.tabs.len(), active.unwrap_or(0), TAB_IDS.len());
-        for (index, tab) in self.tabs.iter().enumerate().take(layout.end).skip(layout.first) {
+        let layout =
+            chrome::TabLayout::new(area, self.tabs.len(), active.unwrap_or(0), TAB_IDS.len());
+        for (index, tab) in self
+            .tabs
+            .iter()
+            .enumerate()
+            .take(layout.end)
+            .skip(layout.first)
+        {
             let rect = layout.tab(index);
             let slot = index % TAB_IDS.len();
             let selected = active == Some(index);
-            let background = if selected { palette.raised } else { palette.panel };
-            self.chip("", TAB_IDS[slot], Msg::ActivateTab(index), rect, background, palette.text, frame);
+            let background = if selected {
+                palette.raised
+            } else {
+                palette.panel
+            };
+            self.chip(
+                "",
+                TAB_IDS[slot],
+                Msg::ActivateTab(index),
+                rect,
+                background,
+                palette.text,
+                frame,
+            );
 
             // The title is left-aligned and cut with an ellipsis to the room
             // that is left, after the dirty dot and the close control.
             let close = Rect::new(rect.right() - 22.0, rect.y + 4.0, 18.0, rect.height - 8.0);
             let dot_x = close.x - 10.0;
             let close_visible = rect.width >= 64.0;
-            let title_room = if close_visible { (dot_x - rect.x - 20.0).max(0.0) } else { (rect.width - 12.0).max(0.0) };
+            let title_room = if close_visible {
+                (dot_x - rect.x - 20.0).max(0.0)
+            } else {
+                (rect.width - 12.0).max(0.0)
+            };
             let title = fit_title(frame.painter(), &tab.title(), title_room);
             Label::new(title)
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
-                .render(Rect::new(rect.x + 6.0, rect.y, title_room + 4.0, rect.height), frame);
+                .render(
+                    Rect::new(rect.x + 6.0, rect.y, title_room + 4.0, rect.height),
+                    frame,
+                );
             if tab.is_dirty() && close_visible {
                 frame.painter().fill_circle(
                     Position::new(dot_x, rect.y + rect.height / 2.0),
@@ -2712,7 +3105,15 @@ impl App {
             }
             // Registered after the tab, so over the tab's own area it wins.
             if close_visible {
-                self.chip("×", TAB_CLOSE_IDS[slot], Msg::CloseTabAt(index), close, background, palette.text_muted, frame);
+                self.chip(
+                    "×",
+                    TAB_CLOSE_IDS[slot],
+                    Msg::CloseTabAt(index),
+                    close,
+                    background,
+                    palette.text_muted,
+                    frame,
+                );
             }
             if selected {
                 frame.painter().fill_rect(
@@ -2724,8 +3125,20 @@ impl App {
         }
         if let Some([earlier, later]) = layout.arrows {
             for (glyph, id, tip, target, rect) in [
-                ("‹", "tabs_earlier", "Switch to an earlier tab", layout.first.checked_sub(1), earlier),
-                ("›", "tabs_later", "Switch to a later tab", (layout.end < self.tabs.len()).then_some(layout.end), later),
+                (
+                    "‹",
+                    "tabs_earlier",
+                    "Switch to an earlier tab",
+                    layout.first.checked_sub(1),
+                    earlier,
+                ),
+                (
+                    "›",
+                    "tabs_later",
+                    "Switch to a later tab",
+                    (layout.end < self.tabs.len()).then_some(layout.end),
+                    later,
+                ),
             ] {
                 if let Some(target) = target {
                     self.button(glyph, id, Msg::ActivateTab(target), rect, frame);
@@ -2744,10 +3157,15 @@ impl App {
         let entries = palette::filter(&state.query);
         let width = (window.width - 24.0).clamp(0.0, PALETTE_WIDTH);
         let top = window.y + chrome::MENU_HEIGHT + chrome::TAB_HEIGHT + 12.0;
-        let capacity = ((window.bottom() - top - 60.0) / MENU_ROW_HEIGHT).floor().max(1.0) as usize;
+        let capacity = ((window.bottom() - top - 60.0) / MENU_ROW_HEIGHT)
+            .floor()
+            .max(1.0) as usize;
         let count = entries.len().min(PALETTE_ROWS);
         let shown = count.min(capacity);
-        let first = state.selected.min(count.saturating_sub(1)).saturating_sub(shown.saturating_sub(1));
+        let first = state
+            .selected
+            .min(count.saturating_sub(1))
+            .saturating_sub(shown.saturating_sub(1));
         let panel = Rect::new(
             window.x + (window.width - width) / 2.0,
             top,
@@ -2812,7 +3230,10 @@ impl App {
                 Label::new(entry.shortcut)
                     .fg(palette.text_muted)
                     .text_size(12.0)
-                    .render(Rect::new(row.right() - 120.0, row.y, 110.0, row.height), frame);
+                    .render(
+                        Rect::new(row.right() - 120.0, row.y, 110.0, row.height),
+                        frame,
+                    );
             }
         }
     }
@@ -2820,10 +3241,7 @@ impl App {
     /// The Save / Discard / Cancel prompt for a tab with unsaved changes.
     fn view_close_prompt(&self, index: usize, window: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
-        let title = self
-            .tabs
-            .get(index)
-            .map_or_else(String::new, Tab::title);
+        let title = self.tabs.get(index).map_or_else(String::new, Tab::title);
         let panel = Rect::new(
             window.x + (window.width - 420.0) / 2.0,
             window.y + window.height / 2.0 - 70.0,
@@ -2837,11 +3255,17 @@ impl App {
             .fg(palette.text)
             .text_size(14.0)
             .bold()
-            .render(Rect::new(panel.x + 16.0, panel.y + 14.0, panel.width - 32.0, 22.0), frame);
+            .render(
+                Rect::new(panel.x + 16.0, panel.y + 14.0, panel.width - 32.0, 22.0),
+                frame,
+            );
         Label::new("Unsaved changes will be lost if you discard them.")
             .fg(palette.text_muted)
             .text_size(BODY_TEXT)
-            .render(Rect::new(panel.x + 16.0, panel.y + 40.0, panel.width - 32.0, 20.0), frame);
+            .render(
+                Rect::new(panel.x + 16.0, panel.y + 40.0, panel.width - 32.0, 20.0),
+                frame,
+            );
         let buttons = [
             ("Save", "close_save", CloseChoice::Save),
             ("Discard", "close_discard", CloseChoice::Discard),
@@ -2934,7 +3358,8 @@ impl App {
         let choices: Vec<_> = Mode::choices().collect();
         let area = frame.area;
         let capacity = ((area.height - chrome::MENU_HEIGHT - 12.0) / MENU_ROW_HEIGHT)
-            .floor().max(1.0) as usize;
+            .floor()
+            .max(1.0) as usize;
         let columns = choices.len().div_ceil(capacity);
         let rows = choices.len().div_ceil(columns);
         let cell = DROPDOWN_WIDTH.min((area.width - 12.0).max(1.0) / columns as f32);
@@ -2957,11 +3382,25 @@ impl App {
                 MENU_ROW_HEIGHT - 2.0,
             );
             let selected = theme == self.mode;
-            let background = if selected { palette.selection } else { palette.raised };
-            self.chip(theme.name(), theme.control_id(), Msg::ChooseTheme(theme), position, background, palette.text, frame);
+            let background = if selected {
+                palette.selection
+            } else {
+                palette.raised
+            };
+            self.chip(
+                theme.name(),
+                theme.control_id(),
+                Msg::ChooseTheme(theme),
+                position,
+                background,
+                palette.text,
+                frame,
+            );
             if position.width >= 190.0 {
                 let swatch = Rect::new(position.x + 8.0, position.y + 8.0, 12.0, 12.0);
-                frame.painter().fill_rect(swatch, Palette::for_mode(theme).accent, 3.0);
+                frame
+                    .painter()
+                    .fill_rect(swatch, Palette::for_mode(theme).accent, 3.0);
             }
         }
     }
@@ -2997,7 +3436,11 @@ impl App {
                     workspace.command_id(),
                     Msg::Run(workspace.command_id()),
                     button,
-                    if selected { palette.selection } else { palette.surface },
+                    if selected {
+                        palette.selection
+                    } else {
+                        palette.surface
+                    },
                     palette.text,
                     frame,
                 );
@@ -3054,7 +3497,10 @@ impl App {
         Label::new(text)
             .fg(palette.text)
             .text_size(BODY_TEXT)
-            .render(Rect::new(panel.x + 6.0, panel.y, panel.width - 6.0, panel.height), frame);
+            .render(
+                Rect::new(panel.x + 6.0, panel.y, panel.width - 6.0, panel.height),
+                frame,
+            );
     }
 
     /// The page, list or search results, inside the content region.
@@ -3088,26 +3534,29 @@ impl App {
             return;
         }
         match self.pane {
-            Pane::Page if self.session().and_then(Session::workbook).is_some() => self.view_sheet(inner, frame),
+            Pane::Page if self.session().and_then(Session::workbook).is_some() => {
+                self.view_sheet(inner, frame)
+            }
             Pane::Page => self.view_page(inner, frame),
             Pane::Outline => self.view_outline(inner, frame),
             Pane::Search => self.view_search(inner, frame),
         }
     }
 
-    fn view_document_toolbar(
-        &self,
-        area: Rect,
-        session: &Session,
-        frame: &mut Frame<'_>,
-    ) -> Rect {
+    fn view_document_toolbar(&self, area: Rect, session: &Session, frame: &mut Frame<'_>) -> Rect {
         frame.painter().fill_rect(area, self.palette().canvas, 0.0);
         let inner = area.inner(&Margin::uniform(16.0));
         let left = if let Some(format) = session.typesetting_source() {
             self.view_source_toolbar(inner, format, frame)
         } else if session.format() != irondocuments::detect::Format::Pdf && inner.width >= 94.0 {
             let button = Rect::new(inner.x, inner.y, 94.0, 28.0);
-            self.button("Edit text", "show_text_editor", Msg::EditPageText, button, frame);
+            self.button(
+                "Edit text",
+                "show_text_editor",
+                Msg::EditPageText,
+                button,
+                frame,
+            );
             94.0
         } else {
             0.0
@@ -3123,10 +3572,21 @@ impl App {
         if zoom_room >= zoom_width {
             let x = right - zoom_width;
             let zoom = session.zoom();
-            let fit = if (zoom - 1.0).abs() < 0.001 { "Fit page".into() } else { format!("{:.0}%", zoom * 100.0) };
+            let fit = if (zoom - 1.0).abs() < 0.001 {
+                "Fit page".into()
+            } else {
+                format!("{:.0}%", zoom * 100.0)
+            };
             for (label, id, message, tip, offset, width) in [
                 ("−", "page_zoom_out", Msg::ZoomOut, "Zoom out", 0.0, 28.0),
-                (fit.as_str(), "page_fit", Msg::FitPage, "Fit page to the viewport", 30.0, 68.0),
+                (
+                    fit.as_str(),
+                    "page_fit",
+                    Msg::FitPage,
+                    "Fit page to the viewport",
+                    30.0,
+                    68.0,
+                ),
                 ("+", "page_zoom_in", Msg::ZoomIn, "Zoom in", 100.0, 28.0),
             ] {
                 let button = Rect::new(x + offset, inner.y, width, 28.0);
@@ -3139,25 +3599,49 @@ impl App {
             let centered = inner.x + (inner.width - nav_width) / 2.0;
             let x = centered.clamp(start, (right - nav_width).max(start));
             for (glyph, id, message, tip, enabled, offset) in [
-                ("‹", "page_previous", Msg::PreviousPage, "Previous page", page > 1, 0.0),
-                ("›", "page_next", Msg::NextPage, "Next page", page < count, 116.0),
+                (
+                    "‹",
+                    "page_previous",
+                    Msg::PreviousPage,
+                    "Previous page",
+                    page > 1,
+                    0.0,
+                ),
+                (
+                    "›",
+                    "page_next",
+                    Msg::NextPage,
+                    "Next page",
+                    page < count,
+                    116.0,
+                ),
             ] {
                 let button = Rect::new(x + offset, inner.y, 28.0, 28.0);
                 if enabled {
                     self.button(glyph, id, message, button, frame);
                     self.tips.borrow_mut().push((button, tip.into()));
                 } else {
-                    Label::new(glyph).fg(self.palette().disabled).render(button, frame);
+                    Label::new(glyph)
+                        .fg(self.palette().disabled)
+                        .render(button, frame);
                 }
             }
             let text = format!("{page} / {count}");
             let style = Style::new().text_size(12.0).resolved_text();
             let width = frame.painter().measure_text(&text, &style).width;
             let label = Rect::new(x + 72.0 - width / 2.0 - 4.0, inner.y, width + 8.0, 28.0);
-            Label::new(text).agent_id("page_toolbar_position").fg(self.palette().text_muted)
-                .text_size(12.0).render(label, frame);
+            Label::new(text)
+                .agent_id("page_toolbar_position")
+                .fg(self.palette().text_muted)
+                .text_size(12.0)
+                .render(label, frame);
         }
-        Rect::new(inner.x, inner.y + 36.0, inner.width, (inner.height - 36.0).max(0.0))
+        Rect::new(
+            inner.x,
+            inner.y + 36.0,
+            inner.width,
+            (inner.height - 36.0).max(0.0),
+        )
     }
 
     /// The right-hand inspector: what is open, and whether it is saved.
@@ -3182,7 +3666,12 @@ impl App {
 
         let inner = area.inner(&Margin::uniform(16.0));
         self.view_side_tabs(Rect::new(inner.x, inner.y - 6.0, inner.width, 26.0), frame);
-        let body = Rect::new(inner.x, inner.y + 32.0, inner.width, (inner.height - 32.0).max(0.0));
+        let body = Rect::new(
+            inner.x,
+            inner.y + 32.0,
+            inner.width,
+            (inner.height - 32.0).max(0.0),
+        );
         match self.side_panel {
             SidePanel::Proposals => return self.view_proposals(body, frame),
             SidePanel::History => return self.view_history(body, frame),
@@ -3246,32 +3735,71 @@ impl App {
             Some(session) if self.active_cell().is_some() => {
                 let (sheet, row, column) = self.active_cell().unwrap();
                 let name = &session.workbook().unwrap().sheets[sheet].name;
-                format!("{}   {}   {}", name, irondocuments::sheet::a1(row, column), if session.is_dirty() { "Edited" } else { "Saved" })
+                format!(
+                    "{}   {}   {}",
+                    name,
+                    irondocuments::sheet::a1(row, column),
+                    if session.is_dirty() {
+                        "Edited"
+                    } else {
+                        "Saved"
+                    }
+                )
             }
             Some(session) if area.width < 580.0 => format!(
                 "{}/{} · {:.0}% · {}",
                 session.page(),
                 session.page_count(),
                 session.zoom() * 100.0,
-                if session.is_dirty() { "Edited" } else { "Saved" }
+                if session.is_dirty() {
+                    "Edited"
+                } else {
+                    "Saved"
+                }
             ),
             Some(session) => format!(
                 "Page {} of {}   {:.0}%   {}",
                 session.page(),
                 session.page_count(),
                 session.zoom() * 100.0,
-                if session.is_dirty() { "Edited" } else { "Saved" }
+                if session.is_dirty() {
+                    "Edited"
+                } else {
+                    "Saved"
+                }
             ),
             None => String::new(),
         };
-        let right_width = if position.is_empty() { 0.0 } else { (area.width * 0.48).min(348.0) };
-        let status = Rect::new(area.x + 12.0, area.y, (area.width - right_width - 32.0).max(0.0), area.height);
+        let right_width = if position.is_empty() {
+            0.0
+        } else {
+            (area.width * 0.48).min(348.0)
+        };
+        let status = Rect::new(
+            area.x + 12.0,
+            area.y,
+            (area.width - right_width - 32.0).max(0.0),
+            area.height,
+        );
         let text = fit_title(frame.painter(), &self.status, (status.width - 8.0).max(0.0));
-        Label::new(text).agent_id("status").fg(palette.text).text_size(12.0).render(status, frame);
+        Label::new(text)
+            .agent_id("status")
+            .fg(palette.text)
+            .text_size(12.0)
+            .render(status, frame);
         if right_width > 0.0 {
-            let information = Rect::new(area.right() - 12.0 - right_width, area.y, right_width, area.height);
+            let information = Rect::new(
+                area.right() - 12.0 - right_width,
+                area.y,
+                right_width,
+                area.height,
+            );
             let text = fit_title(frame.painter(), &position, (right_width - 8.0).max(0.0));
-            Label::new(text).agent_id("page_position").fg(palette.text_muted).text_size(12.0).render(information, frame);
+            Label::new(text)
+                .agent_id("page_position")
+                .fg(palette.text_muted)
+                .text_size(12.0)
+                .render(information, frame);
         }
     }
 
@@ -3284,7 +3812,11 @@ impl App {
         let icon_height = if compact { 0.0 } else { 48.0 };
         let heading_height = if compact { 38.0 } else { 42.0 };
         let button_height = if compact { 30.0 } else { 36.0 };
-        let controls_height = if horizontal { button_height } else { button_height * 2.0 + 8.0 };
+        let controls_height = if horizontal {
+            button_height
+        } else {
+            button_height * 2.0 + 8.0
+        };
         let height = padding_y * 2.0 + icon_height + heading_height + controls_height;
         let card = Rect::new(
             area.x + (area.width - width) / 2.0,
@@ -3303,7 +3835,12 @@ impl App {
             frame.painter().fill_rect(icon, palette.selection, 10.0);
             chrome::draw_workspace_icon(frame.painter(), self.workspace, icon, palette.accent_ink);
         }
-        let title = Rect::new(left - 4.0, top + icon_height, (width - padding * 2.0 + 8.0).max(0.0), 31.0);
+        let title = Rect::new(
+            left - 4.0,
+            top + icon_height,
+            (width - padding * 2.0 + 8.0).max(0.0),
+            31.0,
+        );
         Label::new("No files open")
             .agent_id("empty_state")
             .fg(palette.text)
@@ -3323,7 +3860,12 @@ impl App {
             button_height,
         );
         let create = if horizontal {
-            Rect::new(open.right() + 8.0, open.y, (room - 138.0).min(170.0), button_height)
+            Rect::new(
+                open.right() + 8.0,
+                open.y,
+                (room - 138.0).min(170.0),
+                button_height,
+            )
         } else {
             Rect::new(left, open.bottom() + 8.0, room, button_height)
         };
@@ -3333,8 +3875,18 @@ impl App {
             } else {
                 (palette.accent, palette.accent_text)
             };
-            self.chip("Open file", "empty_open", Msg::OpenDialog, open, fill, ink, frame);
-            self.tips.borrow_mut().push((open, "Open a file (Ctrl+O)".into()));
+            self.chip(
+                "Open file",
+                "empty_open",
+                Msg::OpenDialog,
+                open,
+                fill,
+                ink,
+                frame,
+            );
+            self.tips
+                .borrow_mut()
+                .push((open, "Open a file (Ctrl+O)".into()));
         }
         if let Some(create) = create.intersection(&area) {
             self.button(new_label, "empty_new", Msg::New(kind), create, frame);
@@ -3346,15 +3898,31 @@ impl App {
     /// allows. No chrome, no notes, no editing. False when there is no page to
     /// show, so the window draws as usual.
     fn view_present(&self, area: Rect, frame: &mut Frame<'_>) -> bool {
-        let Some(session) = self.session() else { return false };
-        let Ok(list) = session.display_list_view() else { return false };
-        frame.painter().fill_rect(area, Color::rgb(0.0, 0.0, 0.0), 0.0);
+        let Some(session) = self.session() else {
+            return false;
+        };
+        let Ok(list) = session.display_list_view() else {
+            return false;
+        };
+        frame
+            .painter()
+            .fill_rect(area, Color::rgb(0.0, 0.0, 0.0), 0.0);
         let transform = canvas::Transform::fit(&list, area, 1.0);
-        canvas::paint_page_in(frame.painter(), &list, transform, &[], session.fonts(), area);
+        canvas::paint_page_in(
+            frame.painter(),
+            &list,
+            transform,
+            &[],
+            session.fonts(),
+            area,
+        );
         Label::new(format!("{} / {}", session.page(), session.page_count()))
             .fg(Color::rgb(0.47, 0.47, 0.47))
             .text_size(12.0)
-            .render(Rect::new(area.right() - 80.0, area.bottom() - 20.0, 72.0, 16.0), frame);
+            .render(
+                Rect::new(area.right() - 80.0, area.bottom() - 20.0, 72.0, 16.0),
+                frame,
+            );
         true
     }
 
@@ -3382,8 +3950,16 @@ impl App {
                     session.fonts(),
                     area,
                 );
-                self.draw_page_marks(&list, transform, area, (session.page(), session.page_count()), session.page_layout(), frame);
-                if self.pane == Pane::Page && session.format() != irondocuments::detect::Format::Pdf {
+                self.draw_page_marks(
+                    &list,
+                    transform,
+                    area,
+                    (session.page(), session.page_count()),
+                    session.page_layout(),
+                    frame,
+                );
+                if self.pane == Pane::Page && session.format() != irondocuments::detect::Format::Pdf
+                {
                     self.view_page_editing(session, &list, transform, area, frame);
                     if self.inline_active() {
                         self.update_inline_view(session, area, list, textures);
@@ -3411,7 +3987,11 @@ impl App {
     ) -> canvas::Transform {
         let transform = canvas::Transform::fit(list, area.inner(&Margin::uniform(6.0)), zoom);
         let paper = transform.page_rect(list);
-        if paper.x >= area.x && paper.y >= area.y && paper.right() <= area.right() && paper.bottom() <= area.bottom() {
+        if paper.x >= area.x
+            && paper.y >= area.y
+            && paper.right() <= area.right()
+            && paper.bottom() <= area.bottom()
+        {
             let shadow = Rect::new(paper.x + 2.0, paper.y + 3.0, paper.width, paper.height);
             if let Some(visible) = shadow.intersection(&area) {
                 let mut colour = Color::BLACK;
@@ -3440,16 +4020,24 @@ impl App {
         area: Rect,
         frame: &mut Frame<'_>,
     ) {
-        let Some(page) = area.intersection(&transform.page_rect(list)) else { return };
+        let Some(page) = area.intersection(&transform.page_rect(list)) else {
+            return;
+        };
         let is_source = session.typesetting_source().is_some();
         let regions = session.edit_regions().iter().filter_map(|region| {
             let [left, bottom, right, top] = region.bounds;
             let a = transform.point(left, top);
             let b = transform.point(right, bottom);
             let rect = Rect::new(a.x, a.y, b.x - a.x, b.y - a.y);
-            rect.intersection(&area).map(|rect| (
-                rect, InlineTarget { section: region.section, block: Some(region.block) }
-            ))
+            rect.intersection(&area).map(|rect| {
+                (
+                    rect,
+                    InlineTarget {
+                        section: region.section,
+                        block: Some(region.block),
+                    },
+                )
+            })
         });
         self.layout_inline_rows(session.edit_regions(), list, transform, area, frame, false);
         self.inline_rows_page.set(session.page());
@@ -3458,28 +4046,65 @@ impl App {
         }
         let mut buttons = self.buttons.borrow_mut();
         if is_source {
-            buttons.push((page, Msg::EditInline(InlineTarget { section: 0, block: Some(0) })));
-        } else if session.edit_regions().is_empty() && session.editable_blocks(self.prose_section()).is_some_and(|blocks| blocks.is_empty()) {
-            buttons.push((page, Msg::EditInline(InlineTarget { section: self.prose_section(), block: None })));
+            buttons.push((
+                page,
+                Msg::EditInline(InlineTarget {
+                    section: 0,
+                    block: Some(0),
+                }),
+            ));
+        } else if session.edit_regions().is_empty()
+            && session
+                .editable_blocks(self.prose_section())
+                .is_some_and(|blocks| blocks.is_empty())
+        {
+            buttons.push((
+                page,
+                Msg::EditInline(InlineTarget {
+                    section: self.prose_section(),
+                    block: None,
+                }),
+            ));
         } else {
             buttons.extend(regions.map(|(rect, target)| (rect, Msg::EditInline(target))));
-            buttons.extend(self.inline_rows.borrow().iter().map(|row| {
-                (row.area, Msg::EditInline(row.target))
-            }));
+            buttons.extend(
+                self.inline_rows
+                    .borrow()
+                    .iter()
+                    .map(|row| (row.area, Msg::EditInline(row.target))),
+            );
         }
     }
 
-    fn view_source_toolbar(&self, area: Rect, format: irondocuments::detect::Format, frame: &mut Frame<'_>) -> f32 {
+    fn view_source_toolbar(
+        &self,
+        area: Rect,
+        format: irondocuments::detect::Format,
+        frame: &mut Frame<'_>,
+    ) -> f32 {
         let extension = format.extensions()[0];
         let mut used = 0.0;
         for (index, (label, id, message)) in [
             ("Edit source".into(), "edit_source", Msg::EditSource),
             ("Preview PDF".into(), "preview_source", Msg::PreviewSource),
-            (format!("Export .{extension}"), "export_source", Msg::Export(extension.into())),
-        ].into_iter().enumerate() {
+            (
+                format!("Export .{extension}"),
+                "export_source",
+                Msg::Export(extension.into()),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let x = area.x + index as f32 * 112.0;
             if x + 104.0 <= area.right() {
-                self.button(&label, id, message, Rect::new(x, area.y, 104.0, 28.0), frame);
+                self.button(
+                    &label,
+                    id,
+                    message,
+                    Rect::new(x, area.y, 104.0, 28.0),
+                    frame,
+                );
                 used = x + 104.0 - area.x;
             }
         }
@@ -3505,10 +4130,30 @@ impl App {
         )
         .split(area);
 
-        if self.session().is_some_and(|session| session.workbook().is_none() && session.format() != irondocuments::detect::Format::Pdf) {
-            self.button("Edit text", "edit_block", Msg::EditBlock(false), columns[0], frame);
-            self.button("Add paragraph", "add_paragraph", Msg::EditBlock(true), columns[1], frame);
-            self.button("Delete block", "delete_block", Msg::DeleteSelected, columns[2], frame);
+        if self.session().is_some_and(|session| {
+            session.workbook().is_none() && session.format() != irondocuments::detect::Format::Pdf
+        }) {
+            self.button(
+                "Edit text",
+                "edit_block",
+                Msg::EditBlock(false),
+                columns[0],
+                frame,
+            );
+            self.button(
+                "Add paragraph",
+                "add_paragraph",
+                Msg::EditBlock(true),
+                columns[1],
+                frame,
+            );
+            self.button(
+                "Delete block",
+                "delete_block",
+                Msg::DeleteSelected,
+                columns[2],
+                frame,
+            );
         }
         self.button(
             "Export .md",
@@ -3535,26 +4180,61 @@ impl App {
             return;
         };
         let preview = area.width >= 720.0;
-        let outline_width = if preview { area.width * 0.56 } else { area.width };
+        let outline_width = if preview {
+            area.width * 0.56
+        } else {
+            area.width
+        };
         let toolbar = Rect::new(area.x, area.y, area.width, 36.0);
         self.view_outline_actions(toolbar, frame);
-        let mut body = Rect::new(area.x, area.y + 40.0, area.width, (area.height - 40.0).max(0.0));
+        let mut body = Rect::new(
+            area.x,
+            area.y + 40.0,
+            area.width,
+            (area.height - 40.0).max(0.0),
+        );
         let section = self.prose_section();
         if session.section_count() > 1 {
-            let name = if session.is_presentation() { "Slide" } else { "Section" };
+            let name = if session.is_presentation() {
+                "Slide"
+            } else {
+                "Section"
+            };
             let info = format!("{name} {} of {}", section + 1, session.section_count());
-            Label::new(info).fg(palette.text).render(Rect::new(body.x + 40.0, body.y, 144.0, 28.0), frame);
+            Label::new(info)
+                .fg(palette.text)
+                .render(Rect::new(body.x + 40.0, body.y, 144.0, 28.0), frame);
             if section > 0 {
-                self.button("‹", "prev_section", Msg::SelectSection(section - 1), Rect::new(body.x, body.y, 32.0, 28.0), frame);
+                self.button(
+                    "‹",
+                    "prev_section",
+                    Msg::SelectSection(section - 1),
+                    Rect::new(body.x, body.y, 32.0, 28.0),
+                    frame,
+                );
             }
             if (section as usize + 1) < session.section_count() {
-                self.button("›", "next_section", Msg::SelectSection(section + 1), Rect::new(body.x + 184.0, body.y, 32.0, 28.0), frame);
+                self.button(
+                    "›",
+                    "next_section",
+                    Msg::SelectSection(section + 1),
+                    Rect::new(body.x + 184.0, body.y, 32.0, 28.0),
+                    frame,
+                );
             }
             body.y += 36.0;
             body.height = (body.height - 36.0).max(0.0);
         }
         if preview {
-            self.view_page(Rect::new(body.x + outline_width + 12.0, body.y, body.width - outline_width - 12.0, body.height), frame);
+            self.view_page(
+                Rect::new(
+                    body.x + outline_width + 12.0,
+                    body.y,
+                    body.width - outline_width - 12.0,
+                    body.height,
+                ),
+                frame,
+            );
         }
         let area = Rect::new(body.x, body.y, outline_width, body.height);
 
@@ -3565,16 +4245,34 @@ impl App {
         let blocks = session.editable_blocks(section).unwrap_or_default();
         frame.painter().fill_rect(area, palette.panel, 0.0);
         let rows = outline_rows(blocks.iter().map(|(_, block)| block));
-        let first = self.tabs.active().map_or(0, |tab| tab.outline_scroll).min(rows.len().saturating_sub(1));
+        let first = self
+            .tabs
+            .active()
+            .map_or(0, |tab| tab.outline_scroll)
+            .min(rows.len().saturating_sub(1));
         let selected = self.selected();
-        for (line, (index, (depth, heading, text))) in rows.into_iter().enumerate().skip(first).enumerate() {
+        for (line, (index, (depth, heading, text))) in
+            rows.into_iter().enumerate().skip(first).enumerate()
+        {
             let y = area.y + line as f32 * OUTLINE_ROW_HEIGHT;
             if y + OUTLINE_ROW_HEIGHT > area.bottom() {
                 break;
             }
             let row = Rect::new(area.x, y, area.width, OUTLINE_ROW_HEIGHT);
-            let background = if selected == Some(index) { palette.selection } else { palette.panel };
-            self.chip("", "outline", Msg::SelectBlock(index), row, background, palette.text, frame);
+            let background = if selected == Some(index) {
+                palette.selection
+            } else {
+                palette.panel
+            };
+            self.chip(
+                "",
+                "outline",
+                Msg::SelectBlock(index),
+                row,
+                background,
+                palette.text,
+                frame,
+            );
             // Attribution in the outline, because "who wrote this" is the
             // question a document edited by agents raises constantly.
             let text = match session.attribution(blocks[index].0) {
@@ -3585,7 +4283,11 @@ impl App {
             let width = (area.width - indent - 4.0).max(0.0);
             let text = fit_title(frame.painter(), &text, width);
             Label::new(text)
-                .fg(if heading { palette.text } else { palette.text_muted })
+                .fg(if heading {
+                    palette.text
+                } else {
+                    palette.text_muted
+                })
                 .text_size(BODY_TEXT)
                 .render(Rect::new(area.x + indent, y + 3.0, width, 18.0), frame);
         }
@@ -3736,7 +4438,9 @@ fn native_capabilities() -> serde_json::Value {
 /// not the `--flags` the window answers itself (such as `--capabilities`).
 fn export_bytes(session: &Session, to: &str) -> std::result::Result<Vec<u8>, String> {
     if to == "pdf" {
-        return session.original_pdf().map(<[u8]>::to_vec)
+        return session
+            .original_pdf()
+            .map(<[u8]>::to_vec)
             .ok_or_else(|| "PDF export requires a PDF document or compiled preview.".into());
     }
     match to {
@@ -3745,7 +4449,8 @@ fn export_bytes(session: &Session, to: &str) -> std::result::Result<Vec<u8>, Str
         "docx" => session.export_docx(),
         "pptx" => session.export_pptx(),
         _ => session.export(to).map(String::into_bytes),
-    }.map_err(|why| format!("Could not export: {why}"))
+    }
+    .map_err(|why| format!("Could not export: {why}"))
 }
 
 fn write_export(path: &Path, bytes: &[u8]) -> std::result::Result<String, String> {
@@ -3797,7 +4502,6 @@ fn main() -> std::result::Result<(), eframe::Error> {
         .run()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3805,12 +4509,17 @@ mod tests {
 
     #[test]
     fn the_export_dialog_names_what_docx_cannot_hold_and_writes_nothing() {
-        let session = Session::open_with_hint(b"Intro
+        let session = Session::open_with_hint(
+            b"Intro
 
 ---
 
 Outro
-".to_vec(), Some("a.md")).unwrap();
+"
+            .to_vec(),
+            Some("a.md"),
+        )
+        .unwrap();
         let why = export_bytes(&session, "docx").unwrap_err();
         assert!(why.contains("dividers") && why.contains("refused"), "{why}");
         // Formats that can hold it still export.
@@ -3843,7 +4552,8 @@ Outro
         assert!(result.get("error").is_none(), "{result}");
         assert!(reopened.session().unwrap().is_dirty());
         assert!(
-            reopened.session()
+            reopened
+                .session()
                 .unwrap()
                 .export("text")
                 .unwrap()
@@ -4126,10 +4836,7 @@ Outro
             position: Position::new(700.0, 500.0),
             modifiers: dewey::event::KeyModifiers::empty(),
         };
-        assert_eq!(
-            app.handle_event(Event::Mouse(click)),
-            Some(Msg::CloseMenu)
-        );
+        assert_eq!(app.handle_event(Event::Mouse(click)), Some(Msg::CloseMenu));
     }
 
     #[test]
@@ -4226,7 +4933,8 @@ Outro
     use irondoc_reader::tabs::DIRTY_CLOSE_REFUSAL;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let directory = std::env::temp_dir().join(format!("irondoc-g1-{name}-{}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("irondoc-g1-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         directory
@@ -4276,7 +4984,13 @@ Outro
 
         let _ = app.update(Msg::ActivateTab(0));
         assert!(app.tabs.get(0).unwrap().is_dirty());
-        assert!(app.session().unwrap().export("text").unwrap().contains("First tab edit."));
+        assert!(
+            app.session()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("First tab edit.")
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -4335,14 +5049,22 @@ Outro
         let _ = app.update(Msg::Save);
         assert_eq!(app.status, "Save cancelled.");
         let _ = app.update(Msg::Save);
-        assert!(app.status.contains("report.adf already exists"), "{}", app.status);
+        assert!(
+            app.status.contains("report.adf already exists"),
+            "{}",
+            app.status
+        );
         assert_eq!(std::fs::read(&sibling).unwrap(), b"someone else's");
         assert!(app.tabs.active().unwrap().is_dirty());
         let _ = app.update(Msg::Save);
         assert!(app.status.starts_with("Saved"), "{}", app.status);
         type_into_active(&mut app, "More.");
         let _ = app.update(Msg::Save);
-        assert!(app.status.starts_with("Saved"), "no dialog is left to answer: {}", app.status);
+        assert!(
+            app.status.starts_with("Saved"),
+            "no dialog is left to answer: {}",
+            app.status
+        );
         assert!(chosen.exists());
         assert_eq!(std::fs::read_to_string(&source).unwrap(), "# Title\n");
         let _ = std::fs::remove_dir_all(directory);
@@ -4374,10 +5096,15 @@ Outro
     fn reader_save_and_engine_save_of_the_same_session_give_identical_bytes() {
         let mut session = Session::create("document").unwrap();
         session
-            .insert_block(ACTOR_USER, None, irondocuments::doc::Block::paragraph("Shared."))
+            .insert_block(
+                ACTOR_USER,
+                None,
+                irondocuments::doc::Block::paragraph("Shared."),
+            )
             .unwrap();
         let reader_bytes = session.save().unwrap();
-        let editor = irondocuments::editing::Editor::open(&reader_bytes, Some("shared.adf")).unwrap();
+        let editor =
+            irondocuments::editing::Editor::open(&reader_bytes, Some("shared.adf")).unwrap();
         let engine_bytes = editor.save("shared.adf").unwrap();
         assert_eq!(reader_bytes, engine_bytes);
     }
@@ -4466,7 +5193,10 @@ Outro
         let mut app = App::new();
         app.pane = Pane::Search;
         assert_eq!(app.handle_event(ctrl(KeyCode::Char('s'))), Some(Msg::Save));
-        assert_eq!(app.handle_event(chord(KeyCode::Char('s'), KeyModifiers::NONE)), None);
+        assert_eq!(
+            app.handle_event(chord(KeyCode::Char('s'), KeyModifiers::NONE)),
+            None
+        );
     }
 
     /// The palette finds a command by typed words and Enter runs the match: Save
@@ -4479,7 +5209,10 @@ Outro
         let _ = app.update(Msg::New("document"));
         type_into_active(&mut app, "Via palette.");
 
-        assert_eq!(app.handle_event(ctrl(KeyCode::Char('k'))), Some(Msg::OpenPalette));
+        assert_eq!(
+            app.handle_event(ctrl(KeyCode::Char('k'))),
+            Some(Msg::OpenPalette)
+        );
         let _ = app.update(Msg::OpenPalette);
         for piece in ["save", " as"] {
             let _ = app.update(Msg::PaletteText(piece.into()));
@@ -4536,7 +5269,11 @@ mod interaction_tests {
 
     #[test]
     fn compact_window_keeps_menus_commands_and_open_tabs_reachable() {
-        let mut window = Window::sized(App::with_dialogs(Box::new(Scripted::default())), 420.0, 272.0);
+        let mut window = Window::sized(
+            App::with_dialogs(Box::new(Scripted::default())),
+            420.0,
+            272.0,
+        );
         for (menu, id) in MENUS {
             let control = window.rect_of(&Msg::OpenMenu(menu));
             assert_eq!(window.hits.hit_test(centre(control)), Some(id));
@@ -4589,9 +5326,9 @@ mod interaction_tests {
     fn document_toolbar_turns_pages_and_returns_to_fit_zoom() {
         let mut window = window();
         let text = "wide ".repeat(2000);
-        window.app.open_session(
-            Session::open_with_hint(text.into_bytes(), Some("story.md")).unwrap(),
-        );
+        window
+            .app
+            .open_session(Session::open_with_hint(text.into_bytes(), Some("story.md")).unwrap());
         window.draw();
         assert!(matches!(
             window.app.session().unwrap().display_list_view().unwrap(),
@@ -4613,12 +5350,25 @@ mod interaction_tests {
     fn clicking_the_page_edits_the_chosen_block_in_place() {
         let mut window = window();
         window.app.open_session(
-            Session::open_with_hint(b"# Title\n\nRepeated.\n\nRepeated.\n".to_vec(), Some("story.md")).unwrap(),
+            Session::open_with_hint(
+                b"# Title\n\nRepeated.\n\nRepeated.\n".to_vec(),
+                Some("story.md"),
+            )
+            .unwrap(),
         );
         window.draw();
-        let target = InlineTarget { section: 0, block: Some(2) };
-        let hit = window.app.buttons.borrow().iter()
-            .find(|(_, message)| *message == Msg::EditInline(target)).unwrap().0;
+        let target = InlineTarget {
+            section: 0,
+            block: Some(2),
+        };
+        let hit = window
+            .app
+            .buttons
+            .borrow()
+            .iter()
+            .find(|(_, message)| *message == Msg::EditInline(target))
+            .unwrap()
+            .0;
 
         window.click_at(centre(hit));
         assert_eq!(window.app.draft.as_ref().unwrap().inline, Some(target));
@@ -4630,7 +5380,15 @@ mod interaction_tests {
         assert!(export.contains("Repeated.\n\nRepeated. Edited. More."));
         assert!(window.app.draft.is_some());
         window.press(KeyCode::Char('z'), KeyModifiers::CONTROL);
-        assert!(!window.app.session().unwrap().export("markdown").unwrap().contains("Edited."));
+        assert!(
+            !window
+                .app
+                .session()
+                .unwrap()
+                .export("markdown")
+                .unwrap()
+                .contains("Edited.")
+        );
     }
 
     #[test]
@@ -4651,7 +5409,13 @@ mod interaction_tests {
         assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, 4);
         window.type_text("X");
         assert!(
-            window.app.session().unwrap().export("markdown").unwrap().contains("WWWWXiiii")
+            window
+                .app
+                .session()
+                .unwrap()
+                .export("markdown")
+                .unwrap()
+                .contains("WWWWXiiii")
         );
 
         let Some(RenderOp::Text { position, size, .. }) =
@@ -4681,8 +5445,13 @@ mod interaction_tests {
         window.draw();
 
         let lines = window.backend.find_text("wide wide");
-        let [RenderOp::Text { text: first_line, .. }, RenderOp::Text { position, size, .. }, ..] =
-            lines.as_slice()
+        let [
+            RenderOp::Text {
+                text: first_line, ..
+            },
+            RenderOp::Text { position, size, .. },
+            ..,
+        ] = lines.as_slice()
         else {
             panic!("expected at least two rendered lines");
         };
@@ -4690,17 +5459,32 @@ mod interaction_tests {
         let offset = first_end + 1 + "wide".len();
         let click = Position::new(position.x + size * 0.6 * 4.0, position.y + size * 0.5);
         window.click_at(click);
-        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, offset);
+        assert_eq!(
+            window.app.draft.as_ref().unwrap().base_caret().1.offset,
+            offset
+        );
         window.press(KeyCode::Up, KeyModifiers::empty());
         assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, 4);
         window.press(KeyCode::Down, KeyModifiers::empty());
-        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, offset);
+        assert_eq!(
+            window.app.draft.as_ref().unwrap().base_caret().1.offset,
+            offset
+        );
         window.press(KeyCode::Home, KeyModifiers::empty());
-        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, first_end + 1);
+        assert_eq!(
+            window.app.draft.as_ref().unwrap().base_caret().1.offset,
+            first_end + 1
+        );
         window.press(KeyCode::Left, KeyModifiers::empty());
-        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, first_end);
+        assert_eq!(
+            window.app.draft.as_ref().unwrap().base_caret().1.offset,
+            first_end
+        );
         window.press(KeyCode::Right, KeyModifiers::empty());
-        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, first_end + 1);
+        assert_eq!(
+            window.app.draft.as_ref().unwrap().base_caret().1.offset,
+            first_end + 1
+        );
         for _ in 0.."wide".len() {
             window.press(KeyCode::Right, KeyModifiers::empty());
         }
@@ -4708,20 +5492,29 @@ mod interaction_tests {
         let mut expected = text;
         expected.insert(offset, 'X');
         assert!(
-            window.app.session().unwrap().export("markdown").unwrap().contains(&expected)
+            window
+                .app
+                .session()
+                .unwrap()
+                .export("markdown")
+                .unwrap()
+                .contains(&expected)
         );
     }
 
     #[test]
     fn vertical_arrows_keep_the_column_through_shorter_paragraphs() {
         let mut window = window();
-        window.app.open_session(Session::open_with_hint(
-            b"WWWWWWWW\n\nHi\n\nWWWWWWWW".to_vec(), Some("story.md"),
-        ).unwrap());
+        window.app.open_session(
+            Session::open_with_hint(b"WWWWWWWW\n\nHi\n\nWWWWWWWW".to_vec(), Some("story.md"))
+                .unwrap(),
+        );
         window.draw();
         let Some(RenderOp::Text { position, size, .. }) =
             window.backend.find_text("WWWWWWWW").first().copied()
-        else { panic!("first paragraph was not painted"); };
+        else {
+            panic!("first paragraph was not painted");
+        };
         let click = Position::new(position.x + size * 0.6 * 6.0, position.y + size * 0.5);
         window.click_at(click);
         window.press(KeyCode::Down, KeyModifiers::empty());
@@ -4741,12 +5534,16 @@ mod interaction_tests {
     fn vertical_arrows_continue_into_the_neighboring_page() {
         let mut window = window();
         let text = "wide ".repeat(2000);
-        window.app.open_session(Session::open_with_hint(text.into_bytes(), Some("story.md")).unwrap());
+        window
+            .app
+            .open_session(Session::open_with_hint(text.into_bytes(), Some("story.md")).unwrap());
         window.draw();
         assert!(window.app.session().unwrap().page_count() > 1);
         let Some(RenderOp::Text { position, size, .. }) =
             window.backend.find_text("wide wide").last().copied()
-        else { panic!("first page was not painted"); };
+        else {
+            panic!("first page was not painted");
+        };
         let click = Position::new(position.x + size * 0.15, position.y + size * 0.5);
         window.click_at(click);
         let first_offset = window.app.draft.as_ref().unwrap().base_caret().1.offset;
@@ -4757,7 +5554,10 @@ mod interaction_tests {
         window.press(KeyCode::Up, KeyModifiers::empty());
         window.send(Event::Tick);
         assert_eq!(window.app.session().unwrap().page(), 1);
-        assert_eq!(window.app.draft.as_ref().unwrap().base_caret().1.offset, first_offset);
+        assert_eq!(
+            window.app.draft.as_ref().unwrap().base_caret().1.offset,
+            first_offset
+        );
         window.press(KeyCode::End, KeyModifiers::empty());
         window.press(KeyCode::Right, KeyModifiers::empty());
         window.send(Event::Tick);
@@ -4771,14 +5571,18 @@ mod interaction_tests {
     fn the_inline_caret_blinks_and_shows_again_after_input() {
         use std::time::{Duration, Instant};
         let mut window = window();
-        window.app.open_session(Session::open_with_hint(b"A paragraph.".to_vec(), Some("story.md")).unwrap());
+        window.app.open_session(
+            Session::open_with_hint(b"A paragraph.".to_vec(), Some("story.md")).unwrap(),
+        );
         window.draw();
         window.click(Msg::EditPageText);
         let caret_drawn = |window: &Window| {
-            window.backend.ops().iter().any(|op| matches!(
-                op, RenderOp::FillRect { rect, color, .. }
-                    if rect.width == 1.5 && *color == window.app.palette().accent
-            ))
+            window.backend.ops().iter().any(|op| {
+                matches!(
+                    op, RenderOp::FillRect { rect, color, .. }
+                        if rect.width == 1.5 && *color == window.app.palette().accent
+                )
+            })
         };
         assert!(caret_drawn(&window));
         window.app.caret_blink_started = Instant::now() - Duration::from_millis(600);
@@ -4799,9 +5603,15 @@ mod interaction_tests {
         window.draw();
         assert_eq!(Mode::choices().count(), 18);
         for theme in Mode::choices() {
-            assert!(window.drawn_exactly(theme.name()), "missing {}", theme.name());
+            assert!(
+                window.drawn_exactly(theme.name()),
+                "missing {}",
+                theme.name()
+            );
         }
-        let tokyo = Mode::choices().find(|theme| theme.name() == "Tokyo Night").unwrap();
+        let tokyo = Mode::choices()
+            .find(|theme| theme.name() == "Tokyo Night")
+            .unwrap();
         window.click(Msg::ChooseTheme(tokyo));
         assert_eq!(window.app.palette().window, Color::hex("#1a1b26"));
         assert_eq!(window.app.palette().accent, Color::hex("#7aa2f7"));
@@ -4810,12 +5620,18 @@ mod interaction_tests {
     #[test]
     fn view_options_show_pagination_margins_and_page_size_on_request() {
         let mut window = window();
-        window.app.open_session(Session::open_with_hint(b"A paragraph.".to_vec(), Some("story.md")).unwrap());
+        window.app.open_session(
+            Session::open_with_hint(b"A paragraph.".to_vec(), Some("story.md")).unwrap(),
+        );
         window.draw();
         assert!(!window.drawn_exactly("Page 1 of 1"));
         assert!(!window.drawn_exactly("Page size"));
 
-        for id in ["toggle_page_numbers", "toggle_margin_guides", "toggle_document_details"] {
+        for id in [
+            "toggle_page_numbers",
+            "toggle_margin_guides",
+            "toggle_document_details",
+        ] {
             window.app.update(Msg::Run(id));
         }
         window.draw();
@@ -4834,7 +5650,11 @@ mod interaction_tests {
         let mut window = window();
         window.app.update(Msg::New("document"));
         window.app.open_session(
-            Session::open_with_hint(b"First paragraph.\n\nSecond paragraph.".to_vec(), Some("story.md")).unwrap(),
+            Session::open_with_hint(
+                b"First paragraph.\n\nSecond paragraph.".to_vec(),
+                Some("story.md"),
+            )
+            .unwrap(),
         );
         window.app.backend = Some(Backend::start().unwrap());
         window.app.inspector_open = true;
@@ -4842,27 +5662,39 @@ mod interaction_tests {
         let toolbar = window.rect_of(&Msg::EditPageText);
         let shell = chrome::shell(window.backend.area(), true);
         let chrome_labels = |window: &Window| {
-            window.backend.ops().iter().filter_map(|op| match op {
-                RenderOp::Text { position, text, .. }
-                    if position.y < toolbar.bottom() + 8.0
-                        || position.y >= shell.status.y
-                        || position.x >= shell.inspector.x =>
-                {
-                    Some((text.clone(), *position))
-                }
-                _ => None,
-            }).collect::<Vec<_>>()
+            window
+                .backend
+                .ops()
+                .iter()
+                .filter_map(|op| match op {
+                    RenderOp::Text { position, text, .. }
+                        if position.y < toolbar.bottom() + 8.0
+                            || position.y >= shell.status.y
+                            || position.x >= shell.inspector.x =>
+                    {
+                        Some((text.clone(), *position))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
         let (started, waiting) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
-        assert!(window.app.submit_tab(0, Activity::LiveEdit, None, move |_, _| {
-            started.send(()).unwrap();
-            blocked.recv_timeout(Duration::from_secs(10)).unwrap();
-            Ok(String::new())
-        }));
+        assert!(
+            window
+                .app
+                .submit_tab(0, Activity::LiveEdit, None, move |_, _| {
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(10)).unwrap();
+                    Ok(String::new())
+                })
+        );
         waiting.recv_timeout(Duration::from_secs(10)).unwrap();
 
-        window.click(Msg::EditInline(InlineTarget { section: 0, block: Some(0) }));
+        window.click(Msg::EditInline(InlineTarget {
+            section: 0,
+            block: Some(0),
+        }));
         window.press(KeyCode::End, KeyModifiers::empty());
         let chrome_before = chrome_labels(&window);
         window.type_text(" Live.");
@@ -4872,17 +5704,21 @@ mod interaction_tests {
         let surrounding = window.drawn_exactly("Second paragraph.");
         let old = window.drawn_exactly("First paragraph.");
         let next_paragraph_y = |window: &Window| {
-            window.backend.find_text("Second paragraph.").into_iter().find_map(|op| {
-                match op {
+            window
+                .backend
+                .find_text("Second paragraph.")
+                .into_iter()
+                .find_map(|op| match op {
                     RenderOp::Text { position, .. } => Some(position.y),
                     _ => None,
-                }
-            })
+                })
         };
         let before_wrap = next_paragraph_y(&window);
         window.type_text(&(" wrapping test".repeat(24) + " tail marker."));
         let wrapped = window.drawn("tail marker.")
-            && next_paragraph_y(&window).zip(before_wrap).is_some_and(|(after, before)| after > before);
+            && next_paragraph_y(&window)
+                .zip(before_wrap)
+                .is_some_and(|(after, before)| after > before);
         let chrome_after = chrome_labels(&window);
         let toolbar_hit = window.hits.hit_test(centre(toolbar)).map(str::to_owned);
         release.send(()).unwrap();
@@ -4893,7 +5729,11 @@ mod interaction_tests {
         assert!(!old);
         assert!(wrapped);
         assert!(chrome_before.iter().any(|(label, _)| label == "Details"));
-        assert!(chrome_before.iter().any(|(label, _)| label.starts_with("Page 1 of ")));
+        assert!(
+            chrome_before
+                .iter()
+                .any(|(label, _)| label.starts_with("Page 1 of "))
+        );
         assert_eq!(chrome_before, chrome_after);
         assert_eq!(toolbar_hit.as_deref(), Some("show_text_editor"));
     }
@@ -4902,7 +5742,8 @@ mod interaction_tests {
     fn the_source_editor_preserves_format_after_an_adf_save_and_reopen() {
         let mut window = window();
         let source = "= Original\r\n\r\nUnicode: λ\r\n";
-        let session = Session::open_with_hint(source.as_bytes().to_vec(), Some("example.typ")).unwrap();
+        let session =
+            Session::open_with_hint(source.as_bytes().to_vec(), Some("example.typ")).unwrap();
         window.app.open_session(session);
         assert_eq!(window.app.export_target(), "typ");
         assert_eq!(window.app.session().unwrap().export("typ").unwrap(), source);
@@ -4911,11 +5752,17 @@ mod interaction_tests {
         window.press(KeyCode::Char('a'), KeyModifiers::CONTROL);
         window.type_text("= Edited λ");
         window.press(KeyCode::Enter, KeyModifiers::CONTROL);
-        assert_eq!(window.app.session().unwrap().export("typ").unwrap(), "= Edited λ");
+        assert_eq!(
+            window.app.session().unwrap().export("typ").unwrap(),
+            "= Edited λ"
+        );
 
         let snapshot = window.app.session_mut().unwrap().save().unwrap();
         let reopened = Session::open(snapshot).unwrap();
-        assert_eq!(reopened.typesetting_source(), Some(irondocuments::detect::Format::Typst));
+        assert_eq!(
+            reopened.typesetting_source(),
+            Some(irondocuments::detect::Format::Typst)
+        );
         assert_eq!(reopened.export("typ").unwrap(), "= Edited λ");
     }
 
@@ -4961,7 +5808,16 @@ mod interaction_tests {
         irondocuments::doc::block_text_into(&blocks[0].1, &mut text);
         assert_eq!(text.trim(), "After");
         window.press(KeyCode::Char('z'), KeyModifiers::CONTROL);
-        assert_eq!(window.app.session().unwrap().export("markdown").unwrap().trim(), "# Before");
+        assert_eq!(
+            window
+                .app
+                .session()
+                .unwrap()
+                .export("markdown")
+                .unwrap()
+                .trim(),
+            "# Before"
+        );
     }
 
     #[test]
@@ -5012,7 +5868,10 @@ mod interaction_tests {
         fn send(&mut self, event: Event) {
             if let Some(msg) = self.app.handle_event(event) {
                 let command = self.app.update(msg);
-                assert!(matches!(command, Command::None), "an update asked for a side effect");
+                assert!(
+                    matches!(command, Command::None),
+                    "an update asked for a side effect"
+                );
             }
             self.draw();
         }
@@ -5072,17 +5931,17 @@ mod interaction_tests {
 
         /// Some text drawn that is exactly `text`.
         fn drawn_exactly(&self, text: &str) -> bool {
-            self.backend
-                .ops()
-                .iter()
-                .any(|op| matches!(op, RenderOp::Text { text: drawn, .. } if drawn.as_str() == text))
+            self.backend.ops().iter().any(
+                |op| matches!(op, RenderOp::Text { text: drawn, .. } if drawn.as_str() == text),
+            )
         }
 
         /// Whether a label containing `needle` starts inside `rect`.
         fn label_inside(&self, needle: &str, rect: Rect) -> bool {
-            self.backend.find_text(needle).iter().any(|op| {
-                matches!(op, RenderOp::Text { position, .. } if rect.contains(*position))
-            })
+            self.backend
+                .find_text(needle)
+                .iter()
+                .any(|op| matches!(op, RenderOp::Text { position, .. } if rect.contains(*position)))
         }
 
         fn filled(&self, rect: Rect, color: Color) -> bool {
@@ -5144,7 +6003,10 @@ mod interaction_tests {
         let mut sheets = vec![data];
         sheets.extend((2..=20).map(|n| Sheet::new(format!("Tab{n}"))));
         let bytes = irondocuments::adf::write::AdfWriter::new().write_workbook(
-            &Workbook { sheets, ..Default::default() },
+            &Workbook {
+                sheets,
+                ..Default::default()
+            },
             &irondocuments::doc::SemanticDoc::default(),
             "adf",
         );
@@ -5159,7 +6021,13 @@ mod interaction_tests {
         let at = chrome::shell(w.app.last_area.get(), w.app.inspector_open).content;
         let middle = Position::new(at.x + at.width / 2.0, at.y + at.height / 2.0);
         w.mouse(MouseEventKind::Move, middle);
-        w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: -1.0 }, middle);
+        w.mouse(
+            MouseEventKind::Scroll {
+                delta_x: 0.0,
+                delta_y: -1.0,
+            },
+            middle,
+        );
         assert_eq!(origin(&w), (3, 0));
         assert_eq!(selected(&w), Some((0, 0)));
         // `item0` stays in the formula bar, so row two stands for the rows gone.
@@ -5173,7 +6041,11 @@ mod interaction_tests {
         }
         assert_eq!(selected(&w), Some((10_000, 0)));
         assert!(w.drawn_exactly("item9999") && w.drawn_exactly("A"));
-        assert!(w.app.buttons.borrow().len() < 600, "{}", w.app.buttons.borrow().len());
+        assert!(
+            w.app.buttons.borrow().len() < 600,
+            "{}",
+            w.app.buttons.borrow().len()
+        );
         // One row up stays inside the window; the grid does not jump.
         let before = origin(&w);
         let _ = w.app.update(Msg::MoveCell(-1, 0));
@@ -5207,7 +6079,10 @@ mod interaction_tests {
     fn a_menu_title_opens_its_dropdown_and_a_second_click_closes_it() {
         let mut w = window();
         let title = w.rect_of(&Msg::OpenMenu("File"));
-        assert!(w.label_inside("File", title), "the File label is drawn inside its control");
+        assert!(
+            w.label_inside("File", title),
+            "the File label is drawn inside its control"
+        );
         assert!(!w.drawn("Save As..."));
 
         w.click(Msg::OpenMenu("File"));
@@ -5251,12 +6126,21 @@ mod interaction_tests {
 
         w.click(Msg::OpenMenu("File"));
         w.click(Msg::Run("save_as"));
-        assert!(saved.exists(), "Save As wrote the path the dialog chose: {}", w.app.status);
+        assert!(
+            saved.exists(),
+            "Save As wrote the path the dialog chose: {}",
+            w.app.status
+        );
         assert!(w.app.status.starts_with("Saved"), "{}", w.app.status);
 
         w.click(Msg::OpenMenu("File"));
         w.click(Msg::Run("open"));
-        assert_eq!(w.app.tabs.len(), 2, "Open added the chosen file: {}", w.app.status);
+        assert_eq!(
+            w.app.tabs.len(),
+            2,
+            "Open added the chosen file: {}",
+            w.app.status
+        );
         assert_eq!(w.app.tabs.active_index(), Some(1));
 
         // A cancelled dialog changes nothing.
@@ -5280,7 +6164,10 @@ mod interaction_tests {
         assert_eq!(w.app.command_palette.as_ref().unwrap().query, "undo");
         assert!(w.drawn("> undo"));
         assert!(w.drawn("Undo"));
-        assert!(!w.drawn("Save As..."), "entries that do not match are not drawn");
+        assert!(
+            !w.drawn("Save As..."),
+            "entries that do not match are not drawn"
+        );
 
         w.type_text("zzz");
         assert!(w.drawn("No command matches"));
@@ -5299,7 +6186,10 @@ mod interaction_tests {
         assert_eq!(w.app.command_palette.as_ref().unwrap().selected, 1);
         w.press(KeyCode::Enter, KeyModifiers::empty());
 
-        assert!(w.app.command_palette.is_none(), "running an entry closes the palette");
+        assert!(
+            w.app.command_palette.is_none(),
+            "running an entry closes the palette"
+        );
         assert_eq!(w.app.tabs.len(), 1);
         assert!(
             w.app.session().unwrap().workbook().is_some(),
@@ -5322,7 +6212,11 @@ mod interaction_tests {
 
         let status = w.app.status.clone();
         w.click_at(centre(chrome::rail_button(rail, 2)));
-        assert_eq!(w.app.workspace, Workspace::Spreadsheets, "disabled Notes does nothing");
+        assert_eq!(
+            w.app.workspace,
+            Workspace::Spreadsheets,
+            "disabled Notes does nothing"
+        );
         assert_eq!(w.app.status, status);
     }
 
@@ -5332,13 +6226,19 @@ mod interaction_tests {
         let rail = chrome::shell(w.backend.area(), w.app.inspector_open).rail;
 
         w.move_to(centre(chrome::rail_button(rail, 1)));
-        assert!(w.drawn_exactly("Spreadsheets"), "an enabled icon shows its workspace name");
+        assert!(
+            w.drawn_exactly("Spreadsheets"),
+            "an enabled icon shows its workspace name"
+        );
 
         w.move_to(centre(chrome::rail_button(rail, 2)));
         assert!(w.drawn_exactly("Notes is not available yet"));
 
         w.move_to(Position::new(800.0, 400.0));
-        assert!(!w.drawn_exactly("Spreadsheets"), "the tip goes when the pointer leaves");
+        assert!(
+            !w.drawn_exactly("Spreadsheets"),
+            "the tip goes when the pointer leaves"
+        );
     }
 
     #[test]
@@ -5372,7 +6272,10 @@ mod interaction_tests {
 
         w.click(Msg::CloseTabAt(0));
         assert_eq!(w.app.confirm_close, Some(0));
-        assert!(w.drawn("Save changes to"), "the Save / Discard / Cancel prompt is drawn");
+        assert!(
+            w.drawn("Save changes to"),
+            "the Save / Discard / Cancel prompt is drawn"
+        );
         assert_eq!(w.app.tabs.len(), 2, "nothing closes before the answer");
 
         w.click(Msg::ConfirmClose(CloseChoice::Discard));
@@ -5456,7 +6359,11 @@ mod interaction_tests {
         new_document(&mut w);
         assert_eq!(w.app.tabs.active_index(), Some(1));
         w.press(KeyCode::Tab, ctrl);
-        assert_eq!(w.app.tabs.active_index(), Some(0), "Ctrl+Tab moves on, wrapping");
+        assert_eq!(
+            w.app.tabs.active_index(),
+            Some(0),
+            "Ctrl+Tab moves on, wrapping"
+        );
 
         w.press(KeyCode::Char('w'), ctrl);
         assert_eq!(w.app.tabs.len(), 1, "Ctrl+W closes a clean tab");
@@ -5464,7 +6371,11 @@ mod interaction_tests {
         edit_active(&mut w.app, "Dirty now.");
         w.draw();
         w.press(KeyCode::Char('w'), ctrl);
-        assert_eq!(w.app.confirm_close, Some(0), "Ctrl+W on a dirty tab asks first");
+        assert_eq!(
+            w.app.confirm_close,
+            Some(0),
+            "Ctrl+W on a dirty tab asks first"
+        );
         w.press(KeyCode::Esc, KeyModifiers::empty());
         assert!(w.app.confirm_close.is_none());
         assert_eq!(w.app.tabs.len(), 1);
@@ -5479,20 +6390,33 @@ mod interaction_tests {
         assert!(!w.filled(edit, palette.hover));
 
         w.move_to(centre(edit));
-        assert!(w.filled(edit, palette.hover), "a hovered title is drawn in the hover colour");
+        assert!(
+            w.filled(edit, palette.hover),
+            "a hovered title is drawn in the hover colour"
+        );
 
         w.click(Msg::OpenMenu("Edit"));
-        assert!(w.filled(edit, palette.selection), "an open title keeps the selection colour");
+        assert!(
+            w.filled(edit, palette.selection),
+            "an open title keeps the selection colour"
+        );
         assert!(!w.filled(edit, palette.hover));
 
         w.move_to(Position::new(800.0, 400.0));
         w.click_at(Position::new(800.0, 400.0));
-        assert!(!w.filled(edit, palette.selection), "closing the menu clears the open state");
+        assert!(
+            !w.filled(edit, palette.selection),
+            "closing the menu clears the open state"
+        );
     }
 
     /// The window at the smaller held size, where the ribbon collapses.
     fn small() -> Window {
-        Window::sized(App::with_dialogs(Box::new(Scripted::default())), 900.0, 600.0)
+        Window::sized(
+            App::with_dialogs(Box::new(Scripted::default())),
+            900.0,
+            600.0,
+        )
     }
 
     /// A new spreadsheet, made from the Insert menu as a person would.
@@ -5506,7 +6430,12 @@ mod interaction_tests {
     fn ribbon_button_rect(w: &Window, id: &str) -> Rect {
         let content = chrome::shell(w.backend.area(), w.app.inspector_open).content;
         let band = chrome::ribbon_group_band(content);
-        let layout = ribbon::layout(w.app.workspace, w.app.ribbon_tab_name(), band, w.app.ribbon_scroll);
+        let layout = ribbon::layout(
+            w.app.workspace,
+            w.app.ribbon_tab_name(),
+            band,
+            w.app.ribbon_scroll,
+        );
         layout
             .buttons
             .iter()
@@ -5519,7 +6448,12 @@ mod interaction_tests {
     /// with the arrow.
     fn reveal(w: &mut Window, id: &'static str) {
         for _ in 0..40 {
-            if w.app.buttons.borrow().iter().any(|(_, msg)| *msg == Msg::Run(id)) {
+            if w.app
+                .buttons
+                .borrow()
+                .iter()
+                .any(|(_, msg)| *msg == Msg::Run(id))
+            {
                 return;
             }
             w.click(Msg::RibbonScroll(ribbon::SCROLL_STEP));
@@ -5535,22 +6469,40 @@ mod interaction_tests {
 
         w.click(Msg::RibbonTab(3));
         assert_eq!(w.app.ribbon_tab_name(), "Review");
-        assert!(w.drawn_exactly("Proofing"), "the Review groups replace Home's");
+        assert!(
+            w.drawn_exactly("Proofing"),
+            "the Review groups replace Home's"
+        );
         assert!(!w.drawn_exactly("Clipboard"));
-        assert!(w.app.buttons.borrow().iter().any(|(_, msg)| *msg == Msg::Run("doc_accept")));
+        assert!(
+            w.app
+                .buttons
+                .borrow()
+                .iter()
+                .any(|(_, msg)| *msg == Msg::Run("doc_accept"))
+        );
     }
 
     #[test]
     fn a_collapsed_ribbon_is_its_tabs_and_a_tab_opens_its_groups_as_a_drop_down() {
         let mut w = small();
         assert!(!w.app.ribbon_expanded(), "900 by 600 collapses the ribbon");
-        assert!(!w.drawn_exactly("Clipboard"), "no group band while collapsed");
+        assert!(
+            !w.drawn_exactly("Clipboard"),
+            "no group band while collapsed"
+        );
         assert!(w.drawn_exactly("Home"), "the tab row is still drawn");
 
         w.click(Msg::RibbonTab(0));
-        assert!(w.drawn_exactly("Clipboard"), "the active tab opens its groups");
+        assert!(
+            w.drawn_exactly("Clipboard"),
+            "the active tab opens its groups"
+        );
         w.click(Msg::RibbonTab(0));
-        assert!(!w.drawn_exactly("Clipboard"), "clicking the open tab closes its groups");
+        assert!(
+            !w.drawn_exactly("Clipboard"),
+            "clicking the open tab closes its groups"
+        );
 
         w.click(Msg::RibbonTab(1));
         assert_eq!(w.app.ribbon_tab_name(), "Insert");
@@ -5563,14 +6515,22 @@ mod interaction_tests {
         assert!(!w.drawn_exactly("Clipboard"));
         w.press(KeyCode::F(1), KeyModifiers::CONTROL);
         assert!(w.app.ribbon_pinned);
-        assert!(w.drawn_exactly("Clipboard"), "a pinned ribbon is open at any size");
+        assert!(
+            w.drawn_exactly("Clipboard"),
+            "a pinned ribbon is open at any size"
+        );
     }
 
     #[test]
     fn the_group_band_scrolls_so_every_group_is_reachable() {
         let mut w = small();
         w.click(Msg::RibbonTab(0));
-        let before = w.app.buttons.borrow().iter().any(|(_, msg)| *msg == Msg::Run("delete_block"));
+        let before = w
+            .app
+            .buttons
+            .borrow()
+            .iter()
+            .any(|(_, msg)| *msg == Msg::Run("delete_block"));
         assert!(!before, "the Editing group starts off screen at 900 wide");
         reveal(&mut w, "delete_block");
         assert!(w.app.ribbon_scroll > 0.0);
@@ -5606,7 +6566,11 @@ mod interaction_tests {
     fn a1_style(w: &mut Window) -> serde_json::Value {
         let tab = w.app.tabs.active_mut().unwrap();
         let mut slot = tab.take_session();
-        let region = actions::execute(&mut slot, "get_cell_region", &serde_json::json!({"rows": 1, "columns": 1}));
+        let region = actions::execute(
+            &mut slot,
+            "get_cell_region",
+            &serde_json::json!({"rows": 1, "columns": 1}),
+        );
         tab.put_session(slot);
         region["cells"][0]["style"].clone()
     }
@@ -5642,8 +6606,13 @@ mod interaction_tests {
         assert_eq!(w.app.status, "Bold applied to A1. Undo reverts it.");
         assert_eq!(a1_style(&mut w)["font"]["bold"], true);
         // A person's edit is not a proposal, so nothing waits for review.
-        let listed = w.app.run_for_person("list_proposals", &serde_json::json!({}));
-        assert!(listed["proposals"].as_array().unwrap().is_empty(), "{listed}");
+        let listed = w
+            .app
+            .run_for_person("list_proposals", &serde_json::json!({}));
+        assert!(
+            listed["proposals"].as_array().unwrap().is_empty(),
+            "{listed}"
+        );
     }
 
     #[test]
@@ -5683,13 +6652,18 @@ mod interaction_tests {
         w.click(Msg::SidePanel(SidePanel::Proposals));
         assert!(w.drawn("waiting for review"));
         assert!(w.drawn("Bold the label"));
-        let listed = w.app.run_for_person("list_proposals", &serde_json::json!({}));
+        let listed = w
+            .app
+            .run_for_person("list_proposals", &serde_json::json!({}));
         let id: irondocuments::id::NodeId =
             serde_json::from_value(listed["proposals"][0]["id"].clone()).unwrap();
         assert!(a1_style(&mut w).is_null(), "a proposal changes no content");
         assert!(!w.drawn("Cell look changes"));
         w.click(Msg::SelectProposal(id));
-        assert!(w.drawn("Cell look changes"), "the preview opens under the proposal");
+        assert!(
+            w.drawn("Cell look changes"),
+            "the preview opens under the proposal"
+        );
         w.click(Msg::SelectProposal(id));
         assert!(!w.drawn("Cell look changes"), "a second click closes it");
         w.click(Msg::Decide(id, true));
@@ -5714,18 +6688,27 @@ mod interaction_tests {
                 &serde_json::json!({"base_revision": base, "commands": commands}),
             );
             w.app.tabs.active_mut().unwrap().put_session(slot);
-            serde_json::from_value(made["proposal"]["id"].clone()).unwrap_or_else(|_| panic!("{made}"))
+            serde_json::from_value(made["proposal"]["id"].clone())
+                .unwrap_or_else(|_| panic!("{made}"))
         };
-        let id = propose(&mut w, serde_json::json!([
-            {"command": "add_sheet", "name": "Extra"},
-            {"command": "rename_sheet", "sheet": 0, "name": "Main"},
-            {"command": "merge_cells", "sheet": 0, "range": "A2:B2"},
-            {"command": "structural_edit", "sheet": 0,
-             "edit": {"axis": "column", "delete": true, "at": 2, "count": 1}},
-        ]));
+        let id = propose(
+            &mut w,
+            serde_json::json!([
+                {"command": "add_sheet", "name": "Extra"},
+                {"command": "rename_sheet", "sheet": 0, "name": "Main"},
+                {"command": "merge_cells", "sheet": 0, "range": "A2:B2"},
+                {"command": "structural_edit", "sheet": 0,
+                 "edit": {"axis": "column", "delete": true, "at": 2, "count": 1}},
+            ]),
+        );
         w.click(Msg::SidePanel(SidePanel::Proposals));
         w.click(Msg::SelectProposal(id));
-        for line in ["Add sheet Extra", "Rename sheet", "Merge A2:B2", "Delete 1 column(s) at C"] {
+        for line in [
+            "Add sheet Extra",
+            "Rename sheet",
+            "Merge A2:B2",
+            "Delete 1 column(s) at C",
+        ] {
             assert!(w.drawn(line), "{line} is not shown");
         }
         assert!(!w.drawn("No visible change."));
@@ -5734,7 +6717,13 @@ mod interaction_tests {
         let _ = w.app.update(Msg::Ribbon("cell_bold"));
         w.draw();
         assert!(w.drawn("stale"));
-        assert!(w.app.buttons.borrow().iter().all(|(_, msg)| *msg != Msg::Decide(id, true)));
+        assert!(
+            w.app
+                .buttons
+                .borrow()
+                .iter()
+                .all(|(_, msg)| *msg != Msg::Decide(id, true))
+        );
         w.click(Msg::Decide(id, false));
         assert_eq!(w.app.status, "The proposal is rejected.");
     }
@@ -5742,7 +6731,10 @@ mod interaction_tests {
     /// A deck on screen with one new text box picked.
     fn deck_with_a_box() -> Window {
         let mut w = window();
-        w.app.open_path(&format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR")));
+        w.app.open_path(&format!(
+            "{}/../../tests/fixtures/deck.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        ));
         w.draw();
         let _ = w.app.update(Msg::Ribbon("slide_text_box"));
         w.draw();
@@ -5750,7 +6742,9 @@ mod interaction_tests {
     }
 
     fn boxes(w: &Window) -> Vec<irondocuments::doc::Frame> {
-        w.app.slide_frames().map_or_else(Vec::new, |(_, frames)| frames.into_iter().map(|(_, frame)| frame).collect())
+        w.app.slide_frames().map_or_else(Vec::new, |(_, frames)| {
+            frames.into_iter().map(|(_, frame)| frame).collect()
+        })
     }
 
     fn place(frame: &irondocuments::doc::Frame) -> [f64; 4] {
@@ -5765,19 +6759,46 @@ mod interaction_tests {
     }
 
     fn key(w: &mut Window, code: KeyCode, modifiers: KeyModifiers) {
-        press(w, Event::Key(KeyEvent { code, modifiers, kind: dewey::event::KeyEventKind::Press }));
+        press(
+            w,
+            Event::Key(KeyEvent {
+                code,
+                modifiers,
+                kind: dewey::event::KeyEventKind::Press,
+            }),
+        );
     }
 
     fn drag(w: &mut Window, control: Msg, dx: f32, dy: f32) {
-        let rect = w.app.buttons.borrow().iter().find(|(_, msg)| *msg == control).unwrap().0;
+        let rect = w
+            .app
+            .buttons
+            .borrow()
+            .iter()
+            .find(|(_, msg)| *msg == control)
+            .unwrap()
+            .0;
         let from = Position::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
         let to = Position::new(from.x + dx, from.y + dy);
         for (kind, position) in [
-            (dewey::event::MouseEventKind::Click(dewey::event::MouseButton::Left), from),
+            (
+                dewey::event::MouseEventKind::Click(dewey::event::MouseButton::Left),
+                from,
+            ),
             (dewey::event::MouseEventKind::Move, to),
-            (dewey::event::MouseEventKind::Release(dewey::event::MouseButton::Left), to),
+            (
+                dewey::event::MouseEventKind::Release(dewey::event::MouseButton::Left),
+                to,
+            ),
         ] {
-            press(w, Event::Mouse(dewey::event::MouseEvent { kind, position, modifiers: KeyModifiers::empty() }));
+            press(
+                w,
+                Event::Mouse(dewey::event::MouseEvent {
+                    kind,
+                    position,
+                    modifiers: KeyModifiers::empty(),
+                }),
+            );
         }
     }
 
@@ -5790,9 +6811,18 @@ mod interaction_tests {
         key(&mut w, KeyCode::Right, KeyModifiers::empty());
         key(&mut w, KeyCode::Down, KeyModifiers::SHIFT);
         let after = place(&boxes(&w)[0]);
-        assert_eq!(after, [start[0] + 8.0, start[1], start[2], start[3] + 8.0], "{}", w.app.status);
+        assert_eq!(
+            after,
+            [start[0] + 8.0, start[1], start[2], start[3] + 8.0],
+            "{}",
+            w.app.status
+        );
         let _ = w.app.update(Msg::Undo);
-        assert_eq!(place(&boxes(&w)[0])[3], start[3], "one undo takes back one step");
+        assert_eq!(
+            place(&boxes(&w)[0])[3],
+            start[3],
+            "one undo takes back one step"
+        );
         let _ = w.app.update(Msg::Undo);
         assert_eq!(place(&boxes(&w)[0]), start);
         key(&mut w, KeyCode::Delete, KeyModifiers::empty());
@@ -5808,13 +6838,22 @@ mod interaction_tests {
         let scale = f64::from(w.app.page_transform.get().unwrap().scale);
         drag(&mut w, Msg::PickFrame(0), 40.0, 20.0);
         let moved = place(&boxes(&w)[0]);
-        assert!((moved[0] - start[0] - 40.0 / scale).abs() < 0.5, "{moved:?} from {start:?}");
-        assert!((moved[1] - start[1] - 20.0 / scale).abs() < 0.5, "{moved:?}");
+        assert!(
+            (moved[0] - start[0] - 40.0 / scale).abs() < 0.5,
+            "{moved:?} from {start:?}"
+        );
+        assert!(
+            (moved[1] - start[1] - 20.0 / scale).abs() < 0.5,
+            "{moved:?}"
+        );
         assert_eq!(&moved[2..], &start[2..]);
         drag(&mut w, Msg::SizeFrame(0), 30.0, 0.0);
         let sized = place(&boxes(&w)[0]);
         assert_eq!(&sized[..2], &moved[..2]);
-        assert!((sized[2] - moved[2] - 30.0 / scale).abs() < 0.5, "{sized:?}");
+        assert!(
+            (sized[2] - moved[2] - 30.0 / scale).abs() < 0.5,
+            "{sized:?}"
+        );
         // A press without movement picks and changes nothing.
         let revision = w.app.base_revision();
         drag(&mut w, Msg::PickFrame(0), 0.0, 0.0);
@@ -5840,13 +6879,21 @@ mod interaction_tests {
         }
         let _ = w.app.update(Msg::DraftText("10, 20, 300, 40".into()));
         let _ = w.app.update(Msg::CommitDraft);
-        assert_eq!(place(&boxes(&w)[0]), [10.0, 20.0, 300.0, 40.0], "{}", w.app.status);
+        assert_eq!(
+            place(&boxes(&w)[0]),
+            [10.0, 20.0, 300.0, 40.0],
+            "{}",
+            w.app.status
+        );
     }
 
     #[test]
     fn the_slides_tab_lists_a_deck_and_a_click_shows_that_slide() {
         let mut w = window();
-        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/../../tests/fixtures/deck.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
         w.app.open_path(&path);
         w.draw();
         w.click(Msg::SidePanel(SidePanel::Slides));
@@ -5863,16 +6910,29 @@ mod interaction_tests {
     #[test]
     fn slide_buttons_add_move_and_delete_and_undo_reverts_each() {
         let mut w = window();
-        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/../../tests/fixtures/deck.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
         w.app.open_path(&path);
         w.draw();
         let titles = |w: &Window| -> Vec<String> {
-            w.app.session().unwrap().slides().into_iter().map(|slide| slide.title.unwrap_or_default()).collect()
+            w.app
+                .session()
+                .unwrap()
+                .slides()
+                .into_iter()
+                .map(|slide| slide.title.unwrap_or_default())
+                .collect()
         };
         assert_eq!(titles(&w), ["Quarterly Review", "Outlook"]);
         w.app.update(Msg::Ribbon("slide_move_down"));
         assert_eq!(titles(&w), ["Outlook", "Quarterly Review"]);
-        assert_eq!(w.app.session().unwrap().page(), 2, "the view follows the slide");
+        assert_eq!(
+            w.app.session().unwrap().page(),
+            2,
+            "the view follows the slide"
+        );
         w.app.update(Msg::Ribbon("slide_new"));
         assert_eq!(w.app.session().unwrap().slides().len(), 3);
         assert_eq!(w.app.session().unwrap().page(), 3);
@@ -5880,7 +6940,11 @@ mod interaction_tests {
         w.app.update(Msg::Ribbon("slide_delete"));
         assert_eq!(titles(&w), ["Outlook", "Quarterly Review"]);
         w.app.update(Msg::Undo);
-        assert_eq!(w.app.session().unwrap().slides().len(), 3, "undo brings the slide back");
+        assert_eq!(
+            w.app.session().unwrap().slides().len(),
+            3,
+            "undo brings the slide back"
+        );
         w.app.update(Msg::Ribbon("slide_move_up"));
         assert!(w.app.status.starts_with("Moved slide"), "{}", w.app.status);
     }
@@ -5888,7 +6952,10 @@ mod interaction_tests {
     #[test]
     fn the_slides_tab_edits_notes_and_title_as_one_undo_step_each() {
         let mut w = window();
-        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/../../tests/fixtures/deck.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
         w.app.open_path(&path);
         w.draw();
         w.click(Msg::SidePanel(SidePanel::Slides));
@@ -5904,16 +6971,29 @@ mod interaction_tests {
         w.type_text("!");
         w.press(KeyCode::Enter, KeyModifiers::empty());
         let slides = w.app.session().unwrap().slides();
-        assert!(slides[0].title.as_deref().unwrap().ends_with('!'), "{:?}", slides[0].title);
+        assert!(
+            slides[0].title.as_deref().unwrap().ends_with('!'),
+            "{:?}",
+            slides[0].title
+        );
         w.app.update(Msg::Undo);
-        assert_eq!(w.app.session().unwrap().slides()[0].title.as_deref(), Some("Quarterly Review"));
-        assert!(w.app.session().unwrap().slides()[0].notes.contains('X'), "undo reverts only the title");
+        assert_eq!(
+            w.app.session().unwrap().slides()[0].title.as_deref(),
+            Some("Quarterly Review")
+        );
+        assert!(
+            w.app.session().unwrap().slides()[0].notes.contains('X'),
+            "undo reverts only the title"
+        );
     }
 
     #[test]
     fn the_slide_show_fills_the_window_and_the_keys_run_it() {
         let mut w = window();
-        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/../../tests/fixtures/deck.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
         w.app.open_path(&path);
         w.draw();
         w.press(KeyCode::F(5), KeyModifiers::empty());
@@ -5926,7 +7006,10 @@ mod interaction_tests {
         assert_eq!(w.app.session().unwrap().page(), 2);
         w.draw();
         assert!(w.drawn("Outlook"));
-        assert!(!w.drawn("lambda tolerance"), "notes are never shown to the audience");
+        assert!(
+            !w.drawn("lambda tolerance"),
+            "notes are never shown to the audience"
+        );
         w.press(KeyCode::Left, KeyModifiers::empty());
         assert_eq!(w.app.session().unwrap().page(), 1);
         w.press(KeyCode::Esc, KeyModifiers::empty());
@@ -5934,10 +7017,18 @@ mod interaction_tests {
         w.press(KeyCode::Right, KeyModifiers::empty());
         w.press(KeyCode::F(5), KeyModifiers::SHIFT);
         assert!(w.app.presenting);
-        assert_eq!(w.app.session().unwrap().page(), 2, "Shift+F5 starts at the current slide");
+        assert_eq!(
+            w.app.session().unwrap().page(),
+            2,
+            "Shift+F5 starts at the current slide"
+        );
         w.press(KeyCode::Esc, KeyModifiers::empty());
         w.app.update(Msg::Ribbon("slide_from_start"));
-        assert_eq!(w.app.session().unwrap().page(), 1, "From beginning starts at slide 1");
+        assert_eq!(
+            w.app.session().unwrap().page(),
+            1,
+            "From beginning starts at slide 1"
+        );
     }
 
     #[test]
@@ -5949,31 +7040,65 @@ mod interaction_tests {
         w.type_text("2");
         w.press(KeyCode::Enter, KeyModifiers::empty());
         w.click(Msg::SidePanel(SidePanel::History));
-        assert!(w.drawn("applied; 1 later edit"), "the first write to A1 is built on");
+        assert!(
+            w.drawn("applied; 1 later edit"),
+            "the first write to A1 is built on"
+        );
 
         let inspector = chrome::shell(w.app.last_area.get(), w.app.inspector_open).inspector;
         let inside = centre(inspector);
         w.mouse(MouseEventKind::Move, inside);
-        w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: -1.0 }, inside);
+        w.mouse(
+            MouseEventKind::Scroll {
+                delta_x: 0.0,
+                delta_y: -1.0,
+            },
+            inside,
+        );
         assert_eq!(w.app.side_scroll, 1, "wheel down moves one row");
         for _ in 0..5 {
-            w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: -1.0 }, inside);
+            w.mouse(
+                MouseEventKind::Scroll {
+                    delta_x: 0.0,
+                    delta_y: -1.0,
+                },
+                inside,
+            );
         }
         let rows = irondocuments::history::items(w.app.session().unwrap().log()).len();
         assert_eq!(w.app.side_scroll, rows - 1, "it stops at the last row");
         // The timeline lists one entry for every recorded transaction.
-        let transactions = w.app.session().unwrap().log().ops()
-            .filter(|op| matches!(op.change, irondocuments::adf::oplog::Change::Transaction { .. }))
+        let transactions = w
+            .app
+            .session()
+            .unwrap()
+            .log()
+            .ops()
+            .filter(|op| {
+                matches!(
+                    op.change,
+                    irondocuments::adf::oplog::Change::Transaction { .. }
+                )
+            })
             .count();
         assert_eq!(rows, transactions);
         w.app.side_scroll = 0;
         w.draw();
-        let listed = w.backend.ops().iter()
+        let listed = w
+            .backend
+            .ops()
+            .iter()
             .filter(|op| matches!(op, RenderOp::Text { text, .. } if text.starts_with("Edit by ")))
             .count();
         assert_eq!(listed, rows);
         w.app.side_scroll = rows - 1;
-        w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: 1.0 }, inside);
+        w.mouse(
+            MouseEventKind::Scroll {
+                delta_x: 0.0,
+                delta_y: 1.0,
+            },
+            inside,
+        );
         assert_eq!(w.app.side_scroll, rows - 2);
     }
 
@@ -5987,20 +7112,31 @@ mod interaction_tests {
         w.draw();
         assert!(w.drawn("Last changed by"));
         assert!(w.drawn_exactly("you"));
-        let read = w.app.run_for_person("get_cell_author", &serde_json::json!({"sheet":0,"row":0,"column":0}));
+        let read = w.app.run_for_person(
+            "get_cell_author",
+            &serde_json::json!({"sheet":0,"row":0,"column":0}),
+        );
         assert_eq!(read["known"], true, "{read}");
         assert_eq!(read["by_agent"], false);
         // Inserting a row moves A1, so the old address can no longer be trusted.
         w.app.update(Msg::Ribbon("cell_insert_row"));
-        let read = w.app.run_for_person("get_cell_author", &serde_json::json!({"sheet":0,"row":0,"column":0}));
+        let read = w.app.run_for_person(
+            "get_cell_author",
+            &serde_json::json!({"sheet":0,"row":0,"column":0}),
+        );
         assert_eq!(read["known"], false, "{read}");
-        let refused = w.app.run_for_person("get_cell_author", &serde_json::json!({"sheet":9,"row":0,"column":0}));
+        let refused = w.app.run_for_person(
+            "get_cell_author",
+            &serde_json::json!({"sheet":9,"row":0,"column":0}),
+        );
         assert!(refused["error"].is_string(), "{refused}");
     }
 
     #[test]
     fn the_outline_nests_headings_scrolls_and_a_click_shows_that_page() {
-        let mut markdown = String::from("# Top\n\nintro\n\n### Skipped level\n\ndeep text\n\n## Second\n\n# Next\n\n");
+        let mut markdown = String::from(
+            "# Top\n\nintro\n\n### Skipped level\n\ndeep text\n\n## Second\n\n# Next\n\n",
+        );
         for n in 0..120 {
             markdown.push_str(&format!("Paragraph number {n}.\n\n"));
         }
@@ -6012,7 +7148,17 @@ mod interaction_tests {
             .take(6)
             .map(|row| (row.0, row.1))
             .collect();
-        assert_eq!(depths, [(0, true), (1, false), (1, true), (2, false), (1, true), (0, true)]);
+        assert_eq!(
+            depths,
+            [
+                (0, true),
+                (1, false),
+                (1, true),
+                (2, false),
+                (1, true),
+                (0, true)
+            ]
+        );
 
         let mut w = window();
         w.app.open_session(session);
@@ -6021,10 +7167,15 @@ mod interaction_tests {
         let last = blocks.len() - 1;
         // The preview draws the same words; the outline's copy is the leftmost.
         let x_of = |w: &Window, text: &str| {
-            let x = w.backend.find_text(text).iter().filter_map(|op| match op {
-                RenderOp::Text { position, .. } => Some(position.x),
-                _ => None,
-            }).fold(f32::INFINITY, f32::min);
+            let x = w
+                .backend
+                .find_text(text)
+                .iter()
+                .filter_map(|op| match op {
+                    RenderOp::Text { position, .. } => Some(position.x),
+                    _ => None,
+                })
+                .fold(f32::INFINITY, f32::min);
             assert!(x.is_finite(), "{text} is not drawn");
             x
         };
@@ -6034,14 +7185,31 @@ mod interaction_tests {
         let inside = centre(*w.app.outline_rect.borrow());
         w.mouse(MouseEventKind::Move, inside);
         for _ in 0..60 {
-            w.mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y: -1.0 }, inside);
+            w.mouse(
+                MouseEventKind::Scroll {
+                    delta_x: 0.0,
+                    delta_y: -1.0,
+                },
+                inside,
+            );
         }
-        assert_eq!(w.app.tabs.active().unwrap().outline_scroll, last, "scrolling stops at the last block");
+        assert_eq!(
+            w.app.tabs.active().unwrap().outline_scroll,
+            last,
+            "scrolling stops at the last block"
+        );
         w.draw();
         w.click(Msg::SelectBlock(last));
-        assert_eq!(w.app.selected(), Some(last), "a scrolled row selects its own block");
+        assert_eq!(
+            w.app.selected(),
+            Some(last),
+            "a scrolled row selects its own block"
+        );
         let page = w.app.session().unwrap().page();
-        assert!(page > 1, "the preview turned to the block's page, not page {page}");
+        assert!(
+            page > 1,
+            "the preview turned to the block's page, not page {page}"
+        );
         w.app.update(Msg::OutlineScroll(isize::MIN));
         w.draw();
         w.click(Msg::SelectBlock(0));
@@ -6051,7 +7219,10 @@ mod interaction_tests {
     #[test]
     fn automation_clicks_like_a_person_and_reports_what_happened() {
         let mut w = window();
-        let path = format!("{}/../../tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/../../tests/fixtures/deck.pptx",
+            env!("CARGO_MANIFEST_DIR")
+        );
         w.app.open_path(&path);
         w.draw();
         let ask = |w: &mut Window, request: serde_json::Value| {
@@ -6061,29 +7232,89 @@ mod interaction_tests {
             body
         };
         let controls = ask(&mut w, serde_json::json!({"op":"controls"}));
-        assert!(controls["controls"].as_array().unwrap().iter().any(|c| c["control"] == "SidePanel(Slides)"), "{controls}");
-        let clicked = ask(&mut w, serde_json::json!({"op":"click","control":"SidePanel(Slides)"}));
+        assert!(
+            controls["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["control"] == "SidePanel(Slides)"),
+            "{controls}"
+        );
+        let clicked = ask(
+            &mut w,
+            serde_json::json!({"op":"click","control":"SidePanel(Slides)"}),
+        );
         assert_eq!(clicked["sent"], "SidePanel(Slides)", "{clicked}");
-        assert_eq!(ask(&mut w, serde_json::json!({"op":"state"}))["side_panel"], "Slides");
+        assert_eq!(
+            ask(&mut w, serde_json::json!({"op":"state"}))["side_panel"],
+            "Slides"
+        );
         ask(&mut w, serde_json::json!({"op":"key","key":"F5"}));
-        assert_eq!(ask(&mut w, serde_json::json!({"op":"state"}))["presenting"], true);
+        assert_eq!(
+            ask(&mut w, serde_json::json!({"op":"state"}))["presenting"],
+            true
+        );
         ask(&mut w, serde_json::json!({"op":"key","key":"Esc"}));
-        let missing = ask(&mut w, serde_json::json!({"op":"click","control":"Nothing"}));
-        assert!(missing["error"].as_str().unwrap().contains("no control"), "{missing}");
+        let missing = ask(
+            &mut w,
+            serde_json::json!({"op":"click","control":"Nothing"}),
+        );
+        assert!(
+            missing["error"].as_str().unwrap().contains("no control"),
+            "{missing}"
+        );
         let text = ask(&mut w, serde_json::json!({"op":"text"}));
-        assert!(text["text"].as_array().unwrap().iter().any(|t| t["text"] == "Slides"), "{text}");
+        assert!(
+            text["text"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["text"] == "Slides"),
+            "{text}"
+        );
         let ontology = ask(&mut w, serde_json::json!({"op":"ontology"}));
-        assert!(ontology["operations"].as_array().unwrap().iter().any(|o| o["operation"] == "slide_new"
-            && o["workspace"] == "Slides" && o["controls"][0] == "Run(\"slide_new\")"), "{ontology}");
-        let met = ask(&mut w, serde_json::json!({"op":"wait","expect":{"side_panel":"Slides"}}));
+        assert!(
+            ontology["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["operation"] == "slide_new"
+                    && o["workspace"] == "Slides"
+                    && o["controls"][0] == "Run(\"slide_new\")"),
+            "{ontology}"
+        );
+        let met = ask(
+            &mut w,
+            serde_json::json!({"op":"wait","expect":{"side_panel":"Slides"}}),
+        );
         assert!(met.get("error").is_none(), "{met}");
-        let unmet = ask(&mut w, serde_json::json!({"op":"wait","status":"no such status"}));
+        let unmet = ask(
+            &mut w,
+            serde_json::json!({"op":"wait","status":"no such status"}),
+        );
         assert_eq!(unmet["error"], "wait not met", "{unmet}");
         let events = ask(&mut w, serde_json::json!({"op":"events"}));
-        assert!(events["events"].as_array().unwrap().iter().all(|e| e["source"] == "automation"), "{events}");
-        let read = ask(&mut w, serde_json::json!({"op":"action","action":"get_slides"}));
-        assert_eq!(read["result"]["slides"].as_array().unwrap().len(), 2, "{read}");
-        assert!(matches!(w.app.automate(&serde_json::json!({"op":"quit"})).1, Command::Quit));
+        assert!(
+            events["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["source"] == "automation"),
+            "{events}"
+        );
+        let read = ask(
+            &mut w,
+            serde_json::json!({"op":"action","action":"get_slides"}),
+        );
+        assert_eq!(
+            read["result"]["slides"].as_array().unwrap().len(),
+            2,
+            "{read}"
+        );
+        assert!(matches!(
+            w.app.automate(&serde_json::json!({"op":"quit"})).1,
+            Command::Quit
+        ));
     }
 
     /// Click every enabled control of a fresh window and require that something
@@ -6098,7 +7329,8 @@ mod interaction_tests {
                 if !file.is_empty() {
                     let copy = directory.join(RecoveryStore::new_id());
                     std::fs::create_dir_all(&copy).unwrap();
-                    let fixture = format!("{}/../../tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
+                    let fixture =
+                        format!("{}/../../tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"));
                     std::fs::copy(fixture, copy.join(file)).unwrap();
                     w.app.open_path(&copy.join(file).to_string_lossy());
                 }
@@ -6109,7 +7341,11 @@ mod interaction_tests {
             let seen = |w: &Window| {
                 let mut state = w.app.automation_state();
                 state.as_object_mut().unwrap().remove("status");
-                let status = if w.app.status.contains("sweep") { "" } else { w.app.status.as_str() };
+                let status = if w.app.status.contains("sweep") {
+                    ""
+                } else {
+                    w.app.status.as_str()
+                };
                 format!("{state} {status} {:?}", w.app.buttons.borrow())
             };
             let controls = open().app.automate(&serde_json::json!({"op":"controls"})).0["controls"]
@@ -6120,8 +7356,15 @@ mod interaction_tests {
             // The file dialog is cancelled here; the rest are already selected,
             // already at their limit, or have no document to act on.
             let mut idle = vec![
-                "Run(\"open\")", "OpenDialog", "RibbonTab(0)", "RibbonScroll(-360.0)",
-                "SidePanel(Details)", "ActivateTab(0)", "FitPage", "SelectSheet(0)", "SelectCell(0, 0)",
+                "Run(\"open\")",
+                "OpenDialog",
+                "RibbonTab(0)",
+                "RibbonScroll(-360.0)",
+                "SidePanel(Details)",
+                "ActivateTab(0)",
+                "FitPage",
+                "SelectSheet(0)",
+                "SelectCell(0, 0)",
             ];
             if file.is_empty() {
                 idle.extend(["Run(\"undo\")", "Run(\"redo\")"]);
@@ -6130,11 +7373,20 @@ mod interaction_tests {
                 let name = control["control"].as_str().unwrap();
                 let mut w = open();
                 let before = seen(&w);
-                let (body, _) = w.app.automate(&serde_json::json!({"op":"click","control":name}));
+                let (body, _) = w
+                    .app
+                    .automate(&serde_json::json!({"op":"click","control":name}));
                 assert!(body.get("error").is_none(), "{file} {name}: {body}");
                 w.draw();
-                assert!(!w.app.status.contains("not wired"), "{file} {name}: {}", w.app.status);
-                assert!(idle.contains(&name) || seen(&w) != before, "{file}: {name} does nothing");
+                assert!(
+                    !w.app.status.contains("not wired"),
+                    "{file} {name}: {}",
+                    w.app.status
+                );
+                assert!(
+                    idle.contains(&name) || seen(&w) != before,
+                    "{file}: {name} does nothing"
+                );
             }
         }
         let _ = std::fs::remove_dir_all(directory);
@@ -6173,7 +7425,9 @@ mod interaction_tests {
         type_a1(&mut w);
         agent_proposes_bold(&mut w);
         w.click(Msg::SidePanel(SidePanel::Proposals));
-        let listed = w.app.run_for_person("list_proposals", &serde_json::json!({}));
+        let listed = w
+            .app
+            .run_for_person("list_proposals", &serde_json::json!({}));
         let id: irondocuments::id::NodeId =
             serde_json::from_value(listed["proposals"][0]["id"].clone()).unwrap();
         w.click(Msg::Decide(id, false));
@@ -6271,13 +7525,7 @@ mod interaction_tests {
         reveal(&mut w, "cell_num_percent");
         w.click(Msg::Run("cell_num_percent"));
         assert!(!w.app.status.contains("error"), "{}", w.app.status);
-        let cell = w
-            .app
-            .session()
-            .unwrap()
-            .workbook()
-            .unwrap()
-            .sheets[0]
+        let cell = w.app.session().unwrap().workbook().unwrap().sheets[0]
             .cells
             .iter()
             .find(|cell| (cell.row, cell.column) == (0, 0))
@@ -6294,8 +7542,19 @@ mod interaction_tests {
         w.draw();
         reveal(&mut w, "doc_style_heading_1");
         w.click(Msg::Run("doc_style_heading_1"));
-        let block = w.app.session().unwrap().blocks().into_iter().next().unwrap().1;
-        assert!(matches!(block, Block::Heading { level: 1, .. }), "{block:?}");
+        let block = w
+            .app
+            .session()
+            .unwrap()
+            .blocks()
+            .into_iter()
+            .next()
+            .unwrap()
+            .1;
+        assert!(
+            matches!(block, Block::Heading { level: 1, .. }),
+            "{block:?}"
+        );
     }
 
     #[test]
@@ -6315,7 +7574,9 @@ mod interaction_tests {
 
         w.move_to(centre(rect));
         assert!(
-            w.drawn_exactly("Thesaurus (Shift+F7) - not available yet: needs a spellcheck engine (Q3, R3)"),
+            w.drawn_exactly(
+                "Thesaurus (Shift+F7) - not available yet: needs a spellcheck engine (Q3, R3)"
+            ),
             "the hover names what the button waits for"
         );
     }
@@ -6340,12 +7601,21 @@ mod interaction_tests {
     fn the_registry_resolves_every_ribbon_button_to_a_message_and_every_action_runs() {
         let app = App::new();
         for button in ribbon::all_buttons() {
-            assert!(app.command_msg(button.id).is_some(), "{} resolves to no message", button.id);
+            assert!(
+                app.command_msg(button.id).is_some(),
+                "{} resolves to no message",
+                button.id
+            );
             if let Binding::Action(_) = button.binding {
                 let mut app = App::new();
                 let _ = app.update(Msg::Ribbon(button.id));
                 if matches!(app.command_msg(button.id), Some(Msg::Ribbon(_))) {
-                    assert!(!app.status.contains("not wired"), "{} has no handler: {}", button.id, app.status);
+                    assert!(
+                        !app.status.contains("not wired"),
+                        "{} has no handler: {}",
+                        button.id,
+                        app.status
+                    );
                 }
             }
         }
@@ -6354,14 +7624,30 @@ mod interaction_tests {
     #[test]
     fn ctrl_n_and_ctrl_f_and_ctrl_f1_reach_their_commands() {
         let press = |code: KeyCode, modifiers: KeyModifiers| {
-            Event::Key(KeyEvent { code, modifiers, kind: KeyEventKind::Press })
+            Event::Key(KeyEvent {
+                code,
+                modifiers,
+                kind: KeyEventKind::Press,
+            })
         };
         let app = App::new();
         let ctrl = KeyModifiers::CONTROL;
-        assert_eq!(app.handle_event(press(KeyCode::Char('n'), ctrl)), Some(Msg::Run("new_document")));
-        assert_eq!(app.handle_event(press(KeyCode::Char('f'), ctrl)), Some(Msg::Run("find")));
-        assert_eq!(app.handle_event(press(KeyCode::F(1), ctrl)), Some(Msg::Run("ribbon_pin")));
-        assert_eq!(app.handle_event(press(KeyCode::Char('k'), ctrl)), Some(Msg::OpenPalette));
+        assert_eq!(
+            app.handle_event(press(KeyCode::Char('n'), ctrl)),
+            Some(Msg::Run("new_document"))
+        );
+        assert_eq!(
+            app.handle_event(press(KeyCode::Char('f'), ctrl)),
+            Some(Msg::Run("find"))
+        );
+        assert_eq!(
+            app.handle_event(press(KeyCode::F(1), ctrl)),
+            Some(Msg::Run("ribbon_pin"))
+        );
+        assert_eq!(
+            app.handle_event(press(KeyCode::Char('k'), ctrl)),
+            Some(Msg::OpenPalette)
+        );
     }
 
     #[test]
@@ -6369,11 +7655,21 @@ mod interaction_tests {
         for w in [window(), small()] {
             let shell = chrome::shell(w.backend.area(), w.app.inspector_open);
             let row = w.rect_of(&Msg::RibbonTab(0));
-            assert!(ribbon::inside(row, shell.content), "{row:?} leaves {:?}", shell.content);
+            assert!(
+                ribbon::inside(row, shell.content),
+                "{row:?} leaves {:?}",
+                shell.content
+            );
             let save = w.rect_of(&Msg::Run("save"));
-            assert!(ribbon::inside(save, shell.menu), "{save:?} leaves the menu bar");
+            assert!(
+                ribbon::inside(save, shell.menu),
+                "{save:?} leaves the menu bar"
+            );
             let commands = w.rect_of(&Msg::OpenPalette);
-            assert!(save.right() <= commands.x + 1e-3, "{save:?} runs into {commands:?}");
+            assert!(
+                save.right() <= commands.x + 1e-3,
+                "{save:?} runs into {commands:?}"
+            );
         }
     }
 
@@ -6402,19 +7698,29 @@ mod interaction_tests {
         let mut app = App::with_dialogs(Box::new(Scripted::default()));
         app.open_paths(&names);
         assert_eq!(app.tabs.len(), 2, "one tab per file");
-        assert_eq!(app.tabs.active_index(), Some(0), "the first file is the one shown");
+        assert_eq!(
+            app.tabs.active_index(),
+            Some(0),
+            "the first file is the one shown"
+        );
 
         let mut single = App::with_dialogs(Box::new(Scripted::default()));
         single.open_paths(&names[..1]);
         assert_eq!(single.tabs.len(), 1);
-        assert_eq!(single.tabs.active_index(), Some(0), "a single file behaves as it always did");
+        assert_eq!(
+            single.tabs.active_index(),
+            Some(0),
+            "a single file behaves as it always did"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn command_line_flags_are_not_files() {
         let paths = paths_from_arguments(
-            ["--capabilities-check", "a.adf", "b.pdf"].iter().map(|s| s.to_string()),
+            ["--capabilities-check", "a.adf", "b.pdf"]
+                .iter()
+                .map(|s| s.to_string()),
         );
         assert_eq!(paths, ["a.adf", "b.pdf"]);
     }
@@ -6431,7 +7737,12 @@ mod interaction_tests {
             first.to_string_lossy().into_owned(),
             second.to_string_lossy().into_owned(),
         ]));
-        assert_eq!(w.app.tabs.len(), 2, "every dropped file opens: {}", w.app.status);
+        assert_eq!(
+            w.app.tabs.len(),
+            2,
+            "every dropped file opens: {}",
+            w.app.status
+        );
         assert_eq!(w.app.tabs.active_index(), Some(0));
         std::fs::remove_dir_all(dir).unwrap();
     }

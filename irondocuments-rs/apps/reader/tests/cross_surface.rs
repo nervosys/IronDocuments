@@ -135,14 +135,23 @@ fn reader_verify_reproduces_the_golden_verdicts() {
         );
         match case.get("refused").and_then(Value::as_str) {
             Some(reason) => {
-                let message = response["error"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("reader answered {name} instead of refusing: {response}"));
-                assert!(message.contains(reason), "reader refused {name} with `{message}`");
+                let message = response["error"].as_str().unwrap_or_else(|| {
+                    panic!("reader answered {name} instead of refusing: {response}")
+                });
+                assert!(
+                    message.contains(reason),
+                    "reader refused {name} with `{message}`"
+                );
             }
             None => {
-                assert!(response.get("error").is_none(), "reader refused {name}: {response}");
-                assert_eq!(response, case["verdict"], "reader disagrees with the golden verdict for {name}");
+                assert!(
+                    response.get("error").is_none(),
+                    "reader refused {name}: {response}"
+                );
+                assert_eq!(
+                    response, case["verdict"],
+                    "reader disagrees with the golden verdict for {name}"
+                );
             }
         }
     }
@@ -175,7 +184,8 @@ fn reader_actions_reproduce_the_golden_cross_surface_result() {
 fn reader_preview_shows_the_golden_effect() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
     let golden: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixtures.join("preview_golden.json")).expect("read preview_golden.json"),
+        &std::fs::read_to_string(fixtures.join("preview_golden.json"))
+            .expect("read preview_golden.json"),
     )
     .expect("preview_golden.json is JSON");
     let mut reader = Reader { session: None };
@@ -202,7 +212,10 @@ fn reader_reads_back_the_recalculated_total() {
             {"command": "recalculate"}],
     }));
     assert!(applied.is_ok(), "{applied:?}");
-    let region = reader.act("get_cell_region", &json!({"row": 4, "column": 1, "rows": 1, "columns": 1}));
+    let region = reader.act(
+        "get_cell_region",
+        &json!({"row": 4, "column": 1, "rows": 1, "columns": 1}),
+    );
     assert_eq!(region["cells"][0]["value"]["value"], 2540.0, "{region}");
 }
 
@@ -212,15 +225,23 @@ fn reader_reads_back_the_recalculated_total() {
 fn reader_accept_gives_the_golden_document() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
     let golden: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixtures.join("accept_golden.json")).expect("read accept_golden.json"),
+        &std::fs::read_to_string(fixtures.join("accept_golden.json"))
+            .expect("read accept_golden.json"),
     )
     .expect("accept_golden.json is JSON");
     let mut reader = Reader { session: None };
     reader.open(&fixtures.join("proposed.adf"));
     let params = json!({"proposal": golden["proposal"]});
     let refused = reader.act("accept_proposal", &params);
-    assert!(refused.get("error").is_some(), "an agent cannot accept: {refused}");
-    let accepted = irondoc_reader::actions::execute_for_person(&mut reader.session, "accept_proposal", &params);
+    assert!(
+        refused.get("error").is_some(),
+        "an agent cannot accept: {refused}"
+    );
+    let accepted = irondoc_reader::actions::execute_for_person(
+        &mut reader.session,
+        "accept_proposal",
+        &params,
+    );
     assert!(accepted.get("error").is_none(), "{accepted}");
     let view = reader.current();
     assert_eq!(view.sections, golden["sections"]);
@@ -258,13 +279,18 @@ fn reader_reads_back_the_sheet_layout_edits() {
 fn reader_accepts_a_proposed_style_into_the_golden_workbook() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
     let golden: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixtures.join("style_golden.json")).expect("read style_golden.json"),
+        &std::fs::read_to_string(fixtures.join("style_golden.json"))
+            .expect("read style_golden.json"),
     )
     .expect("style_golden.json is JSON");
     let mut reader = Reader { session: None };
     reader.open(&fixtures.join("style_proposed.adf"));
     let params = json!({"proposal": golden["proposal"]});
-    let accepted = irondoc_reader::actions::execute_for_person(&mut reader.session, "accept_proposal", &params);
+    let accepted = irondoc_reader::actions::execute_for_person(
+        &mut reader.session,
+        "accept_proposal",
+        &params,
+    );
     assert!(accepted.get("error").is_none(), "{accepted}");
     let view = reader.current();
     assert_eq!(view.workbook, golden["workbook"]);
@@ -277,19 +303,29 @@ fn reader_accepts_a_proposed_style_into_the_golden_workbook() {
 fn reader_exports_a_framed_deck_to_the_golden_pptx_parts() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cross_surface");
     let golden: Value = serde_json::from_str(
-        &std::fs::read_to_string(fixtures.join("deck_pptx_golden.json")).expect("read deck_pptx_golden.json"),
+        &std::fs::read_to_string(fixtures.join("deck_pptx_golden.json"))
+            .expect("read deck_pptx_golden.json"),
     )
     .expect("deck_pptx_golden.json is JSON");
     let mut reader = Reader { session: None };
     reader.open(&fixtures.join("deck_framed.adf"));
     let params = json!({"to": "pptx"});
-    let exported = irondoc_reader::actions::execute_for_person(&mut reader.session, "export", &params);
-    let bytes: Vec<u8> = serde_json::from_value(exported["bytes"].clone()).unwrap_or_else(|_| panic!("{exported}"));
+    let exported =
+        irondoc_reader::actions::execute_for_person(&mut reader.session, "export", &params);
+    let bytes: Vec<u8> =
+        serde_json::from_value(exported["bytes"].clone()).unwrap_or_else(|_| panic!("{exported}"));
     let archive = irondocuments::container::zip::ZipArchive::open(&bytes).expect("a zip package");
     let names: Vec<String> = archive.names().map(|name| name.to_string()).collect();
-    assert_eq!(names.len(), golden.as_object().expect("parts by name").len());
+    assert_eq!(
+        names.len(),
+        golden.as_object().expect("parts by name").len()
+    );
     for name in names {
         let content = archive.read(&name).expect("a readable part");
-        assert_eq!(golden[&name], String::from_utf8_lossy(&content).into_owned(), "{name}");
+        assert_eq!(
+            golden[&name],
+            String::from_utf8_lossy(&content).into_owned(),
+            "{name}"
+        );
     }
 }

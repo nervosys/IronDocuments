@@ -29,8 +29,8 @@ use super::sha256::sha256;
 use super::wire::{Reader, Writer};
 use super::{AdfError, ChunkKind};
 use crate::cell_style::{
-    Align, Border, BorderStyle, Color, Font, Fill, HAlign, MAX_CELL_STYLES, Script, Side,
-    Style, StyleRun, StyleTable, Underline, VAlign, Xf,
+    Align, Border, BorderStyle, Color, Fill, Font, HAlign, MAX_CELL_STYLES, Script, Side, Style,
+    StyleRun, StyleTable, Underline, VAlign, Xf,
 };
 use crate::sheet::{Sheet, Workbook};
 use crate::sheet_edit::{MAX_COLUMNS, MAX_ROWS};
@@ -148,7 +148,9 @@ fn read_color(reader: &mut Reader<'_>) -> Result<Color, AdfError> {
 }
 
 fn write_font(out: &mut Writer, font: &Font) {
-    out.option(font.name.as_deref(), |w, name| w.bytes_with_len(name.as_bytes()));
+    out.option(font.name.as_deref(), |w, name| {
+        w.bytes_with_len(name.as_bytes())
+    });
     out.u16(font.size);
     out.u8(u8::from(font.bold) | (u8::from(font.italic) << 1) | (u8::from(font.strike) << 2));
     out.u8(code(&UNDERLINES, font.underline));
@@ -168,8 +170,16 @@ fn read_font(reader: &mut Reader<'_>) -> Result<Font, AdfError> {
     if flags & !0b111 != 0 {
         return Err(AdfError::Malformed("unknown font flags in cell styles"));
     }
-    let underline = decode(&UNDERLINES, reader.u8()?, "unknown underline in cell styles")?;
-    let script = decode(&SCRIPTS, reader.u8()?, "unknown script position in cell styles")?;
+    let underline = decode(
+        &UNDERLINES,
+        reader.u8()?,
+        "unknown underline in cell styles",
+    )?;
+    let script = decode(
+        &SCRIPTS,
+        reader.u8()?,
+        "unknown script position in cell styles",
+    )?;
     Ok(Font {
         name,
         size,
@@ -238,12 +248,24 @@ fn write_align(out: &mut Writer, align: &Align) {
 }
 
 fn read_align(reader: &mut Reader<'_>) -> Result<Align, AdfError> {
-    let horizontal = decode(&HALIGNS, reader.u8()?, "unknown horizontal alignment in cell styles")?;
-    let vertical = decode(&VALIGNS, reader.u8()?, "unknown vertical alignment in cell styles")?;
+    let horizontal = decode(
+        &HALIGNS,
+        reader.u8()?,
+        "unknown horizontal alignment in cell styles",
+    )?;
+    let vertical = decode(
+        &VALIGNS,
+        reader.u8()?,
+        "unknown vertical alignment in cell styles",
+    )?;
     let wrap = match reader.u8()? {
         0 => false,
         1 => true,
-        _ => return Err(AdfError::Malformed("wrap flag in cell styles is not 0 or 1")),
+        _ => {
+            return Err(AdfError::Malformed(
+                "wrap flag in cell styles is not 0 or 1",
+            ));
+        }
     };
     Ok(Align {
         horizontal,
@@ -337,7 +359,9 @@ pub(crate) fn decode_table(bytes: &[u8]) -> Result<StyleTable, AdfError> {
         });
     }
     if !reader.is_empty() {
-        return Err(AdfError::Malformed("trailing bytes after the cell style table"));
+        return Err(AdfError::Malformed(
+            "trailing bytes after the cell style table",
+        ));
     }
     StyleTable::from_parts(fonts, fills, borders, xfs).map_err(AdfError::Malformed)
 }
@@ -401,7 +425,8 @@ pub(crate) fn encode_sheet_styles(sheet: &Sheet) -> Option<Vec<u8>> {
 }
 
 fn read_index(reader: &mut Reader<'_>) -> Result<u32, AdfError> {
-    u32::try_from(reader.varint()?).map_err(|_| AdfError::Malformed("a style index is out of range"))
+    u32::try_from(reader.varint()?)
+        .map_err(|_| AdfError::Malformed("a style index is out of range"))
 }
 
 /// A look named by a run. Zero is never stored, because the absence of a run
@@ -409,15 +434,23 @@ fn read_index(reader: &mut Reader<'_>) -> Result<u32, AdfError> {
 fn read_look(reader: &mut Reader<'_>, table_len: usize) -> Result<u32, AdfError> {
     let xf = read_index(reader)?;
     if xf == 0 {
-        return Err(AdfError::Malformed("a style run names the default look, which is never stored"));
+        return Err(AdfError::Malformed(
+            "a style run names the default look, which is never stored",
+        ));
     }
     if xf as usize >= table_len {
-        return Err(AdfError::Malformed("a cell style index is beyond the style table"));
+        return Err(AdfError::Malformed(
+            "a cell style index is beyond the style table",
+        ));
     }
     Ok(xf)
 }
 
-fn read_runs(reader: &mut Reader<'_>, limit: u32, table_len: usize) -> Result<Vec<StyleRun>, AdfError> {
+fn read_runs(
+    reader: &mut Reader<'_>,
+    limit: u32,
+    table_len: usize,
+) -> Result<Vec<StyleRun>, AdfError> {
     let count = reader.count()?;
     let mut runs = Vec::with_capacity(count);
     let mut next = 0u64;
@@ -426,10 +459,14 @@ fn read_runs(reader: &mut Reader<'_>, limit: u32, table_len: usize) -> Result<Ve
         let last = read_index(reader)?;
         let xf = read_look(reader, table_len)?;
         if first > last || last >= limit {
-            return Err(AdfError::Malformed("a style run lies outside the worksheet"));
+            return Err(AdfError::Malformed(
+                "a style run lies outside the worksheet",
+            ));
         }
         if u64::from(first) < next {
-            return Err(AdfError::Malformed("style runs overlap or are out of order"));
+            return Err(AdfError::Malformed(
+                "style runs overlap or are out of order",
+            ));
         }
         next = u64::from(last) + 1;
         runs.push(StyleRun { first, last, xf });
@@ -455,13 +492,17 @@ pub(crate) fn decode_sheet_styles(bytes: &[u8], table_len: usize) -> Result<Shee
             return Err(AdfError::Malformed("an empty cell style run"));
         }
         if u64::from(first) < next {
-            return Err(AdfError::Malformed("cell style runs overlap or are out of order"));
+            return Err(AdfError::Malformed(
+                "cell style runs overlap or are out of order",
+            ));
         }
         next = u64::from(first) + u64::from(length);
         cells.push((first, length, xf));
     }
     if !reader.is_empty() {
-        return Err(AdfError::Malformed("trailing bytes after a sheet's cell styles"));
+        return Err(AdfError::Malformed(
+            "trailing bytes after a sheet's cell styles",
+        ));
     }
     Ok(SheetStyles {
         rows,
@@ -476,7 +517,9 @@ fn apply_sheet_styles(sheet: &mut Sheet, styles: SheetStyles) -> Result<(), AdfE
     let held = sheet.cells.len() as u64;
     for (first, length, _) in &styles.cells {
         if u64::from(*first) + u64::from(*length) > held {
-            return Err(AdfError::Malformed("a cell style run names a cell the sheet does not hold"));
+            return Err(AdfError::Malformed(
+                "a cell style run names a cell the sheet does not hold",
+            ));
         }
     }
     for (first, length, xf) in styles.cells {
@@ -590,7 +633,9 @@ pub(crate) fn read(adf: &AdfDoc<'_>) -> Result<Option<StyleBase>, AdfError> {
     let present = sheet_bytes.iter().filter(|bytes| bytes.is_some()).count()
         + usize::from(table_bytes.is_some());
     if adf.count_of(ChunkKind::Styles) != present {
-        return Err(AdfError::Malformed("a styles chunk names no sheet of the workbook"));
+        return Err(AdfError::Malformed(
+            "a styles chunk names no sheet of the workbook",
+        ));
     }
     if markers.len() > 1 {
         return Err(AdfError::Malformed("more than one style base marker"));
@@ -599,10 +644,14 @@ pub(crate) fn read(adf: &AdfDoc<'_>) -> Result<Option<StyleBase>, AdfError> {
         if present == 0 {
             return Ok(None);
         }
-        return Err(AdfError::Malformed("styles chunks without a style base marker"));
+        return Err(AdfError::Malformed(
+            "styles chunks without a style base marker",
+        ));
     };
     let Some(table_bytes) = table_bytes else {
-        return Err(AdfError::Malformed("a style base marker without a styles table"));
+        return Err(AdfError::Malformed(
+            "a style base marker without a styles table",
+        ));
     };
 
     let parts: Vec<(u32, &[u8])> = sheet_bytes
@@ -643,7 +692,11 @@ pub(crate) fn load_into(adf: &AdfDoc<'_>, workbook: &mut Workbook) -> Result<(),
 }
 
 /// Give one decoded sheet its styles, as [`load_into`] does for a workbook.
-pub(crate) fn load_sheet_into(adf: &AdfDoc<'_>, index: usize, sheet: &mut Sheet) -> Result<(), AdfError> {
+pub(crate) fn load_sheet_into(
+    adf: &AdfDoc<'_>,
+    index: usize,
+    sheet: &mut Sheet,
+) -> Result<(), AdfError> {
     let Some(base) = read(adf)? else {
         return Ok(());
     };
@@ -671,14 +724,16 @@ mod tests {
                 size: 1100 + (seed % 7) as u16,
                 bold: seed.is_multiple_of(2),
                 italic: seed.is_multiple_of(3),
-                underline: [Underline::None, Underline::Single, Underline::Double][seed as usize % 3],
+                underline: [Underline::None, Underline::Single, Underline::Double]
+                    [seed as usize % 3],
                 strike: seed.is_multiple_of(4),
                 color: Color::Theme {
                     index: (seed % 10) as u8,
                     tint: (seed as i16 % 2001) - 1000,
                     rgb: [seed as u8, 2, 3],
                 },
-                script: [Script::Baseline, Script::Superscript, Script::Subscript][seed as usize % 3],
+                script: [Script::Baseline, Script::Superscript, Script::Subscript]
+                    [seed as usize % 3],
             },
             fill: Fill {
                 pattern: (seed % 3) as u8,
@@ -772,14 +827,25 @@ mod tests {
         // that only the cap can refuse it.
         over.raw(&vec![0u8; MAX_CELL_STYLES + 2]);
         let error = decode_table(&over.bytes).unwrap_err();
-        assert!(matches!(error, AdfError::Malformed(reason) if reason.contains("cap")), "{error:?}");
+        assert!(
+            matches!(error, AdfError::Malformed(reason) if reason.contains("cap")),
+            "{error:?}"
+        );
     }
 
     #[test]
     fn a_styled_sheet_round_trips_its_runs_and_cell_looks() {
         let mut sheet = Sheet::new("Figures");
-        sheet.set(crate::sheet::Cell::new(0, 0, crate::sheet::Value::Number(1.0)));
-        sheet.set(crate::sheet::Cell::new(0, 1, crate::sheet::Value::Number(2.0)));
+        sheet.set(crate::sheet::Cell::new(
+            0,
+            0,
+            crate::sheet::Value::Number(1.0),
+        ));
+        sheet.set(crate::sheet::Cell::new(
+            0,
+            1,
+            crate::sheet::Value::Number(2.0),
+        ));
         sheet.set_cell_style(0, 0, 3).unwrap();
         sheet.set_cell_style(0, 1, 3).unwrap();
         sheet.set_cell_style(4, 4, 2).unwrap(); // style-only
@@ -794,8 +860,16 @@ mod tests {
         assert_eq!(back.cells.len(), 2);
         assert_eq!(back.cells[0].1, 2);
         let mut plain = Sheet::new("Figures");
-        plain.set(crate::sheet::Cell::new(0, 0, crate::sheet::Value::Number(1.0)));
-        plain.set(crate::sheet::Cell::new(0, 1, crate::sheet::Value::Number(2.0)));
+        plain.set(crate::sheet::Cell::new(
+            0,
+            0,
+            crate::sheet::Value::Number(1.0),
+        ));
+        plain.set(crate::sheet::Cell::new(
+            0,
+            1,
+            crate::sheet::Value::Number(2.0),
+        ));
         plain.set_cell_style(4, 4, 2).unwrap();
         plain.cells[0].style = 3;
         plain.cells[1].style = 3;
@@ -814,7 +888,11 @@ mod tests {
     #[test]
     fn a_sheet_without_any_style_has_no_payload() {
         let mut sheet = Sheet::new("Plain");
-        sheet.set(crate::sheet::Cell::new(0, 0, crate::sheet::Value::Number(1.0)));
+        sheet.set(crate::sheet::Cell::new(
+            0,
+            0,
+            crate::sheet::Value::Number(1.0),
+        ));
         assert!(encode_sheet_styles(&sheet).is_none());
     }
 
@@ -832,7 +910,11 @@ mod tests {
     fn payload_of_sheet() -> Vec<u8> {
         let mut sheet = Sheet::new("Figures");
         for row in 0..30u32 {
-            sheet.set(crate::sheet::Cell::new(row, 0, crate::sheet::Value::Number(row as f64)));
+            sheet.set(crate::sheet::Cell::new(
+                row,
+                0,
+                crate::sheet::Value::Number(row as f64),
+            ));
         }
         sheet.set_cell_style(3, 0, 2).unwrap();
         sheet.set_cell_style(4, 0, 2).unwrap();
@@ -849,7 +931,10 @@ mod tests {
         }
         let bytes = encode_table(&table);
         for len in 0..bytes.len() {
-            assert!(decode_table(&bytes[..len]).is_err(), "prefix of {len} bytes decoded");
+            assert!(
+                decode_table(&bytes[..len]).is_err(),
+                "prefix of {len} bytes decoded"
+            );
         }
     }
 
@@ -857,7 +942,10 @@ mod tests {
     fn a_truncated_sheet_payload_is_refused_at_every_length() {
         let bytes = payload_of_sheet();
         for len in 0..bytes.len() {
-            assert!(decode_sheet_styles(&bytes[..len], 8).is_err(), "prefix of {len} bytes decoded");
+            assert!(
+                decode_sheet_styles(&bytes[..len], 8).is_err(),
+                "prefix of {len} bytes decoded"
+            );
         }
     }
 
@@ -868,7 +956,10 @@ mod tests {
         // refuses look 2.
         let error = decode_sheet_styles(&bytes, 2).unwrap_err();
         assert!(
-            matches!(error, AdfError::Malformed("a cell style index is beyond the style table")),
+            matches!(
+                error,
+                AdfError::Malformed("a cell style index is beyond the style table")
+            ),
             "{error:?}"
         );
     }
@@ -884,10 +975,17 @@ mod tests {
         out.varint(1);
         let styles = decode_sheet_styles(&out.bytes, 2).unwrap();
         let mut sheet = Sheet::new("Two");
-        sheet.set(crate::sheet::Cell::new(0, 0, crate::sheet::Value::Number(1.0)));
+        sheet.set(crate::sheet::Cell::new(
+            0,
+            0,
+            crate::sheet::Value::Number(1.0),
+        ));
         let error = apply_sheet_styles(&mut sheet, styles).unwrap_err();
         assert!(
-            matches!(error, AdfError::Malformed("a cell style run names a cell the sheet does not hold")),
+            matches!(
+                error,
+                AdfError::Malformed("a cell style run names a cell the sheet does not hold")
+            ),
             "{error:?}"
         );
     }

@@ -67,8 +67,16 @@ fn scopes(wb: &Workbook) -> Vec<(String, Option<u32>, String)> {
 #[test]
 fn a_sheet_scoped_name_wins_over_the_workbook_name_on_its_sheet() {
     let wb = book();
-    assert_eq!(value(&wb, 1, 0), Value::Number(30.0), "Summary sees its own Rate, Data!A3");
-    assert_eq!(value(&wb, 1, 1), Value::Number(10.0), "Local is scoped to Data and found from Summary, as before");
+    assert_eq!(
+        value(&wb, 1, 0),
+        Value::Number(30.0),
+        "Summary sees its own Rate, Data!A3"
+    );
+    assert_eq!(
+        value(&wb, 1, 1),
+        Value::Number(10.0),
+        "Local is scoped to Data and found from Summary, as before"
+    );
 }
 
 #[test]
@@ -76,7 +84,11 @@ fn a_workbook_name_still_serves_every_other_sheet() {
     let mut wb = book();
     wb.sheets[0].set(Cell::computed(5, 0, "Rate*10", Value::Empty));
     irondocuments::calc::recalculate(&mut wb);
-    assert_eq!(value(&wb, 0, 5), Value::Number(20.0), "Data has no scoped Rate, so Data!A2 is used");
+    assert_eq!(
+        value(&wb, 0, 5),
+        Value::Number(20.0),
+        "Data has no scoped Rate, so Data!A2 is used"
+    );
 }
 
 #[test]
@@ -112,12 +124,24 @@ fn writes_scoped_names_for_libreoffice() {
         return;
     };
     let wb = book();
-    std::fs::write(format!("{dir}/scoped.xlsx"), irondocuments::writer::xlsx(&wb).unwrap()).unwrap();
-    std::fs::write(format!("{dir}/scoped.ods"), irondocuments::writer::ods(&wb).unwrap()).unwrap();
+    std::fs::write(
+        format!("{dir}/scoped.xlsx"),
+        irondocuments::writer::xlsx(&wb).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        format!("{dir}/scoped.ods"),
+        irondocuments::writer::ods(&wb).unwrap(),
+    )
+    .unwrap();
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/fixtures/lo/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!(
+        "{}/tests/fixtures/lo/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 /// The same workbook, as LibreOffice 26.8 wrote it from our xlsx (`xl/workbook.xml`
@@ -134,6 +158,10 @@ fn libreoffice_written_scoped_names_read_with_their_scopes() {
         let mut wb = reopen(&fixture(name), name);
         assert_eq!(scopes(&wb), expected, "{name}");
         irondocuments::calc::recalculate(&mut wb);
-        assert_eq!(value(&wb, 1, 0), Value::Number(30.0), "{name}: Summary sees its own Rate");
+        assert_eq!(
+            value(&wb, 1, 0),
+            Value::Number(30.0),
+            "{name}: Summary sees its own Rate"
+        );
     }
 }

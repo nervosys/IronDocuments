@@ -82,15 +82,22 @@ fn prose_log_of_100k_operations() {
                     let index = (seed >> 33) as usize % ids.len();
                     (
                         ids[index],
-                        Block::paragraph(format!("Edit {transaction}.{slot} to paragraph {index}.")),
+                        Block::paragraph(format!(
+                            "Edit {transaction}.{slot} to paragraph {index}."
+                        )),
                     )
                 })
                 .collect();
             (transaction * 10 + 10, replacements)
         })
         .collect();
-    editor.append_replacements(editing::agent(), &batches).unwrap();
-    eprintln!("[bench] built {transactions_total} transactions in {:.1} s", started.elapsed().as_secs_f64());
+    editor
+        .append_replacements(editing::agent(), &batches)
+        .unwrap();
+    eprintln!(
+        "[bench] built {transactions_total} transactions in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
 
     let bytes = editor.save("bench.md").unwrap();
     eprintln!(
@@ -126,7 +133,11 @@ fn workbook_of_one_million_cells() {
     sheet.cells = (0..side)
         .flat_map(|row| {
             (0..side).map(move |column| {
-                Cell::new(row, column, CellValue::Number(f64::from(row) * 1_000.0 + f64::from(column)))
+                Cell::new(
+                    row,
+                    column,
+                    CellValue::Number(f64::from(row) * 1_000.0 + f64::from(column)),
+                )
             })
         })
         .collect();
@@ -146,7 +157,10 @@ fn workbook_of_one_million_cells() {
 
     let started = Instant::now();
     let mut editor = Editor::open(&adf, Some("grid.adf")).unwrap();
-    eprintln!("[bench] open 1M-cell workbook: {:.2} s", started.elapsed().as_secs_f64());
+    eprintln!(
+        "[bench] open 1M-cell workbook: {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
 
     // 60 single-cell transactions and 10 structural edits.
     for step in 0..70u32 {

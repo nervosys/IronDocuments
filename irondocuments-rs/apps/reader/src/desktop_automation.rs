@@ -71,7 +71,11 @@ impl Automation {
             }
             let _ = send.send(r#"{"op":"quit"}"#.to_string());
         });
-        Automation { requests, dialogs, waiting: None }
+        Automation {
+            requests,
+            dialogs,
+            waiting: None,
+        }
     }
 }
 
@@ -228,7 +232,9 @@ impl App {
             .into_iter()
             .flatten()
             .all(|(key, value)| state.get(key) == Some(value))
-            && request["status"].as_str().is_none_or(|part| self.status.contains(part))
+            && request["status"]
+                .as_str()
+                .is_none_or(|part| self.status.contains(part))
     }
 
     /// The text of the next frame, drawn off screen at the window's size.
@@ -261,7 +267,10 @@ impl App {
         let mut operations = Vec::new();
         for workspace in Workspace::ALL {
             for (index, tab) in ribbon::tabs(workspace).iter().enumerate() {
-                for button in ribbon::groups(workspace, tab).iter().flat_map(|group| group.buttons) {
+                for button in ribbon::groups(workspace, tab)
+                    .iter()
+                    .flat_map(|group| group.buttons)
+                {
                     let mut controls = vec![format!("{:?}", Msg::Run(button.id))];
                     controls.extend(sends(button.id));
                     operations.push(json!({
@@ -350,7 +359,11 @@ impl App {
             Some("events") => json!({"events": self.input_log.borrow().iter().collect::<Vec<_>>()}),
             Some("click") => {
                 let target = match (request["control"].as_str(), number("x"), number("y")) {
-                    (Some(name), _, _) => match self.controls().into_iter().find(|(drawn, _)| drawn == name) {
+                    (Some(name), _, _) => match self
+                        .controls()
+                        .into_iter()
+                        .find(|(drawn, _)| drawn == name)
+                    {
                         Some((_, rect)) => Ok((
                             Position::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0),
                             Some(name.to_string()),
@@ -375,9 +388,21 @@ impl App {
                                 json!({"error": format!("{wanted} is covered by {top}")})
                             }
                             _ => {
-                                let mouse = |kind| Event::Mouse(MouseEvent { kind, position, modifiers: KeyModifiers::empty() });
-                                let sent = self.inject(mouse(MouseEventKind::Click(MouseButton::Left)), &mut commands);
-                                self.inject(mouse(MouseEventKind::Release(MouseButton::Left)), &mut commands);
+                                let mouse = |kind| {
+                                    Event::Mouse(MouseEvent {
+                                        kind,
+                                        position,
+                                        modifiers: KeyModifiers::empty(),
+                                    })
+                                };
+                                let sent = self.inject(
+                                    mouse(MouseEventKind::Click(MouseButton::Left)),
+                                    &mut commands,
+                                );
+                                self.inject(
+                                    mouse(MouseEventKind::Release(MouseButton::Left)),
+                                    &mut commands,
+                                );
                                 json!({"sent": sent, "status": self.status})
                             }
                         }
@@ -391,12 +416,25 @@ impl App {
                     .and_then(|name| self.controls().into_iter().find(|(drawn, _)| drawn == name));
                 match (found, number("dx"), number("dy")) {
                     (Some((_, rect)), Some(dx), Some(dy)) => {
-                        let start = Position::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+                        let start =
+                            Position::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
                         let end = Position::new(start.x + dx, start.y + dy);
-                        let mouse = |kind, position| Event::Mouse(MouseEvent { kind, position, modifiers: KeyModifiers::empty() });
-                        let sent = self.inject(mouse(MouseEventKind::Click(MouseButton::Left), start), &mut commands);
+                        let mouse = |kind, position| {
+                            Event::Mouse(MouseEvent {
+                                kind,
+                                position,
+                                modifiers: KeyModifiers::empty(),
+                            })
+                        };
+                        let sent = self.inject(
+                            mouse(MouseEventKind::Click(MouseButton::Left), start),
+                            &mut commands,
+                        );
                         self.inject(mouse(MouseEventKind::Move, end), &mut commands);
-                        self.inject(mouse(MouseEventKind::Release(MouseButton::Left), end), &mut commands);
+                        self.inject(
+                            mouse(MouseEventKind::Release(MouseButton::Left), end),
+                            &mut commands,
+                        );
                         json!({"sent": sent, "status": self.status})
                     }
                     _ => json!({"error": "drag requires a drawn control, dx and dy"}),
@@ -415,7 +453,11 @@ impl App {
                         }
                     }
                     let sent = self.inject(
-                        Event::Key(KeyEvent { code, modifiers, kind: KeyEventKind::Press }),
+                        Event::Key(KeyEvent {
+                            code,
+                            modifiers,
+                            kind: KeyEventKind::Press,
+                        }),
                         &mut commands,
                     );
                     json!({"sent": sent, "status": self.status})
@@ -431,9 +473,21 @@ impl App {
             Some("scroll") => match (number("x"), number("y"), number("dy")) {
                 (Some(x), Some(y), Some(delta_y)) => {
                     let position = Position::new(x, y);
-                    let mouse = |kind| Event::Mouse(MouseEvent { kind, position, modifiers: KeyModifiers::empty() });
+                    let mouse = |kind| {
+                        Event::Mouse(MouseEvent {
+                            kind,
+                            position,
+                            modifiers: KeyModifiers::empty(),
+                        })
+                    };
                     self.inject(mouse(MouseEventKind::Move), &mut commands);
-                    let sent = self.inject(mouse(MouseEventKind::Scroll { delta_x: 0.0, delta_y }), &mut commands);
+                    let sent = self.inject(
+                        mouse(MouseEventKind::Scroll {
+                            delta_x: 0.0,
+                            delta_y,
+                        }),
+                        &mut commands,
+                    );
                     json!({"sent": sent})
                 }
                 _ => json!({"error": "scroll requires x, y and dy"}),
@@ -449,7 +503,9 @@ impl App {
                 commands.push(Command::Quit);
                 json!({"quitting": true})
             }
-            _ => json!({"error": "op must be state, controls, ontology, text, events, click, key, type, scroll, action, dialog, wait or quit"}),
+            _ => {
+                json!({"error": "op must be state, controls, ontology, text, events, click, key, type, scroll, action, dialog, wait or quit"})
+            }
         };
         let command = match commands.len() {
             0 => Command::None,

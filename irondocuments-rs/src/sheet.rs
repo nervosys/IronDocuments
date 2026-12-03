@@ -53,14 +53,14 @@ pub mod loss {
         "array formulas kept as cached values; array evaluation is not modelled";
     pub const ARRAY_VALUES: &str = "multi-cell array formulas kept as values";
     pub const GRADIENT_FILL: &str = "gradient fills kept as their first colour";
-    pub const PATTERN_FILL: &str =
-        "pattern fills kept by pattern name; the pattern is not drawn";
+    pub const PATTERN_FILL: &str = "pattern fills kept by pattern name; the pattern is not drawn";
     pub const DIAGONAL_BORDER: &str = "diagonal cell borders not imported";
     pub const CELL_PROTECTION: &str = "cell protection (locked, hidden) not imported";
-    pub const CELL_OPTIONS: &str =
-        "cell options not imported (shrink to fit, reading order, justified last line, quote prefix)";
-    pub const FONT_EFFECTS: &str = "font effects not imported (shadow, outline, condensed, extended)";
-    pub const NAMED_STYLES: &str = "named cell styles kept as their looks; the style names are not imported";
+    pub const CELL_OPTIONS: &str = "cell options not imported (shrink to fit, reading order, justified last line, quote prefix)";
+    pub const FONT_EFFECTS: &str =
+        "font effects not imported (shadow, outline, condensed, extended)";
+    pub const NAMED_STYLES: &str =
+        "named cell styles kept as their looks; the style names are not imported";
     pub const DEFAULT_FONT: &str = "default font face and size not imported";
     pub const STYLE_CAP: &str = "cell formats beyond 65,535 kept as the default";
     pub const RESET_CELLS: &str = "cells reset to the default inside a formatted row or column are not kept (they show the row or column format)";
@@ -323,7 +323,10 @@ impl Sheet {
     /// `set` into the sorted vector costs a memmove per out-of-order cell, which
     /// is quadratic for a replayed edit log (10k scattered edits on a 1M-cell
     /// sheet took 30 s). Collecting edits and merging once is O(cells + edits).
-    pub fn apply_batch(&mut self, edits: &mut std::collections::BTreeMap<(u32, u32), Option<Cell>>) {
+    pub fn apply_batch(
+        &mut self,
+        edits: &mut std::collections::BTreeMap<(u32, u32), Option<Cell>>,
+    ) {
         if edits.is_empty() {
             return;
         }
@@ -375,18 +378,20 @@ impl Sheet {
     /// holding only style-only cells is not used, so it is not yielded either.
     pub fn rows(&self) -> impl Iterator<Item = (u32, &[Cell])> {
         let mut at = 0usize;
-        std::iter::from_fn(move || loop {
-            let first = self.cells.get(at)?;
-            let row = first.row;
-            let start = at;
-            while self.cells.get(at).is_some_and(|cell| cell.row == row) {
-                at += 1;
+        std::iter::from_fn(move || {
+            loop {
+                let first = self.cells.get(at)?;
+                let row = first.row;
+                let start = at;
+                while self.cells.get(at).is_some_and(|cell| cell.row == row) {
+                    at += 1;
+                }
+                let cells = &self.cells[start..at];
+                if cells.iter().all(Cell::is_style_only) {
+                    continue;
+                }
+                return Some((row, cells));
             }
-            let cells = &self.cells[start..at];
-            if cells.iter().all(Cell::is_style_only) {
-                continue;
-            }
-            return Some((row, cells));
         })
     }
 

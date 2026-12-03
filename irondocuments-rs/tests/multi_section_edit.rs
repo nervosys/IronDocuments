@@ -637,7 +637,10 @@ fn a_section_empty_at_import_takes_its_first_block_and_keeps_it() {
     let reopened = Editor::open(&bytes, Some("gap.html")).unwrap();
     let state = reopened.state();
     assert_eq!(section_one_texts(&state), words(&["Beta again."]));
-    assert_eq!(state["sections"][2]["blocks"], editor.state()["sections"][2]["blocks"]);
+    assert_eq!(
+        state["sections"][2]["blocks"],
+        editor.state()["sections"][2]["blocks"]
+    );
 }
 
 #[test]
@@ -664,13 +667,21 @@ fn an_untouched_empty_section_stays_addressable_after_reopen() {
         2,
     );
     assert_eq!(section_one_texts(&reopened.state()), words(&["Late."]));
-    assert_eq!(section_text(&reopened.state(), 2), words(&["Alpha three, revised."]));
+    assert_eq!(
+        section_text(&reopened.state(), 2),
+        words(&["Alpha three, revised."])
+    );
 }
 
 #[test]
 fn the_first_block_of_an_empty_document_is_accepted() {
     let mut editor = Editor::open(b"<html><body></body></html>", Some("empty.html")).unwrap();
-    assert!(editor.state()["sections"][0]["blocks"].as_array().unwrap().is_empty());
+    assert!(
+        editor.state()["sections"][0]["blocks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     apply(
         &mut editor,
         json!([{"command":"insert_block","after":null,"block":Block::paragraph("First.")}]),

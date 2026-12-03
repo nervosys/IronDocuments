@@ -151,9 +151,22 @@ fn libreoffice_shows_each_export_as_it_shows_the_original() {
         let export_path = export_dir.join("export.ods");
         std::fs::write(&export_path, &exported).unwrap();
 
-        let from_original = shown_text(&soffice, &original, &profile, &work.join(format!("orig-{name}")));
-        let from_export = shown_text(&soffice, &export_path, &profile, &work.join(format!("exp-{name}")));
-        assert!(from_original.contains("big 1235"), "{name}: {from_original}");
+        let from_original = shown_text(
+            &soffice,
+            &original,
+            &profile,
+            &work.join(format!("orig-{name}")),
+        );
+        let from_export = shown_text(
+            &soffice,
+            &export_path,
+            &profile,
+            &work.join(format!("exp-{name}")),
+        );
+        assert!(
+            from_original.contains("big 1235"),
+            "{name}: {from_original}"
+        );
         assert_eq!(from_export, from_original, "{name}: displayed text");
     }
     let _ = std::fs::remove_dir_all(&work);

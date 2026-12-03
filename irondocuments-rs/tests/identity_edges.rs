@@ -64,7 +64,10 @@ fn empty_and_whitespace_text_never_match_a_non_empty_block() {
         let verdict = agent_ops::verify_node(&bytes, text, alpha).unwrap();
         assert_eq!(verdict["status"], "drifted", "text {text:?}: {verdict}");
         let positional = agent_ops::verify(&bytes, text, 0, 1).unwrap();
-        assert_eq!(positional["status"], "drifted", "text {text:?}: {positional}");
+        assert_eq!(
+            positional["status"], "drifted",
+            "text {text:?}: {positional}"
+        );
     }
 }
 
@@ -190,8 +193,14 @@ fn repeated_front_inserts_then_replace_keep_an_original_citable_after_reopen() {
     assert_eq!(verdict["moved"], true, "{verdict}");
     assert_eq!(verdict["current_block"], 3, "{verdict}");
     assert_eq!(verdict["provenance"]["import_block"], 1, "{verdict}");
-    assert_eq!(verdict["provenance"]["edited_since_import"], false, "{verdict}");
-    assert_eq!(verdict["provenance"]["text_matches_import"], true, "{verdict}");
+    assert_eq!(
+        verdict["provenance"]["edited_since_import"], false,
+        "{verdict}"
+    );
+    assert_eq!(
+        verdict["provenance"]["text_matches_import"], true,
+        "{verdict}"
+    );
 }
 
 #[test]

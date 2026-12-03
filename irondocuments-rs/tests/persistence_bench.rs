@@ -33,7 +33,10 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, f64) {
 }
 
 fn report(label: &str, step: &str, samples: Vec<f64>) {
-    println!("{label} | {step}: {:.1} ms (median of {RUNS})", median(samples));
+    println!(
+        "{label} | {step}: {:.1} ms (median of {RUNS})",
+        median(samples)
+    );
 }
 
 /// Pseudo-random prose, so compression behaves like real text rather than a
@@ -49,7 +52,9 @@ impl Lcg {
         self.0 >> 33
     }
     fn word(&mut self) -> String {
-        let syllables = ["ka", "ri", "tu", "mo", "se", "vel", "dan", "pro", "qui", "zan"];
+        let syllables = [
+            "ka", "ri", "tu", "mo", "se", "vel", "dan", "pro", "qui", "zan",
+        ];
         let mut word = String::new();
         for _ in 0..(2 + self.next() % 3) {
             word.push_str(syllables[(self.next() % syllables.len() as u64) as usize]);
@@ -106,9 +111,16 @@ fn scratch_target(name: &str) -> PathBuf {
 /// Open, edit once, then time save, plain atomic write, verified atomic write,
 /// and the read-back verification alone.
 fn measure(label: &str, base: Vec<u8>, name: &str, edit: serde_json::Value) {
-    println!("== {label}: {:.2} MB as stored", base.len() as f64 / 1_000_000.0);
+    println!(
+        "== {label}: {:.2} MB as stored",
+        base.len() as f64 / 1_000_000.0
+    );
     let (mut editor, open_ms) = timed(|| Editor::open(&base, Some(name)).unwrap());
-    report(label, "open (verifies every chunk and the footer)", vec![open_ms]);
+    report(
+        label,
+        "open (verifies every chunk and the footer)",
+        vec![open_ms],
+    );
 
     let revision = editor.state()["revision"].clone();
     let request = editing::request(
@@ -133,7 +145,10 @@ fn measure(label: &str, base: Vec<u8>, name: &str, edit: serde_json::Value) {
         bytes = saved;
     }
     report(label, "save (serialize, log, layout)", saves);
-    println!("{label} | saved size: {:.2} MB", bytes.len() as f64 / 1_000_000.0);
+    println!(
+        "{label} | saved size: {:.2} MB",
+        bytes.len() as f64 / 1_000_000.0
+    );
 
     let target = scratch_target(name);
     let mut plain = Vec::new();

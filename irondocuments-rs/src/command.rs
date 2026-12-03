@@ -149,9 +149,15 @@ pub enum Command {
         restore: Option<Box<crate::sheet_edit::SheetRestore>>,
     },
     /// Move a worksheet to position `to`.
-    MoveSheet { sheet: u32, to: u32 },
+    MoveSheet {
+        sheet: u32,
+        to: u32,
+    },
     /// Hide a worksheet, or show it. The last visible sheet cannot be hidden.
-    SetSheetHidden { sheet: u32, hidden: bool },
+    SetSheetHidden {
+        sheet: u32,
+        hidden: bool,
+    },
     /// Set row heights (points) or column widths (characters) from `at`, one
     /// size for each; `0` returns to the default.
     Resize {
@@ -175,20 +181,30 @@ pub enum Command {
     },
     /// Remove a slide. Its blocks stay in the history, so undo restores them.
     /// The last slide of a deck cannot be removed.
-    RemoveSlide { id: u32 },
+    RemoveSlide {
+        id: u32,
+    },
     /// Copy a slide and put the copy straight after it. Applied as an
     /// `add_slide` followed by one `insert_block` per block, so the history
     /// holds only those and no new operation kind.
-    DuplicateSlide { id: u32 },
+    DuplicateSlide {
+        id: u32,
+    },
     /// Move a slide to position `to`.
-    MoveSlide { id: u32, to: u32 },
+    MoveSlide {
+        id: u32,
+        to: u32,
+    },
     SetSlideTitle {
         id: u32,
         #[serde(default)]
         title: Option<String>,
     },
     /// Replace the speaker notes, one paragraph per line.
-    SetSlideNotes { id: u32, notes: String },
+    SetSlideNotes {
+        id: u32,
+        notes: String,
+    },
     Undo {
         transaction: NodeId,
     },
@@ -316,11 +332,14 @@ pub struct Revision {
 /// The head is the last content operation. Review-queue operations are skipped,
 /// so queueing or resolving a proposal leaves every token unchanged.
 pub fn revision(log: &OpLog) -> Option<Revision> {
-    log.ops().rev().find(|op| !op.change.is_outside_revision()).map(|op| Revision {
-        head: op.id,
-        fingerprint: log.revision_digest(),
-        schema: REVISION_SCHEMA,
-    })
+    log.ops()
+        .rev()
+        .find(|op| !op.change.is_outside_revision())
+        .map(|op| Revision {
+            head: op.id,
+            fingerprint: log.revision_digest(),
+            schema: REVISION_SCHEMA,
+        })
 }
 
 /// Whether `token` names the current state of `log`.
@@ -676,7 +695,9 @@ impl StagedCells {
 /// head of the new slide, because the identity of an insert is only known once
 /// it is applied and so cannot be named as the next one's anchor.
 fn duplicate_steps(log: &OpLog, id: u32) -> Result<Vec<Command>, Refusal> {
-    let refuse = |because: &str| Refusal { because: because.into() };
+    let refuse = |because: &str| Refusal {
+        because: because.into(),
+    };
     if log.slide_base().is_none() {
         return Err(refuse("this document is not a presentation"));
     }
@@ -697,11 +718,16 @@ fn duplicate_steps(log: &OpLog, id: u32) -> Result<Vec<Command>, Refusal> {
         .find(|(section, _)| *section == id)
         .map(|(_, blocks)| blocks)
         .unwrap_or_default();
-    steps.extend(blocks.into_iter().rev().map(|(_, block)| Command::InsertBlock {
-        after: None,
-        block,
-        section: Some(copy),
-    }));
+    steps.extend(
+        blocks
+            .into_iter()
+            .rev()
+            .map(|(_, block)| Command::InsertBlock {
+                after: None,
+                block,
+                section: Some(copy),
+            }),
+    );
     Ok(steps)
 }
 
@@ -723,7 +749,12 @@ fn frame_refusal(log: &OpLog, block: &Block) -> Result<(), &'static str> {
 fn slide_command(edit: crate::slides::SlideEdit) -> Command {
     use crate::slides::SlideEdit as E;
     match edit {
-        E::Add { id, at, title, notes } => Command::AddSlide {
+        E::Add {
+            id,
+            at,
+            title,
+            notes,
+        } => Command::AddSlide {
             at: Some(at),
             title,
             notes: Some(notes),
@@ -736,7 +767,9 @@ fn slide_command(edit: crate::slides::SlideEdit) -> Command {
     }
 }
 
-fn split_restore(restore: Option<Box<SheetRestore>>) -> (Option<crate::sheet::Sheet>, SheetRestore) {
+fn split_restore(
+    restore: Option<Box<SheetRestore>>,
+) -> (Option<crate::sheet::Sheet>, SheetRestore) {
     match restore {
         None => (None, SheetRestore::default()),
         Some(restore) => {
@@ -797,8 +830,16 @@ fn sheet_undo_command(edit: SheetEdit, restore: SheetRestore) -> Command {
             restore: optional(restore),
         },
         SheetEdit::Move { index, to } => Command::MoveSheet { sheet: index, to },
-        SheetEdit::SetHidden { index, hidden } => Command::SetSheetHidden { sheet: index, hidden },
-        SheetEdit::Resize { index, axis, at, sizes } => Command::Resize {
+        SheetEdit::SetHidden { index, hidden } => Command::SetSheetHidden {
+            sheet: index,
+            hidden,
+        },
+        SheetEdit::Resize {
+            index,
+            axis,
+            at,
+            sizes,
+        } => Command::Resize {
             sheet: index,
             axis,
             at,
@@ -873,7 +914,11 @@ pub(crate) fn stage(
                     .map(|retry| (op.id, retry.as_ref()))
             })
             // Records of transactions a compaction dropped stay recognized.
-            .chain(crate::compaction::retained_retries(log, transaction.actor, key))
+            .chain(crate::compaction::retained_retries(
+                log,
+                transaction.actor,
+                key,
+            ))
             .collect();
         if matches.len() > 1 {
             return Err(refuse(
@@ -1149,7 +1194,9 @@ pub(crate) fn stage(
                     return Err(refuse("this document has no typed workbook"));
                 };
                 book.check_style_scope(sheet as usize, &scope)
-                    .map_err(|why| Refusal { because: why.to_string() })?;
+                    .map_err(|why| Refusal {
+                        because: why.to_string(),
+                    })?;
                 // An ordinary request cannot reach a cell a styled row or column
                 // covers, so it is refused. An undo (`restore` set) is replayed
                 // exactly and is not checked.
@@ -1168,11 +1215,15 @@ pub(crate) fn stage(
                 }
                 let prior = book
                     .scope_looks(sheet as usize, &scope)
-                    .map_err(|why| Refusal { because: why.to_string() })?;
+                    .map_err(|why| Refusal {
+                        because: why.to_string(),
+                    })?;
                 let logged = restore.clone();
                 let applied = restore.unwrap_or_default();
                 book.apply_style(sheet as usize, &scope, look.as_ref(), &applied)
-                    .map_err(|why| Refusal { because: why.to_string() })?;
+                    .map_err(|why| Refusal {
+                        because: why.to_string(),
+                    })?;
                 inverse = Some(Command::SetStyle {
                     sheet,
                     scope: scope.clone(),
@@ -1203,17 +1254,21 @@ pub(crate) fn stage(
                     return Err(refuse("this document has no typed workbook"));
                 };
                 crate::cell_style::resolve_cells(&mut book.styles, &mut restore, &restore_looks)
-                    .map_err(|why| Refusal { because: why.to_string() })?;
+                    .map_err(|why| Refusal {
+                        because: why.to_string(),
+                    })?;
                 let resolved = match &layout {
-                    Some(layout) => Some(
-                        layout
-                            .resolved(&mut book.styles)
-                            .map_err(|why| Refusal { because: why.to_string() })?,
-                    ),
+                    Some(layout) => {
+                        Some(layout.resolved(&mut book.styles).map_err(|why| Refusal {
+                            because: why.to_string(),
+                        })?)
+                    }
                     None => None,
                 };
-                let restore_cells = crate::sheet::Workbook::inverse_restore(book, sheet as usize, edit);
-                let restore_layout = crate::sheet::Workbook::inverse_layout(book, sheet as usize, edit);
+                let restore_cells =
+                    crate::sheet::Workbook::inverse_restore(book, sheet as usize, edit);
+                let restore_layout =
+                    crate::sheet::Workbook::inverse_layout(book, sheet as usize, edit);
                 book.apply_structure(sheet as usize, edit, &restore, resolved.as_ref())
                     .map_err(|why| Refusal { because: why })?;
                 let inverse_looks = crate::cell_style::looks_of(
@@ -1230,7 +1285,8 @@ pub(crate) fn stage(
                 result.warnings.push(format!(
                     "structural edit on sheet {sheet}: cells and references moved; changed cells are not itemized"
                 ));
-                let looks = crate::cell_style::looks_of(&book.styles, restore.iter().map(|(_, cell)| cell));
+                let looks =
+                    crate::cell_style::looks_of(&book.styles, restore.iter().map(|(_, cell)| cell));
                 (
                     Change::Structure {
                         sheet,
@@ -1259,7 +1315,8 @@ pub(crate) fn stage(
                         result.changed_cells.push(address);
                     }
                 }
-                let looks = crate::cell_style::looks_of(&book.styles, removed.iter().map(|(_, cell)| cell));
+                let looks =
+                    crate::cell_style::looks_of(&book.styles, removed.iter().map(|(_, cell)| cell));
                 inverse = Some(Command::UnmergeCells {
                     sheet,
                     range,
@@ -1287,7 +1344,9 @@ pub(crate) fn stage(
                     return Err(refuse("this document has no typed workbook"));
                 };
                 crate::cell_style::resolve_cells(&mut book.styles, &mut restore, &restore_looks)
-                    .map_err(|why| Refusal { because: why.to_string() })?;
+                    .map_err(|why| Refusal {
+                        because: why.to_string(),
+                    })?;
                 book.unmerge_cells(sheet as usize, range, &restore)
                     .map_err(|why| Refusal { because: why })?;
                 for (_, cell) in &restore {
@@ -1303,7 +1362,8 @@ pub(crate) fn stage(
                     range,
                     discard: true,
                 });
-                let looks = crate::cell_style::looks_of(&book.styles, restore.iter().map(|(_, cell)| cell));
+                let looks =
+                    crate::cell_style::looks_of(&book.styles, restore.iter().map(|(_, cell)| cell));
                 (
                     Change::MergeCells {
                         sheet,
@@ -1335,7 +1395,9 @@ pub(crate) fn stage(
                 let (sheet, change_restore) = split_restore(restore);
                 let sheet = match sheet {
                     Some(sheet) if sheet.name != name => {
-                        return Err(refuse("the restored sheet does not have the name the command gives"));
+                        return Err(refuse(
+                            "the restored sheet does not have the name the command gives",
+                        ));
                     }
                     Some(sheet) => sheet,
                     None => crate::sheet::Sheet::new(name),
@@ -1407,8 +1469,21 @@ pub(crate) fn stage(
                 };
                 let edit = match command {
                     Command::MoveSheet { sheet, to } => SheetEdit::Move { index: sheet, to },
-                    Command::SetSheetHidden { sheet, hidden } => SheetEdit::SetHidden { index: sheet, hidden },
-                    Command::Resize { sheet, axis, at, sizes } => SheetEdit::Resize { index: sheet, axis, at, sizes },
+                    Command::SetSheetHidden { sheet, hidden } => SheetEdit::SetHidden {
+                        index: sheet,
+                        hidden,
+                    },
+                    Command::Resize {
+                        sheet,
+                        axis,
+                        at,
+                        sizes,
+                    } => SheetEdit::Resize {
+                        index: sheet,
+                        axis,
+                        at,
+                        sizes,
+                    },
                     _ => unreachable!("only layout commands reach this arm"),
                 };
                 let restore = SheetRestore::default();
@@ -1426,7 +1501,12 @@ pub(crate) fn stage(
                 }
                 let mut slides = staged.slides();
                 let edit = match command {
-                    Command::AddSlide { at, title, notes, id } => crate::slides::SlideEdit::Add {
+                    Command::AddSlide {
+                        at,
+                        title,
+                        notes,
+                        id,
+                    } => crate::slides::SlideEdit::Add {
                         id: id.unwrap_or_else(|| crate::slides::next_id(&staged)),
                         at: at.unwrap_or(slides.len() as u32),
                         title,
@@ -1449,9 +1529,9 @@ pub(crate) fn stage(
             }
             Command::RestoreBlock { target } => {
                 if !staged.deleted().contains(&target)
-                    || !staged.parent_of(target).is_some_and(|parent| {
-                        section_of_parent(parent).is_some()
-                    })
+                    || !staged
+                        .parent_of(target)
+                        .is_some_and(|parent| section_of_parent(parent).is_some())
                 {
                     return Err(refuse("the restore target is not a deleted prose block"));
                 }
@@ -1931,12 +2011,7 @@ mod tests {
         let mut sheet = Sheet::new("Budget");
         sheet.set(Cell::new(0, 0, Value::Number(2.0)));
         // A stored result from the source: it must survive.
-        sheet.set(Cell::computed(
-            0,
-            1,
-            "OFFSET(A1,1,0)",
-            Value::Number(42.0),
-        ));
+        sheet.set(Cell::computed(0, 1, "OFFSET(A1,1,0)", Value::Number(42.0)));
         // A drifted formula the engine can compute: it is recomputed and recorded.
         sheet.set(Cell::computed(0, 2, "A1*3", Value::Number(0.0)));
         // Nothing stored: it shows #NAME?, and that is recorded.
@@ -1960,10 +2035,12 @@ mod tests {
             execute_with_workbook(&mut log, Some(&mut book), agent(), authority(), request)
                 .unwrap();
 
-        assert!(receipt.warnings.contains(
-            &"formula Budget!B1 uses unsupported function OFFSET: cached value preserved"
-                .to_string()
-        ));
+        assert!(
+            receipt.warnings.contains(
+                &"formula Budget!B1 uses unsupported function OFFSET: cached value preserved"
+                    .to_string()
+            )
+        );
         assert!(receipt.warnings.contains(
             &"formula Budget!D1 uses unsupported function INDIRECT: no cached value, so it shows #NAME?"
                 .to_string()

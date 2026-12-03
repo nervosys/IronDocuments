@@ -130,7 +130,10 @@ fn snapshot(wb: &Workbook) -> String {
 }
 
 fn style_run_span(wb: &Workbook) -> String {
-    format!("rows {:?} columns {:?}", wb.sheets[0].row_styles, wb.sheets[0].column_styles)
+    format!(
+        "rows {:?} columns {:?}",
+        wb.sheets[0].row_styles, wb.sheets[0].column_styles
+    )
 }
 
 #[test]
@@ -148,7 +151,10 @@ fn a_value_edit_keeps_the_look_of_the_cell_after_reopen() {
         }],
     );
     let (_, after) = saved_and_reopened(&editor);
-    assert_eq!(after.sheets[0].cell(0, 0).unwrap().value, Value::Text("Edited".into()));
+    assert_eq!(
+        after.sheets[0].cell(0, 0).unwrap().value,
+        Value::Text("Edited".into())
+    );
     assert_eq!(after.effective_style(0, 0, 0), Some(bold()));
     assert_eq!(after.effective_style(0, 4, 1), Some(italic_red()));
 }
@@ -186,7 +192,11 @@ fn a_clear_keeps_the_look_and_undo_and_redo_are_exact_after_reopen() {
     let (_, cleared_wb) = saved_and_reopened(&editor);
     let title = cleared_wb.sheets[0].cell(0, 0).unwrap();
     assert_eq!(title.value, Value::Empty, "the content is cleared");
-    assert_eq!(cleared_wb.effective_style(0, 0, 0), Some(bold()), "the look stays");
+    assert_eq!(
+        cleared_wb.effective_style(0, 0, 0),
+        Some(bold()),
+        "the look stays"
+    );
 
     // Clearing an unstyled cell still removes it.
     run(
@@ -203,8 +213,14 @@ fn a_clear_keeps_the_look_and_undo_and_redo_are_exact_after_reopen() {
     // Undo the second clear, then the first: the original file state comes back.
     undo(&mut editor, cleared.transaction.unwrap());
     let (_, undone) = saved_and_reopened(&editor);
-    assert_eq!(undone.sheets[0].cell(0, 0).unwrap().value, Value::Text("Title".into()));
-    assert_eq!(snapshot(&undone).lines().next(), before_snapshot.lines().next());
+    assert_eq!(
+        undone.sheets[0].cell(0, 0).unwrap().value,
+        Value::Text("Title".into())
+    );
+    assert_eq!(
+        snapshot(&undone).lines().next(),
+        before_snapshot.lines().next()
+    );
 }
 
 #[test]
@@ -237,8 +253,16 @@ fn undoing_a_row_delete_after_reopen_restores_its_looks_and_its_row_run() {
 
     undo(&mut editor, transaction);
     let (saved, restored) = saved_and_reopened(&editor);
-    assert_eq!(snapshot(&restored), before_snapshot, "looks and values come back");
-    assert_eq!(style_run_span(&restored), before_runs, "the row run comes back");
+    assert_eq!(
+        snapshot(&restored),
+        before_snapshot,
+        "looks and values come back"
+    );
+    assert_eq!(
+        style_run_span(&restored),
+        before_runs,
+        "the row run comes back"
+    );
 
     // The same holds from the file alone, opened as a fresh editor.
     let mut reopened = Editor::open(&saved, Some("s.adf")).unwrap();
@@ -246,7 +270,11 @@ fn undoing_a_row_delete_after_reopen_restores_its_looks_and_its_row_run() {
     assert_eq!(snapshot(&again), before_snapshot);
     redo(&mut reopened, transaction);
     let (_, redone) = saved_and_reopened(&reopened);
-    assert_eq!(snapshot(&redone), snapshot(&gone), "redo after reopen is the first delete");
+    assert_eq!(
+        snapshot(&redone),
+        snapshot(&gone),
+        "redo after reopen is the first delete"
+    );
 }
 
 #[test]

@@ -130,7 +130,11 @@ pub fn recover(bytes: &[u8]) -> Result<Recovered, AdfError> {
         )
     };
     let (log, scan) = OpLog::scan_prefix(region);
-    let log_bytes = if log.is_empty() { Vec::new() } else { log.encode() };
+    let log_bytes = if log.is_empty() {
+        Vec::new()
+    } else {
+        log.encode()
+    };
     let rebuilt = rebuild(&bytes[..table_end], &header, &log_bytes)?;
     verified_count(&rebuilt)?;
 

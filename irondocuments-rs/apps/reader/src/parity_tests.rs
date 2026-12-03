@@ -99,9 +99,9 @@ impl Pair {
     /// The base revision each surface currently reports.
     fn revisions(&mut self) -> (Value, Value) {
         let editor = self.editor.state()["revision"].clone();
-        let reader = execute_as(&mut self.session, "get_blocks", &json!({}), ACTOR_AGENT)
-            ["revision"]
-            .clone();
+        let reader =
+            execute_as(&mut self.session, "get_blocks", &json!({}), ACTOR_AGENT)["revision"]
+                .clone();
         (editor, reader)
     }
 
@@ -315,7 +315,10 @@ fn preview_then_execute_matches_direct_execute_on_each_surface() {
     assert_same_outcome(&committed_editor, &committed_reader);
     let (after_editor, after_reader) = previewed.texts();
     assert_eq!(after_editor, after_reader);
-    assert_eq!(after_editor, ["Title", "Previewed.", "Added after.", "Beta."]);
+    assert_eq!(
+        after_editor,
+        ["Title", "Previewed.", "Added after.", "Beta."]
+    );
 
     // Direct execute of the same batch, with each surface's own revision.
     let (direct_editor_rev, direct_reader_rev) = direct.revisions();
@@ -333,8 +336,8 @@ fn workbook_set_cell_has_same_cells_and_receipt() {
     let mut editor = Editor::open(csv, Some("merged.ods")).unwrap();
     let mut session = Some(Session::open_with_hint(csv.to_vec(), Some("merged.ods")).unwrap());
     let editor_rev = editor.state()["revision"].clone();
-    let reader_rev = execute_as(&mut session, "get_revision", &json!({}), ACTOR_AGENT)["revision"]
-        .clone();
+    let reader_rev =
+        execute_as(&mut session, "get_revision", &json!({}), ACTOR_AGENT)["revision"].clone();
     let command = json!([{"command":"set_cell","sheet":0,"cell":{"row":10,"column":10,"value":{"type":"number","value":8.0}}}]);
     let editor_result = match editing::request(
         &commands_request(&editor_rev, command.clone()),
@@ -372,9 +375,14 @@ fn open_bytes_takes_the_name_that_tells_plain_text_formats_apart() {
     // reader must honour the hint the engine does, or two surfaces open the same
     // bytes as different formats.
     let mut unnamed = None;
-    let _ = execute_as(&mut unnamed, "open_bytes", &json!({"bytes": b"- a
+    let _ = execute_as(
+        &mut unnamed,
+        "open_bytes",
+        &json!({"bytes": b"- a
 - b
-".to_vec()}), ACTOR_AGENT);
+".to_vec()}),
+        ACTOR_AGENT,
+    );
     let mut named = None;
     let _ = execute_as(
         &mut named,
@@ -411,7 +419,10 @@ fn propose_shows_the_same_change_applies_nothing_and_accepts_to_the_same_text() 
         .editor
         .propose(
             editing::agent(),
-            EditAuthority { actor: editing::AGENT_ACTOR, can_edit: false },
+            EditAuthority {
+                actor: editing::AGENT_ACTOR,
+                can_edit: false,
+            },
             transaction,
             "why",
         )
@@ -431,7 +442,10 @@ fn propose_shows_the_same_change_applies_nothing_and_accepts_to_the_same_text() 
     assert_eq!(editor_preview["blocks"], reader_preview["blocks"]);
     assert_eq!(pair.texts(), before, "a proposal must apply nothing");
     let (after_editor_rev, after_reader_rev) = pair.revisions();
-    assert_eq!((after_editor_rev, after_reader_rev), (editor_rev, reader_rev));
+    assert_eq!(
+        (after_editor_rev, after_reader_rev),
+        (editor_rev, reader_rev)
+    );
 
     // The queue lists one pending proposal with the same commands.
     let listed = execute_as(&mut pair.session, "list_proposals", &json!({}), ACTOR_AGENT);
@@ -450,7 +464,10 @@ fn propose_shows_the_same_change_applies_nothing_and_accepts_to_the_same_text() 
                 name: "reviewer".into(),
                 is_agent: false,
             },
-            EditAuthority { actor: editing::USER_ACTOR, can_edit: true },
+            EditAuthority {
+                actor: editing::USER_ACTOR,
+                can_edit: true,
+            },
             editor_id,
             2,
         )
@@ -489,14 +506,17 @@ fn a_formula_batch_recalculates_to_the_same_workbook_on_both_surfaces() {
         let editor_rev = editor.state()["revision"].clone();
         let reader_rev =
             execute_as(&mut session, "get_revision", &json!({}), ACTOR_AGENT)["revision"].clone();
-        let editor_result =
-            match editing::request(&commands_request(&editor_rev, commands.clone()), editing::AGENT_ACTOR, 1) {
-                Ok(transaction) => match editor.execute(editing::agent(), authority(), transaction) {
-                    Ok(receipt) => json!({"receipt": receipt}),
-                    Err(refusal) => json!({"error": refusal.because}),
-                },
+        let editor_result = match editing::request(
+            &commands_request(&editor_rev, commands.clone()),
+            editing::AGENT_ACTOR,
+            1,
+        ) {
+            Ok(transaction) => match editor.execute(editing::agent(), authority(), transaction) {
+                Ok(receipt) => json!({"receipt": receipt}),
                 Err(refusal) => json!({"error": refusal.because}),
-            };
+            },
+            Err(refusal) => json!({"error": refusal.because}),
+        };
         let reader_result = execute_as(
             &mut session,
             "execute_transaction",
@@ -504,11 +524,15 @@ fn a_formula_batch_recalculates_to_the_same_workbook_on_both_surfaces() {
             ACTOR_AGENT,
         );
         let (editor_outcome, reader_outcome) = (outcome(&editor_result), outcome(&reader_result));
-        assert_eq!(editor_outcome["status"], "applied", "batch {n}: {editor_outcome}");
+        assert_eq!(
+            editor_outcome["status"], "applied",
+            "batch {n}: {editor_outcome}"
+        );
         assert_same_outcome(&editor_outcome, &reader_outcome);
         let reader_workbook = execute_as(&mut session, "get_workbook", &json!({}), ACTOR_AGENT);
         assert_eq!(
-            editor.state()["workbook"], reader_workbook["workbook"],
+            editor.state()["workbook"],
+            reader_workbook["workbook"],
             "batch {n}: the recalculated workbooks differ"
         );
     }

@@ -111,7 +111,11 @@ pub fn decode(tokens: &[u8], at: Option<(u32, u32)>, ctx: &Context) -> Result<St
         // Each token comes in three classes -- reference, value and array --
         // that differ only in the top two bits. The class does not change the
         // text, so the class bits are folded away here.
-        let kind = if ptg >= 0x20 { (ptg & 0x1F) | 0x20 } else { ptg };
+        let kind = if ptg >= 0x20 {
+            (ptg & 0x1F) | 0x20
+        } else {
+            ptg
+        };
 
         match kind {
             // PtgExp names a shared formula elsewhere; a cell resolves it before
@@ -811,12 +815,14 @@ mod tests {
         // A placeholder that is not a function name is refused.
         let sheets: [String; 0] = [];
         let names = [Some("_xlfn.A B".to_string())];
-        assert!(decode(
-            &[0x23, 1, 0, 0, 0, 0x1E, 1, 0, 0x22, 2, 0xFF, 0x00],
-            None,
-            &ctx(&sheets, &[], &names)
-        )
-        .is_err());
+        assert!(
+            decode(
+                &[0x23, 1, 0, 0, 0, 0x1E, 1, 0, 0x22, 2, 0xFF, 0x00],
+                None,
+                &ctx(&sheets, &[], &names)
+            )
+            .is_err()
+        );
     }
 
     /// `B2*3` as LibreOffice writes it: a `PtgRef` to B2, `PtgInt` 3, `PtgMul`.
@@ -845,11 +851,7 @@ mod tests {
     #[test]
     fn a_relative_reference_without_a_cell_is_refused() {
         let sheets: [String; 0] = [];
-        let text = decode(
-            &[0x4C, 0, 0, 0, 0xC0],
-            None,
-            &ctx(&sheets, &[], &[]),
-        );
+        let text = decode(&[0x4C, 0, 0, 0, 0xC0], None, &ctx(&sheets, &[], &[]));
         assert!(text.is_err());
     }
 
@@ -880,10 +882,7 @@ mod tests {
     #[test]
     fn negation_binds_tighter_than_power() {
         // -2^2 as "(-2)^2": negation then power.
-        assert_eq!(
-            run(&[0x1E, 2, 0, 0x13, 0x1E, 2, 0, 0x07]).unwrap(),
-            "-2^2"
-        );
+        assert_eq!(run(&[0x1E, 2, 0, 0x13, 0x1E, 2, 0, 0x07]).unwrap(), "-2^2");
         // -(2^2): power then negation, where the brackets are needed.
         assert_eq!(
             run(&[0x1E, 2, 0, 0x1E, 2, 0, 0x07, 0x13]).unwrap(),
@@ -893,27 +892,15 @@ mod tests {
 
     #[test]
     fn strings_double_their_quotes() {
-        assert_eq!(
-            run(&[0x17, 3, 0, b'b', b'i', b'g']).unwrap(),
-            "\"big\""
-        );
-        assert_eq!(
-            run(&[0x17, 1, 0, b'"']).unwrap(),
-            "\"\"\"\""
-        );
+        assert_eq!(run(&[0x17, 3, 0, b'b', b'i', b'g']).unwrap(), "\"big\"");
+        assert_eq!(run(&[0x17, 1, 0, b'"']).unwrap(), "\"\"\"\"");
     }
 
     #[test]
     fn a_three_dimensional_reference_names_its_sheet() {
         // Calc!A1 with the second EXTERNSHEET entry; a space forces quotes.
-        assert_eq!(
-            run(&[0x3A, 1, 0, 0, 0, 0, 0xC0]).unwrap(),
-            "'My Sheet'!A1"
-        );
-        assert_eq!(
-            run(&[0x3A, 0, 0, 0, 0, 0, 0xC0]).unwrap(),
-            "Data!A1"
-        );
+        assert_eq!(run(&[0x3A, 1, 0, 0, 0, 0, 0xC0]).unwrap(), "'My Sheet'!A1");
+        assert_eq!(run(&[0x3A, 0, 0, 0, 0, 0, 0xC0]).unwrap(), "Data!A1");
     }
 
     #[test]
@@ -926,10 +913,7 @@ mod tests {
     #[test]
     fn a_function_is_named_by_its_id_and_its_arguments_counted() {
         // IF(A1,1,2) as PtgFuncVar with three arguments.
-        let text = run(&[
-            0x44, 0, 0, 0, 0xC0, 0x1E, 1, 0, 0x1E, 2, 0, 0x42, 3, 1, 0,
-        ])
-        .unwrap();
+        let text = run(&[0x44, 0, 0, 0, 0xC0, 0x1E, 1, 0, 0x1E, 2, 0, 0x42, 3, 1, 0]).unwrap();
         assert_eq!(text, "IF(A1,1,2)");
         // ABS as a fixed-argument call.
         assert_eq!(run(&[0x1E, 3, 0, 0x13, 0x41, 24, 0]).unwrap(), "ABS(-3)");

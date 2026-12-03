@@ -287,7 +287,9 @@ fn table_cell(e: &Element, p: &mut Props, lossy: &mut Vec<&'static str>) {
             _ => lose(lossy, loss::ODS_ROTATION),
         }
     }
-    if e.attr_local("direction").is_some_and(|value| value != "ltr") {
+    if e.attr_local("direction")
+        .is_some_and(|value| value != "ltr")
+    {
         lose(lossy, loss::ODS_ROTATION);
     }
     if e.attr_local("cell-protect")
@@ -457,7 +459,9 @@ fn style_of(
     let mut current = start;
     while let Some(n) = current {
         if !seen.insert(n) || seen.len() > 64 {
-            return Err(format!("cell style '{n}' inherits in a cycle or too deeply"));
+            return Err(format!(
+                "cell style '{n}' inherits in a cycle or too deeply"
+            ));
         }
         let style = cells
             .get(n)

@@ -709,42 +709,74 @@ mod tests {
         app.update(Msg::DraftText("fish\ncrab".into()));
         app.update(Msg::CommitDraft);
         finish(&mut app);
-        assert!(app.status.starts_with("Replaced 2 match(es) in 2 block(s)"), "{}", app.status);
+        assert!(
+            app.status.starts_with("Replaced 2 match(es) in 2 block(s)"),
+            "{}",
+            app.status
+        );
         let text = app.session().unwrap().export("markdown").unwrap();
-        assert!(text.contains("red crab") && text.contains("blue crab"), "{text}");
+        assert!(
+            text.contains("red crab") && text.contains("blue crab"),
+            "{text}"
+        );
         app.update(Msg::Undo);
         finish(&mut app);
         let text = app.session().unwrap().export("markdown").unwrap();
-        assert!(text.contains("red fish") && text.contains("blue fish"), "{text}");
+        assert!(
+            text.contains("red fish") && text.contains("blue fish"),
+            "{text}"
+        );
     }
 
     #[test]
     fn replace_one_takes_the_first_match_from_the_selected_block() {
         let mut app = app();
         app.open_session(
-            Session::open_with_hint(b"red fish
+            Session::open_with_hint(
+                b"red fish
 
 blue fish
 
 old fish
-".to_vec(), Some("fish.md")).unwrap(),
+"
+                .to_vec(),
+                Some("fish.md"),
+            )
+            .unwrap(),
         );
         app.update(Msg::SelectBlock(1));
         app.update(Msg::Ribbon("doc_replace"));
-        app.update(Msg::DraftText("fish
-crab".into()));
+        app.update(Msg::DraftText(
+            "fish
+crab"
+                .into(),
+        ));
         app.update(Msg::ReplaceOne);
         finish(&mut app);
-        assert!(app.status.starts_with("Replaced 1 match(es)"), "{}", app.status);
+        assert!(
+            app.status.starts_with("Replaced 1 match(es)"),
+            "{}",
+            app.status
+        );
         let text = app.session().unwrap().export("markdown").unwrap();
-        assert!(text.contains("red fish") && text.contains("blue crab") && text.contains("old fish"), "{text}");
+        assert!(
+            text.contains("red fish") && text.contains("blue crab") && text.contains("old fish"),
+            "{text}"
+        );
     }
 
     #[test]
     fn the_text_inserts_add_blocks_that_survive_save_and_reopen() {
         let mut app = app();
-        app.open_session(Session::open_with_hint(b"One
-".to_vec(), Some("a.md")).unwrap());
+        app.open_session(
+            Session::open_with_hint(
+                b"One
+"
+                .to_vec(),
+                Some("a.md"),
+            )
+            .unwrap(),
+        );
         for id in [
             "doc_insert_paragraph",
             "doc_insert_heading_1",
@@ -758,8 +790,17 @@ crab".into()));
         let folder = tempfile::tempdir().unwrap();
         let saved = folder.path().join("a.adf");
         app.session_mut().unwrap().save_file(Some(&saved)).unwrap();
-        let text = Session::open_file(&saved).unwrap().export("markdown").unwrap();
-        for part in ["New paragraph", "# Heading", "## Heading", "### Heading", "- List item"] {
+        let text = Session::open_file(&saved)
+            .unwrap()
+            .export("markdown")
+            .unwrap();
+        for part in [
+            "New paragraph",
+            "# Heading",
+            "## Heading",
+            "### Heading",
+            "- List item",
+        ] {
             assert!(text.contains(part), "{part} missing from {text}");
         }
     }
@@ -767,23 +808,42 @@ crab".into()));
     #[test]
     fn word_export_refuses_what_it_cannot_write_and_names_it() {
         let mut app = app();
-        app.open_session(Session::open_with_hint(b"One
-".to_vec(), Some("a.md")).unwrap());
+        app.open_session(
+            Session::open_with_hint(
+                b"One
+"
+                .to_vec(),
+                Some("a.md"),
+            )
+            .unwrap(),
+        );
         app.update(Msg::Ribbon("doc_divider"));
         let folder = tempfile::tempdir().unwrap();
         let out = folder.path().join("a.docx");
         app.dialogs = Box::new(irondoc_reader::dialogs::Scripted::answering_save(&out));
         app.update(Msg::Export("docx".into()));
         finish(&mut app);
-        assert!(app.status.starts_with("Could not export:"), "{}", app.status);
-        assert!(app.status.to_lowercase().contains("divider"), "{}", app.status);
+        assert!(
+            app.status.starts_with("Could not export:"),
+            "{}",
+            app.status
+        );
+        assert!(
+            app.status.to_lowercase().contains("divider"),
+            "{}",
+            app.status
+        );
         assert!(!out.exists());
         for (to, name) in [("html", "a.html"), ("text", "a.txt")] {
             let out = folder.path().join(name);
             app.dialogs = Box::new(irondoc_reader::dialogs::Scripted::answering_save(&out));
             app.update(Msg::Export(to.into()));
             finish(&mut app);
-            assert!(std::fs::read_to_string(&out).unwrap().contains("One"), "{to}: {}", app.status);
+            assert!(
+                std::fs::read_to_string(&out).unwrap().contains("One"),
+                "{to}: {}",
+                app.status
+            );
         }
     }
 
@@ -792,10 +852,15 @@ crab".into()));
         use irondocuments::doc::Block;
         let mut app = app();
         app.open_session(
-            Session::open_with_hint(b"One
+            Session::open_with_hint(
+                b"One
 
 Two
-".to_vec(), Some("a.md")).unwrap(),
+"
+                .to_vec(),
+                Some("a.md"),
+            )
+            .unwrap(),
         );
         let kinds = |app: &App| -> Vec<&'static str> {
             app.session()
@@ -813,7 +878,12 @@ Two
                 })
                 .collect()
         };
-        for id in ["doc_divider", "doc_insert_quote", "doc_insert_code", "doc_page_break"] {
+        for id in [
+            "doc_divider",
+            "doc_insert_quote",
+            "doc_insert_code",
+            "doc_page_break",
+        ] {
             app.update(Msg::Ribbon(id));
             assert!(app.status.ends_with("inserted."), "{id}: {}", app.status);
         }
@@ -846,7 +916,12 @@ Two
                 .and_then(|c| serde_json::to_value(c).ok())
                 .map(|c| c["number_format"].clone())
         };
-        assert_eq!(format(&app, 0), Some(serde_json::json!("0%")), "{}", app.status);
+        assert_eq!(
+            format(&app, 0),
+            Some(serde_json::json!("0%")),
+            "{}",
+            app.status
+        );
         assert_eq!(format(&app, 1), Some(serde_json::json!("0%")));
         app.update(Msg::Undo);
         finish(&mut app);
@@ -856,7 +931,11 @@ Two
         app.update(Msg::DraftText("Budget".into()));
         app.update(Msg::CommitDraft);
         finish(&mut app);
-        let name = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].name.clone();
+        let name = |app: &App| {
+            app.session().unwrap().workbook().unwrap().sheets[0]
+                .name
+                .clone()
+        };
         assert_eq!(name(&app), "Budget", "{}", app.status);
         app.update(Msg::Undo);
         finish(&mut app);
@@ -872,7 +951,8 @@ Two
         let bold = |app: &App, row: u32, column: u32| {
             let session = app.session().unwrap();
             let book = session.workbook().unwrap();
-            serde_json::to_value(book.effective_style(0, row, column)).unwrap()["font"]["bold"] == true
+            serde_json::to_value(book.effective_style(0, row, column)).unwrap()["font"]["bold"]
+                == true
         };
         for (row, column) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             assert!(bold(&app, row, column), "{row},{column}: {}", app.status);
@@ -886,14 +966,30 @@ Two
     #[test]
     fn shift_arrows_select_a_range_and_merge_is_one_undo_step() {
         let mut app = app();
-        let merges = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].merges.len();
+        let merges = |app: &App| {
+            app.session().unwrap().workbook().unwrap().sheets[0]
+                .merges
+                .len()
+        };
         // A single cell is not a merge.
         app.update(Msg::Ribbon("cell_merge"));
-        assert!(app.status.starts_with("Select two or more"), "{}", app.status);
+        assert!(
+            app.status.starts_with("Select two or more"),
+            "{}",
+            app.status
+        );
         app.update(Msg::ExtendCell(0, 2));
         app.update(Msg::ExtendCell(1, 0));
         let (_, range) = app.selection_range().unwrap();
-        assert_eq!((range.first_row, range.first_column, range.last_row, range.last_column), (0, 0, 1, 2));
+        assert_eq!(
+            (
+                range.first_row,
+                range.first_column,
+                range.last_row,
+                range.last_column
+            ),
+            (0, 0, 1, 2)
+        );
         app.update(Msg::Ribbon("cell_merge"));
         finish(&mut app);
         assert_eq!(merges(&app), 1, "{}", app.status);
@@ -917,14 +1013,26 @@ Two
         ]"#.into()));
         app.update(Msg::CommitDraft);
         finish(&mut app);
-        let a1 = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].cell(0, 0).map(|c| c.value.clone());
-        let b1 = |app: &App| app.session().unwrap().workbook().unwrap().sheets[0].cell(0, 1).map(|c| c.value.clone());
+        let a1 = |app: &App| {
+            app.session().unwrap().workbook().unwrap().sheets[0]
+                .cell(0, 0)
+                .map(|c| c.value.clone())
+        };
+        let b1 = |app: &App| {
+            app.session().unwrap().workbook().unwrap().sheets[0]
+                .cell(0, 1)
+                .map(|c| c.value.clone())
+        };
         let sheets = |app: &App| app.session().unwrap().workbook().unwrap().sheets.len();
 
         // Inserting a column at the active cell (A1) pushes its value to B1.
         app.update(Msg::Ribbon("cell_insert_column"));
         finish(&mut app);
-        assert!(a1(&app).is_none() && b1(&app) == Some(Value::Number(5.0)), "{}", app.status);
+        assert!(
+            a1(&app).is_none() && b1(&app) == Some(Value::Number(5.0)),
+            "{}",
+            app.status
+        );
         app.update(Msg::Undo);
         finish(&mut app);
         assert_eq!(a1(&app), Some(Value::Number(5.0)));
@@ -952,7 +1060,11 @@ Two
         use dewey::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
         let mut app = app();
         let press = |app: &mut App, code, modifiers| {
-            let event = Event::Key(KeyEvent { code, modifiers, kind: KeyEventKind::Press });
+            let event = Event::Key(KeyEvent {
+                code,
+                modifiers,
+                kind: KeyEventKind::Press,
+            });
             if let Some(msg) = app.handle_event(event) {
                 app.update(msg);
                 finish(app);
@@ -961,7 +1073,9 @@ Two
         let none = KeyModifiers::empty();
         let cell = |app: &App| app.active_cell().map(|(_, row, column)| (row, column));
         let value = |app: &App, row, column| {
-            app.session().unwrap().workbook().unwrap().sheets[0].cell(row, column).map(|c| c.value.clone())
+            app.session().unwrap().workbook().unwrap().sheets[0]
+                .cell(row, column)
+                .map(|c| c.value.clone())
         };
         for (text, key) in [("2", KeyCode::Tab), ("=A1*3", KeyCode::Enter)] {
             app.update(Msg::EditCell(Some(String::new())));
@@ -970,7 +1084,11 @@ Two
             assert!(app.draft.is_none(), "{}", app.status);
         }
         assert_eq!(value(&app, 0, 0), Some(Value::Number(2.0)));
-        assert_eq!(value(&app, 0, 1), Some(Value::Number(6.0)), "the formula was recalculated");
+        assert_eq!(
+            value(&app, 0, 1),
+            Some(Value::Number(6.0)),
+            "the formula was recalculated"
+        );
         assert_eq!(cell(&app), Some((1, 1)));
 
         app.update(Msg::EditCell(None));
@@ -1009,7 +1127,12 @@ Two
         };
         app.update(Msg::ExtendCell(1, 0));
         act(&mut app, "cell_row_height", Some("30"));
-        assert_eq!(book(&app).sheets[0].row_heights, [30.0, 30.0], "{}", app.status);
+        assert_eq!(
+            book(&app).sheets[0].row_heights,
+            [30.0, 30.0],
+            "{}",
+            app.status
+        );
         act(&mut app, "cell_col_width", Some("24"));
         assert_eq!(book(&app).sheets[0].column_widths, [24.0], "{}", app.status);
         act(&mut app, "cell_col_width", Some("wide"));
@@ -1017,7 +1140,11 @@ Two
         app.update(Msg::CancelDraft);
 
         act(&mut app, "cell_hide_sheet", None);
-        assert!(app.status.contains("at least one visible"), "the only sheet stays: {}", app.status);
+        assert!(
+            app.status.contains("at least one visible"),
+            "the only sheet stays: {}",
+            app.status
+        );
         act(&mut app, "cell_unhide_sheet", None);
         assert_eq!(app.status, "No sheet is hidden.");
 
@@ -1027,7 +1154,11 @@ Two
         assert_eq!(app.status, "This is already the first sheet.");
         act(&mut app, "cell_sheet_right", None);
         assert_eq!(book(&app).sheets[1].name, first, "{}", app.status);
-        assert_eq!(app.active_cell().map(|(sheet, _, _)| sheet), Some(1), "the view stays on the sheet moved");
+        assert_eq!(
+            app.active_cell().map(|(sheet, _, _)| sheet),
+            Some(1),
+            "the view stays on the sheet moved"
+        );
         act(&mut app, "cell_hide_sheet", None);
         assert!(book(&app).sheets[1].hidden, "{}", app.status);
         assert_eq!(app.active_cell().map(|(sheet, _, _)| sheet), Some(0));
@@ -1043,7 +1174,9 @@ Two
         }
         let undone = book(&app);
         assert_eq!(undone.sheets.len(), 1, "{}", app.status);
-        assert!(undone.sheets[0].row_heights.is_empty() && undone.sheets[0].column_widths.is_empty());
+        assert!(
+            undone.sheets[0].row_heights.is_empty() && undone.sheets[0].column_widths.is_empty()
+        );
     }
 
     #[test]

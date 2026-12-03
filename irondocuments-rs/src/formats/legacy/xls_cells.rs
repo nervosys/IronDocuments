@@ -33,13 +33,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::PdfError;
 use crate::calc;
-use crate::container::ole::{Ole2, u16_at, u32_at};
-use crate::formats::legacy::biff_formula::{
-    self, Context, ExternSheet, OTHER_WORKBOOK, error_from_biff,
-};
 use crate::cell_style::{
     Align, Border, BorderStyle, Color, Fill, Font, HAlign, Script, Side, Style, StyleRun,
     StyleTable, Underline, VAlign, normalize,
+};
+use crate::container::ole::{Ole2, u16_at, u32_at};
+use crate::formats::legacy::biff_formula::{
+    self, Context, ExternSheet, OTHER_WORKBOOK, error_from_biff,
 };
 use crate::formats::legacy::xls::{self, Records, parse_sst_detailed};
 use crate::formats::ooxml::xlsx::{INDEXED_COLOURS, constant_rgb};
@@ -368,7 +368,8 @@ fn read_globals(stream: &[u8]) -> Result<Globals, PdfError> {
                 globals.sheets.push(parse_boundsheet(record.data)?);
             }
             PROTECT => {
-                globals.protected = u16_at(record.data, 0).is_some_and(|flags| flags & PROTECT_LOCKED != 0);
+                globals.protected =
+                    u16_at(record.data, 0).is_some_and(|flags| flags & PROTECT_LOCKED != 0);
             }
             SST => {
                 let sst = parse_sst_detailed(record.data, &record.continuations);
@@ -468,19 +469,19 @@ fn parse_name(record: &xls::Record) -> Result<RawName, PdfError> {
         let id = *data.get(15).ok_or_else(malformed)?;
         (Some(id), String::new(), 16)
     } else {
-        let (name, used) = xls::read_string_body(
-            data.get(15..).ok_or_else(malformed)?,
-            length,
-            text_flags,
-        )
-        .ok_or_else(malformed)?;
+        let (name, used) =
+            xls::read_string_body(data.get(15..).ok_or_else(malformed)?, length, text_flags)
+                .ok_or_else(malformed)?;
         (None, name, 15 + used)
     };
 
     // The formula may be continued past the record's own end only when the
     // continuation would have to restate a string's width, which is refused.
-    let tokens = formula_tokens(record, after, formula_length)
-        .ok_or_else(|| PdfError::Unsupported(format!("the defined name '{name}' is continued across CONTINUE records")))?;
+    let tokens = formula_tokens(record, after, formula_length).ok_or_else(|| {
+        PdfError::Unsupported(format!(
+            "the defined name '{name}' is continued across CONTINUE records"
+        ))
+    })?;
 
     // Zero is the workbook; otherwise the index is one-based.
     let scope = match itab {
@@ -823,9 +824,11 @@ fn read_sheet(
             EOF_RECORD if started => break,
 
             ROW => {
-                let (Some(row), Some(height), Some(flags)) =
-                    (u16_at(record.data, 0), u16_at(record.data, 6), u16_at(record.data, 12))
-                else {
+                let (Some(row), Some(height), Some(flags)) = (
+                    u16_at(record.data, 0),
+                    u16_at(record.data, 6),
+                    u16_at(record.data, 12),
+                ) else {
                     continue;
                 };
                 let row = row as u32;
@@ -963,7 +966,9 @@ fn read_sheet(
                         name,
                         loss::PROTECTION,
                         "sheet",
-                        format!("{name}: sheet protection not imported; the sheet opens unprotected"),
+                        format!(
+                            "{name}: sheet protection not imported; the sheet opens unprotected"
+                        ),
                     );
                 }
             }
@@ -984,7 +989,9 @@ fn read_sheet(
                     name,
                     loss::PIVOTS,
                     &place,
-                    format!("{name}: {place} kept as cached values, its definition is not imported"),
+                    format!(
+                        "{name}: {place} kept as cached values, its definition is not imported"
+                    ),
                 );
             }
             MERGEDCELLS => {
@@ -1091,7 +1098,11 @@ fn read_sheet(
                         globals.strings.len()
                     ))
                 })?;
-                if globals.rich_strings.binary_search(&(index as usize)).is_ok() {
+                if globals
+                    .rich_strings
+                    .binary_search(&(index as usize))
+                    .is_ok()
+                {
                     let at = crate::sheet::a1(row as u32, column as u32);
                     notes.add(
                         name,
@@ -1125,10 +1136,14 @@ fn read_sheet(
                 else {
                     continue;
                 };
-                let Some((text, _)) =
-                    xls::read_string_body(record.data.get(9..).unwrap_or(&[]), length as usize, flags)
-                else {
-                    return Err(PdfError::Malformed(format!("a truncated label in '{name}'")));
+                let Some((text, _)) = xls::read_string_body(
+                    record.data.get(9..).unwrap_or(&[]),
+                    length as usize,
+                    flags,
+                ) else {
+                    return Err(PdfError::Malformed(format!(
+                        "a truncated label in '{name}'"
+                    )));
                 };
                 if record.kind == RSTRING {
                     let at = crate::sheet::a1(row as u32, column as u32);
@@ -1141,7 +1156,16 @@ fn read_sheet(
                         ),
                     );
                 }
-                push_cell(&mut read.cells, name, row as u32, column as u32, Value::Text(text), None, globals, xf)?;
+                push_cell(
+                    &mut read.cells,
+                    name,
+                    row as u32,
+                    column as u32,
+                    Value::Text(text),
+                    None,
+                    globals,
+                    xf,
+                )?;
             }
             RK => {
                 let (Some(row), Some(column), Some(xf), Some(raw)) = (
@@ -1153,7 +1177,16 @@ fn read_sheet(
                     continue;
                 };
                 let value = number_value(xls::decode_rk(raw));
-                push_cell(&mut read.cells, name, row as u32, column as u32, value, None, globals, xf)?;
+                push_cell(
+                    &mut read.cells,
+                    name,
+                    row as u32,
+                    column as u32,
+                    value,
+                    None,
+                    globals,
+                    xf,
+                )?;
             }
             MULRK => {
                 let (Some(row), Some(first)) = (u16_at(record.data, 0), u16_at(record.data, 2))
@@ -1173,7 +1206,8 @@ fn read_sheet(
                 };
                 for index in 0..count {
                     let at = 4 + index * 6;
-                    let (Some(xf), Some(raw)) = (u16_at(record.data, at), u32_at(record.data, at + 2))
+                    let (Some(xf), Some(raw)) =
+                        (u16_at(record.data, at), u32_at(record.data, at + 2))
                     else {
                         break;
                     };
@@ -1204,7 +1238,16 @@ fn read_sheet(
                 let mut raw = [0u8; 8];
                 raw.copy_from_slice(bytes);
                 let value = number_value(f64::from_le_bytes(raw));
-                push_cell(&mut read.cells, name, row as u32, column as u32, value, None, globals, xf)?;
+                push_cell(
+                    &mut read.cells,
+                    name,
+                    row as u32,
+                    column as u32,
+                    value,
+                    None,
+                    globals,
+                    xf,
+                )?;
             }
             BOOLERR => {
                 let (Some(row), Some(column), Some(xf)) = (
@@ -1223,7 +1266,16 @@ fn read_sheet(
                 } else {
                     Value::Bool(value != 0)
                 };
-                push_cell(&mut read.cells, name, row as u32, column as u32, cell_value, None, globals, xf)?;
+                push_cell(
+                    &mut read.cells,
+                    name,
+                    row as u32,
+                    column as u32,
+                    cell_value,
+                    None,
+                    globals,
+                    xf,
+                )?;
             }
             FORMULA => {
                 let (Some(row), Some(column), Some(xf)) = (
@@ -1241,7 +1293,10 @@ fn read_sheet(
                         // A string result: the STRING record that follows holds it.
                         0 => (Value::Empty, true),
                         1 => (Value::Bool(result[2] != 0), false),
-                        2 => (Value::Error(error_value(result[2], name, row, column)?), false),
+                        2 => (
+                            Value::Error(error_value(result[2], name, row, column)?),
+                            false,
+                        ),
                         3 => (Value::Empty, false),
                         other => {
                             return Err(PdfError::Malformed(format!(
@@ -1272,8 +1327,11 @@ fn read_sheet(
                     last.awaiting_string = false;
                     if let Some(len) = u16_at(record.data, 0)
                         && let Some(&flags) = record.data.get(2)
-                        && let Some((text, _)) =
-                            xls::read_string_body(record.data.get(3..).unwrap_or(&[]), len as usize, flags)
+                        && let Some((text, _)) = xls::read_string_body(
+                            record.data.get(3..).unwrap_or(&[]),
+                            len as usize,
+                            flags,
+                        )
                     {
                         last.value = match text.is_empty() {
                             true => Value::Empty,
@@ -1771,13 +1829,17 @@ fn push_cell(
 /// The number-format code of an `XF`, with the rules of the `.xlsx` reader.
 fn format_for(xf: u16, globals: &Globals) -> Option<String> {
     let &id = globals.xf_formats.get(xf as usize)?;
-    crate::formats::stored_builtin_format(id as u32, globals.format_codes.get(&id).map(String::as_str))
+    crate::formats::stored_builtin_format(
+        id as u32,
+        globals.format_codes.get(&id).map(String::as_str),
+    )
 }
 
 /// Attach each hyperlink to the cell it covers, where that cell holds content.
 fn apply_links(cells: &mut [Cell], links: &[(u32, u32, String)]) {
     for (row, column, href) in links {
-        if let Ok(at) = cells.binary_search_by_key(&(*row, *column), |cell| (cell.row, cell.column)) {
+        if let Ok(at) = cells.binary_search_by_key(&(*row, *column), |cell| (cell.row, cell.column))
+        {
             cells[at].href = Some(href.clone());
         }
     }
@@ -1795,7 +1857,10 @@ const AUTOMATIC_COLOURS: [u16; 4] = [64, 65, 127, 0x7FFF];
 /// The palette a file's colour indices resolve against: the default 64 colours,
 /// with the file's own `PALETTE` entries over indices 8 onwards.
 fn palette_of(custom: &[[u8; 3]]) -> Vec<[u8; 3]> {
-    let mut palette: Vec<[u8; 3]> = INDEXED_COLOURS.iter().map(|hex| constant_rgb(hex)).collect();
+    let mut palette: Vec<[u8; 3]> = INDEXED_COLOURS
+        .iter()
+        .map(|hex| constant_rgb(hex))
+        .collect();
     for (slot, rgb) in palette.iter_mut().skip(8).zip(custom) {
         *slot = *rgb;
     }
@@ -2044,7 +2109,9 @@ impl Looks {
                     "",
                     loss::STYLE_CAP,
                     &place,
-                    format!("a cell format beyond the 65,535 kept is kept as the default ({place})"),
+                    format!(
+                        "a cell format beyond the 65,535 kept is kept as the default ({place})"
+                    ),
                 );
                 0
             }
@@ -2056,8 +2123,8 @@ impl Looks {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImportNotes, name_loss, parse_workbook, supbook_file_name};
     use super::*;
+    use super::{ImportNotes, name_loss, parse_workbook, supbook_file_name};
     use crate::cell_style::MAX_CELL_STYLES;
 
     const TYPES: &[u8] = include_bytes!("../../../tests/fixtures/lo/xls/types.xls");
@@ -2291,13 +2358,29 @@ mod tests {
     fn protection_a_named_style_and_a_quote_prefix_are_noted() {
         let palette = palette_of(&[]);
         let (_, losses) = look_of_xf(&xf_record(0, 0, 0x20, 0, 0, 0, 0, 0), &[], &palette);
-        assert_eq!(losses, vec![loss::CELL_PROTECTION], "unlocked is not the default");
-        let (_, losses) = look_of_xf(&xf_record(0, 0x0001 | (5 << 4), 0x20, 0, 0, 0, 0, 0), &[], &palette);
+        assert_eq!(
+            losses,
+            vec![loss::CELL_PROTECTION],
+            "unlocked is not the default"
+        );
+        let (_, losses) = look_of_xf(
+            &xf_record(0, 0x0001 | (5 << 4), 0x20, 0, 0, 0, 0, 0),
+            &[],
+            &palette,
+        );
         assert_eq!(losses, vec![loss::NAMED_STYLES]);
-        let (_, losses) = look_of_xf(&xf_record(0, 0x0001 | 0x0008, 0x20, 0, 0, 0, 0, 0), &[], &palette);
+        let (_, losses) = look_of_xf(
+            &xf_record(0, 0x0001 | 0x0008, 0x20, 0, 0, 0, 0, 0),
+            &[],
+            &palette,
+        );
         assert_eq!(losses, vec![loss::CELL_OPTIONS]);
         // A style format's own parent is not a named style of a cell.
-        let (_, losses) = look_of_xf(&xf_record(0, 0x0005 | (5 << 4), 0x20, 0, 0, 0, 0, 0), &[], &palette);
+        let (_, losses) = look_of_xf(
+            &xf_record(0, 0x0005 | (5 << 4), 0x20, 0, 0, 0, 0, 0),
+            &[],
+            &palette,
+        );
         assert!(losses.is_empty());
     }
 
@@ -2308,10 +2391,16 @@ mod tests {
             size,
             ..Font::default()
         };
-        let fonts: Vec<(Font, bool)> = (0..6).map(|index| (font(1000 + index * 100), false)).collect();
+        let fonts: Vec<(Font, bool)> = (0..6)
+            .map(|index| (font(1000 + index * 100), false))
+            .collect();
         // Index 3 is the fourth record; index 5 is the fifth (record 4), since
         // BIFF8 has no font at index 4.
-        let at = |index: u16| look_of_xf(&xf_record(index, 1, 0x20, 0, 0, 0, 0, 0), &fonts, &palette).0.font;
+        let at = |index: u16| {
+            look_of_xf(&xf_record(index, 1, 0x20, 0, 0, 0, 0, 0), &fonts, &palette)
+                .0
+                .font
+        };
         assert_eq!(at(3).size, 1300);
         assert_eq!(at(5).size, 1400);
         assert_eq!(at(4), Font::default(), "index 4 names no font");
@@ -2338,7 +2427,10 @@ mod tests {
         let record = xls::decode_font(&data).expect("the font decodes");
         assert_eq!(record.name, "Arial");
         assert!(record.bold && record.italic && record.strike && record.effects);
-        assert_eq!((record.twips, record.colour, record.script, record.underline), (220, 10, 1, 0x21));
+        assert_eq!(
+            (record.twips, record.colour, record.script, record.underline),
+            (220, 10, 1, 0x21)
+        );
         let (font, effects) = font_of(&record, &palette_of(&[]));
         assert_eq!(font.size, 1100);
         assert_eq!(font.color, Color::Rgb([0xFF, 0x00, 0x00]));
@@ -2357,7 +2449,11 @@ mod tests {
         assert_eq!(palette[0], [0, 0, 0]);
         assert_eq!(palette[8], [1, 2, 3]);
         assert_eq!(palette[9], [4, 5, 6]);
-        assert_eq!(palette[10], [0xFF, 0x00, 0x00], "past the record, the default stands");
+        assert_eq!(
+            palette[10],
+            [0xFF, 0x00, 0x00],
+            "past the record, the default stands"
+        );
         // A record that claims more entries than it holds keeps the ones it has.
         assert_eq!(xls::decode_palette(&[9, 0, 1, 2, 3, 0]), vec![[1, 2, 3]]);
     }
@@ -2384,7 +2480,16 @@ mod tests {
         row[12..14].copy_from_slice(&0x0180u16.to_le_bytes());
         let mut palette_record = vec![64u8, 0];
         palette_record.extend(std::iter::repeat_n(7u8, 256));
-        let full = xf_record(5, 0x0001 | 0x0004, 0x3F, 200, 15, 0x7FFF_FFFF, u32::MAX, u16::MAX);
+        let full = xf_record(
+            5,
+            0x0001 | 0x0004,
+            0x3F,
+            200,
+            15,
+            0x7FFF_FFFF,
+            u32::MAX,
+            u16::MAX,
+        );
         for len in 0..=full.len() {
             let _ = xls::decode_xf(&full[..len]);
             let _ = look_of_xf(&full[..len], &fonts, &palette);
@@ -2454,10 +2559,17 @@ mod tests {
         let mut notes = ImportNotes::new();
         assert_eq!(looks.look(1, "Sheet", || "A1".to_string(), &mut notes), 0);
         assert_eq!(looks.look(2, "Sheet", || "A2".to_string(), &mut notes), 0);
-        assert_eq!(looks.table.count(), MAX_CELL_STYLES, "the table does not grow");
+        assert_eq!(
+            looks.table.count(),
+            MAX_CELL_STYLES,
+            "the table does not grow"
+        );
         let lines = notes.into_lines();
         assert_eq!(
-            lines.iter().filter(|line| line.contains("beyond 65,535")).count(),
+            lines
+                .iter()
+                .filter(|line| line.contains("beyond 65,535"))
+                .count(),
             1,
             "{lines:?}"
         );

@@ -34,7 +34,14 @@ pub struct Shell {
 impl Shell {
     /// The regions in drawing order, for partition checks.
     pub fn regions(&self) -> [Rect; 6] {
-        [self.menu, self.tabs, self.rail, self.content, self.inspector, self.status]
+        [
+            self.menu,
+            self.tabs,
+            self.rail,
+            self.content,
+            self.inspector,
+            self.status,
+        ]
     }
 }
 
@@ -55,12 +62,7 @@ pub fn shell(window: Rect, inspector_open: bool) -> Shell {
         menu: Rect::new(window.x, window.y, window.width, MENU_HEIGHT),
         tabs: Rect::new(window.x, window.y + MENU_HEIGHT, window.width, TAB_HEIGHT),
         rail: Rect::new(window.x, body_y, RAIL_WIDTH, body_height),
-        content: Rect::new(
-            window.x + RAIL_WIDTH,
-            body_y,
-            content_width,
-            body_height,
-        ),
+        content: Rect::new(window.x + RAIL_WIDTH, body_y, content_width, body_height),
         inspector: Rect::new(
             window.x + window.width - inspector_width,
             body_y,
@@ -101,17 +103,20 @@ impl MenuLayout {
         };
         let gap = if command > 0.0 { 12.0 } else { 0.0 };
         let right_inset = if command >= 280.0 { 16.0 } else { 8.0 };
-        let menu_width = ((available - brand - command - gap) / count.max(1) as f32)
-            .clamp(0.0, 64.0);
+        let menu_width =
+            ((available - brand - command - gap) / count.max(1) as f32).clamp(0.0, 64.0);
         let first_menu = area.x + 8.0 + brand;
         Self {
-            brand: (brand > 0.0).then(|| Rect::new(area.x + 12.0, area.y, brand - 12.0, area.height)),
-            command: (command > 0.0).then(|| Rect::new(
-                area.right() - right_inset - command,
-                area.y + 5.0,
-                command,
-                (area.height - 10.0).max(0.0),
-            )),
+            brand: (brand > 0.0)
+                .then(|| Rect::new(area.x + 12.0, area.y, brand - 12.0, area.height)),
+            command: (command > 0.0).then(|| {
+                Rect::new(
+                    area.right() - right_inset - command,
+                    area.y + 5.0,
+                    command,
+                    (area.height - 10.0).max(0.0),
+                )
+            }),
             area,
             first_menu,
             menu_width,
@@ -149,7 +154,9 @@ impl TabLayout {
         let tab_space = (available - if overflow { 58.0 } else { 0.0 }).max(0.0);
         let capacity = ((tab_space / MIN_TAB).floor() as usize).clamp(1, max_visible);
         let visible = count.min(capacity);
-        let first = active.min(count.saturating_sub(1)).saturating_sub(visible.saturating_sub(1));
+        let first = active
+            .min(count.saturating_sub(1))
+            .saturating_sub(visible.saturating_sub(1));
         let button = |x| Rect::new(x, area.y + 3.0, 24.0, (area.height - 6.0).max(0.0));
         Self {
             first,
@@ -287,36 +294,86 @@ impl Workspace {
 
 /// Draw one workspace's glyph inside `area` in a single colour. Monoline, so it
 /// stays crisp at any DPI: the glyph is strokes, not a bitmap.
-pub fn draw_workspace_icon(painter: &mut dyn Painter, workspace: Workspace, area: Rect, color: Color) {
+pub fn draw_workspace_icon(
+    painter: &mut dyn Painter,
+    workspace: Workspace,
+    area: Rect,
+    color: Color,
+) {
     let stroke = 1.5;
     // A 20 px glyph centred in the button.
-    let glyph = Rect::new(area.x + (area.width - 20.0) / 2.0, area.y + (area.height - 20.0) / 2.0, 20.0, 20.0);
+    let glyph = Rect::new(
+        area.x + (area.width - 20.0) / 2.0,
+        area.y + (area.height - 20.0) / 2.0,
+        20.0,
+        20.0,
+    );
     let (x, y, w, h) = (glyph.x, glyph.y, glyph.width, glyph.height);
     match workspace {
         Workspace::Documents => {
             painter.stroke_rect(glyph, color, stroke, 2.0);
             for i in 1..=3 {
                 let ly = y + 5.0 + i as f32 * 3.5;
-                painter.line(Position::new(x + 4.0, ly), Position::new(x + w - 4.0, ly), color, stroke);
+                painter.line(
+                    Position::new(x + 4.0, ly),
+                    Position::new(x + w - 4.0, ly),
+                    color,
+                    stroke,
+                );
             }
         }
         Workspace::Spreadsheets => {
             painter.stroke_rect(glyph, color, stroke, 1.0);
-            painter.line(Position::new(x, y + h / 2.0), Position::new(x + w, y + h / 2.0), color, stroke);
-            painter.line(Position::new(x + w / 2.0, y), Position::new(x + w / 2.0, y + h), color, stroke);
+            painter.line(
+                Position::new(x, y + h / 2.0),
+                Position::new(x + w, y + h / 2.0),
+                color,
+                stroke,
+            );
+            painter.line(
+                Position::new(x + w / 2.0, y),
+                Position::new(x + w / 2.0, y + h),
+                color,
+                stroke,
+            );
         }
         Workspace::Notes => {
             painter.stroke_rect(glyph, color, stroke, 2.0);
-            painter.line(Position::new(x + 5.0, y), Position::new(x + 5.0, y + h), color, stroke);
-            painter.line(Position::new(x + 8.0, y + 6.0), Position::new(x + w - 4.0, y + 6.0), color, stroke);
-            painter.line(Position::new(x + 8.0, y + 10.0), Position::new(x + w - 4.0, y + 10.0), color, stroke);
+            painter.line(
+                Position::new(x + 5.0, y),
+                Position::new(x + 5.0, y + h),
+                color,
+                stroke,
+            );
+            painter.line(
+                Position::new(x + 8.0, y + 6.0),
+                Position::new(x + w - 4.0, y + 6.0),
+                color,
+                stroke,
+            );
+            painter.line(
+                Position::new(x + 8.0, y + 10.0),
+                Position::new(x + w - 4.0, y + 10.0),
+                color,
+                stroke,
+            );
         }
         Workspace::Slides => {
             let screen = Rect::new(x, y, w, h * 0.7);
             painter.stroke_rect(screen, color, stroke, 2.0);
             let base_y = y + h * 0.7 + 1.0;
-            painter.line(Position::new(x + w / 2.0, base_y), Position::new(x + w / 2.0, y + h), color, stroke);
-            painter.line(Position::new(x + 4.0, y + h), Position::new(x + w - 4.0, y + h), color, stroke);
+            painter.line(
+                Position::new(x + w / 2.0, base_y),
+                Position::new(x + w / 2.0, y + h),
+                color,
+                stroke,
+            );
+            painter.line(
+                Position::new(x + 4.0, y + h),
+                Position::new(x + w - 4.0, y + h),
+                color,
+                stroke,
+            );
         }
     }
 }
@@ -336,14 +393,26 @@ mod tests {
         let shell = shell(window, inspector_open);
         let regions = shell.regions();
         for (i, a) in regions.iter().enumerate() {
-            assert!(a.x >= window.x - 1e-3 && a.y >= window.y - 1e-3, "{a:?} starts outside {window:?}");
-            assert!(a.right() <= window.right() + 1e-3, "{a:?} runs past the right edge");
-            assert!(a.bottom() <= window.bottom() + 1e-3, "{a:?} runs past the bottom edge");
+            assert!(
+                a.x >= window.x - 1e-3 && a.y >= window.y - 1e-3,
+                "{a:?} starts outside {window:?}"
+            );
+            assert!(
+                a.right() <= window.right() + 1e-3,
+                "{a:?} runs past the right edge"
+            );
+            assert!(
+                a.bottom() <= window.bottom() + 1e-3,
+                "{a:?} runs past the bottom edge"
+            );
             for b in regions.iter().skip(i + 1) {
                 assert!(!overlaps(*a, *b), "{a:?} overlaps {b:?} at {window:?}");
             }
         }
-        let area: f32 = regions.iter().map(|r| r.width.max(0.0) * r.height.max(0.0)).sum();
+        let area: f32 = regions
+            .iter()
+            .map(|r| r.width.max(0.0) * r.height.max(0.0))
+            .sum();
         let whole = window.width * window.height;
         assert!(
             (area - whole).abs() < 1.0,
@@ -363,7 +432,11 @@ mod tests {
     #[test]
     fn the_inspector_never_takes_more_than_forty_percent_of_a_narrow_window() {
         let shell = shell(Rect::new(0.0, 0.0, 600.0, 400.0), true);
-        assert!(shell.inspector.width <= 240.0 + 1e-3, "{:?}", shell.inspector);
+        assert!(
+            shell.inspector.width <= 240.0 + 1e-3,
+            "{:?}",
+            shell.inspector
+        );
         assert!(shell.content.width > 0.0);
     }
 
@@ -438,7 +511,10 @@ mod tests {
 
         for inspector_open in [true, false] {
             let narrow = shell(Rect::new(0.0, 0.0, 900.0, 600.0), inspector_open).content;
-            assert!(!ribbon_expanded(narrow, false), "{narrow:?} opened by default");
+            assert!(
+                !ribbon_expanded(narrow, false),
+                "{narrow:?} opened by default"
+            );
             assert!(ribbon_expanded(narrow, true), "a pinned ribbon stays open");
         }
         let narrow = shell(Rect::new(0.0, 0.0, 900.0, 600.0), true).content;
@@ -451,7 +527,11 @@ mod tests {
         let enabled: Vec<_> = Workspace::ALL.iter().filter(|w| w.available()).collect();
         assert_eq!(
             enabled,
-            [&Workspace::Documents, &Workspace::Spreadsheets, &Workspace::Slides]
+            [
+                &Workspace::Documents,
+                &Workspace::Spreadsheets,
+                &Workspace::Slides
+            ]
         );
         assert_eq!(Workspace::Notes.session_kind(), None);
     }

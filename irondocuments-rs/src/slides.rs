@@ -71,7 +71,12 @@ fn position(slides: &[Slide], id: u32) -> Result<usize, &'static str> {
 /// Apply `edit` to `slides` and return the edit that undoes it.
 pub fn apply(slides: &mut Vec<Slide>, edit: &SlideEdit) -> Result<SlideEdit, &'static str> {
     match edit {
-        SlideEdit::Add { id, at, title, notes } => {
+        SlideEdit::Add {
+            id,
+            at,
+            title,
+            notes,
+        } => {
             if slides.iter().any(|slide| slide.id == *id) {
                 return Err("that slide identity is already in use");
             }
@@ -80,7 +85,11 @@ pub fn apply(slides: &mut Vec<Slide>, edit: &SlideEdit) -> Result<SlideEdit, &'s
             }
             slides.insert(
                 *at as usize,
-                Slide { id: *id, title: title.clone(), notes: notes.clone() },
+                Slide {
+                    id: *id,
+                    title: title.clone(),
+                    notes: notes.clone(),
+                },
             );
             Ok(SlideEdit::Remove { id: *id })
         }
@@ -90,7 +99,12 @@ pub fn apply(slides: &mut Vec<Slide>, edit: &SlideEdit) -> Result<SlideEdit, &'s
                 return Err("the last slide of a deck cannot be removed");
             }
             let gone = slides.remove(at);
-            Ok(SlideEdit::Add { id: *id, at: at as u32, title: gone.title, notes: gone.notes })
+            Ok(SlideEdit::Add {
+                id: *id,
+                at: at as u32,
+                title: gone.title,
+                notes: gone.notes,
+            })
         }
         SlideEdit::Move { id, to } => {
             let from = position(slides, *id)?;
@@ -99,17 +113,26 @@ pub fn apply(slides: &mut Vec<Slide>, edit: &SlideEdit) -> Result<SlideEdit, &'s
             }
             let slide = slides.remove(from);
             slides.insert(*to as usize, slide);
-            Ok(SlideEdit::Move { id: *id, to: from as u32 })
+            Ok(SlideEdit::Move {
+                id: *id,
+                to: from as u32,
+            })
         }
         SlideEdit::SetTitle { id, title } => {
             let at = position(slides, *id)?;
             let old = std::mem::replace(&mut slides[at].title, title.clone());
-            Ok(SlideEdit::SetTitle { id: *id, title: old })
+            Ok(SlideEdit::SetTitle {
+                id: *id,
+                title: old,
+            })
         }
         SlideEdit::SetNotes { id, notes } => {
             let at = position(slides, *id)?;
             let old = std::mem::replace(&mut slides[at].notes, notes.clone());
-            Ok(SlideEdit::SetNotes { id: *id, notes: old })
+            Ok(SlideEdit::SetNotes {
+                id: *id,
+                notes: old,
+            })
         }
     }
 }
@@ -139,7 +162,9 @@ pub fn next_id(log: &OpLog) -> u32 {
     let base = log.slide_base().map_or(0, |base| base.len() as u32);
     log.ops()
         .filter_map(|operation| match &operation.change {
-            Change::SlideStructure { edit: SlideEdit::Add { id, .. } } => Some(id + 1),
+            Change::SlideStructure {
+                edit: SlideEdit::Add { id, .. },
+            } => Some(id + 1),
             _ => None,
         })
         .fold(base, u32::max)
@@ -151,7 +176,11 @@ mod tests {
 
     fn deck(n: u32) -> Vec<Slide> {
         (0..n)
-            .map(|id| Slide { id, title: Some(format!("S{id}")), notes: String::new() })
+            .map(|id| Slide {
+                id,
+                title: Some(format!("S{id}")),
+                notes: String::new(),
+            })
             .collect()
     }
 
@@ -162,11 +191,19 @@ mod tests {
     #[test]
     fn every_edit_returns_the_edit_that_undoes_it() {
         let edits = [
-            SlideEdit::Add { id: 9, at: 1, title: Some("New".into()), notes: "n".into() },
+            SlideEdit::Add {
+                id: 9,
+                at: 1,
+                title: Some("New".into()),
+                notes: "n".into(),
+            },
             SlideEdit::Remove { id: 1 },
             SlideEdit::Move { id: 0, to: 2 },
             SlideEdit::SetTitle { id: 2, title: None },
-            SlideEdit::SetNotes { id: 2, notes: "spoken".into() },
+            SlideEdit::SetNotes {
+                id: 2,
+                notes: "spoken".into(),
+            },
         ];
         for edit in edits {
             let mut slides = deck(3);
@@ -182,7 +219,12 @@ mod tests {
         let mut slides = deck(2);
         assert!(apply(&mut slides, &SlideEdit::Remove { id: 7 }).is_err());
         assert!(apply(&mut slides, &SlideEdit::Move { id: 0, to: 2 }).is_err());
-        let add = |id, at| SlideEdit::Add { id, at, title: None, notes: String::new() };
+        let add = |id, at| SlideEdit::Add {
+            id,
+            at,
+            title: None,
+            notes: String::new(),
+        };
         assert!(apply(&mut slides, &add(1, 0)).is_err(), "identity in use");
         assert!(apply(&mut slides, &add(5, 3)).is_err(), "past the end");
         assert_eq!(slides, deck(2));
@@ -214,18 +256,30 @@ mod tests {
     fn run(editor: &mut Editor, commands: Value) -> Result<crate::command::ChangeSet, String> {
         let revision = editor.state()["revision"].clone();
         let request = json!({"base_revision": revision, "commands": commands});
-        let transaction = editing::request(&request, editing::USER_ACTOR, 1).map_err(|r| r.because)?;
+        let transaction =
+            editing::request(&request, editing::USER_ACTOR, 1).map_err(|r| r.because)?;
         editor
             .execute(
-                crate::adf::oplog::Actor { id: editing::USER_ACTOR, name: "user".into(), is_agent: false },
-                EditAuthority { actor: editing::USER_ACTOR, can_edit: true },
+                crate::adf::oplog::Actor {
+                    id: editing::USER_ACTOR,
+                    name: "user".into(),
+                    is_agent: false,
+                },
+                EditAuthority {
+                    actor: editing::USER_ACTOR,
+                    can_edit: true,
+                },
                 transaction,
             )
             .map_err(|r| r.because)
     }
 
     fn titles(editor: &Editor) -> Vec<Option<String>> {
-        editor.slides().into_iter().map(|slide| slide.title).collect()
+        editor
+            .slides()
+            .into_iter()
+            .map(|slide| slide.title)
+            .collect()
     }
 
     #[test]
@@ -253,9 +307,17 @@ mod tests {
             let receipt = run(&mut editor, json!([command.clone()])).unwrap();
             let transaction = receipt.transaction.unwrap();
             assert_ne!(editor.slides(), before, "{command} changed nothing");
-            run(&mut editor, json!([{"command":"undo","transaction":transaction}])).unwrap();
+            run(
+                &mut editor,
+                json!([{"command":"undo","transaction":transaction}]),
+            )
+            .unwrap();
             assert_eq!(editor.slides(), before, "undo of {command}");
-            run(&mut editor, json!([{"command":"redo","transaction":transaction}])).unwrap();
+            run(
+                &mut editor,
+                json!([{"command":"redo","transaction":transaction}]),
+            )
+            .unwrap();
             assert_ne!(editor.slides(), before, "redo of {command}");
         }
         assert_eq!(titles(&editor), original);
@@ -268,8 +330,15 @@ mod tests {
         assert_eq!(editor.slides().len(), 1);
         let refused = run(&mut editor, json!([{"command":"remove_slide","id":1}])).unwrap_err();
         assert!(refused.contains("last slide"), "{refused}");
-        run(&mut editor, json!([{"command":"undo","transaction":receipt.transaction.unwrap()}])).unwrap();
-        assert_eq!(editor.slides().iter().map(|s| s.id).collect::<Vec<_>>(), [0, 1]);
+        run(
+            &mut editor,
+            json!([{"command":"undo","transaction":receipt.transaction.unwrap()}]),
+        )
+        .unwrap();
+        assert_eq!(
+            editor.slides().iter().map(|s| s.id).collect::<Vec<_>>(),
+            [0, 1]
+        );
     }
 
     #[test]
@@ -277,7 +346,10 @@ mod tests {
         let mut editor = deck_editor();
         run(&mut editor, json!([{"command":"add_slide"}])).unwrap();
         run(&mut editor, json!([{"command":"add_slide"}])).unwrap();
-        assert_eq!(editor.slides().iter().map(|s| s.id).collect::<Vec<_>>(), [0, 1, 2, 3]);
+        assert_eq!(
+            editor.slides().iter().map(|s| s.id).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
     }
 
     #[test]
@@ -291,13 +363,20 @@ mod tests {
     fn slide_edits_survive_a_save_and_reopen_and_an_old_reader_refuses_them() {
         let mut editor = deck_editor();
         run(&mut editor, json!([{"command":"move_slide","id":0,"to":1}])).unwrap();
-        run(&mut editor, json!([{"command":"set_slide_title","id":1,"title":"Moved"}])).unwrap();
+        run(
+            &mut editor,
+            json!([{"command":"set_slide_title","id":1,"title":"Moved"}]),
+        )
+        .unwrap();
         let expected = editor.slides();
         let bytes = editor.save("deck.pptx").unwrap();
         let reopened = Editor::open(&bytes, Some("deck.adf")).unwrap();
         assert_eq!(reopened.slides(), expected);
         let adf = crate::adf::AdfDoc::open(&bytes).unwrap();
-        assert_eq!(adf.header().version_minor, crate::adf::MINOR_WITH_SLIDE_STRUCTURE);
+        assert_eq!(
+            adf.header().version_minor,
+            crate::adf::MINOR_WITH_SLIDE_STRUCTURE
+        );
     }
 
     #[test]

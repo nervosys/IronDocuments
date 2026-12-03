@@ -57,10 +57,14 @@ fn number_at(sheet: &Sheet, row: u32, column: u32) -> Option<f64> {
 fn every_format_reads_the_arrays_the_same_way() {
     for file in ["arrays.xls", "arrays.xlsx", "arrays.ods"] {
         let wb = load(file);
-        let sheet = wb.sheet_by_name("Arr").unwrap_or_else(|| panic!("{file}: no Arr"));
+        let sheet = wb
+            .sheet_by_name("Arr")
+            .unwrap_or_else(|| panic!("{file}: no Arr"));
 
         // C1: a sum of products as one cell. Kept as its value, not as a formula.
-        let c1 = sheet.cell(0, 2).unwrap_or_else(|| panic!("{file}: C1 missing"));
+        let c1 = sheet
+            .cell(0, 2)
+            .unwrap_or_else(|| panic!("{file}: C1 missing"));
         assert_eq!(c1.value, Value::Number(32.0), "{file} C1");
         assert_eq!(c1.formula, None, "{file} C1 formula");
 
@@ -118,10 +122,16 @@ fn recalculation_agrees_with_libreoffice_and_leaves_kept_arrays_alone() {
                     ),
                     (Err(_), None) => {}
                     (Ok(theirs), None) => {
-                        panic!("{file} {}: missing; LibreOffice shows {theirs}", a1(row, column))
+                        panic!(
+                            "{file} {}: missing; LibreOffice shows {theirs}",
+                            a1(row, column)
+                        )
                     }
                     (Err(_), Some(ours)) if shown.is_empty() => {
-                        panic!("{file} {}: {ours} where LibreOffice shows nothing", a1(row, column))
+                        panic!(
+                            "{file} {}: {ours} where LibreOffice shows nothing",
+                            a1(row, column)
+                        )
                     }
                     (Err(_), Some(_)) => {}
                 }

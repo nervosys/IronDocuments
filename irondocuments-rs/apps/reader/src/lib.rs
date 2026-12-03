@@ -27,16 +27,16 @@ pub mod actions;
 pub mod autosave;
 pub mod canvas;
 pub mod chrome;
-pub mod dialogs;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub mod desktop_source;
+pub mod dialogs;
 pub mod glyphs;
 pub mod mobile;
 pub mod ontology;
 pub mod palette;
-pub mod ribbon;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod recovery;
+pub mod ribbon;
 pub mod session;
 pub mod tabs;
 pub mod theme;

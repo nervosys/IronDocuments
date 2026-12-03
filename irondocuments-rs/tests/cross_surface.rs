@@ -312,7 +312,8 @@ fn expect_answer(surface: &str, case: &Value, answer: Answer) {
     let name = case["name"].as_str().unwrap();
     match case.get("refused").and_then(Value::as_str) {
         Some(reason) => {
-            let message = answer.expect_err(&format!("{surface} answered {name} instead of refusing"));
+            let message =
+                answer.expect_err(&format!("{surface} answered {name} instead of refusing"));
             assert!(
                 message.contains(reason),
                 "{surface} refused {name} with `{message}`, not with `{reason}`"
@@ -340,12 +341,23 @@ fn verify_by_node_agrees_across_library_cli_and_mcp() {
         let html = std::fs::read(fixtures().join("sectioned.html")).expect("read sectioned.html");
         let mut cases = verify_cases(&nodes);
         for case in &mut cases {
-            let file = if case["file"] == "verify.adf" { &bytes } else { &html };
+            let file = if case["file"] == "verify.adf" {
+                &bytes
+            } else {
+                &html
+            };
             let answer = library_answer(file, case["text"].as_str().unwrap(), &case["node"]);
-            match case.get("refused").and_then(Value::as_str).map(str::to_string) {
+            match case
+                .get("refused")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+            {
                 Some(reason) => {
                     let message = answer.expect_err("the library must refuse this case");
-                    assert!(message.contains(&reason), "library refused with `{message}`");
+                    assert!(
+                        message.contains(&reason),
+                        "library refused with `{message}`"
+                    );
                 }
                 None => case["verdict"] = answer.expect("the library verifies this case"),
             }
@@ -380,9 +392,13 @@ fn verify_by_node_agrees_across_library_cli_and_mcp() {
     let document = irondocuments::document::Document::open_with_hint(&adf, Some(file_name))
         .expect("open verify.adf");
     let hits = irondocuments::agent_ops::search(&adf, &document, query).expect("library search");
-    assert_eq!(hits["hits"][0]["node"], golden["search"]["node"], "library search");
+    assert_eq!(
+        hits["hits"][0]["node"], golden["search"]["node"],
+        "library search"
+    );
     for case in cases {
-        let bytes = std::fs::read(root.join(case["file"].as_str().unwrap())).expect("read case file");
+        let bytes =
+            std::fs::read(root.join(case["file"].as_str().unwrap())).expect("read case file");
         let answer = library_answer(&bytes, case["text"].as_str().unwrap(), &case["node"]);
         expect_answer("library", case, answer);
     }
@@ -400,11 +416,7 @@ fn verify_by_node_agrees_across_library_cli_and_mcp() {
         );
         for case in cases {
             let file = root.join(case["file"].as_str().unwrap());
-            let answer = surface.verify_node(
-                &file,
-                case["text"].as_str().unwrap(),
-                &case["node"],
-            );
+            let answer = surface.verify_node(&file, case["text"].as_str().unwrap(), &case["node"]);
             expect_answer(label, case, answer);
         }
     }
@@ -488,15 +500,24 @@ fn a_preview_and_a_proposal_show_the_same_effect_on_every_surface() {
         "--preview",
     ]);
     assert!(ok, "{stderr}");
-    let preview: Value = serde_json::from_str::<Value>(&stdout).expect("preview JSON")["preview"].clone();
-    let effect = |preview: &Value| serde_json::json!({"diff": preview["diff"], "blocks": preview["blocks"]});
+    let preview: Value =
+        serde_json::from_str::<Value>(&stdout).expect("preview JSON")["preview"].clone();
+    let effect =
+        |preview: &Value| serde_json::json!({"diff": preview["diff"], "blocks": preview["blocks"]});
     assert!(effect(&preview)["diff"].is_array(), "{preview}");
 
     let mut mcp = Mcp::spawn(scratch.root());
     let by_mcp = mcp
-        .tool("preview_transaction", serde_json::json!({"path": path, "transaction": request}))
+        .tool(
+            "preview_transaction",
+            serde_json::json!({"path": path, "transaction": request}),
+        )
         .expect("MCP previews");
-    assert_eq!(show(&effect(&by_mcp["preview"])), show(&effect(&preview)), "MCP preview");
+    assert_eq!(
+        show(&effect(&by_mcp["preview"])),
+        show(&effect(&preview)),
+        "MCP preview"
+    );
 
     let proposed = scratch.root().join("proposed.adf");
     mcp.tool(
@@ -510,10 +531,15 @@ fn a_preview_and_a_proposal_show_the_same_effect_on_every_surface() {
     let listed: Value = serde_json::from_str(&stdout).expect("proposal list JSON");
     let id = &listed["proposals"][0]["id"];
     let spec = format!("{}:{}", id["counter"], id["actor"]);
-    let (ok, stdout, stderr) = support::run_cli(&["proposals", "show", proposed.to_str().unwrap(), &spec]);
+    let (ok, stdout, stderr) =
+        support::run_cli(&["proposals", "show", proposed.to_str().unwrap(), &spec]);
     assert!(ok, "{stderr}");
     let shown: Value = serde_json::from_str(&stdout).expect("shown proposal JSON");
-    assert_eq!(show(&shown["preview"]["diff"]), show(&preview["diff"]), "stored proposal");
+    assert_eq!(
+        show(&shown["preview"]["diff"]),
+        show(&preview["diff"]),
+        "stored proposal"
+    );
 
     let golden = serde_json::json!({"request": request, "effect": effect(&preview)});
     let golden_path = fixtures().join("preview_golden.json");
@@ -560,7 +586,12 @@ fn a_recalculated_total_reads_back_the_same_on_cli_and_mcp() {
             .find(|cell| cell["row"] == 4 && cell["column"] == 1)
             .expect("B5")
             .clone();
-        assert_eq!(total["value"]["value"], 2540.0, "{}: {total}", surface.label());
+        assert_eq!(
+            total["value"]["value"],
+            2540.0,
+            "{}: {total}",
+            surface.label()
+        );
         assert_eq!(total["formula"], "B2+B3+B4", "{}", surface.label());
     }
 }
@@ -576,7 +607,9 @@ fn accepting_a_proposal_on_the_cli_gives_the_golden_document() {
     if update {
         let file = scratch.root().join("sectioned.html");
         std::fs::copy(fixtures().join("sectioned.html"), &file).expect("stage the start file");
-        let state = Cli::new(&scratch).state(&file).expect("state of the start file");
+        let state = Cli::new(&scratch)
+            .state(&file)
+            .expect("state of the start file");
         let output = scratch.root().join("proposed.adf");
         Mcp::spawn(scratch.root())
             .tool("propose_transaction", serde_json::json!({
@@ -595,11 +628,21 @@ fn accepting_a_proposal_on_the_cli_gives_the_golden_document() {
     let id = listed["proposals"][0]["id"].clone();
     let spec = format!("{}:{}", id["counter"], id["actor"]);
     let accepted = scratch.path("accepted.adf");
-    let (ok, _, stderr) = support::run_cli(&["proposals", "accept", path, &spec, "--output", accepted.to_str().unwrap()]);
+    let (ok, _, stderr) = support::run_cli(&[
+        "proposals",
+        "accept",
+        path,
+        &spec,
+        "--output",
+        accepted.to_str().unwrap(),
+    ]);
     assert!(ok, "{stderr}");
-    let after = Cli::new(&scratch).state(&accepted).expect("state after accepting");
+    let after = Cli::new(&scratch)
+        .state(&accepted)
+        .expect("state after accepting");
     let view = view_from_state(&after);
-    let golden = serde_json::json!({"proposal": id, "revision": view.revision, "sections": view.sections});
+    let golden =
+        serde_json::json!({"proposal": id, "revision": view.revision, "sections": view.sections});
     let golden_path = fixtures().join("accept_golden.json");
     if update {
         std::fs::write(&golden_path, format!("{}\n", show(&golden))).expect("write golden");
@@ -636,13 +679,23 @@ fn sheet_layout_edits_read_back_the_same_on_cli_and_mcp() {
         });
         let output = scratch.path(name);
         surface.transact(&file, &request, &output).expect("applies");
-        let sheets = view_from_state(&surface.state(&output).expect("state after")).workbook["sheets"].clone();
+        let sheets =
+            view_from_state(&surface.state(&output).expect("state after")).workbook["sheets"]
+                .clone();
         let label = surface.label();
         assert_eq!(sheets[0]["name"], "Second", "{label}");
         assert_eq!(sheets[0]["hidden"], true, "{label}");
         assert_eq!(sheets[1]["name"], "Ledger", "{label}");
-        assert_eq!(sheets[1]["column_widths"], serde_json::json!([0.0, 24.0]), "{label}");
-        assert_eq!(sheets[1]["row_heights"], serde_json::json!([30.0]), "{label}");
+        assert_eq!(
+            sheets[1]["column_widths"],
+            serde_json::json!([0.0, 24.0]),
+            "{label}"
+        );
+        assert_eq!(
+            sheets[1]["row_heights"],
+            serde_json::json!([30.0]),
+            "{label}"
+        );
     }
 }
 
@@ -682,12 +735,25 @@ fn accepting_a_proposed_style_on_the_cli_gives_the_golden_workbook() {
     let id = listed["proposals"][0]["id"].clone();
     let spec = format!("{}:{}", id["counter"], id["actor"]);
     let accepted = scratch.path("accepted.adf");
-    let (ok, _, stderr) = support::run_cli(&["proposals", "accept", path, &spec, "--output", accepted.to_str().unwrap()]);
+    let (ok, _, stderr) = support::run_cli(&[
+        "proposals",
+        "accept",
+        path,
+        &spec,
+        "--output",
+        accepted.to_str().unwrap(),
+    ]);
     assert!(ok, "{stderr}");
-    let after = Cli::new(&scratch).state(&accepted).expect("state after accepting");
+    let after = Cli::new(&scratch)
+        .state(&accepted)
+        .expect("state after accepting");
     let view = view_from_state(&after);
-    assert_eq!(view.workbook["sheets"][0]["cells"][0]["style"]["font"]["italic"], true);
-    let golden = serde_json::json!({"proposal": id, "revision": view.revision, "workbook": view.workbook});
+    assert_eq!(
+        view.workbook["sheets"][0]["cells"][0]["style"]["font"]["italic"],
+        true
+    );
+    let golden =
+        serde_json::json!({"proposal": id, "revision": view.revision, "workbook": view.workbook});
     let golden_path = fixtures().join("style_golden.json");
     if update {
         std::fs::write(&golden_path, format!("{}\n", show(&golden))).expect("write golden");
@@ -706,7 +772,10 @@ fn pptx_parts(bytes: &[u8]) -> Value {
     let mut parts = serde_json::Map::new();
     for name in archive.names() {
         let content = archive.read(name).expect("a readable part");
-        parts.insert(name.to_string(), Value::String(String::from_utf8_lossy(&content).into_owned()));
+        parts.insert(
+            name.to_string(),
+            Value::String(String::from_utf8_lossy(&content).into_owned()),
+        );
     }
     Value::Object(parts)
 }
@@ -720,7 +789,12 @@ fn converting_a_framed_deck_on_the_cli_gives_the_golden_pptx_parts() {
     let source = fixtures().join("deck_framed.adf");
     let output = scratch.root().join("deck.pptx");
     let (ok, _, stderr) = support::run_cli(&[
-        "convert", source.to_str().expect("fixture path"), "--to", "pptx", "--output", output.to_str().unwrap(),
+        "convert",
+        source.to_str().expect("fixture path"),
+        "--to",
+        "pptx",
+        "--output",
+        output.to_str().unwrap(),
     ]);
     assert!(ok, "{stderr}");
     let parts = pptx_parts(&std::fs::read(output).expect("the exported deck"));

@@ -46,7 +46,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::sheet::{a1, Cell, Sheet, Workbook};
+use crate::sheet::{Cell, Sheet, Workbook, a1};
 use crate::sheet_edit::{MAX_COLUMNS, MAX_ROWS};
 
 /// The most entries the style table may hold, default included, so the largest
@@ -393,7 +393,9 @@ impl Default for StyleTable {
 
 /// Map each entry to its index, refusing a list that repeats an entry: an
 /// interned list never does, so a repeat means the file was not written by one.
-fn index_unique<T: Clone + Eq + std::hash::Hash>(items: &[T]) -> Result<HashMap<T, u32>, &'static str> {
+fn index_unique<T: Clone + Eq + std::hash::Hash>(
+    items: &[T],
+) -> Result<HashMap<T, u32>, &'static str> {
     let mut ids = HashMap::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         if ids.insert(item.clone(), index as u32).is_some() {
@@ -540,7 +542,10 @@ impl Cell {
 }
 
 /// The index of an optional look. `None` is the default look, index `0`.
-pub(crate) fn resolve_look(table: &mut StyleTable, look: Option<&Style>) -> Result<u32, StyleError> {
+pub(crate) fn resolve_look(
+    table: &mut StyleTable,
+    look: Option<&Style>,
+) -> Result<u32, StyleError> {
     match look {
         None => Ok(0),
         Some(style) => table.intern(style),
@@ -550,11 +555,7 @@ pub(crate) fn resolve_look(table: &mut StyleTable, look: Option<&Style>) -> Resu
 /// The look at a table index by value. `None` for the default look, index `0`,
 /// which is what an unstyled cell has.
 pub(crate) fn look_of_index(table: &StyleTable, index: u32) -> Option<Style> {
-    if index == 0 {
-        None
-    } else {
-        table.style(index)
-    }
+    if index == 0 { None } else { table.style(index) }
 }
 
 /// The look of each cell by value, for a list that carries looks beside its
@@ -922,7 +923,13 @@ pub(crate) fn scope_area(range: &crate::sheet::Range) -> u64 {
 fn clipped_looks(runs: &[StyleRun], first: u32, last: u32, table: &StyleTable) -> Vec<StyleEntry> {
     runs.iter()
         .filter(|run| run.first <= last && run.last >= first)
-        .filter_map(|run| Some((run.first.max(first), run.last.min(last), table.style(run.xf)?)))
+        .filter_map(|run| {
+            Some((
+                run.first.max(first),
+                run.last.min(last),
+                table.style(run.xf)?,
+            ))
+        })
         .collect()
 }
 
@@ -937,7 +944,12 @@ fn check_lines(first: u32, last: u32, max: u32, what: &str) -> Result<(), StyleE
 
 fn check_cells(range: &crate::sheet::Range) -> Result<(), StyleError> {
     check_lines(range.first_row, range.last_row, MAX_ROWS, "rows")?;
-    check_lines(range.first_column, range.last_column, MAX_COLUMNS, "columns")?;
+    check_lines(
+        range.first_column,
+        range.last_column,
+        MAX_COLUMNS,
+        "columns",
+    )?;
     if scope_area(range) > crate::sheet_edit::MERGE_AREA_LIMIT {
         return Err(StyleError::AreaTooLarge {
             cells: scope_area(range),
@@ -959,7 +971,9 @@ impl Sheet {
                 .filter(|cell| cell.style != 0 && range.contains(cell.row, cell.column))
                 .filter_map(|cell| Some((cell.row, cell.column, table.style(cell.style)?)))
                 .collect(),
-            StyleScope::Rows { first, last } => clipped_looks(&self.row_styles, *first, *last, table),
+            StyleScope::Rows { first, last } => {
+                clipped_looks(&self.row_styles, *first, *last, table)
+            }
             StyleScope::Columns { first, last } => {
                 clipped_looks(&self.column_styles, *first, *last, table)
             }
@@ -1193,7 +1207,10 @@ pub fn has_looks(book: &Workbook) -> bool {
 /// An unstyled workbook produces exactly the serde form, byte for byte.
 pub fn workbook_json(book: &Workbook) -> serde_json::Value {
     let mut value = serde_json::to_value(book).expect("a workbook serializes");
-    let Some(slots) = value.get_mut("sheets").and_then(serde_json::Value::as_array_mut) else {
+    let Some(slots) = value
+        .get_mut("sheets")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
         return value;
     };
     for (index, sheet) in book.sheets.iter().enumerate() {
@@ -1211,11 +1228,8 @@ pub fn workbook_json(book: &Workbook) -> serde_json::Value {
             }
         }
         if !sheet.row_styles.is_empty() {
-            slot["row_styles"] = serde_json::Value::Array(runs_json(
-                &sheet.row_styles,
-                &book.styles,
-                0..u32::MAX,
-            ));
+            slot["row_styles"] =
+                serde_json::Value::Array(runs_json(&sheet.row_styles, &book.styles, 0..u32::MAX));
         }
         if !sheet.column_styles.is_empty() {
             slot["column_styles"] = serde_json::Value::Array(runs_json(
@@ -1487,7 +1501,9 @@ mod tests {
         let mut sheet = Sheet::new("S");
         sheet.set_row_style(4, 4, 6);
         let error = sheet.set_cell_style(4, 9, 0).unwrap_err();
-        assert!(matches!(error, StyleError::DefaultNeedsCell { ref reference } if reference == "J5"));
+        assert!(
+            matches!(error, StyleError::DefaultNeedsCell { ref reference } if reference == "J5")
+        );
         assert!(sheet.cells.is_empty());
         // Nothing covers a missing cell, so the same zero is a no-op.
         sheet.set_cell_style(5, 9, 0).unwrap();
@@ -1735,7 +1751,10 @@ mod tests {
         wb.insert_columns(0, 0, 1).unwrap();
         // No left neighbour, so column 0 is uncovered and the old column 1 is 2.
         assert_eq!(wb.sheets[0].column_style(0), 0);
-        assert_eq!(wb.sheets[0].column_style(2), wb.styles.find(&bold()).unwrap());
+        assert_eq!(
+            wb.sheets[0].column_style(2),
+            wb.styles.find(&bold()).unwrap()
+        );
     }
 
     /// The same content with and without formatting, for the persistence and
@@ -1764,7 +1783,7 @@ mod tests {
     /// as it was: their looks are in the styles payload (stage S1), not here.
     #[test]
     fn the_adf_sheet_record_is_byte_identical_with_or_without_styles() {
-        use crate::adf::codec::{encode_sheet, StringTable};
+        use crate::adf::codec::{StringTable, encode_sheet};
         let mut styled = plain_sheet();
         styled.set_cell_style(0, 1, 3).unwrap();
         styled.set_row_style(5, 9, 6);
@@ -1777,7 +1796,7 @@ mod tests {
     /// the sheet record grows by exactly that cell; its look is in the payload.
     #[test]
     fn a_style_only_cell_adds_one_empty_record_to_the_sheet() {
-        use crate::adf::codec::{encode_sheet, StringTable};
+        use crate::adf::codec::{StringTable, encode_sheet};
         let plain = encode_sheet(&plain_sheet(), &mut StringTable::new());
         let styled = encode_sheet(&styled_sheet(), &mut StringTable::new());
         assert!(styled.len() > plain.len());
@@ -1801,14 +1820,20 @@ mod tests {
         let mut plain = Workbook::default();
         plain.sheets.push(plain_sheet());
         let mut styled = plain.clone();
-        styled.set_cell_style(0, 0, 0, &Style {
-            font: Font {
-                bold: true,
-                ..Font::default()
-            },
-            ..Style::default()
-        })
-        .unwrap();
+        styled
+            .set_cell_style(
+                0,
+                0,
+                0,
+                &Style {
+                    font: Font {
+                        bold: true,
+                        ..Font::default()
+                    },
+                    ..Style::default()
+                },
+            )
+            .unwrap();
         assert_eq!(styled.styles.count(), 2);
         assert_eq!(
             serde_json::to_value(&styled).unwrap(),
@@ -1820,7 +1845,7 @@ mod tests {
     /// look is in the styles payload, so the record carries no style of its own.
     #[test]
     fn a_style_only_cell_is_written_as_an_empty_record() {
-        use crate::adf::codec::{decode_sheet, encode_sheet, StringTable};
+        use crate::adf::codec::{StringTable, decode_sheet, encode_sheet};
         let mut sheet = plain_sheet();
         sheet.set_cell_style(3, 3, 5).unwrap();
         assert_eq!(sheet.cells.len(), 4);
@@ -1866,7 +1891,12 @@ mod wire_tests {
 
     #[test]
     fn a_colour_outside_the_wire_form_is_refused_by_name() {
-        for bad in [json!("red"), json!("#FFF"), json!("#GGGGGG"), json!("ffeeff")] {
+        for bad in [
+            json!("red"),
+            json!("#FFF"),
+            json!("#GGGGGG"),
+            json!("ffeeff"),
+        ] {
             let error = serde_json::from_value::<Color>(bad.clone()).unwrap_err();
             assert!(error.to_string().contains("#RRGGBB"), "{bad}: {error}");
         }
@@ -1914,7 +1944,10 @@ mod wire_tests {
         let value = workbook_json(&book);
         let cells = &value["sheets"][0]["cells"];
         assert_eq!(cells[0]["style"], serde_json::to_value(&bold).unwrap());
-        assert!(cells[1].get("style").is_none(), "the cell is not in the run");
+        assert!(
+            cells[1].get("style").is_none(),
+            "the cell is not in the run"
+        );
         assert_eq!(value["sheets"][0]["column_styles"][0]["first"], 1);
         assert!(value["sheets"][0].get("row_styles").is_none());
         assert!(value["sheets"][1].get("column_styles").is_none());

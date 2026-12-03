@@ -163,10 +163,16 @@ impl App {
             shown.take_while(|&i| i < index).last()
         };
         let Some(to) = to else {
-            self.status = format!("This is already the {} sheet.", if by > 0 { "last" } else { "first" });
+            self.status = format!(
+                "This is already the {} sheet.",
+                if by > 0 { "last" } else { "first" }
+            );
             return;
         };
-        self.spreadsheet_write(label, serde_json::json!({"command": "move_sheet", "sheet": index, "to": to}));
+        self.spreadsheet_write(
+            label,
+            serde_json::json!({"command": "move_sheet", "sheet": index, "to": to}),
+        );
         if let Some(tab) = self.tabs.active_mut() {
             tab.worksheet = to;
         }
@@ -227,7 +233,11 @@ impl App {
             return;
         };
         let sheet = &book.sheets[index];
-        let (far_row, far_column) = self.tabs.active().and_then(|tab| tab.extent).unwrap_or((row, column));
+        let (far_row, far_column) = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.extent)
+            .unwrap_or((row, column));
         let far_row = step_visible(far_row, down, ROW_LIMIT, &sheet.hidden_rows);
         let far_column = step_visible(far_column, right, COLUMN_LIMIT, &sheet.hidden_columns);
         if let Some(tab) = self.tabs.active_mut() {
@@ -327,7 +337,9 @@ impl App {
         );
         self.sheet_label(&input, input_area, palette.raised, palette.text, frame);
         // The formula bar edits the cell it shows.
-        self.buttons.borrow_mut().push((input_area, Msg::EditCell(None)));
+        self.buttons
+            .borrow_mut()
+            .push((input_area, Msg::EditCell(None)));
 
         let grid = Rect::new(
             area.x,
@@ -420,8 +432,8 @@ impl App {
                     (Some(fill), false) => fill,
                     (Some(fill), true) => mix(fill, palette.selection),
                 };
-                let text_colour = rgb_of(&look.font.color)
-                    .map_or(palette.text, |[r, g, b]| rgb(r, g, b));
+                let text_colour =
+                    rgb_of(&look.font.color).map_or(palette.text, |[r, g, b]| rgb(r, g, b));
                 self.sheet_cell(&label, rect, background, text_colour, &look, natural, frame);
                 if selected && cell_anchor == (row, column) {
                     cursor = Some(rect);
@@ -518,7 +530,9 @@ impl App {
                 let width = measure(&line);
                 let x = match horizontal {
                     HAlign::Right => rect.right() - 6.0 - width,
-                    HAlign::Center | HAlign::CenterContinuous => rect.x + (rect.width - width) / 2.0,
+                    HAlign::Center | HAlign::CenterContinuous => {
+                        rect.x + (rect.width - width) / 2.0
+                    }
                     _ => rect.x + 6.0,
                 };
                 // Text too wide for its cell starts at the left edge.
@@ -533,11 +547,15 @@ impl App {
             frame.painter().text(Position::new(x, top), &line, &style);
             if look.font.underline != Underline::None {
                 let y = top + ROW_HEIGHT - 10.0;
-                frame.painter().line(Position::new(x, y), Position::new(x + width, y), fg, 1.0);
+                frame
+                    .painter()
+                    .line(Position::new(x, y), Position::new(x + width, y), fg, 1.0);
             }
             if look.font.strike {
                 let y = top + ROW_HEIGHT / 2.0 - 5.0;
-                frame.painter().line(Position::new(x, y), Position::new(x + width, y), fg, 1.0);
+                frame
+                    .painter()
+                    .line(Position::new(x, y), Position::new(x + width, y), fg, 1.0);
             }
             top += BODY_TEXT * 1.3;
         }
@@ -561,7 +579,12 @@ impl App {
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::rgba(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0)
+    Color::rgba(
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+        1.0,
+    )
 }
 
 /// The RGB a spreadsheet colour resolves to, or `None` for the automatic
@@ -581,7 +604,11 @@ fn wrap_lines(text: &str, room: f32, mut measure: impl FnMut(&str) -> f32) -> Ve
     for paragraph in text.lines() {
         let mut line = String::new();
         for word in paragraph.split(' ') {
-            let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            let longer = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
             if !line.is_empty() && measure(&longer) > room {
                 lines.push(std::mem::replace(&mut line, word.to_string()));
             } else {
@@ -595,20 +622,40 @@ fn wrap_lines(text: &str, room: f32, mut measure: impl FnMut(&str) -> f32) -> Ve
 
 /// The colour of a solid fill, if the look has one.
 pub(crate) fn solid_fill(look: &cell_style::Style) -> Option<[u8; 3]> {
-    (look.fill.pattern == 1).then(|| rgb_of(&look.fill.fg)).flatten()
+    (look.fill.pattern == 1)
+        .then(|| rgb_of(&look.fill.fg))
+        .flatten()
 }
 
 fn draw_borders(look: &cell_style::Style, rect: Rect, frame: &mut Frame<'_>) {
     let edges = [
-        (&look.border.left, Position::new(rect.x, rect.y), Position::new(rect.x, rect.bottom())),
-        (&look.border.right, Position::new(rect.right(), rect.y), Position::new(rect.right(), rect.bottom())),
-        (&look.border.top, Position::new(rect.x, rect.y), Position::new(rect.right(), rect.y)),
-        (&look.border.bottom, Position::new(rect.x, rect.bottom()), Position::new(rect.right(), rect.bottom())),
+        (
+            &look.border.left,
+            Position::new(rect.x, rect.y),
+            Position::new(rect.x, rect.bottom()),
+        ),
+        (
+            &look.border.right,
+            Position::new(rect.right(), rect.y),
+            Position::new(rect.right(), rect.bottom()),
+        ),
+        (
+            &look.border.top,
+            Position::new(rect.x, rect.y),
+            Position::new(rect.right(), rect.y),
+        ),
+        (
+            &look.border.bottom,
+            Position::new(rect.x, rect.bottom()),
+            Position::new(rect.right(), rect.bottom()),
+        ),
     ];
     for (side, from, to) in edges {
         let width = match side.style {
             BorderStyle::None => continue,
-            BorderStyle::Hair | BorderStyle::Thin | BorderStyle::Dotted | BorderStyle::Dashed => 1.0,
+            BorderStyle::Hair | BorderStyle::Thin | BorderStyle::Dotted | BorderStyle::Dashed => {
+                1.0
+            }
             BorderStyle::Medium | BorderStyle::MediumDashed => 2.0,
             _ => 3.0,
         };
@@ -630,7 +677,10 @@ mod text_tests {
     fn wrapping_breaks_at_spaces_and_keeps_a_long_word_whole() {
         let wide = |line: &str| line.chars().count() as f32;
         assert_eq!(wrap_lines("one two three", 7.0, wide), ["one two", "three"]);
-        assert_eq!(wrap_lines("a extraordinarily b", 5.0, wide), ["a", "extraordinarily", "b"]);
+        assert_eq!(
+            wrap_lines("a extraordinarily b", 5.0, wide),
+            ["a", "extraordinarily", "b"]
+        );
         assert_eq!(wrap_lines("up\ndown", 20.0, wide), ["up", "down"]);
     }
 }
@@ -642,13 +692,29 @@ mod window_tests {
     #[test]
     fn the_window_skips_hidden_rows_and_follows_the_selection_no_further_than_needed() {
         let plain = |_| 10.0;
-        let hidden = |i: u32| if i == 1 || i == 2 || i == 7 || i == 8 { 0.0 } else { 10.0 };
+        let hidden = |i: u32| {
+            if i == 1 || i == 2 || i == 7 || i == 8 {
+                0.0
+            } else {
+                10.0
+            }
+        };
         let shown = |first, space, limit, size: &dyn Fn(u32) -> f32| {
-            window_from(first, space, limit, size).into_iter().map(|(i, _)| i).collect::<Vec<_>>()
+            window_from(first, space, limit, size)
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
         };
         assert_eq!(shown(0, 40.0, ROW_LIMIT, &hidden), [0, 3, 4, 5]);
-        assert_eq!(shown(0, 35.0, ROW_LIMIT, &plain), [0, 1, 2, 3], "the last may be cut off");
-        assert_eq!(shown(ROW_LIMIT - 2, 40.0, ROW_LIMIT, &plain), [ROW_LIMIT - 2, ROW_LIMIT - 1]);
+        assert_eq!(
+            shown(0, 35.0, ROW_LIMIT, &plain),
+            [0, 1, 2, 3],
+            "the last may be cut off"
+        );
+        assert_eq!(
+            shown(ROW_LIMIT - 2, 40.0, ROW_LIMIT, &plain),
+            [ROW_LIMIT - 2, ROW_LIMIT - 1]
+        );
         // Inside the window: nothing moves. One past: one row moves.
         assert_eq!(follow(10, 13, 40.0, plain), 10);
         assert_eq!(follow(10, 14, 40.0, plain), 11);
@@ -656,7 +722,10 @@ mod window_tests {
         // A far jump puts the selection last.
         assert_eq!(follow(0, 999_999, 200.0, plain), 999_980);
         // Hidden rows take no room.
-        assert_eq!(shown(follow(0, 9, 30.0, hidden), 30.0, ROW_LIMIT, &hidden), [5, 6, 9]);
+        assert_eq!(
+            shown(follow(0, 9, 30.0, hidden), 30.0, ROW_LIMIT, &hidden),
+            [5, 6, 9]
+        );
         // A tall row takes the room of several.
         let tall = |i| if i == 12 { 30.0 } else { 10.0 };
         assert_eq!(follow(10, 13, 40.0, tall), 12);
@@ -665,12 +734,18 @@ mod window_tests {
     #[test]
     fn stated_sizes_scale_from_the_default_row_and_column() {
         let mut sheet = Sheet::new("S");
-        assert_eq!((row_pixels(&sheet, 0), column_pixels(&sheet, 0)), (ROW_HEIGHT, COLUMN_WIDTH));
+        assert_eq!(
+            (row_pixels(&sheet, 0), column_pixels(&sheet, 0)),
+            (ROW_HEIGHT, COLUMN_WIDTH)
+        );
         sheet.row_heights = vec![30.0, 0.0];
         sheet.column_widths = vec![16.86, 0.0];
         assert!((row_pixels(&sheet, 0) - 2.0 * ROW_HEIGHT).abs() < 0.01);
         assert!((column_pixels(&sheet, 0) - 2.0 * COLUMN_WIDTH).abs() < 0.01);
-        assert_eq!((row_pixels(&sheet, 1), column_pixels(&sheet, 1)), (ROW_HEIGHT, COLUMN_WIDTH));
+        assert_eq!(
+            (row_pixels(&sheet, 1), column_pixels(&sheet, 1)),
+            (ROW_HEIGHT, COLUMN_WIDTH)
+        );
         sheet.hidden_rows = vec![0];
         assert_eq!(row_pixels(&sheet, 0), 0.0);
     }
@@ -687,7 +762,11 @@ mod look_tests {
         assert_eq!(rgb_of(&cell_style::Color::Indexed(5)), None);
         let mut look = cell_style::Style::default();
         assert_eq!(solid_fill(&look), None);
-        look.fill = cell_style::Fill { pattern: 1, fg: cell_style::Color::Rgb([255, 255, 0]), bg: cell_style::Color::Auto };
+        look.fill = cell_style::Fill {
+            pattern: 1,
+            fg: cell_style::Color::Rgb([255, 255, 0]),
+            bg: cell_style::Color::Auto,
+        };
         assert_eq!(solid_fill(&look), Some([255, 255, 0]));
         look.fill.pattern = 0;
         assert_eq!(solid_fill(&look), None, "no pattern means no fill");

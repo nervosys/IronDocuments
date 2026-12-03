@@ -144,7 +144,9 @@ impl App {
             }
         };
         if let Some((sheet, row, column)) = self.active_cell() {
-            let answer = session.cell_author(sheet as u32, row, column).unwrap_or_default();
+            let answer = session
+                .cell_author(sheet as u32, row, column)
+                .unwrap_or_default();
             let author = if answer["known"] == true {
                 who(
                     answer["author"].as_str().unwrap_or("unknown").to_string(),
@@ -160,7 +162,10 @@ impl App {
             ];
         }
         let block = self.selected().and_then(|index| {
-            session.editable_blocks(self.prose_section())?.into_iter().nth(index)
+            session
+                .editable_blocks(self.prose_section())?
+                .into_iter()
+                .nth(index)
         });
         block
             .and_then(|(id, _)| session.attribution(id))

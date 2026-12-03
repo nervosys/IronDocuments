@@ -27,9 +27,12 @@ const REFUSED: [&str; 4] = ["book.ods", "cells.ods", "ledger.ods", "secret.ods"]
 fn iterative_fixtures_are_still_refused_at_import() {
     for name in REFUSED {
         let document = Document::open_with_hint(&fixture(name), Some(name)).unwrap();
-        let err = irondocuments::agent_ops::workbook_of(document.data(), &document)
-            .expect_err(name);
-        assert!(format!("{err:?}").contains("spreadsheet-level"), "{name}: {err:?}");
+        let err =
+            irondocuments::agent_ops::workbook_of(document.data(), &document).expect_err(name);
+        assert!(
+            format!("{err:?}").contains("spreadsheet-level"),
+            "{name}: {err:?}"
+        );
     }
 }
 
@@ -59,27 +62,22 @@ fn shape(workbook: &Workbook) -> Vec<Shape> {
             let cells = sheet
                 .cells
                 .iter()
-                .map(|c| {
-                    (
-                        c.row,
-                        c.column,
-                        serde_json::to_string(&c.value).unwrap(),
-                    )
-                })
+                .map(|c| (c.row, c.column, serde_json::to_string(&c.value).unwrap()))
                 .collect();
             let mut hidden = sheet.hidden_columns.clone();
             hidden.sort_unstable();
-            (sheet.name.clone(), cells, sheet.column_widths.clone(), hidden)
+            (
+                sheet.name.clone(),
+                cells,
+                sheet.column_widths.clone(),
+                hidden,
+            )
         })
         .collect()
 }
 
 /// Compares two shapes column by column, reading a missing width as zero.
-fn assert_same_shape(
-    got: &[Shape],
-    want: &[Shape],
-    what: &str,
-) {
+fn assert_same_shape(got: &[Shape], want: &[Shape], what: &str) {
     assert_eq!(got.len(), want.len(), "{what}: sheet count");
     for (g, w) in got.iter().zip(want) {
         assert_eq!(g.0, w.0, "{what}: sheet name");
@@ -89,7 +87,11 @@ fn assert_same_shape(
         for i in 0..g.2.len().max(w.2.len()) {
             let (a, b) = (width(&g.2, i), width(&w.2, i));
             // The ODS writer states widths in centimetres to two decimals.
-            assert!((a - b).abs() < 0.01, "{what}: width of column {i} in {}: {a} vs {b}", w.0);
+            assert!(
+                (a - b).abs() < 0.01,
+                "{what}: width of column {i} in {}: {a} vs {b}",
+                w.0
+            );
         }
     }
 }
@@ -131,12 +133,7 @@ fn shown_text(soffice: &Path, input: &Path, profile: &Path, out: &Path) -> Vec<S
     let mut files: Vec<_> = std::fs::read_dir(out)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(&stem)
-        })
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&stem))
         .collect();
     files.sort();
     files
@@ -173,9 +170,8 @@ fn every_libreoffice_fixture_exports_to_xlsx_and_reads_back_the_same() {
         // The xlsx reader trims text values, and the ODS fixtures may carry them with
         // spaces; compare the cell positions and types, which is what xlsx must keep here.
         for (g, w) in got.iter().zip(&want) {
-            let positions = |cells: &[(u32, u32, String)]| {
-                cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>()
-            };
+            let positions =
+                |cells: &[(u32, u32, String)]| cells.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>();
             assert_eq!(positions(&g.1), positions(&w.1), "{name}: cell positions");
             assert_eq!(g.3, w.3, "{name}: hidden columns");
         }
@@ -202,15 +198,32 @@ fn libreoffice_shows_each_export_as_it_shows_the_original() {
         let export_path = export_dir.join(name);
         std::fs::write(&export_path, &exported).unwrap();
 
-        let mut from_original = shown_text(&soffice, &original, &profile, &work.join(format!("orig-{name}")));
-        let from_export = shown_text(&soffice, &export_path, &profile, &work.join(format!("exp-{name}")));
-        assert!(!from_original.is_empty(), "{name}: LibreOffice wrote no CSV");
+        let mut from_original = shown_text(
+            &soffice,
+            &original,
+            &profile,
+            &work.join(format!("orig-{name}")),
+        );
+        let from_export = shown_text(
+            &soffice,
+            &export_path,
+            &profile,
+            &work.join(format!("exp-{name}")),
+        );
+        assert!(
+            !from_original.is_empty(),
+            "{name}: LibreOffice wrote no CSV"
+        );
         // Known divergence, recorded in REAL_WORKBOOKS.md: a reference to a sheet that does
         // not exist is `#REF!` in this model, where LibreOffice shows `#NAME?`. The export
         // keeps the model's `#REF!`. Only that one cell is allowed to differ.
         if name == "deleted_names.ods" {
             for text in &mut from_original {
-                assert_eq!(text.matches("#NAME?").count(), 1, "{name}: expected one #NAME?");
+                assert_eq!(
+                    text.matches("#NAME?").count(),
+                    1,
+                    "{name}: expected one #NAME?"
+                );
                 *text = text.replace("#NAME?", "#REF!");
             }
         }
@@ -218,7 +231,10 @@ fn libreoffice_shows_each_export_as_it_shows_the_original() {
         // name that is not in scope on its sheet. LibreOffice recalculates it to `#NAME?`;
         // the model keeps the cached `10` the file stores, and the export writes that value.
         if name == "scoped_names.ods" {
-            let names: usize = from_original.iter().map(|t| t.matches("#NAME?").count()).sum();
+            let names: usize = from_original
+                .iter()
+                .map(|t| t.matches("#NAME?").count())
+                .sum();
             assert_eq!(names, 1, "{name}: expected one #NAME?");
             for text in &mut from_original {
                 *text = text.replace("#NAME?", "10");

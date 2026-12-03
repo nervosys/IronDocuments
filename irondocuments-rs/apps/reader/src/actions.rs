@@ -83,7 +83,13 @@ struct Pick {
 /// Replace `find` with `replace` inside `text` where `pick` says to, returning
 /// the number replaced. ASCII case folding keeps byte offsets stable, so a
 /// match never straddles a multi-byte character.
-fn replace_in(text: &str, find: &str, replace: &str, case_sensitive: bool, pick: &mut Pick) -> (String, usize) {
+fn replace_in(
+    text: &str,
+    find: &str,
+    replace: &str,
+    case_sensitive: bool,
+    pick: &mut Pick,
+) -> (String, usize) {
     let (haystack, needle) = if case_sensitive {
         (text.to_owned(), find.to_owned())
     } else {
@@ -155,7 +161,14 @@ pub fn matches_before(open: &Session, block: OpId, find: &str) -> usize {
             Block::Code { text, .. } => {
                 replace_in(&text, find, find, true, &mut one);
             }
-            Block::Paragraph { content: mut inlines, .. } | Block::Heading { content: mut inlines, .. } => {
+            Block::Paragraph {
+                content: mut inlines,
+                ..
+            }
+            | Block::Heading {
+                content: mut inlines,
+                ..
+            } => {
                 replace_inlines(&mut inlines, find, find, true, &mut one);
             }
             _ => {}
@@ -256,7 +269,9 @@ fn find_replace(session: &mut Option<Session>, params: &Value, actor_id: u64) ->
         blocks: changed,
     } = find_replace_plan(open, find, replace, case_sensitive, occurrence);
     if occurrence.is_some_and(|n| n > matches) {
-        return error(&format!("there are {matches} matches of '{find}'; 'occurrence' is past the last"));
+        return error(&format!(
+            "there are {matches} matches of '{find}'; 'occurrence' is past the last"
+        ));
     }
     if dry_run || commands.is_empty() {
         return json!({
@@ -446,7 +461,10 @@ pub(crate) fn execute_as(
             let Some(format) = session.typesetting_source() else {
                 return error("preview_source needs a Typst or LaTeX source document");
             };
-            #[cfg_attr(any(target_arch = "wasm32", target_os = "android", target_os = "ios"), allow(unused_variables))]
+            #[cfg_attr(
+                any(target_arch = "wasm32", target_os = "android", target_os = "ios"),
+                allow(unused_variables)
+            )]
             let source = match session.export(format.id()) {
                 Ok(text) => text,
                 Err(why) => return error(&why.to_string()),
@@ -578,13 +596,19 @@ pub(crate) fn execute_as(
         }
         "history_conflicts" => {
             let Some(value) = params.get("transaction") else {
-                return error("history_conflicts requires transaction, the edit's id as {counter, actor}");
+                return error(
+                    "history_conflicts requires transaction, the edit's id as {counter, actor}",
+                );
             };
             match serde_json::from_value::<OpId>(value.clone()) {
-                Ok(id) => match irondocuments::history::report(session.log(), session.workbook(), id) {
-                    Ok(report) => json!(report),
-                    Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
-                },
+                Ok(id) => {
+                    match irondocuments::history::report(session.log(), session.workbook(), id) {
+                        Ok(report) => json!(report),
+                        Err(refusal) => {
+                            json!({"error": refusal.because, "because": refusal.because})
+                        }
+                    }
+                }
                 Err(_) => error("transaction must be a transaction id as {counter, actor}"),
             }
         }
@@ -614,17 +638,17 @@ pub(crate) fn execute_as(
             } else {
                 params
             };
-            let transaction = match irondocuments::editing::request(
-                params,
-                actor_id,
-                crate::now_millis(),
-            ) {
-                Ok(request) => request,
-                Err(refusal) => {
-                    return json!({"error": refusal.because, "because": refusal.because});
-                }
-            };
-            let rationale = params.get("rationale").and_then(Value::as_str).unwrap_or("");
+            let transaction =
+                match irondocuments::editing::request(params, actor_id, crate::now_millis()) {
+                    Ok(request) => request,
+                    Err(refusal) => {
+                        return json!({"error": refusal.because, "because": refusal.because});
+                    }
+                };
+            let rationale = params
+                .get("rationale")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let actor = actor_for(session, actor_id);
             let authority = irondocuments::command::EditAuthority {
                 actor: actor_id,
@@ -680,7 +704,9 @@ pub(crate) fn execute_as(
                 return error("verify requires a 'text' parameter");
             };
             let Some(node) = params.get("node").and_then(op_id_from_json) else {
-                return error("verify requires a 'node' object, {\"counter\": n, \"actor\": n}, as search returns it");
+                return error(
+                    "verify requires a 'node' object, {\"counter\": n, \"actor\": n}, as search returns it",
+                );
             };
             match session.verify_node(text, node) {
                 Ok(verdict) => verdict,
@@ -749,7 +775,7 @@ pub(crate) fn execute_as(
                 params.get("block"),
             ) {
                 (Some(_), Some(_)) => {
-                    return error("insert_block takes 'markdown' or 'block', not both")
+                    return error("insert_block takes 'markdown' or 'block', not both");
                 }
                 (Some(markdown), None) => parse_markdown_blocks(markdown),
                 (None, Some(block)) => match serde_json::from_value::<Block>(block.clone()) {
@@ -757,7 +783,7 @@ pub(crate) fn execute_as(
                     Err(why) => return error(&format!("'block' is not a block: {why}")),
                 },
                 (None, None) => {
-                    return error("insert_block requires a 'markdown' or 'block' parameter")
+                    return error("insert_block requires a 'markdown' or 'block' parameter");
                 }
             };
             if blocks.is_empty() {
@@ -832,9 +858,13 @@ pub(crate) fn execute_as(
 
         "get_cell_author" => {
             let number = |name: &str| {
-                params.get(name).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
+                params
+                    .get(name)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
             };
-            let (Some(sheet), Some(row), Some(column)) = (number("sheet"), number("row"), number("column"))
+            let (Some(sheet), Some(row), Some(column)) =
+                (number("sheet"), number("row"), number("column"))
             else {
                 return error("get_cell_author requires sheet, row and column, counted from 0");
             };
@@ -1307,9 +1337,9 @@ fn style_request(params: &Value) -> Result<Value, String> {
         .get("base_revision")
         .cloned()
         .ok_or("set_style requires base_revision from get_workbook")?;
-    let scope = params.get("scope").ok_or(
-        "set_style requires scope, such as {\"scope\":\"cells\",\"range\":\"A1:B2\"}",
-    )?;
+    let scope = params
+        .get("scope")
+        .ok_or("set_style requires scope, such as {\"scope\":\"cells\",\"range\":\"A1:B2\"}")?;
     let sheet = params.get("sheet").and_then(Value::as_u64).unwrap_or(0);
     let mut command = json!({"command":"set_style","sheet":sheet,"scope":scope});
     if let Some(look) = params.get("look").filter(|look| !look.is_null()) {
@@ -1557,19 +1587,15 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "irondoc-compact-{}-{stamp}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("irondoc-compact-{}-{stamp}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
 
         // A native ADF file with an import and no edits, then five unsaved edits.
         let source = dir.join("doc.adf");
-        let editor = irondocuments::editing::Editor::open(
-            b"# Report\n\nAlpha.\n\nBeta.\n",
-            Some("doc.md"),
-        )
-        .unwrap();
+        let editor =
+            irondocuments::editing::Editor::open(b"# Report\n\nAlpha.\n\nBeta.\n", Some("doc.md"))
+                .unwrap();
         fs::write(&source, editor.save("doc.md").unwrap()).unwrap();
         let mut session = Some(Session::open_file(&source).unwrap());
         for n in 0..5 {
@@ -1806,8 +1832,18 @@ mod tests {
         );
         assert!(proposal.get("proposal").is_some(), "{proposal}");
         let id = proposal["proposal"]["id"].clone();
-        assert!(session.as_ref().unwrap().is_dirty(), "the queue is saved with the file");
-        assert!(!session.as_ref().unwrap().export("text").unwrap().contains("Queued."));
+        assert!(
+            session.as_ref().unwrap().is_dirty(),
+            "the queue is saved with the file"
+        );
+        assert!(
+            !session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Queued.")
+        );
 
         let listed = execute(&mut session, "list_proposals", &json!({}));
         assert_eq!(listed["proposals"][0]["state"], "pending");
@@ -1815,8 +1851,21 @@ mod tests {
 
         // The agent cannot accept, whatever it asks for.
         let refused = execute(&mut session, "accept_proposal", &json!({"proposal": id}));
-        assert!(refused["because"].as_str().unwrap().contains("editing authority"), "{refused}");
-        assert!(!session.as_ref().unwrap().export("text").unwrap().contains("Queued."));
+        assert!(
+            refused["because"]
+                .as_str()
+                .unwrap()
+                .contains("editing authority"),
+            "{refused}"
+        );
+        assert!(
+            !session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Queued.")
+        );
 
         // The person accepts it, and the change is applied.
         let accepted = execute_as(
@@ -1826,7 +1875,14 @@ mod tests {
             crate::session::ACTOR_USER,
         );
         assert!(accepted.get("acceptance").is_some(), "{accepted}");
-        assert!(session.as_ref().unwrap().export("text").unwrap().contains("Queued."));
+        assert!(
+            session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Queued.")
+        );
 
         // A second proposal: rejected only by the person, with a reason; withdrawn only by its proposer.
         let base = execute(&mut session, "get_blocks", &json!({}));
@@ -1851,7 +1907,10 @@ mod tests {
             &json!({"proposal": second_id}),
             crate::session::ACTOR_USER,
         );
-        assert!(by_person_withdraw.get("error").is_some(), "{by_person_withdraw}");
+        assert!(
+            by_person_withdraw.get("error").is_some(),
+            "{by_person_withdraw}"
+        );
         let rejected = execute_as(
             &mut session,
             "reject_proposal",
@@ -1862,7 +1921,14 @@ mod tests {
         let after = execute(&mut session, "list_proposals", &json!({}));
         assert_eq!(after["proposals"][1]["state"], "rejected");
         assert_eq!(after["proposals"][1]["reason"], "Not wanted.");
-        assert!(!session.as_ref().unwrap().export("text").unwrap().contains("Second."));
+        assert!(
+            !session
+                .as_ref()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("Second.")
+        );
     }
 
     /// The look `tests/set_style_surfaces.rs` expects from the CLI and MCP for
@@ -1882,7 +1948,11 @@ mod tests {
     #[test]
     fn a_style_is_proposed_by_the_agent_applied_by_the_person_and_read_back_the_same() {
         let mut session = None;
-        assert!(execute(&mut session, "create", &json!({"kind": "spreadsheet"})).get("error").is_none());
+        assert!(
+            execute(&mut session, "create", &json!({"kind": "spreadsheet"}))
+                .get("error")
+                .is_none()
+        );
         let state = execute(&mut session, "get_workbook", &json!({}));
         let typed = execute(
             &mut session,
@@ -1907,8 +1977,15 @@ mod tests {
             }),
         );
         assert!(proposed.get("proposal").is_some(), "{proposed}");
-        let region = execute(&mut session, "get_cell_region", &json!({"rows": 2, "columns": 2}));
-        assert!(region["cells"][0].get("style").is_none(), "a proposal changes no content");
+        let region = execute(
+            &mut session,
+            "get_cell_region",
+            &json!({"rows": 2, "columns": 2}),
+        );
+        assert!(
+            region["cells"][0].get("style").is_none(),
+            "a proposal changes no content"
+        );
 
         // The agent cannot accept its own proposal; the person can.
         let id = proposed["proposal"]["id"].clone();
@@ -1922,17 +1999,31 @@ mod tests {
         );
         assert!(accepted.get("acceptance").is_some(), "{accepted}");
 
-        let region = execute(&mut session, "get_cell_region", &json!({"rows": 2, "columns": 2}));
+        let region = execute(
+            &mut session,
+            "get_cell_region",
+            &json!({"rows": 2, "columns": 2}),
+        );
         assert_eq!(region["cells"][0]["style"], expected_look());
-        assert_eq!(region["cells"][1]["style"], expected_look(), "B1 is style-only");
+        assert_eq!(
+            region["cells"][1]["style"],
+            expected_look(),
+            "B1 is style-only"
+        );
         let book = execute(&mut session, "get_workbook", &json!({}));
-        assert_eq!(book["workbook"]["sheets"][0]["cells"][0]["style"], expected_look());
+        assert_eq!(
+            book["workbook"]["sheets"][0]["cells"][0]["style"],
+            expected_look()
+        );
 
         // Saved and reopened, the look is the same.
         let bytes = session.as_mut().unwrap().save().unwrap();
         let mut reopened = Some(Session::open(bytes).unwrap());
         let book = execute(&mut reopened, "get_workbook", &json!({}));
-        assert_eq!(book["workbook"]["sheets"][0]["cells"][0]["style"], expected_look());
+        assert_eq!(
+            book["workbook"]["sheets"][0]["cells"][0]["style"],
+            expected_look()
+        );
 
         // An undo of the accepted change restores the default look exactly.
         let base = execute(&mut reopened, "get_workbook", &json!({}));
@@ -1942,7 +2033,11 @@ mod tests {
             &json!({"base_revision": base["revision"], "transaction": accepted["acceptance"]["transaction"]}),
         );
         assert!(undone.get("receipt").is_some(), "{undone}");
-        let region = execute(&mut reopened, "get_cell_region", &json!({"rows": 2, "columns": 2}));
+        let region = execute(
+            &mut reopened,
+            "get_cell_region",
+            &json!({"rows": 2, "columns": 2}),
+        );
         assert!(region["cells"][0].get("style").is_none(), "{region}");
         assert!(region["cells"][1].get("style").is_none(), "{region}");
     }
@@ -1952,13 +2047,22 @@ mod tests {
         let mut session = None;
         execute(&mut session, "create", &json!({"kind": "spreadsheet"}));
         let no_scope = execute(&mut session, "set_style", &json!({"base_revision": null}));
-        assert!(no_scope["error"].as_str().unwrap().contains("scope"), "{no_scope}");
+        assert!(
+            no_scope["error"].as_str().unwrap().contains("scope"),
+            "{no_scope}"
+        );
         let no_revision = execute(
             &mut session,
             "set_style",
             &json!({"scope": {"scope": "cells", "range": "A1"}}),
         );
-        assert!(no_revision["error"].as_str().unwrap().contains("base_revision"), "{no_revision}");
+        assert!(
+            no_revision["error"]
+                .as_str()
+                .unwrap()
+                .contains("base_revision"),
+            "{no_revision}"
+        );
         let listed = execute(&mut session, "list_proposals", &json!({}));
         assert_eq!(listed["proposals"].as_array().unwrap().len(), 0);
     }
@@ -2212,10 +2316,15 @@ Body text.
 
     #[test]
     fn a_search_hit_names_the_node_get_blocks_lists_for_that_block() {
-        let mut session = sectioned("<section><p>Alpha</p></section><section><p>Bravo</p></section>");
+        let mut session =
+            sectioned("<section><p>Alpha</p></section><section><p>Bravo</p></section>");
         let hits = execute(&mut session, "search", &json!({"query": "Bravo"}));
         let hit = hits["hits"][0].clone();
-        assert_eq!((hit["section"].as_u64(), hit["block"].as_u64()), (Some(1), Some(0)), "{hit}");
+        assert_eq!(
+            (hit["section"].as_u64(), hit["block"].as_u64()),
+            (Some(1), Some(0)),
+            "{hit}"
+        );
         let node = hit["node"].clone();
         assert!(node["counter"].is_u64() && node["actor"].is_u64(), "{hit}");
 
@@ -2251,7 +2360,11 @@ Body text.
             "insert_block",
             &json!({"section": 1, "markdown": "Delta opens two"}),
         );
-        assert_eq!(inserted["inserted"].as_array().map(Vec::len), Some(1), "{inserted}");
+        assert_eq!(
+            inserted["inserted"].as_array().map(Vec::len),
+            Some(1),
+            "{inserted}"
+        );
         let refused = execute(
             &mut session,
             "insert_block",
@@ -2323,7 +2436,10 @@ Body text.
         );
         assert_eq!(result["matches"], 1, "{result}");
         assert_eq!(result["applied"], false);
-        assert!(result.get("proposal").is_some(), "an agent proposes: {result}");
+        assert!(
+            result.get("proposal").is_some(),
+            "an agent proposes: {result}"
+        );
         assert_eq!(markdown(&session), before, "the document is untouched");
         assert_eq!(
             execute(&mut session, "get_revision", &json!({}))["revision"],
@@ -2332,14 +2448,16 @@ Body text.
 
         // A reviewer (the person) accepts it, and only then does the text change.
         let id = result["proposal"]["id"].clone();
-        let accepted = execute_for_person(&mut session, "accept_proposal", &json!({"proposal": id}));
+        let accepted =
+            execute_for_person(&mut session, "accept_proposal", &json!({"proposal": id}));
         assert!(accepted.get("error").is_none(), "{accepted}");
         assert!(markdown(&session).contains("Sales grew across EMEA"));
     }
 
     #[test]
     fn find_replace_can_take_one_numbered_match() {
-        let mut session = Some(Session::open_with_hint(b"fish fish\n\nfish\n".to_vec(), Some("f.md")).unwrap());
+        let mut session =
+            Some(Session::open_with_hint(b"fish fish\n\nfish\n".to_vec(), Some("f.md")).unwrap());
         let one = execute_for_person(
             &mut session,
             "find_replace",
@@ -2347,7 +2465,11 @@ Body text.
         );
         assert_eq!(one["matches"], 3, "{one}");
         let text = session.as_ref().unwrap().export("markdown").unwrap();
-        assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["fish", "crab", "fish"], "{text}");
+        assert_eq!(
+            text.split_whitespace().collect::<Vec<_>>(),
+            ["fish", "crab", "fish"],
+            "{text}"
+        );
         for bad in [json!(0), json!(9)] {
             let refused = execute(
                 &mut session,
@@ -2360,9 +2482,8 @@ Body text.
 
     #[test]
     fn a_person_find_replace_is_one_undo_step() {
-        let mut session = Some(
-            Session::open(b"alpha beta\n\nbeta gamma\n\nnothing here\n".to_vec()).unwrap(),
-        );
+        let mut session =
+            Some(Session::open(b"alpha beta\n\nbeta gamma\n\nnothing here\n".to_vec()).unwrap());
         let base = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
         let result = execute_for_person(
             &mut session,
@@ -2380,7 +2501,10 @@ Body text.
         let undone = execute_for_person(&mut session, "undo", &json!({"base_revision": after}));
         assert!(undone.get("error").is_none(), "{undone}");
         let text = markdown(&session);
-        assert!(text.contains("alpha beta") && text.contains("beta gamma"), "{text}");
+        assert!(
+            text.contains("alpha beta") && text.contains("beta gamma"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2394,16 +2518,37 @@ Body text.
         );
         assert_eq!(dry["matches"], 1);
         assert_eq!(dry["applied"], false);
-        assert!(dry.get("proposal").is_none(), "a dry run proposes nothing: {dry}");
-        for params in [json!({"find": "", "replace": "x"}), json!({"find": "x"}), json!({})] {
-            assert!(execute(&mut session, "find_replace", &params).get("error").is_some());
+        assert!(
+            dry.get("proposal").is_none(),
+            "a dry run proposes nothing: {dry}"
+        );
+        for params in [
+            json!({"find": "", "replace": "x"}),
+            json!({"find": "x"}),
+            json!({}),
+        ] {
+            assert!(
+                execute(&mut session, "find_replace", &params)
+                    .get("error")
+                    .is_some()
+            );
         }
-        let miss = execute(&mut session, "find_replace", &json!({"find": "zzz", "replace": "x"}));
+        let miss = execute(
+            &mut session,
+            "find_replace",
+            &json!({"find": "zzz", "replace": "x"}),
+        );
         assert_eq!(miss["matches"], 0);
         assert_eq!(markdown(&session), before);
-        assert!(execute(&mut None, "find_replace", &json!({"find": "a", "replace": "b"}))
+        assert!(
+            execute(
+                &mut None,
+                "find_replace",
+                &json!({"find": "a", "replace": "b"})
+            )
             .get("error")
-            .is_some());
+            .is_some()
+        );
     }
 
     #[test]
@@ -2421,13 +2566,18 @@ Body text.
                 assert!(docx["bytes"].is_array(), "{docx}");
             } else {
                 let why = docx["error"].as_str().unwrap_or_default();
-                assert!(why.contains("dividers") && why.contains("refused"), "{docx}");
+                assert!(
+                    why.contains("dividers") && why.contains("refused"),
+                    "{docx}"
+                );
             }
         }
         // The refusal changed nothing: Markdown still exports.
-        assert!(execute(&mut session, "export", &json!({"to": "markdown"}))
-            .get("error")
-            .is_none());
+        assert!(
+            execute(&mut session, "export", &json!({"to": "markdown"}))
+                .get("error")
+                .is_none()
+        );
     }
 
     #[test]
@@ -2439,16 +2589,25 @@ Body text.
             &json!({"after": null, "block": {"block": "page_break"}}),
         );
         assert!(result.get("error").is_none(), "{result}");
-        let first = session.as_ref().unwrap().blocks().into_iter().next().unwrap().1;
+        let first = session
+            .as_ref()
+            .unwrap()
+            .blocks()
+            .into_iter()
+            .next()
+            .unwrap()
+            .1;
         assert!(matches!(first, Block::PageBreak), "{first:?}");
         for params in [
             json!({"markdown": "x", "block": {"block": "divider"}}),
             json!({"block": {"block": "nonsense"}}),
             json!({}),
         ] {
-            assert!(execute_for_person(&mut session, "insert_block", &params)
-                .get("error")
-                .is_some());
+            assert!(
+                execute_for_person(&mut session, "insert_block", &params)
+                    .get("error")
+                    .is_some()
+            );
         }
     }
 
@@ -2458,7 +2617,11 @@ Body text.
         let refused = execute(&mut session, "preview_source", &json!({}));
         assert!(refused.get("error").is_some(), "{refused}");
         let mut none = None;
-        assert!(execute(&mut none, "preview_source", &json!({})).get("error").is_some());
+        assert!(
+            execute(&mut none, "preview_source", &json!({}))
+                .get("error")
+                .is_some()
+        );
     }
 
     #[test]
@@ -2466,9 +2629,8 @@ Body text.
     fn preview_source_compiles_typst_and_leaves_the_document_alone() {
         let source = "= Agent Preview
 The equation is $x^2$.";
-        let mut session = Some(
-            Session::open_with_hint(source.as_bytes().to_vec(), Some("example.typ")).unwrap(),
-        );
+        let mut session =
+            Some(Session::open_with_hint(source.as_bytes().to_vec(), Some("example.typ")).unwrap());
         let before = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
         let answer = execute(&mut session, "preview_source", &json!({}));
         assert_eq!(answer["format"], "typst", "{answer}");
@@ -2491,15 +2653,26 @@ The equation is $x^2$.";
         sheet.set(Cell::new(0, 0, CellValue::Number(2.0)));
         sheet.set(Cell::new(1, 0, CellValue::Number(5.0)));
         let bytes = AdfWriter::new().write_workbook(
-            &Workbook { sheets: vec![sheet], ..Default::default() },
+            &Workbook {
+                sheets: vec![sheet],
+                ..Default::default()
+            },
             &SemanticDoc::default(),
             "adf",
         );
         let mut session = Some(Session::open(bytes).unwrap());
         let before = execute(&mut session, "get_revision", &json!({}))["revision"].clone();
 
-        let answer = execute(&mut session, "evaluate_formula", &json!({"formula": "=SUM(A1:A2)*2"}));
-        assert_eq!(answer["result"], json!({"type": "number", "value": 14.0}), "{answer}");
+        let answer = execute(
+            &mut session,
+            "evaluate_formula",
+            &json!({"formula": "=SUM(A1:A2)*2"}),
+        );
+        assert_eq!(
+            answer["result"],
+            json!({"type": "number", "value": 14.0}),
+            "{answer}"
+        );
         assert_eq!(answer["text"], "14");
         assert_eq!(answer["revision"], before);
         assert_eq!(
@@ -2507,15 +2680,29 @@ The equation is $x^2$.";
             before,
             "evaluating writes nothing"
         );
-        assert!(execute(&mut session, "evaluate_formula", &json!({"formula": "=SUM("}))
+        assert!(
+            execute(
+                &mut session,
+                "evaluate_formula",
+                &json!({"formula": "=SUM("})
+            )
             .get("error")
-            .is_some());
-        assert!(execute(&mut session, "evaluate_formula", &json!({"formula": "=1", "sheet": 9}))
+            .is_some()
+        );
+        assert!(
+            execute(
+                &mut session,
+                "evaluate_formula",
+                &json!({"formula": "=1", "sheet": 9})
+            )
             .get("error")
-            .is_some());
-        assert!(execute(&mut session, "evaluate_formula", &json!({}))
-            .get("error")
-            .is_some());
+            .is_some()
+        );
+        assert!(
+            execute(&mut session, "evaluate_formula", &json!({}))
+                .get("error")
+                .is_some()
+        );
     }
 
     #[test]
@@ -2617,7 +2804,10 @@ The equation is $x^2$.";
         let missing = execute(&mut none, "recover_file", &json!({}));
         assert!(missing.get("error").is_some());
         let refused = execute(&mut none, "recover_file", &json!({"bytes": b"not adf"}));
-        assert!(refused["error"].as_str().unwrap().contains("ADF"), "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("ADF"),
+            "{refused}"
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2705,7 +2895,10 @@ The equation is $x^2$.";
         let mut session = Some(Session::open(saved).unwrap());
         let hit = execute(&mut session, "search", &json!({"query": "Bravo"}))["hits"][0].clone();
         let node = hit["node"].clone();
-        assert!(node.is_object(), "a saved ADF hit must name its node: {hit}");
+        assert!(
+            node.is_object(),
+            "a saved ADF hit must name its node: {hit}"
+        );
 
         let matched = execute(
             &mut session,
@@ -2760,7 +2953,10 @@ The equation is $x^2$.";
             json!({"text": "x", "node": {"counter": "one"}}),
         ] {
             let result = execute(&mut session, "verify", &params);
-            assert!(result["error"].is_string(), "{params} should be refused: {result}");
+            assert!(
+                result["error"].is_string(),
+                "{params} should be refused: {result}"
+            );
         }
     }
 

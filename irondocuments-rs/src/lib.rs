@@ -33,6 +33,7 @@ pub mod layout;
 #[cfg(feature = "cli")]
 pub mod mcp;
 pub mod ocr;
+mod odf_formula;
 mod ods_merges;
 pub mod ontology;
 pub mod parser;
@@ -49,9 +50,8 @@ pub mod text_norm;
 pub mod typeset;
 pub mod writer;
 mod writer_docx;
-mod writer_pptx;
-mod odf_formula;
 mod writer_ods;
+mod writer_pptx;
 pub mod xml;
 
 #[cfg(feature = "wasm")]
@@ -415,9 +415,7 @@ fn crosses_column(previous: &TextBlock, next: &TextBlock, columns: &[Vec<f64>]) 
         return false;
     };
     let first_after = edges.partition_point(|edge| *edge <= previous.x);
-    edges
-        .get(first_after)
-        .is_some_and(|edge| *edge < next.x)
+    edges.get(first_after).is_some_and(|edge| *edge < next.x)
 }
 
 pub(crate) fn chunk_fragments(

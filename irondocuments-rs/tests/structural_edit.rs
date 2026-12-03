@@ -61,7 +61,9 @@ fn reopen(bytes: &[u8], name: &str) -> Workbook {
 }
 
 fn formula(book: &Workbook, sheet: usize, row: u32) -> Option<String> {
-    book.sheets[sheet].cell(row, 0).and_then(|c| c.formula.clone())
+    book.sheets[sheet]
+        .cell(row, 0)
+        .and_then(|c| c.formula.clone())
 }
 
 fn insert_row() -> Command {
@@ -81,7 +83,11 @@ fn insert_row() -> Command {
 
 #[test]
 fn insert_moves_cells_and_formulas_and_survives_save_and_reopen() {
-    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let mut editor = Editor::open(
+        &irondocuments::writer::xlsx(&book()).unwrap(),
+        Some("b.xlsx"),
+    )
+    .unwrap();
     run(&mut editor, vec![insert_row()]);
 
     let live = workbook_of(&editor);
@@ -93,13 +99,23 @@ fn insert_moves_cells_and_formulas_and_survives_save_and_reopen() {
     let reloaded = reopen(&saved, "b.adf");
     assert_eq!(formula(&reloaded, 0, 4).as_deref(), Some("SUM(A1:A4)"));
     assert_eq!(formula(&reloaded, 1, 0).as_deref(), Some("Data!A3*2"));
-    assert!(reloaded.sheets[0].cell(1, 0).is_none(), "the new row is empty");
-    assert_eq!(reloaded.sheets[0].cell(2, 0).unwrap().value, Value::Number(2.0));
+    assert!(
+        reloaded.sheets[0].cell(1, 0).is_none(),
+        "the new row is empty"
+    );
+    assert_eq!(
+        reloaded.sheets[0].cell(2, 0).unwrap().value,
+        Value::Number(2.0)
+    );
 }
 
 #[test]
 fn an_edited_workbook_still_exports_to_office_formats() {
-    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let mut editor = Editor::open(
+        &irondocuments::writer::xlsx(&book()).unwrap(),
+        Some("b.xlsx"),
+    )
+    .unwrap();
     run(&mut editor, vec![insert_row()]);
     // Export from the saved native file, the path a user actually takes.
     let saved = editor.save("b.xlsx").unwrap();
@@ -119,7 +135,11 @@ fn an_edited_workbook_still_exports_to_office_formats() {
 
 #[test]
 fn undoing_a_delete_restores_cells_and_the_formulas_it_broke() {
-    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let mut editor = Editor::open(
+        &irondocuments::writer::xlsx(&book()).unwrap(),
+        Some("b.xlsx"),
+    )
+    .unwrap();
     let before = workbook_of(&editor);
     let receipt = run(
         &mut editor,
@@ -137,7 +157,11 @@ fn undoing_a_delete_restores_cells_and_the_formulas_it_broke() {
         }],
     );
     let after = workbook_of(&editor);
-    assert_eq!(formula(&after, 1, 0).as_deref(), Some("#REF!*2"), "Data!A2 was deleted");
+    assert_eq!(
+        formula(&after, 1, 0).as_deref(),
+        Some("#REF!*2"),
+        "Data!A2 was deleted"
+    );
     assert_eq!(formula(&after, 0, 1).as_deref(), Some("SUM(A1:A1)"));
 
     run(
@@ -157,7 +181,11 @@ fn undoing_a_delete_restores_cells_and_the_formulas_it_broke() {
 
 #[test]
 fn a_later_edit_blocks_undo_of_a_structural_edit() {
-    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let mut editor = Editor::open(
+        &irondocuments::writer::xlsx(&book()).unwrap(),
+        Some("b.xlsx"),
+    )
+    .unwrap();
     let receipt = run(&mut editor, vec![insert_row()]);
     run(
         &mut editor,
@@ -183,12 +211,20 @@ fn a_later_edit_blocks_undo_of_a_structural_edit() {
             },
         )
         .expect_err("undo would overwrite later work");
-    assert!(refusal.because.contains("later edits"), "{}", refusal.because);
+    assert!(
+        refusal.because.contains("later edits"),
+        "{}",
+        refusal.because
+    );
 }
 
 #[test]
 fn out_of_bounds_edits_are_refused() {
-    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let mut editor = Editor::open(
+        &irondocuments::writer::xlsx(&book()).unwrap(),
+        Some("b.xlsx"),
+    )
+    .unwrap();
     let revision = serde_json::from_value(editor.state()["revision"].clone()).unwrap();
     for (at, count) in [(0, 0), (1_048_576, 1), (1, 1_048_576)] {
         let refusal = editor.execute(
@@ -227,7 +263,11 @@ fn writes_an_edited_workbook_for_libreoffice() {
     let Ok(dir) = std::env::var("IRON_LO_OUT") else {
         return;
     };
-    let mut editor = Editor::open(&irondocuments::writer::xlsx(&book()).unwrap(), Some("b.xlsx")).unwrap();
+    let mut editor = Editor::open(
+        &irondocuments::writer::xlsx(&book()).unwrap(),
+        Some("b.xlsx"),
+    )
+    .unwrap();
     run(&mut editor, vec![insert_row()]);
     let saved = editor.save("b.xlsx").unwrap();
     let document = Document::open_with_hint(&saved, Some("b.adf")).unwrap();
@@ -282,7 +322,10 @@ fn assert_same_layout(after: &Sheet, before: &Sheet) {
     assert_eq!(after.row_heights, before.row_heights, "row heights");
     assert_eq!(after.column_widths, before.column_widths, "column widths");
     assert_eq!(after.hidden_rows, before.hidden_rows, "hidden rows");
-    assert_eq!(after.hidden_columns, before.hidden_columns, "hidden columns");
+    assert_eq!(
+        after.hidden_columns, before.hidden_columns,
+        "hidden columns"
+    );
     assert_eq!(after.frozen, before.frozen, "frozen pane");
 }
 
@@ -303,7 +346,11 @@ fn delete(axis: Axis, at: u32, count: u32) -> Command {
 
 #[test]
 fn undoing_a_delete_restores_row_and_column_layout_exactly() {
-    for (axis, at, count) in [(Axis::Row, 1, 2), (Axis::Column, 0, 1), (Axis::Column, 1, 3)] {
+    for (axis, at, count) in [
+        (Axis::Row, 1, 2),
+        (Axis::Column, 0, 1),
+        (Axis::Column, 1, 3),
+    ] {
         let mut editor = Editor::open(&adf(&laid_out_book()), Some("b.adf")).unwrap();
         let before = workbook_of(&editor);
         let receipt = run(&mut editor, vec![delete(axis, at, count)]);
@@ -344,7 +391,10 @@ fn undoing_a_delete_that_shrank_a_frozen_pane_restores_it_through_save() {
 fn an_undone_delete_saves_and_reopens_with_its_layout() {
     let mut editor = Editor::open(&adf(&laid_out_book()), Some("b.adf")).unwrap();
     let before = workbook_of(&editor);
-    let receipt = run(&mut editor, vec![delete(Axis::Row, 1, 2), delete(Axis::Column, 0, 1)]);
+    let receipt = run(
+        &mut editor,
+        vec![delete(Axis::Row, 1, 2), delete(Axis::Column, 0, 1)],
+    );
     run(
         &mut editor,
         vec![Command::Undo {
@@ -385,5 +435,8 @@ fn a_file_whose_structural_operations_carry_no_layout_still_opens() {
     let saved = editor.save("b.adf").unwrap();
     let reopened = reopen(&saved, "b.adf");
     assert_same_layout(&reopened.sheets[0], &live.sheets[0]);
-    assert_eq!(reopened.sheets[0].row_heights, vec![18.0, 0.0, 0.0, 30.0, 0.0, 0.0, 12.5]);
+    assert_eq!(
+        reopened.sheets[0].row_heights,
+        vec![18.0, 0.0, 0.0, 30.0, 0.0, 0.0, 12.5]
+    );
 }

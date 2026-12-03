@@ -233,20 +233,26 @@ pub fn compact_with(
             .iter()
             .filter_map(|(_, entry)| entry.coalesce.as_ref().map(|group| group.unit))
             .collect();
-        match transactions[..first_kept]
-            .iter()
-            .position(|(_, entry)| entry.coalesce.as_ref().is_some_and(|g| units.contains(&g.unit)))
-        {
+        match transactions[..first_kept].iter().position(|(_, entry)| {
+            entry
+                .coalesce
+                .as_ref()
+                .is_some_and(|g| units.contains(&g.unit))
+        }) {
             Some(index) => first_kept = index,
             None => break,
         }
     }
-    let kept_transactions: HashSet<NodeId> =
-        transactions[first_kept..].iter().map(|(id, _)| *id).collect();
+    let kept_transactions: HashSet<NodeId> = transactions[first_kept..]
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
     report.transactions_kept = kept_transactions.len();
     report.transactions_dropped = first_kept;
     if first_kept == 0 {
-        report.notes.push("nothing to compact: every transaction is kept by its typing unit".into());
+        report
+            .notes
+            .push("nothing to compact: every transaction is kept by its typing unit".into());
         return Ok((bytes.to_vec(), report));
     }
 
@@ -527,7 +533,8 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
             "compaction recovery check failed: {what}; nothing was written"
         ))
     };
-    crate::adf::verify(compacted).map_err(|error| fail(format!("the compacted file does not verify ({error})")))?;
+    crate::adf::verify(compacted)
+        .map_err(|error| fail(format!("the compacted file does not verify ({error})")))?;
 
     let before = AdfDoc::open(source)?;
     let after = AdfDoc::open(compacted)?;
@@ -548,7 +555,9 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
         let a = serde_json::to_string(blocks).map_err(|e| fail(e.to_string()))?;
         let b = serde_json::to_string(&other).map_err(|e| fail(e.to_string()))?;
         if a != b {
-            return Err(fail(format!("section {section} differs in its live blocks")));
+            return Err(fail(format!(
+                "section {section} differs in its live blocks"
+            )));
         }
         live_blocks += blocks.len();
         sections += 1;
@@ -562,13 +571,23 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     // The workbook, layout included.
     let workbook_compared = before.profile() == Profile::Spreadsheet;
     // Each side's workbook is replayed once; the search index below reuses it.
-    let workbook_before = if workbook_compared { Some(before.workbook()?) } else { None };
-    let workbook_after = if workbook_compared { Some(after.workbook()?) } else { None };
+    let workbook_before = if workbook_compared {
+        Some(before.workbook()?)
+    } else {
+        None
+    };
+    let workbook_after = if workbook_compared {
+        Some(after.workbook()?)
+    } else {
+        None
+    };
     if let (Some(book_before), Some(book_after)) = (&workbook_before, &workbook_after) {
         let a = serde_json::to_value(book_before).map_err(|e| fail(e.to_string()))?;
         let b = serde_json::to_value(book_after).map_err(|e| fail(e.to_string()))?;
         if a != b {
-            return Err(fail("the workbook differs, layout or merges included".into()));
+            return Err(fail(
+                "the workbook differs, layout or merges included".into(),
+            ));
         }
         // The JSON form leaves styles out, so they are compared by digest: the
         // table, every sheet's runs and every cell's look.
@@ -622,7 +641,11 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     };
     for query in &queries {
         let results = |doc: &AdfDoc<'_>| -> Result<Vec<String>, PdfError> {
-            let mut texts: Vec<String> = doc.search(query)?.into_iter().map(|(_, text)| text).collect();
+            let mut texts: Vec<String> = doc
+                .search(query)?
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect();
             texts.sort();
             Ok(texts)
         };
@@ -663,15 +686,21 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     let state_after = editor_after.state();
     let differing = differing_keys(&state_before, &state_after);
     if !differing.is_empty() {
-        return Err(fail(format!("the editor state differs apart from revision and history ({differing:?})")));
+        return Err(fail(format!(
+            "the editor state differs apart from revision and history ({differing:?})"
+        )));
     }
     let cut = log_after.compaction_cut();
     let expected_history: Vec<_> = history::items(&log_before)
         .into_iter()
         .filter(|item| cut.is_none_or(|cut| item.id >= cut))
         .collect();
-    if serde_json::to_value(&expected_history).ok() != serde_json::to_value(history::items(&log_after)).ok() {
-        return Err(fail("the surviving history is not the source history at or after the cut".into()));
+    if serde_json::to_value(&expected_history).ok()
+        != serde_json::to_value(history::items(&log_after)).ok()
+    {
+        return Err(fail(
+            "the surviving history is not the source history at or after the cut".into(),
+        ));
     }
 
     // Undo, then redo, the newest kept edit in effect.
@@ -682,7 +711,8 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     {
         None => "skipped: no kept edit is in effect".to_string(),
         Some(item) => {
-            let transaction = serde_json::json!({"counter": item.id.counter, "actor": item.id.actor});
+            let transaction =
+                serde_json::json!({"counter": item.id.counter, "actor": item.id.actor});
             let undo = serde_json::json!({
                 "base_revision": state_after["revision"],
                 "commands": [{"command": "undo", "transaction": transaction}]
@@ -694,7 +724,9 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
             });
             run_history(&mut editor_after, &redo, "redo")?;
             if !same_content(&state_after, &editor_after.state()) {
-                return Err(fail("undo then redo of the newest kept edit changed the content".into()));
+                return Err(fail(
+                    "undo then redo of the newest kept edit changed the content".into(),
+                ));
             }
             "passed".to_string()
         }
@@ -718,7 +750,11 @@ fn differing_keys(before: &serde_json::Value, after: &serde_json::Value) -> Vec<
     let (Some(a), Some(b)) = (before.as_object(), after.as_object()) else {
         return vec!["(the state is not an object)".into()];
     };
-    let keys: BTreeSet<&String> = a.keys().chain(b.keys()).filter(|key| !skipped(key)).collect();
+    let keys: BTreeSet<&String> = a
+        .keys()
+        .chain(b.keys())
+        .filter(|key| !skipped(key))
+        .collect();
     keys.into_iter()
         .filter(|key| a.get(*key) != b.get(*key))
         .cloned()
@@ -805,9 +841,7 @@ pub fn token_was_compacted(log: &OpLog, token: Revision) -> bool {
     log.compactions().any(|record| match record.previous {
         Some(previous) if previous.head == token.head => match token.schema {
             command::REVISION_SCHEMA => previous.fingerprint == token.fingerprint,
-            command::LEGACY_REVISION_SCHEMA => {
-                record.previous_legacy == Some(token.fingerprint)
-            }
+            command::LEGACY_REVISION_SCHEMA => record.previous_legacy == Some(token.fingerprint),
             _ => false,
         },
         _ => false,

@@ -154,7 +154,9 @@ pub enum Change {
     /// records of dropped keyed transactions. It changes content by nothing and
     /// is a content operation, so the revision token moves past it. Added in ADF
     /// 1.13 as tag 16; a 1.12 reader refuses the tag. See `crate::compaction`.
-    Compaction { record: Box<CompactionRecord> },
+    Compaction {
+        record: Box<CompactionRecord>,
+    },
     /// Add, remove or rename a worksheet. `restore` is set by an undo, and is
     /// applied after the structure, as for [`Change::Structure`]. Added in ADF
     /// 1.14 as tag 17, stored as deflated JSON; a 1.13 reader refuses the tag.
@@ -166,7 +168,9 @@ pub enum Change {
     /// authoritative base of the cell styles. Not an edit: it changes no cell and
     /// replays as nothing. Its presence is what makes an older reader refuse a
     /// styled file. Added in ADF 1.15 as tag 18; see `adf::styles`.
-    StyleBase { digest: [u8; 32] },
+    StyleBase {
+        digest: [u8; 32],
+    },
     /// Give a scope of a sheet the look `look` (`None` the default), then set
     /// each `restore` entry to its exact look. `restore` is `None` for an
     /// ordinary change and `Some` for an undo, which is why it is kept apart from
@@ -180,7 +184,9 @@ pub enum Change {
     /// Add, remove or move a slide, or set its title or notes. Added in ADF 1.16
     /// as tag 21, stored as deflated JSON; a 1.15 reader refuses the tag. See
     /// `crate::slides`.
-    SlideStructure { edit: crate::slides::SlideEdit },
+    SlideStructure {
+        edit: crate::slides::SlideEdit,
+    },
 }
 
 /// What a compaction recorded. Stored as deflated JSON under tag 16.
@@ -232,8 +238,12 @@ pub struct RetainedRetry {
 pub enum ProposalOutcome {
     /// Applied. `transaction` is the history entry the acceptance created, or
     /// `None` when the commands changed nothing.
-    Accepted { transaction: Option<OpId> },
-    Rejected { reason: String },
+    Accepted {
+        transaction: Option<OpId>,
+    },
+    Rejected {
+        reason: String,
+    },
     /// Withdrawn by the proposer.
     Withdrawn,
 }
@@ -243,7 +253,10 @@ impl Change {
     /// alter content, history or the revision token; see
     /// [`OpLog::revision_digest`].
     pub fn is_queue(&self) -> bool {
-        matches!(self, Change::Proposal { .. } | Change::ProposalResolution { .. })
+        matches!(
+            self,
+            Change::Proposal { .. } | Change::ProposalResolution { .. }
+        )
     }
 
     /// Whether this change is left out of the revision token. The review queue is,
@@ -448,7 +461,9 @@ impl OpLog {
         self.ops
             .values()
             .filter_map(|op| match &op.change {
-                Change::Insert { .. } => self.content_with(op.id, &latest).map(|block| (op.id, block)),
+                Change::Insert { .. } => self
+                    .content_with(op.id, &latest)
+                    .map(|block| (op.id, block)),
                 _ => None,
             })
             .collect()
@@ -692,8 +707,17 @@ impl OpLog {
             out.bytes_with_len(actor.name.as_bytes());
             out.u8(u8::from(actor.is_agent));
         }
-        out.usize(self.ops.values().filter(|op| !op.change.is_outside_revision()).count());
-        for op in self.ops.values().filter(|op| !op.change.is_outside_revision()) {
+        out.usize(
+            self.ops
+                .values()
+                .filter(|op| !op.change.is_outside_revision())
+                .count(),
+        );
+        for op in self
+            .ops
+            .values()
+            .filter(|op| !op.change.is_outside_revision())
+        {
             encode_op(&mut out, op, false);
         }
         crate::adf::sha256::sha256(&out.bytes)
@@ -706,7 +730,11 @@ impl OpLog {
     pub fn queue_digest(&self) -> [u8; 32] {
         let mut out = Writer::new();
         out.bytes.extend_from_slice(QUEUE_DIGEST_DOMAIN);
-        let queue: Vec<&Op> = self.ops.values().filter(|op| op.change.is_queue()).collect();
+        let queue: Vec<&Op> = self
+            .ops
+            .values()
+            .filter(|op| op.change.is_queue())
+            .collect();
         out.usize(queue.len());
         for op in queue {
             encode_op(&mut out, op, true);
@@ -723,9 +751,9 @@ impl OpLog {
     /// Whether the log holds an edit in an undo unit. Such a log needs ADF minor
     /// 12, which older readers refuse by tag.
     pub fn has_coalescing(&self) -> bool {
-        self.ops.values().any(|op| {
-            matches!(&op.change, Change::Transaction { entry } if entry.coalesce.is_some())
-        })
+        self.ops.values().any(
+            |op| matches!(&op.change, Change::Transaction { entry } if entry.coalesce.is_some()),
+        )
     }
 
     /// The encoding the schema-2 revision digest is computed over: [`OpLog::encode`]
@@ -755,9 +783,9 @@ impl OpLog {
     /// Whether the log holds the style base marker. Such a log needs ADF minor 15,
     /// which older readers refuse by tag.
     pub fn has_styles(&self) -> bool {
-        self.ops.values().any(|op| {
-            matches!(op.change, Change::StyleBase { .. }) || carries_look(&op.change)
-        })
+        self.ops
+            .values()
+            .any(|op| matches!(op.change, Change::StyleBase { .. }) || carries_look(&op.change))
     }
 
     /// The digests of every style base marker in the log. One is the rule; more
@@ -831,16 +859,19 @@ impl OpLog {
                 crate::doc::holds_frame(std::slice::from_ref(block))
             }
             Change::Proposal { commands, .. } => commands.iter().any(|c| c.uses_frames()),
-            Change::Transaction { entry } => {
-                entry.undo.iter().chain(&entry.redo).any(|c| c.uses_frames())
-            }
+            Change::Transaction { entry } => entry
+                .undo
+                .iter()
+                .chain(&entry.redo)
+                .any(|c| c.uses_frames()),
             _ => false,
         })
     }
 
     /// Whether a sheet was moved, hidden or shown, or resized (ADF 1.17).
     pub fn has_sheet_layout(&self) -> bool {
-        self.ops().any(|op| matches!(&op.change, Change::SheetStructure { edit, .. } if edit.is_layout()))
+        self.ops()
+            .any(|op| matches!(&op.change, Change::SheetStructure { edit, .. } if edit.is_layout()))
     }
 
     pub fn has_slide_structure(&self) -> bool {
@@ -1324,7 +1355,9 @@ fn carries_look(change: &Change) -> bool {
             ..
         } => {
             !restore_looks.is_empty()
-                || layout.as_ref().is_some_and(|layout| layout.style_runs.is_some())
+                || layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.style_runs.is_some())
         }
         Change::MergeCells { restore_looks, .. } => !restore_looks.is_empty(),
         // Every style change is a style operation, so a log holding one is
@@ -1550,12 +1583,11 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                 restore_looks,
             }
         }
-        tag
-            @ (TAG_STRUCTURE
-            | TAG_STRUCTURE_LAYOUT
-            | TAG_STRUCTURE_LAYOUT_FROZEN
-            | TAG_STRUCTURE_LAYOUT_MERGES
-            | TAG_STRUCTURE_LAYOUT_STYLES) => {
+        tag @ (TAG_STRUCTURE
+        | TAG_STRUCTURE_LAYOUT
+        | TAG_STRUCTURE_LAYOUT_FROZEN
+        | TAG_STRUCTURE_LAYOUT_MERGES
+        | TAG_STRUCTURE_LAYOUT_STYLES) => {
             let sheet = reader.u32()?;
             let axis = match reader.u8()? {
                 0 => crate::sheet_edit::Axis::Row,
@@ -1715,9 +1747,11 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                 64 * 1024 * 1024,
             )
             .map_err(|_| AdfError::Malformed("invalid or oversized sheet operation"))?;
-            let (edit, restore): (crate::sheet_edit::SheetEdit, crate::sheet_edit::SheetRestore) =
-                serde_json::from_slice(&json)
-                    .map_err(|_| AdfError::Malformed("invalid sheet operation"))?;
+            let (edit, restore): (
+                crate::sheet_edit::SheetEdit,
+                crate::sheet_edit::SheetRestore,
+            ) = serde_json::from_slice(&json)
+                .map_err(|_| AdfError::Malformed("invalid sheet operation"))?;
             Change::SheetStructure { edit, restore }
         }
         TAG_SLIDE_STRUCTURE => {
@@ -1873,7 +1907,10 @@ mod tests {
 
     fn structural(layout: Option<StructureLayout>) -> Op {
         Op {
-            id: OpId { counter: 1, actor: 2 },
+            id: OpId {
+                counter: 1,
+                actor: 2,
+            },
             author: 2,
             timestamp: 3,
             change: Change::Structure {
@@ -1915,7 +1952,11 @@ mod tests {
 
         let mut log = OpLog::new();
         log.apply(structural(None));
-        assert_eq!(log.encode(), legacy.bytes, "a current writer emits the 1.5 bytes");
+        assert_eq!(
+            log.encode(),
+            legacy.bytes,
+            "a current writer emits the 1.5 bytes"
+        );
     }
 
     #[test]
@@ -1976,10 +2017,21 @@ mod tests {
             1,
             1,
             Change::SlideStructure {
-                edit: SlideEdit::Add { id: 3, at: 1, title: Some("T".into()), notes: "n".into() },
+                edit: SlideEdit::Add {
+                    id: 3,
+                    at: 1,
+                    title: Some("T".into()),
+                    notes: "n".into(),
+                },
             },
         );
-        log.push(1, 2, Change::SlideStructure { edit: SlideEdit::Move { id: 3, to: 0 } });
+        log.push(
+            1,
+            2,
+            Change::SlideStructure {
+                edit: SlideEdit::Move { id: 3, to: 0 },
+            },
+        );
         assert!(log.has_slide_structure());
         let bytes = log.encode();
         assert!(bytes.contains(&TAG_SLIDE_STRUCTURE));
@@ -2009,7 +2061,9 @@ mod tests {
 
         let parsed = OpLog::parse(&bytes).unwrap();
         match &parsed.ops().next().unwrap().change {
-            Change::Structure { layout: Some(read), .. } => assert_eq!(*read, layout),
+            Change::Structure {
+                layout: Some(read), ..
+            } => assert_eq!(*read, layout),
             other => panic!("layout lost: {other:?}"),
         }
     }
@@ -2092,7 +2146,10 @@ mod tests {
 
     fn merge_op(merge: bool, restore: Vec<(u32, crate::sheet::Cell)>) -> Op {
         Op {
-            id: OpId { counter: 1, actor: 2 },
+            id: OpId {
+                counter: 1,
+                actor: 2,
+            },
             author: 2,
             timestamp: 3,
             change: Change::MergeCells {
@@ -2162,7 +2219,9 @@ mod tests {
             assert!(bytes.contains(&TAG_STRUCTURE_LAYOUT_MERGES));
             let parsed = OpLog::parse(&bytes).unwrap();
             match &parsed.ops().next().unwrap().change {
-                Change::Structure { layout: Some(read), .. } => assert_eq!(*read, layout),
+                Change::Structure {
+                    layout: Some(read), ..
+                } => assert_eq!(*read, layout),
                 other => panic!("merges lost: {other:?}"),
             }
         }

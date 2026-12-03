@@ -9,8 +9,7 @@ use crate::{
     doc::SemanticDoc,
     sheet::{
         CM_PER_CHAR_UNIT, CM_PER_INCH, CM_PER_POINT, Cell, CellError, DEFAULT_ROW_HEIGHT_POINTS,
-        DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS, MAX_IMPORT_NOTES, Sheet, Value, Workbook,
-        loss,
+        DEFAULT_ROW_HEIGHT_TOLERANCE_POINTS, MAX_IMPORT_NOTES, Sheet, Value, Workbook, loss,
     },
     sheet_edit::{MAX_COLUMNS, MAX_ROWS},
     xml::{Element, Event, Reader, local_name, ns},
@@ -155,7 +154,9 @@ fn styles(
     let mut current_text: Option<String> = None;
     while let Some(event) = reader.read_event() {
         match event {
-            Event::Start(e) if e.is(ns::ODF_STYLE, "style") && e.attr_local("family") == Some("text") => {
+            Event::Start(e)
+                if e.is(ns::ODF_STYLE, "style") && e.attr_local("family") == Some("text") =>
+            {
                 current = None;
                 current_column = None;
                 current_cell = None;
@@ -547,9 +548,12 @@ fn cell(
     };
     // A matrix (array) formula is stored on its first cell, with the size of the
     // matrix. The other cells of the matrix hold only their values.
-    let is_matrix = ["number-matrix-columns-spanned", "number-matrix-rows-spanned"]
-        .iter()
-        .any(|key| e.attr_local(key).is_some());
+    let is_matrix = [
+        "number-matrix-columns-spanned",
+        "number-matrix-rows-spanned",
+    ]
+    .iter()
+    .any(|key| e.attr_local(key).is_some());
     if is_matrix {
         let Some(text) = formula.take() else {
             return Err(refuse("a matrix (array) cell without a formula"));
@@ -742,7 +746,9 @@ fn cell(
                 Some("false" | "0") => false,
                 _ => return Err(refuse("invalid boolean value")),
             }),
-            Some("string") => Value::Text(e.attr_local("string-value").unwrap_or(&text).to_string()),
+            Some("string") => {
+                Value::Text(e.attr_local("string-value").unwrap_or(&text).to_string())
+            }
             None if !text.is_empty() => Value::Text(text),
             None => Value::Empty,
             _ => {
@@ -920,7 +926,9 @@ fn worksheet(
             Event::Start(names) if names.is(ns::ODF_TABLE, "named-expressions") => {
                 in_names = !names.self_closing;
             }
-            Event::End(name) if in_names && name.rsplit(':').next() == Some("named-expressions") => {
+            Event::End(name)
+                if in_names && name.rsplit(':').next() == Some("named-expressions") =>
+            {
                 in_names = false;
             }
             Event::Start(named)
@@ -1098,7 +1106,8 @@ fn worksheet(
                                 &mut styling,
                             )?;
                             let kept = parsed.is_some();
-                            let value = parsed.or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
+                            let value =
+                                parsed.or_else(|| merged.then(|| Cell::new(0, 0, Value::Empty)));
                             // One note per data style, at the first cell that shows it.
                             if let Some(style) = assumed.filter(|_| kept)
                                 && notes.len() < MAX_IMPORT_NOTES
@@ -1124,9 +1133,8 @@ fn worksheet(
                                 && content
                                 && row_default.is_none()
                                 && own_name.is_none()
-                                && (column + 1..next).any(|c| {
-                                    column_default_at(&column_defaults, c) != fallback
-                                })
+                                && (column + 1..next)
+                                    .any(|c| column_default_at(&column_defaults, c) != fallback)
                             {
                                 return Err(refuse(
                                     "a repeated cell with content across columns of different default cell styles is not implemented",
@@ -1134,8 +1142,9 @@ fn worksheet(
                             }
                             match value {
                                 Some(template) => {
-                                    row_bytes = row_bytes
-                                        .saturating_add(bytes(&template).saturating_mul(count as usize));
+                                    row_bytes = row_bytes.saturating_add(
+                                        bytes(&template).saturating_mul(count as usize),
+                                    );
                                     if row_bytes > 16 * 1024 * 1024 {
                                         return Err(refuse("row text expansion exceeds 16 MiB"));
                                     }
@@ -1145,7 +1154,11 @@ fn worksheet(
                                         .as_deref()
                                         .filter(|span| looks.has_span(span));
                                     if styling.rich || (styling.whole.is_some() && span.is_none()) {
-                                        looks.kind(name, loss::RICH_TEXT, &crate::sheet::a1(row, column));
+                                        looks.kind(
+                                            name,
+                                            loss::RICH_TEXT,
+                                            &crate::sheet::a1(row, column),
+                                        );
                                     }
                                     let look = match span {
                                         Some(span) => looks.resolve_span(target, span),
@@ -1164,7 +1177,9 @@ fn worksheet(
                                     // column's default; they need a cell only where that differs.
                                     let own = match own_name {
                                         Some(style) => Some(
-                                            looks.resolve(Some(style)).map_err(|why| refuse(&why))?,
+                                            looks
+                                                .resolve(Some(style))
+                                                .map_err(|why| refuse(&why))?,
                                         ),
                                         None => None,
                                     };
@@ -1621,11 +1636,12 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                     return Err(refuse("defined name count exceeds 4096"));
                 }
                 let index = book.sheets.len() as u32;
-                book.defined_names
-                    .extend(scoped.into_iter().map(|name| crate::sheet::DefinedName {
+                book.defined_names.extend(scoped.into_iter().map(|name| {
+                    crate::sheet::DefinedName {
                         sheet: Some(index),
                         ..name
-                    }));
+                    }
+                }));
                 book.sheets.push(sheet);
             } else if in_spreadsheet {
                 return Err(refuse("unsupported spreadsheet-level content"));
@@ -1760,10 +1776,17 @@ mod tests {
         );
         let (book, _) = parse(&data).unwrap();
         let widths = &book.sheets[0].column_widths;
-        assert_eq!(widths.len(), 16383, "the non-default run is stored up to its end");
+        assert_eq!(
+            widths.len(),
+            16383,
+            "the non-default run is stored up to its end"
+        );
         assert!((widths[16382] - 1.905 / CM_PER_CHAR_UNIT).abs() < 1e-9);
         assert!((widths[16000] - 1.905 / CM_PER_CHAR_UNIT).abs() < 1e-9);
-        assert_eq!(widths[5], 0.0, "a default-width column before the used area is unstated");
+        assert_eq!(
+            widths[5], 0.0,
+            "a default-width column before the used area is unstated"
+        );
     }
 
     #[test]
@@ -2084,9 +2107,16 @@ mod tests {
             r#"<table:table table:name="M"><table:table-row><table:table-cell table:number-columns-spanned="2" office:value-type="string"><text:p>Title</text:p></table:table-cell><table:covered-table-cell table:style-name="ce1"/></table:table-row></table:table>"#,
         );
         let (book, _) = parse(&data).unwrap();
-        let merges: Vec<_> = book.sheets[0].merges.iter().map(|m| m.reference()).collect();
+        let merges: Vec<_> = book.sheets[0]
+            .merges
+            .iter()
+            .map(|m| m.reference())
+            .collect();
         assert_eq!(merges, ["A1:B1"]);
-        assert!(book.sheets[0].cell(0, 1).is_none(), "a covered cell is not a value");
+        assert!(
+            book.sheets[0].cell(0, 1).is_none(),
+            "a covered cell is not a value"
+        );
     }
 
     /// A matrix (array) formula over several cells keeps the values the file
@@ -2119,13 +2149,17 @@ mod tests {
         );
         let (book, _) = parse(&data).unwrap();
         let sheet = &book.sheets[0];
-        assert_eq!(sheet.cell(0, 0).unwrap().formula.as_deref(), Some("SUM(A1:A2)"));
+        assert_eq!(
+            sheet.cell(0, 0).unwrap().formula.as_deref(),
+            Some("SUM(A1:A2)")
+        );
         let kept = sheet.cell(0, 1).unwrap();
         assert_eq!(kept.formula, None);
         assert_eq!(kept.value, Value::Number(5.0));
         assert_eq!(book.import_notes.len(), 1, "{:?}", book.import_notes);
         assert!(
-            book.import_notes[0].starts_with("X!B1: array formula {=SUM(A1:A2*A1:A2)} kept as its cached value"),
+            book.import_notes[0]
+                .starts_with("X!B1: array formula {=SUM(A1:A2*A1:A2)} kept as its cached value"),
             "{:?}",
             book.import_notes
         );

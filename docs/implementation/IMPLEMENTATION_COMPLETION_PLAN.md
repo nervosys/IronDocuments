@@ -502,10 +502,17 @@ This plan extends [Office Runtime — Implementation Plan](OFFICE_RUNTIME_IMPLEM
 ## First implementation slice
 
 - [ ] Finish the capability/support inventory and identify authoritative current schemas.
-- [ ] Implement stable document/block identity and legacy ADF migration.
-- [ ] Route one prose edit and one cell edit through the transaction executor.
+- [x] Implement stable document and block identity and legacy ADF migration.
+      `tests/revision_token.rs` checks a legacy ADF file's schema-2 tokens and
+      keyed edit through reopen, undo, redo, and another edit.
+- [x] Route one prose edit and one cell edit through the transaction executor.
+      `tests/m1_exit_gate.rs` runs both through the CLI and MCP.
 - [ ] Persist, reopen, search, verify, and undo both edits through CLI and MCP.
-- [ ] Connect those operations to the existing reader interface.
-- [ ] Record measured results and remaining limitations before expanding the command set.
+      The M1 test covers that full prose flow and the workbook flow through
+      undo and reopen. Cell citations still need a verification path.
+- [x] Connect the edit operations to the existing reader interface.
+      `apps/reader/tests/cross_surface.rs` and `apps/reader/web/test-cross-surface.mjs`
+      replay the shared prose and workbook fixtures.
+- [x] Record measured results and remaining limits in [M1_EXIT_GATE.md](M1_EXIT_GATE.md).
 
 This slice establishes the shared lifecycle the remaining content types and writers reuse.

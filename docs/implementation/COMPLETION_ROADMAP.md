@@ -2,7 +2,7 @@
 
 # IronDocuments — Path to Completion
 
-Updated: 2026-11-01
+Updated: 2026-12-03
 
 This is the **execution order** for finishing the product. It does not replace
 the two detailed plans; it sequences them and adds the missing first step.
@@ -24,30 +24,43 @@ is true; a test count is not evidence.
 
 ## Stage 0 — Land what exists (do this before anything new)
 
-The branch holds ~4,000 uncommitted lines across 37 files. Nothing below is safe
-to build on until it is committed, green and recorded.
+### Working-tree validation (2026-12-03)
 
-- [ ] Run the full gate on the working tree and record exact results:
-      `cargo test --workspace`, `cargo clippy --all-targets -- -D warnings`
-      (default and `ocr`), `cargo check --target wasm32-unknown-unknown --features wasm --no-default-features`,
-      the four browser suites (`apps/reader/web/test-*.mjs`).
-- [ ] Reconcile the recorded count (1,033 passing / 25 ignored) against the real
-      one. Retry before concluding on any "missing file" (see machine-file-flakiness).
-- [ ] Split the diff into reviewable commits along seams: ADF/op-log, transaction
-      executor, sheet/ODS/XLSX/DOCX writers, reader app (desktop, web, mobile,
-      recovery), docs. Declare each new capability in `src/ontology.rs` in the
-      same commit that adds it.
-- [ ] Decide the LF/CRLF warning noise (`.gitattributes`) so the commits do not
-      carry whole-file line-ending churn.
-- [ ] Check `reader/document.adf` (tracked, modified): confirm it is a deliberate
-      fixture update, not a build artifact.
-- [ ] Confirm `web/export` and `web/pkg` are generated; ignore or commit
-      deliberately.
+Validated the G10 working tree on Windows, based on `daf8f4d`, with Rust 1.100.0,
+Node 22.23.2, and headless Edge. The Rust commands used the lockfile and offline
+Cargo cache. The browser suites ran from `apps/reader` against its developer
+WASM build in `web/pkg`.
+
+| Check | Result |
+| --- | --- |
+| `cargo test --workspace` | 1,912 passed, 48 ignored, 0 failed. LibreOffice ran the fixture checks for ODS styles, number formats and locales, and defined names. Third-party corpus tests that require explicit paths remain among the ignored tests. |
+| `cargo clippy --workspace --all-targets -- -D warnings` and the same with `--features ocr` | Both passed. |
+| `cargo check --target wasm32-unknown-unknown --features wasm --no-default-features` | Passed after restoring the `cli` feature guards on the argument declarations and transaction helper. The subsequent targeted run passed 26 tests for `irondoc`, `idoc`, and the agent, cross-surface, and ontology integration suites. |
+| `web/test-*.mjs` with `IRON_BROWSER_CHANNEL=msedge` | All 13 suites passed. Prose, workbook, proposal acceptance, and citation verification matched the cross-surface fixtures. |
+| `npm run typecheck`, `npm run lint`, `npm test -- --runInBand` | Type check and lint passed. All 950 tests passed with normal Windows account access. The sandboxed run blocked `tsx` during Windows account lookup. |
+| `cargo fmt --all -- --check` | Passed after formatting the 102 flagged files. The baseline formatting is in the separate local commit `ef34ccb`. Default and OCR Clippy and the no-default-features WASM check also passed after formatting. |
+| `cargo audit --no-fetch` with the CI advisory exclusions | Passed with 13 non-failing warnings. Commit `46dbdf9` updates `url` to 2.5.9 and its required `form_urlencoded` dependency to 1.2.3. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0592.html) |
+| `cargo test -p irondoc-reader` after the dependency update | 352 passed, 20 ignored, 0 failed. |
+| `git diff --check` | Passed with the checkout's `core.autocrlf=true`. |
+
+- [x] Run the workspace tests, both Clippy configurations, the no-default-features
+      WASM check, and the browser suites. Record current results and the Rust test count.
+- [x] Resolve the workspace formatting differences before the CI gate.
+- [x] Split the remaining feature diff into runtime and reader commits.
+      `7b3cd1a` contains the ADF and transaction changes with their CLI, MCP,
+      ontology, tests, and desktop review support. `67809e3` contains the reader
+      workflows, platform shells, Dewey pin, and GUI and protocol documentation.
+- [x] Keep Git's existing LF normalization for Rust source. The standalone
+      formatting patch uses the same normalization as the checkout, and
+      `git diff --check` passes.
+- [x] Check `apps/reader/document.adf`. The tracked fixture has no working-tree diff.
+- [x] Check browser build output. `apps/reader/web/pkg/` is ignored, and
+      `apps/reader/web/export` is absent from the working tree and index.
 - [ ] Complete the Phase 0 decisions in ORI: merge order of
       `ns-onto-001-multi-surface` vs this branch; warn `sovereign-frontier`;
       ADF stays native; freeze or deprecate `irondocuments.ts` (record in `ROADMAP.md`).
-- [ ] Re-tick ICP "First implementation slice": most of it exists. Check items
-      that are demonstrably true, with evidence, and leave the rest open.
+- [x] Reconcile ICP "First implementation slice" against the lifecycle and
+      cross-surface tests. Record the remaining workbook citation limit.
 - [ ] Push, open the PR, and **enable branch protection on `master`** so CI is a
       gate rather than a convention.
 

@@ -10,8 +10,13 @@ use irondocuments::engine::RenderOp;
 use crate::session::Session;
 
 fn fixture(name: &str) -> Vec<u8> {
+    let directory = if name == "deck.pptx" {
+        "cross_surface"
+    } else {
+        "fixtures"
+    };
     std::fs::read(format!(
-        "{}/../../tests/cross_surface/{name}",
+        "{}/../../tests/{directory}/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()

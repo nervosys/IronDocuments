@@ -25,16 +25,17 @@ before release; desktop-ref numbers alone prove nothing about low memory.
 | Single cell lookup | < 10 us | < 10 us | ~1.3 us | met |
 | Recalculate (1% formulas) | < 100 ms | < 1 s | 0.13 s | met |
 | Insert/delete row (structural edit) | < 100 ms | < 1 s | 0.19 s | met |
-| One agent edit (SetCell transaction) | < 50 ms | < 250 ms | not isolated | **unmeasured** |
+| One agent edit (SetCell transaction) | < 50 ms | < 250 ms | 607.6 and 816.3 ms (run medians) | 100k mixed (66.5 and 37.1 ms). **1M missed both runs.** [Single-cell benchmark](BENCHMARKS.md#single-cell-transaction-2026-12-04) |
 | 10k scattered edits, 10 transactions | < 10 s | < 60 s | 5.5 s / 32 s (was 46 s before this round's executor fix; 74 s in an older run) | 1M met, one run; the 32 s includes `Editor::state()` per batch (~14 s), see BENCHMARKS.md |
 | Save (ADF) | < 2 s | < 10 s | 8.3 s | met, tight |
 | Reopen + replay | < 2 s | < 5 s | 2.45 s (was 5.3 to 8.4 s; the workbook layout on open is now deferred) | 1M met, one run |
 | xlsx export | < 1 s | < 5 s | 1.5 s | met |
 | In-memory size | <= 120 B/cell | <= 120 B/cell | 104 B/cell | met |
 
-Peak process memory during edits is not measured; target <= 3x in-memory size.
-10M cells: not measured, no budget set. Publish the limit once measured; until
-then the documented supported size is 1M cells.
+Peak process memory during edits still needs measurement. The proposed target
+is at most three times the in-memory workbook size. The 1M-cell workload is
+a reference measurement. The supported spreadsheet size remains an open
+release decision, and 10M cells still needs measurement.
 
 ## Document budgets (prose, slides, PDF)
 

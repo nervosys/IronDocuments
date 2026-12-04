@@ -57,17 +57,19 @@ WASM build in `web/pkg`.
 - [x] Check browser build output. `apps/reader/web/pkg/` is ignored, and
       `apps/reader/web/export` is absent from the working tree and index.
 - [x] Record the [first-release storage and API policy](../../ROADMAP.md#compatibility).
+- [x] File the pre-merge compatibility notice in the SovereignFrontier issue
+      tracker. It covers route declarations and the ontology projection refresh.
 - [ ] Complete upstream release coordination. Merge Ontology before this
-      branch, notify `sovereign-frontier` before the Ontology merge, and resolve
-      the dependency policy after the upstream revision is available on `master`.
+      branch and resolve the dependency policy after the upstream revision is
+      available on `master`.
       The vendored [Ontology commit](https://github.com/nervosys/Ontology/commit/0bfc51f0cb052040c1a7e9fa04012f76059c60b9)
       is under review in [Ontology draft PR #1](https://github.com/nervosys/Ontology/pull/1).
       On 2026-12-04, local validation of upstream head `830eada` passed 175 Rust
       tests, Clippy, generated-file checks, 17 dashboard tests, the dashboard build,
       and PostgreSQL 18 policy and end-to-end checks. The dashboard production
       audit reported zero vulnerabilities. GitHub Actions could not start the
-      [upstream CI jobs](https://github.com/nervosys/Ontology/actions/runs/47386007006)
-      because of an account billing or spending-limit restriction.
+      [upstream CI jobs](https://github.com/nervosys/Ontology/actions/runs/47386007006/attempts/2)
+      on either attempt because of an account billing or spending-limit restriction.
 - [x] Reconcile ICP "First implementation slice" against the lifecycle and
       cross-surface tests. Record the remaining workbook citation limit.
 - [x] Push the branch and open [draft PR #27](https://github.com/nervosys/IronDocuments/pull/27).

@@ -2,7 +2,7 @@
 //! Scaling benchmark for the sheet model. Ignored by default.
 //!
 //! Run with:
-//!   cargo test --release --test sheet_bench -- --ignored --nocapture
+//!   cargo test --release --test sheet_bench -- --ignored --nocapture --test-threads=1
 //!
 //! Size comes from `IRON_BENCH_CELLS` (default 100000). The sheet has 10 numeric
 //! columns, N/10 rows, and a formula in column K on every tenth row (N/100
@@ -37,23 +37,15 @@ fn step(name: &str, start: Instant) {
     println!("{name}: {:.1} ms", start.elapsed().as_secs_f64() * 1000.0);
 }
 
-#[test]
-#[ignore]
-fn sheet_scaling() {
-    let n: u64 = std::env::var("IRON_BENCH_CELLS")
+fn benchmark_cells() -> u64 {
+    std::env::var("IRON_BENCH_CELLS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(100_000);
-    let rows = (n / COLS as u64) as u32;
-    println!(
-        "== N={n} rows={rows} cols={COLS} size_of::<Cell>()={} bytes",
-        size_of::<Cell>()
-    );
+        .unwrap_or(100_000)
+}
 
-    // (1) Sequential build through Sheet::set.
-    let start = Instant::now();
+fn build_sheet(rows: u32) -> Sheet {
     let mut sheet = Sheet::new("Bench");
-    let mut formulas = 0u64;
     for r in 0..rows {
         for c in 0..COLS {
             let v = ((r as u64 * 31 + c as u64 * 7) % 1000) as f64 + 0.5;
@@ -66,10 +58,26 @@ fn sheet_scaling() {
                 format!("SUM(A{0}:J{0})", r + 1),
                 Value::Number(0.0),
             ));
-            formulas += 1;
         }
     }
+    sheet
+}
+
+#[test]
+#[ignore]
+fn sheet_scaling() {
+    let n = benchmark_cells();
+    let rows = (n / COLS as u64) as u32;
+    println!(
+        "== N={n} rows={rows} cols={COLS} size_of::<Cell>()={} bytes",
+        size_of::<Cell>()
+    );
+
+    // (1) Sequential build through Sheet::set.
+    let start = Instant::now();
+    let mut sheet = build_sheet(rows);
     step("(1) build", start);
+    let formulas = rows.div_ceil(10);
     println!("    cells={} formulas={formulas}", sheet.cells.len());
 
     // (2) 10000 random-position upserts: existing grid cells, new cells in the
@@ -160,34 +168,13 @@ fn replay_of_scattered_edits() {
     use irondocuments::document::Document;
     use irondocuments::editing::{self, Editor};
 
-    let n: u64 = std::env::var("IRON_BENCH_CELLS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(100_000);
+    let n = benchmark_cells();
     let rows = (n / COLS as u64) as u32;
     println!("== N={n} rows={rows} cols={COLS} (replay of scattered edits)");
 
-    // Build the workbook exactly as sheet_scaling does.
-    let mut sheet = Sheet::new("Bench");
-    for r in 0..rows {
-        for c in 0..COLS {
-            let v = ((r as u64 * 31 + c as u64 * 7) % 1000) as f64 + 0.5;
-            sheet.set(Cell::new(r, c, Value::Number(v)));
-        }
-        if r % 10 == 0 {
-            sheet.set(Cell::computed(
-                r,
-                COLS,
-                format!("SUM(A{0}:J{0})", r + 1),
-                Value::Number(0.0),
-            ));
-        }
-    }
     let wb = Workbook {
-        styles: Default::default(),
-        sheets: vec![sheet],
-        defined_names: Vec::new(),
-        import_notes: Vec::new(),
+        sheets: vec![build_sheet(rows)],
+        ..Workbook::default()
     };
     let bytes = xlsx(&wb).expect("xlsx");
     let mut editor = Editor::open(&bytes, Some("b.xlsx")).expect("open");
@@ -245,4 +232,66 @@ fn replay_of_scattered_edits() {
     let book = irondocuments::agent_ops::workbook_of(document.data(), &document).expect("workbook");
     step("(b) reopen + workbook_of", start);
     println!("    cells={}", book.sheets[0].cells.len());
+}
+
+/// One trusted agent edit through the transaction executor, with the revision
+/// from the previous receipt. Workbook import and persistence are timed separately.
+#[test]
+#[ignore]
+fn single_cell_transaction() {
+    use irondocuments::command::{Command, EditAuthority, Transaction};
+    use irondocuments::editing::Editor;
+
+    let rows = (benchmark_cells() / COLS as u64) as u32;
+    assert!(rows > 0, "the benchmark needs at least one populated row");
+    let sheet = build_sheet(rows);
+    let cell_count = sheet.cells.len();
+    let workbook = Workbook {
+        sheets: vec![sheet],
+        ..Workbook::default()
+    };
+    let bytes = xlsx(&workbook).expect("xlsx");
+    let mut editor = Editor::open(&bytes, Some("single-cell.xlsx")).expect("open benchmark");
+    let actor = editor.agent_actor();
+    let authority = EditAuthority {
+        actor: actor.id,
+        can_edit: true,
+    };
+    let mut revision = editor.revision();
+
+    let row = rows / 2;
+    let mut samples = [0.0; 5];
+    for (index, elapsed_ms) in samples.iter_mut().enumerate() {
+        let column = index as u32;
+        let transaction = Transaction {
+            idempotency_key: None,
+            actor: actor.id,
+            base_revision: revision,
+            coalesce: None,
+            timestamp: index as u64 + 1,
+            commands: vec![Command::SetCell {
+                sheet: 0,
+                cell: Cell::new(row, column, Value::Number(-1.0)),
+            }],
+        };
+        let editor_actor = actor.clone();
+        let start = Instant::now();
+        let receipt = editor
+            .execute(editor_actor, authority, transaction)
+            .expect("the edit is accepted");
+        *elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(receipt.changed_cells, [(0, row, column)]);
+        assert!(receipt.revision.is_some());
+        assert_ne!(receipt.revision, revision);
+        revision = receipt.revision;
+    }
+    assert_eq!(editor.revision(), revision);
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "single SetCell on {cell_count} cells: median {:.1} ms (range {:.1}–{:.1} ms, {} samples)",
+        samples[samples.len() / 2],
+        samples[0],
+        samples[samples.len() - 1],
+        samples.len()
+    );
 }

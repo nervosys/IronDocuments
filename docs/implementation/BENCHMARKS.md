@@ -27,11 +27,38 @@ rendered table; workbooks are no longer seeded (they have no editable display bl
 is lazy. (2) Log replay merges cell edits in one pass (`Sheet::apply_batch`) instead of a memmove per cell.
 
 ## Remaining known costs
-- A single scattered `Sheet::set` is O(cells) (~3 ms at 1M). Fine for one agent edit; the 1M edit run above is still
-  dominated by per-transaction workbook/log cloning, the sorted-Vec memmove, and (in the harness) `Editor::state()`
-  serializing the whole workbook as JSON.
+- A single scattered `Sheet::set` is O(cells) (~3 ms at 1M). The batch benchmark
+  also pays for per-transaction workbook and log cloning, sorting cell writes,
+  and `Editor::state()` serializing the whole workbook as JSON.
 - Reopening a 1M-cell file takes ~8 s. No budget exists yet to judge it.
 - Not measured: 10M cells, memory high-water during edits, incremental recalculation, WASM.
+
+## Single-cell transaction (2026-12-04)
+
+Measured with the release profile and Rust 1.100.0 on the Windows 11 reference
+desktop (Ryzen 9 9900X, 24 logical processors, about 94 GiB of RAM). Each run
+times five consecutive single-cell edits after importing the XLSX fixture.
+The timed call is `Editor::execute` with trusted agent authority and one
+`SetCell` command. It includes revision validation, history, and the receipt.
+The benchmark prepares the request and opens the workbook before starting
+the timer. Each edit uses the previous receipt's revision.
+
+| Numeric cells | Total with formulas | First run, median (range) | Second run, median (range) | Proposed latency target |
+|---:|---:|---:|---:|---:|
+| 100,000 | 101,000 | 66.5 ms (51.3–110.1) | 37.1 ms (32.3–56.7) | < 50 ms |
+| 1,000,000 | 1,010,000 | 607.6 ms (209.4–1,088.2) | 816.3 ms (349.0–1,013.1) | < 250 ms |
+
+The 100k median crossed the proposed target between runs. The 1M median
+exceeded its target in both runs. These measurements establish a desktop
+baseline for the transaction executor. Process memory and latency on the
+other reference devices still need measurement.
+
+From `irondocuments-rs`, set `IRON_BENCH_CELLS` to `100000` or `1000000`
+and run the isolated benchmark.
+
+```sh
+cargo test --locked --release --test sheet_bench single_cell_transaction -- --ignored --exact --nocapture
+```
 
 # Persistence costs (measured 2026-11-04)
 

@@ -44,11 +44,10 @@ remains open.
       `irondocuments-spreadsheets-and-ontology`.** The second vendors code that
       exists only on the first. [Ontology draft PR #1](https://github.com/nervosys/Ontology/pull/1) ·
       [IronDocuments draft PR #27](https://github.com/nervosys/IronDocuments/pull/27)
-- [ ] **Warn the `sovereign-frontier` team before the Ontology merge.** The new
-      converse clause may put them red until they declare or unmap whatever
-      they serve undeclared, and the revision bump makes existing projections
-      read as stale at the hub. Both are NS-ONTO-001 §7.1/§7.2 working as
-      designed; neither should arrive as a surprise.
+- [x] **Notify the SovereignFrontier maintainers before the Ontology merge.**
+      The compatibility issue covers the new requirement to declare or
+      explicitly unmap served routes and the need to republish the projection
+      at the new revision.
 - [ ] **Switch the vendored vocabulary to a git dependency** once the Ontology
       branch merges and is tagged — or decide the vendored copy stays, which is
       also defensible under §7.1. See `irondocuments-rs/vendor/nervosys-ontology/VENDORED.md`.

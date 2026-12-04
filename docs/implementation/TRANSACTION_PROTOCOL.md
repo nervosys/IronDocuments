@@ -69,6 +69,30 @@ Run the benchmark from `irondocuments-rs`.
 cargo test --locked --release --test revision_cost -- --ignored --nocapture
 ```
 
+#### Operation-log encoding
+
+The log encoder reuses temporary storage for standalone blocks. Each record
+carries its own string heap. The encoder discards oversized scratch
+storage before processing the next block.
+
+The benchmark times physical log encoding and SHA-256 separately. The
+physical encoding includes timestamps. Both builds produced 14,488,878
+bytes for the same fixture.
+
+In four alternating baseline and optimized pairs, the optimized build had
+lower wall-clock medians for encoding and for the first revision read after
+an edit. Hashing the same physical bytes ranged from 55.9 to 370.4 ms across
+the run medians. A separate set of paired runs measured the user CPU
+time of the whole benchmark process on the same desktop.
+
+| Build | User CPU time, two runs |
+|---|---:|
+| Baseline | 4.203 s, 4.328 s |
+| Reusable block encoder | 3.141 s, 3.281 s |
+
+User CPU time fell by about 25% for the full benchmark, including fixture
+construction, encoding, and hashing.
+
 ## Preview, inspect, commit
 
 1. Read the current blocks or workbook and retain the full revision.

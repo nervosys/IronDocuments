@@ -67,6 +67,16 @@ impl StringTable {
     /// last entry.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Writer::new();
+        self.write_heap(&mut out);
+        out.bytes
+    }
+
+    fn encoded_len(&self) -> usize {
+        (self.strings.len() + 2) * size_of::<u32>()
+            + self.strings.iter().map(String::len).sum::<usize>()
+    }
+
+    fn write_heap(&self, out: &mut Writer) {
         out.u32(self.strings.len() as u32);
 
         let mut offset = 0u32;
@@ -78,7 +88,6 @@ impl StringTable {
         for value in &self.strings {
             out.raw(value.as_bytes());
         }
-        out.bytes
     }
 }
 
@@ -340,14 +349,41 @@ pub fn decode_meta(bytes: &[u8], heap: &StringHeap<'_>) -> Result<Meta, AdfError
 /// heap it has never seen, so it pays for a private heap in exchange for being
 /// self-contained.
 pub fn encode_block_standalone(block: &Block) -> Vec<u8> {
-    let mut table = StringTable::new();
-    let mut body = Writer::new();
-    write_block(&mut body, block, &mut table);
+    let mut encoder = StandaloneBlockEncoder::default();
+    encoder.encode(block);
+    encoder.record.bytes
+}
 
-    let mut out = Writer::new();
-    out.bytes_with_len(&table.encode());
-    out.raw(&body.bytes);
-    out.bytes
+/// Reuses scratch space across a sequence of independently decodable blocks.
+#[derive(Default)]
+pub(crate) struct StandaloneBlockEncoder {
+    table: StringTable,
+    body: Writer,
+    record: Writer,
+}
+
+impl StandaloneBlockEncoder {
+    pub(crate) fn encode(&mut self, block: &Block) -> &[u8] {
+        // Discard scratch from unusually large blocks so later small records
+        // avoid retaining large buffers or clearing a large hash table.
+        const MAX_RETAINED_STRINGS: usize = 256;
+        const MAX_RETAINED_BYTES: usize = 64 * 1024;
+        if self.table.seen.capacity() > MAX_RETAINED_STRINGS
+            || self.record.bytes.capacity() > MAX_RETAINED_BYTES
+        {
+            *self = Self::default();
+        }
+        self.table.strings.clear();
+        self.table.seen.clear();
+        self.body.bytes.clear();
+        self.record.bytes.clear();
+        write_block(&mut self.body, block, &mut self.table);
+
+        self.record.usize(self.table.encoded_len());
+        self.table.write_heap(&mut self.record);
+        self.record.raw(&self.body.bytes);
+        &self.record.bytes
+    }
 }
 
 /// Decode a block written by [`encode_block_standalone`].

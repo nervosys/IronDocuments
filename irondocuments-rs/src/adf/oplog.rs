@@ -714,9 +714,7 @@ impl OpLog {
         }
 
         out.usize(self.ops.len());
-        for op in self.ops.values() {
-            encode_op(&mut out, op, true);
-        }
+        encode_ops(&mut out, self.ops.values(), true);
         out.bytes
     }
 
@@ -748,19 +746,12 @@ impl OpLog {
             out.bytes_with_len(actor.name.as_bytes());
             out.u8(u8::from(actor.is_agent));
         }
-        out.usize(
-            self.ops
-                .values()
-                .filter(|op| !op.change.is_outside_revision())
-                .count(),
-        );
-        for op in self
+        let content = self
             .ops
             .values()
-            .filter(|op| !op.change.is_outside_revision())
-        {
-            encode_op(&mut out, op, false);
-        }
+            .filter(|op| !op.change.is_outside_revision());
+        out.usize(content.clone().count());
+        encode_ops(&mut out, content, false);
         crate::adf::sha256::sha256(&out.bytes)
     }
 
@@ -777,9 +768,7 @@ impl OpLog {
             .filter(|op| op.change.is_queue())
             .collect();
         out.usize(queue.len());
-        for op in queue {
-            encode_op(&mut out, op, true);
-        }
+        encode_ops(&mut out, queue, true);
         crate::adf::sha256::sha256(&out.bytes)
     }
 
@@ -1068,9 +1057,7 @@ impl OpLog {
             out.u8(u8::from(actor.is_agent));
         }
         out.usize(new.len());
-        for op in new {
-            encode_op(&mut out, op, true);
-        }
+        encode_ops(&mut out, new, true);
         out.bytes
     }
 
@@ -1222,9 +1209,16 @@ const REVISION_DIGEST_DOMAIN: &[u8] = b"irondocuments revision schema 3\0";
 /// Domain separator for [`OpLog::queue_digest`].
 const QUEUE_DIGEST_DOMAIN: &[u8] = b"irondocuments review queue\0";
 
+fn encode_ops<'a>(out: &mut Writer, ops: impl IntoIterator<Item = &'a Op>, stamped: bool) {
+    let mut blocks = codec::StandaloneBlockEncoder::default();
+    for op in ops {
+        encode_op(out, op, stamped, &mut blocks);
+    }
+}
+
 /// Encode one operation. `stamped` false leaves out the wall-clock timestamp
 /// and the request fingerprint of a keyed transaction, for the revision digest.
-fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
+fn encode_op(out: &mut Writer, op: &Op, stamped: bool, blocks: &mut codec::StandaloneBlockEncoder) {
     out.u64(op.id.counter);
     out.u64(op.id.actor);
     out.u64(op.author);
@@ -1245,7 +1239,7 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
                 w.u64(id.counter);
                 w.u64(id.actor);
             });
-            out.bytes_with_len(&codec::encode_block_standalone(block));
+            out.bytes_with_len(blocks.encode(block));
         }
         Change::Delete { target } => {
             out.u8(TAG_DELETE);
@@ -1256,7 +1250,7 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool) {
             out.u8(TAG_REPLACE);
             out.u64(target.counter);
             out.u64(target.actor);
-            out.bytes_with_len(&codec::encode_block_standalone(block));
+            out.bytes_with_len(blocks.encode(block));
         }
         Change::SetCell { sheet, cell, look } => {
             out.u8(TAG_SET_CELL);

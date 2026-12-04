@@ -2,13 +2,16 @@
 //! Cost of computing a revision token over a large operation log.
 //!
 //! Measure the first token read, a repeat read, and the first read after an
-//! edit on a 100,000-operation history. Run the ignored release benchmark:
+//! edit on a 100,000-operation history. Also time encoding and hashing the
+//! physical log, which includes timestamps. Run the ignored release benchmark:
 //!
 //! `cargo test --release --test revision_cost -- --ignored --nocapture`
 
 use irondocuments::adf::oplog::{Change, OpLog, from_blocks};
+use irondocuments::adf::sha256::sha256;
 use irondocuments::command::{Revision, revision};
 use irondocuments::doc::Block;
+use std::hint::black_box;
 use std::time::{Duration, Instant};
 
 const OPERATIONS: usize = 100_000;
@@ -68,4 +71,21 @@ fn revision_token_cost_at_100k_operations() {
     report("first read", &mut first_read);
     report("repeat read", &mut repeat_read);
     report("after one edit", &mut after_edit);
+
+    let mut encode = Vec::new();
+    let mut hash = Vec::new();
+    let mut encoded_size = 0;
+    for _ in 0..5 {
+        let start = Instant::now();
+        let bytes = black_box(log.encode());
+        encode.push(start.elapsed());
+        encoded_size = bytes.len();
+
+        let start = Instant::now();
+        black_box(sha256(&bytes));
+        hash.push(start.elapsed());
+    }
+    println!("physical history has {encoded_size} encoded bytes");
+    report("encode physical log", &mut encode);
+    report("hash physical log", &mut hash);
 }

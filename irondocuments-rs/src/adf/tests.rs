@@ -279,6 +279,31 @@ fn a_chunk_pointing_outside_the_file_is_rejected_at_open() {
 }
 
 #[test]
+fn standalone_block_encoder_restarts_the_string_heap_for_each_block() {
+    let long = "large payload ".repeat(12);
+    let blocks = [
+        Block::Quote {
+            blocks: vec![Block::paragraph(long.clone()), Block::paragraph("résumé")],
+        },
+        Block::Quote {
+            blocks: (0..512)
+                .map(|index| Block::paragraph(format!("Unique string {index}")))
+                .collect(),
+        },
+        Block::paragraph("résumé"),
+        Block::paragraph(long),
+        Block::paragraph(""),
+    ];
+    let mut encoder = super::codec::StandaloneBlockEncoder::default();
+    for block in blocks {
+        let bytes = encoder.encode(&block);
+        assert_eq!(bytes, super::codec::encode_block_standalone(&block));
+        let decoded = super::codec::decode_block_standalone(bytes).unwrap();
+        assert_eq!(super::codec::encode_block_standalone(&decoded), bytes);
+    }
+}
+
+#[test]
 fn deeply_nested_blocks_are_rejected_rather_than_overflowing_the_stack() {
     // Build nesting past the decoder's limit by hand: quotes wrapping quotes.
     let mut block = Block::paragraph("deep");

@@ -6,6 +6,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { requestPath, sendFile } from "../serve-static.cjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const OUT = path.join(ROOT, "irondocuments-rs", "render", "cmp");
@@ -15,15 +16,12 @@ const pages = process.argv.slice(2).map(Number).filter(Boolean);
 const PAGES = pages.length ? pages : [1, 5, 6];
 
 const server = http.createServer((req, res) => {
-  const file = path.join(ROOT, decodeURIComponent(req.url.split("?")[0]));
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" });
-    res.end(data);
-  });
+  const pathname = requestPath(req, res);
+  if (pathname === null) return;
+  return sendFile(ROOT, pathname, MIME, res);
 });
-await new Promise((r) => server.listen(0, r));
-const url = `http://localhost:${server.address().port}/irondocuments-rs/render/compare.html`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const url = `http://127.0.0.1:${server.address().port}/irondocuments-rs/render/compare.html`;
 
 const browser = await firefox.launch({ headless: true, firefoxUserPrefs: { "webgl.force-enabled": true } });
 const page = await browser.newPage({ viewport: { width: 700, height: 950 }, deviceScaleFactor: 1 });

@@ -61,8 +61,8 @@ WASM build in `web/pkg`.
       ADF stays native; freeze or deprecate `irondocuments.ts` (record in `ROADMAP.md`).
 - [x] Reconcile ICP "First implementation slice" against the lifecycle and
       cross-surface tests. Record the remaining workbook citation limit.
-- [ ] Push, open the PR, and **enable branch protection on `master`** so CI is a
-      gate rather than a convention.
+- [x] Push the branch and open [draft PR #27](https://github.com/nervosys/IronDocuments/pull/27).
+- [ ] Verify CI on the draft PR and enable branch protection on `master`.
 
 **Exit gate:** clean working tree, green CI on the branch, an honest support
 matrix started (Stage 1), and every Phase 0 decision recorded.

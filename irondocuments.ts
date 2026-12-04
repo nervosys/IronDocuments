@@ -12093,7 +12093,7 @@ class PretextLayout {
     }
 
     // Trim trailing whitespace from normal-mode lines
-    return result.replace(/\s+$/, '');
+    return result.trimEnd();
   }
 }
 

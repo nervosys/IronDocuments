@@ -3,9 +3,9 @@
 //   node irondocuments-rs/render/show-firefox.mjs
 import { firefox } from "playwright";
 import http from "node:http";
-import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { requestPath, sendFile } from "../serve-static.cjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MIME = {
@@ -14,16 +14,12 @@ const MIME = {
 };
 
 const server = http.createServer((req, res) => {
-  const rel = decodeURIComponent(req.url.split("?")[0]);
-  const file = path.join(ROOT, rel);
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); res.end("not found"); return; }
-    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" });
-    res.end(data);
-  });
+  const pathname = requestPath(req, res);
+  if (pathname === null) return;
+  return sendFile(ROOT, pathname, MIME, res);
 });
-await new Promise((r) => server.listen(0, r));
-const url = `http://localhost:${server.address().port}/irondocuments-rs/render/viewer.html`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const url = `http://127.0.0.1:${server.address().port}/irondocuments-rs/render/viewer.html`;
 
 const browser = await firefox.launch({
   headless: false,

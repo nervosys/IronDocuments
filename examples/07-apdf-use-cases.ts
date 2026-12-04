@@ -726,7 +726,7 @@ async function apdfToMarkdownPublisher(file: File): Promise<string> {
 
     // YAML frontmatter
     lines.push('---');
-    lines.push(`title: "${apdf.metadata.title.replace(/"/g, '\\"')}"`);
+    lines.push(`title: ${JSON.stringify(apdf.metadata.title)}`);
     if (apdf.metadata.datePublished) {
       lines.push(`date: ${apdf.metadata.datePublished.substring(0, 10)}`);
     }

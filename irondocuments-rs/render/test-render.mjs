@@ -15,6 +15,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { requestPath, sendFile } from "../serve-static.cjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const MIME = {
@@ -47,21 +48,17 @@ next quarter looks materially stronger than it did three months ago.
 const FIXTURE_PATH = "/__fixture__/report.md";
 
 const server = http.createServer((req, res) => {
-  const rel = decodeURIComponent(req.url.split("?")[0]);
+  const rel = requestPath(req, res);
+  if (rel === null) return;
   if (rel === FIXTURE_PATH) {
     res.writeHead(200, { "Content-Type": "text/markdown" });
     res.end(MARKDOWN_FIXTURE);
     return;
   }
-  const file = path.join(ROOT, rel);
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); res.end("not found"); return; }
-    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream" });
-    res.end(data);
-  });
+  return sendFile(ROOT, rel, MIME, res);
 });
-await new Promise((r) => server.listen(0, r));
-const url = `http://localhost:${server.address().port}/irondocuments-rs/render/harness.html`;
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const url = `http://127.0.0.1:${server.address().port}/irondocuments-rs/render/harness.html`;
 
 async function run(launch, name, opts) {
   const browser = await launch(opts);

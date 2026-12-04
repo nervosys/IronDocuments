@@ -1,6 +1,6 @@
 const http = require('http');
-const fs = require('fs');
 const path = require('path');
+const { requestPath, sendFile } = require('./serve-static.cjs');
 const root = path.resolve(__dirname, '..');
 const mimes = {
   '.html': 'text/html',
@@ -10,19 +10,12 @@ const mimes = {
   '.json': 'application/json',
 };
 const srv = http.createServer((req, res) => {
-  const url = decodeURIComponent(req.url.split('?')[0]);
-  let fp;
-  if (url.startsWith('/../demos/')) {
-    fp = path.join(root, 'demos', path.basename(url));
-  } else {
-    fp = path.join(root, 'irondocuments-rs', url);
+  const pathname = requestPath(req, res);
+  if (pathname === null) return;
+  if (pathname.startsWith('/../demos/')) {
+    return sendFile(path.join(root, 'demos'), `/${path.basename(pathname)}`, mimes, res);
   }
-  fs.readFile(fp, (err, data) => {
-    if (err) { res.writeHead(404); res.end('Not found: ' + fp); return; }
-    const ext = path.extname(fp);
-    res.writeHead(200, { 'Content-Type': mimes[ext] || 'application/octet-stream' });
-    res.end(data);
-  });
+  return sendFile(path.join(root, 'irondocuments-rs'), pathname, mimes, res);
 });
 srv.listen(8080, '127.0.0.1', () => {
   console.log('Serving at http://127.0.0.1:8080/demo.html');

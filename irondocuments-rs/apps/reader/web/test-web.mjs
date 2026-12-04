@@ -6,20 +6,19 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { requestPath, sendFile } from "../../../serve-static.cjs";
 
 const ROOT = path.resolve(".");
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".json": "application/json" };
+const INDEX_URL = "http://127.0.0.1:8137/web/index.html";
 
 const server = http.createServer((req, res) => {
   if (req.url === "/favicon.ico") { res.writeHead(204); res.end(); return; }
-  const file = path.join(ROOT, decodeURIComponent(req.url.split("?")[0]));
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); res.end("not found"); return; }
-    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] ?? "application/octet-stream" });
-    res.end(data);
-  });
+  const pathname = requestPath(req, res);
+  if (pathname === null) return;
+  return sendFile(ROOT, pathname, MIME, res);
 });
-await new Promise((r) => server.listen(8137, r));
+await new Promise((r) => server.listen(8137, "127.0.0.1", r));
 
 const browser = process.env.IRON_BROWSER_CHANNEL
   ? await chromium.launch({ channel: process.env.IRON_BROWSER_CHANNEL, timeout: 60000 })
@@ -32,7 +31,7 @@ try {
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error") errors.push("console: " + m.text()); });
 
-  await page.goto("http://localhost:8137/web/index.html", { waitUntil: "load" });
+  await page.goto(INDEX_URL, { waitUntil: "load" });
   await page.waitForFunction("window.apdf !== undefined", { timeout: 30000 });
 
   const markdown = "# Quarterly Report\n\nRevenue grew by **12%** across EMEA.\n\n- Hiring on plan\n- Churn down\n";
@@ -228,7 +227,7 @@ try {
   });
 
   const secondTab = await page.context().newPage();
-  await secondTab.goto("http://localhost:8137/web/index.html");
+  await secondTab.goto(INDEX_URL);
   await secondTab.waitForFunction(() => window.apdf !== undefined);
   await secondTab.evaluate(() => {
     window.apdf.act("open_bytes", { bytes: Array.from(new TextEncoder().encode("Another tab.")) });

@@ -59,14 +59,23 @@ WASM build in `web/pkg`.
 - [ ] Complete the Phase 0 decisions in ORI: merge order of
       `ns-onto-001-multi-surface` vs this branch; warn `sovereign-frontier`;
       ADF stays native; freeze or deprecate `irondocuments.ts` (record in `ROADMAP.md`).
-      On 2026-12-04, the vendored [Ontology commit](https://github.com/nervosys/Ontology/commit/0bfc51f0cb052040c1a7e9fa04012f76059c60b9)
-      was one commit ahead of upstream `master` on `ns-onto-001-multi-surface`.
+      The vendored [Ontology commit](https://github.com/nervosys/Ontology/commit/0bfc51f0cb052040c1a7e9fa04012f76059c60b9)
+      is under review in [Ontology draft PR #1](https://github.com/nervosys/Ontology/pull/1).
+      On 2026-12-04, local validation of upstream head `830eada` passed 175 Rust
+      tests, Clippy, generated-file checks, 17 dashboard tests, the dashboard build,
+      and PostgreSQL 18 policy and end-to-end checks. The dashboard production
+      audit reported zero vulnerabilities. GitHub Actions could not start the
+      [upstream CI jobs](https://github.com/nervosys/Ontology/actions/runs/47386007006)
+      because of an account billing or spending-limit restriction.
 - [x] Reconcile ICP "First implementation slice" against the lifecycle and
       cross-surface tests. Record the remaining workbook citation limit.
 - [x] Push the branch and open [draft PR #27](https://github.com/nervosys/IronDocuments/pull/27).
 - [x] Verify CI on the draft PR. All 12 checks passed on `f8fd408`,
       including the [Rust CLI workflow](https://github.com/nervosys/IronDocuments/actions/runs/47277222391).
-- [ ] Enable branch protection on `master`.
+- [x] Protect `master` with a required pull request and four GitHub Actions
+      checks (`test (18.x)`, `test (20.x)`, `test (22.x)`, and `build`).
+      Admin bypass is available and the minimum approval count is zero.
+      The Rust CLI workflow runs on matching paths.
 
 **Exit gate:** clean working tree, green CI on the branch, an honest support
 matrix started (Stage 1), and every Phase 0 decision recorded.
@@ -580,8 +589,8 @@ Stage 0 ─► Stage 1 ─► Stage 2 (M1) ─┬─► Stage 3 sheets ─┐
 - **Whole-document work on small queries** (layout rebuild, full-log digest,
   eager typeset at ~1 MB/s): fix before claiming performance.
 - **Replayer drift** between desktop, web, Android, iOS.
-- **Process**: no branch protection; unreviewed ontology merge could turn a
-  dependent team red.
+- **Process**: coordinate the upstream ontology merge with downstream maintainers
+  to avoid breaking their builds.
 
 ---
 

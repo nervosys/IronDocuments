@@ -9,6 +9,7 @@
 //! only where `soffice` is found: set `IRON_SOFFICE` to its path, or install it at the
 //! default Windows location. Otherwise it is reported and skipped.
 
+use irondocuments::container::zip_write;
 use irondocuments::document::Document;
 use irondocuments::sheet::Workbook;
 use std::path::{Path, PathBuf};
@@ -18,30 +19,63 @@ use std::process::Command;
 /// style to column 16384.
 const FIXTURES: [&str; 3] = ["deleted_names.ods", "number_blanks.ods", "scoped_names.ods"];
 
-/// The LibreOffice fixtures that are refused at import: each enables iterative calculation
+/// The optional LibreOffice fixtures that are refused at import: each enables iterative calculation
 /// (`table:iteration`), which is not modelled. They keep their refusal here, so the gap
 /// stays visible, and they are not counted as round trips.
 const REFUSED: [&str; 4] = ["book.ods", "cells.ods", "ledger.ods", "secret.ods"];
 
 #[test]
 fn iterative_fixtures_are_still_refused_at_import() {
+    let content = r#"<office:document-content
+        xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+        xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+        <office:body><office:spreadsheet>
+          <table:calculation-settings>
+            <table:iteration table:status="enable" table:maximum-difference="0.0001"/>
+          </table:calculation-settings>
+          <table:table table:name="Data"><table:table-row>
+            <table:table-cell office:value-type="float" office:value="1"/>
+          </table:table-row></table:table>
+        </office:spreadsheet></office:body>
+        </office:document-content>"#;
+    let bytes = zip_write::write(&[
+        (
+            "mimetype".into(),
+            b"application/vnd.oasis.opendocument.spreadsheet".to_vec(),
+        ),
+        ("content.xml".into(), content.as_bytes().to_vec()),
+    ])
+    .unwrap();
+    assert_iteration_refused(&bytes, "synthetic-iteration.ods");
+
     for name in REFUSED {
-        let document = Document::open_with_hint(&fixture(name), Some(name)).unwrap();
-        let err =
-            irondocuments::agent_ops::workbook_of(document.data(), &document).expect_err(name);
-        assert!(
-            format!("{err:?}").contains("spreadsheet-level"),
-            "{name}: {err:?}"
-        );
+        match std::fs::read(fixture_path(name)) {
+            Ok(bytes) => assert_iteration_refused(&bytes, name),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("Optional LibreOffice fixture absent: {name}");
+            }
+            Err(err) => panic!("{name}: {err}"),
+        }
     }
 }
 
+fn assert_iteration_refused(bytes: &[u8], name: &str) {
+    let document = Document::open_with_hint(bytes, Some(name)).unwrap();
+    let err = irondocuments::agent_ops::workbook_of(document.data(), &document).expect_err(name);
+    assert!(
+        format!("{err:?}").contains("spreadsheet-level"),
+        "{name}: {err:?}"
+    );
+}
+
+fn fixture_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/lo")
+        .join(name)
+}
+
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(format!(
-        "{}/tests/fixtures/lo/{name}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap()
+    std::fs::read(fixture_path(name)).unwrap()
 }
 
 fn reopen(bytes: &[u8], name: &str) -> Workbook {

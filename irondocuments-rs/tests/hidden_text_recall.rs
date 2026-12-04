@@ -15,13 +15,14 @@
 //!   an agent can be handed a document with the payload gone; text that
 //!   survives it is a payload delivered under a promise it was not.
 //!
-//! Skips when the corpus is absent: the files are gitignored, since Office
-//! stamps the author's name into everything it writes.
+//! A tracked HTML fixture exercises both properties in a clean checkout.
+//! Local Office files extend coverage when present.
 
 use irondocuments::document::Document;
+use std::path::PathBuf;
 
-fn corpus() -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
+fn corpus() -> Vec<PathBuf> {
+    let mut out = vec![PathBuf::from("tests/cross_surface/concealed.html")];
     for directory in ["tests/fixtures", "tests/fixtures/lo"] {
         let Ok(entries) = std::fs::read_dir(directory) else {
             continue;
@@ -61,11 +62,6 @@ fn phrase(text: &str) -> String {
 #[test]
 fn concealed_text_is_reported_and_sanitising_removes_it() {
     let corpus = corpus();
-    if corpus.is_empty() {
-        eprintln!("no corpus present; skipping");
-        return;
-    }
-
     let mut checked = 0usize;
     let mut concealed = 0usize;
     let mut failures: Vec<String> = Vec::new();

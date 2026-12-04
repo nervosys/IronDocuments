@@ -59,10 +59,14 @@ WASM build in `web/pkg`.
 - [ ] Complete the Phase 0 decisions in ORI: merge order of
       `ns-onto-001-multi-surface` vs this branch; warn `sovereign-frontier`;
       ADF stays native; freeze or deprecate `irondocuments.ts` (record in `ROADMAP.md`).
+      On 2026-12-04, the vendored [Ontology commit](https://github.com/nervosys/Ontology/commit/0bfc51f0cb052040c1a7e9fa04012f76059c60b9)
+      was one commit ahead of upstream `master` on `ns-onto-001-multi-surface`.
 - [x] Reconcile ICP "First implementation slice" against the lifecycle and
       cross-surface tests. Record the remaining workbook citation limit.
 - [x] Push the branch and open [draft PR #27](https://github.com/nervosys/IronDocuments/pull/27).
-- [ ] Verify CI on the draft PR and enable branch protection on `master`.
+- [x] Verify CI on the draft PR. All 12 checks passed on `f8fd408`,
+      including the [Rust CLI workflow](https://github.com/nervosys/IronDocuments/actions/runs/47277222391).
+- [ ] Enable branch protection on `master`.
 
 **Exit gate:** clean working tree, green CI on the branch, an honest support
 matrix started (Stage 1), and every Phase 0 decision recorded.
@@ -75,6 +79,8 @@ Cheap, unblocks scope decisions, prevents building the wrong thing.
 
 - [ ] Support matrix per format: detect / read / render / search / edit / create /
       write / round-trip / known losses. Separate *implemented* from *externally verified*.
+      The [support matrix](SUPPORT_MATRIX.md) records the current implementation
+      and available evidence. Release acceptance remains open for unverified paths.
 - [ ] First-release subset for prose, cells, slides, fixed-layout PDF; list what
       is deferred.
 - [ ] Decide the `adoc` and spreadsheet extension question (alias, profile, or

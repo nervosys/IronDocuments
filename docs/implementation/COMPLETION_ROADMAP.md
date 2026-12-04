@@ -196,10 +196,9 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       The revision token is clock-free (schema 3), which closed D1
       (`docs/implementation/CROSS_SURFACE.md`). Schema-2 tokens are accepted for the
       history they name, for one release (`TRANSACTION_PROTOCOL.md`).
-- [ ] Revision-token cost: incremental digest cache and a large-history benchmark
-      (TRANSACTION_PROTOCOL notes the full-log re-encode). *Benchmark done:*
-      `tests/revision_cost.rs` measures the 100,000-operation token and the numbers
-      are recorded in TRANSACTION_PROTOCOL.md. The incremental cache is not built.
+- [~] Revision-token cost. The log caches the schema-3 digest across repeat reads.
+      The first read after a change to its inputs encodes and hashes the full
+      history. [100,000-operation benchmark](TRANSACTION_PROTOCOL.md#revision-token-benchmark)
 
 ### 2c. Persistence and history (ORI phases 3–4, ICP §3)
 - [x] Snapshot/log ownership rule: reopening never drops or double-applies an edit.

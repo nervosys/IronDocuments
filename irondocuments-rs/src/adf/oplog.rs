@@ -34,7 +34,8 @@
 //! actor is an agent — so attribution and history come from the storage layer
 //! instead of being maintained beside it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -358,6 +359,8 @@ pub const STYLE_BASE_ID: OpId = OpId {
 pub struct OpLog {
     ops: BTreeMap<OpId, Op>,
     actors: BTreeMap<u64, Actor>,
+    /// Memoized schema-3 digest of the actors and revision-visible operations.
+    cached_revision_digest: OnceLock<[u8; 32]>,
     /// Later sections that the imported snapshot holds empty. The log has no
     /// block under them until the first insert, so nothing in it says they
     /// exist; the loader that holds the snapshot records them here. Not
@@ -398,7 +401,10 @@ impl OpLog {
     }
 
     pub fn register_actor(&mut self, actor: Actor) {
-        self.actors.insert(actor.id, actor);
+        if self.actors.get(&actor.id) != Some(&actor) {
+            self.actors.insert(actor.id, actor);
+            self.cached_revision_digest.take();
+        }
     }
 
     /// The next counter value this replica should use.
@@ -415,22 +421,32 @@ impl OpLog {
             counter: self.next_counter(),
             actor: author,
         };
-        self.ops.insert(
+        self.insert_operation(Op {
             id,
-            Op {
-                id,
-                author,
-                timestamp,
-                change,
-            },
-        );
+            author,
+            timestamp,
+            change,
+        });
         id
+    }
+
+    fn insert_operation(&mut self, op: Op) {
+        let affects_revision = !op.change.is_outside_revision();
+        let previous = self.ops.insert(op.id, op);
+        if affects_revision || previous.is_some_and(|op| !op.change.is_outside_revision()) {
+            self.cached_revision_digest.take();
+        }
     }
 
     /// Add an operation that came from elsewhere. Idempotent: an operation
     /// already present is ignored, so replaying a log twice is harmless.
     pub fn apply(&mut self, op: Op) {
-        self.ops.entry(op.id).or_insert(op);
+        if let Entry::Vacant(slot) = self.ops.entry(op.id) {
+            if !op.change.is_outside_revision() {
+                self.cached_revision_digest.take();
+            }
+            slot.insert(op);
+        }
     }
 
     /// Union another log into this one.
@@ -442,7 +458,10 @@ impl OpLog {
             self.apply(op.clone());
         }
         for actor in other.actors.values() {
-            self.actors.entry(actor.id).or_insert_with(|| actor.clone());
+            if let Entry::Vacant(slot) = self.actors.entry(actor.id) {
+                slot.insert(actor.clone());
+                self.cached_revision_digest.take();
+            }
         }
     }
 
@@ -715,6 +734,12 @@ impl OpLog {
     /// proposal is an ordinary transaction and does change it. A log with no
     /// queue operations digests exactly as it did before the queue existed.
     pub fn revision_digest(&self) -> [u8; 32] {
+        *self
+            .cached_revision_digest
+            .get_or_init(|| self.compute_revision_digest())
+    }
+
+    fn compute_revision_digest(&self) -> [u8; 32] {
         let mut out = Writer::new();
         out.bytes.extend_from_slice(REVISION_DIGEST_DOMAIN);
         out.usize(self.actors.len());
@@ -822,18 +847,21 @@ impl OpLog {
     pub fn set_style_base(&mut self, digest: Option<[u8; 32]>) {
         match digest {
             Some(digest) => {
-                self.ops.insert(
-                    STYLE_BASE_ID,
-                    Op {
-                        id: STYLE_BASE_ID,
-                        author: 0,
-                        timestamp: 0,
-                        change: Change::StyleBase { digest },
-                    },
-                );
+                self.insert_operation(Op {
+                    id: STYLE_BASE_ID,
+                    author: 0,
+                    timestamp: 0,
+                    change: Change::StyleBase { digest },
+                });
             }
             None => {
-                self.ops.remove(&STYLE_BASE_ID);
+                if self
+                    .ops
+                    .remove(&STYLE_BASE_ID)
+                    .is_some_and(|op| !op.change.is_outside_revision())
+                {
+                    self.cached_revision_digest.take();
+                }
             }
         }
     }
@@ -1094,7 +1122,7 @@ impl OpLog {
             let op_count = reader.count()?;
             for _ in 0..op_count {
                 let op = decode_op_upto(&mut reader, ceiling)?;
-                log.ops.entry(op.id).or_insert(op);
+                log.apply(op);
             }
         }
         Ok(log)
@@ -1154,7 +1182,7 @@ impl OpLog {
             for _ in 0..op_count {
                 match decode_op(&mut reader) {
                     Ok(op) => {
-                        log.ops.entry(op.id).or_insert(op);
+                        log.apply(op);
                         scan.recovered += 1;
                         scan.valid_bytes = reader.position();
                     }
@@ -2018,6 +2046,77 @@ pub fn edit_counts(log: &OpLog) -> HashMap<u64, usize> {
 mod tests {
     use super::*;
     use crate::sheet_edit::{Axis, Structure, StructureLayout};
+
+    #[test]
+    fn cached_revision_tracks_local_edits_and_merges() {
+        let mut log = from_blocks(&[Block::paragraph("Before")], 1, 0);
+        let target = log.ops().next().unwrap().id;
+        let before = log.revision_digest();
+        let mut replica = log.clone();
+        assert_eq!(replica.cached_revision_digest.get(), Some(&before));
+
+        replica.push(
+            1,
+            1,
+            Change::Replace {
+                target,
+                block: Block::paragraph("After"),
+            },
+        );
+        let edited = replica.revision_digest();
+        assert_ne!(edited, before);
+        assert_eq!(log.revision_digest(), before);
+
+        log.merge(&replica);
+        assert_eq!(log.revision_digest(), edited);
+        log.merge(&replica);
+        assert_eq!(log.cached_revision_digest.get(), Some(&edited));
+        assert_eq!(
+            OpLog::parse(&log.encode()).unwrap().revision_digest(),
+            edited
+        );
+    }
+
+    #[test]
+    fn cached_revision_tracks_actors_and_skips_review_and_style_markers() {
+        let mut log = from_blocks(&[Block::paragraph("Content")], 1, 0);
+        let mut actor = Actor {
+            id: 1,
+            name: "Author".into(),
+            is_agent: false,
+        };
+        log.register_actor(actor.clone());
+        let before = log.revision_digest();
+
+        log.register_actor(actor.clone());
+        log.push(
+            1,
+            1,
+            Change::ProposalResolution {
+                proposal: section_parent(0),
+                outcome: ProposalOutcome::Withdrawn,
+            },
+        );
+        log.set_style_base(Some([7; 32]));
+        log.set_style_base(None);
+        assert_eq!(log.cached_revision_digest.get(), Some(&before));
+        assert_eq!(log.revision_digest(), log.compute_revision_digest());
+
+        actor.name = "Renamed author".into();
+        log.register_actor(actor);
+        let renamed = log.revision_digest();
+        assert_ne!(renamed, before);
+
+        let mut another = OpLog::new();
+        another.register_actor(Actor {
+            id: 2,
+            name: "Reviewer".into(),
+            is_agent: false,
+        });
+        log.merge(&another);
+        assert_ne!(log.revision_digest(), renamed);
+        assert_eq!(log.revision_digest(), log.compute_revision_digest());
+    }
 
     fn structural(layout: Option<StructureLayout>) -> Op {
         Op {

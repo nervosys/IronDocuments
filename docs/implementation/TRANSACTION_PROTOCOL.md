@@ -39,7 +39,35 @@ Keyed retries across the upgrade. A retry record stores the request fingerprint 
 
 File format. A file whose log holds a schema-3 retry record is stamped ADF minor 10. Other files keep minor 8 or 9, unless they hold staged-change queue operations (minor 11; see "Staged changes") or an undo unit (minor 12; see "Undo units (coalesced typing)"). A minor 9 reader does not know `base_schema`, so it would compare the fingerprint under schema 2 and refuse the retry; minor 10 makes that visible instead.
 
-Cost. Each token is one full pass over the encoded log, and each edit computes the base token and the resulting token. Measured by `tests/revision_cost.rs` (release, one 100,000-operation log, median of five per run). On the same machine, three alternating runs each: HEAD (schema 2) medians 151.6, 165.4 and 194.8 ms; schema 3 medians 225.4, 158.2 and 178.6 ms. The runs overlap, so the change has no measurable cost. The machine is noisy (single runs ranged from 137 to 281 ms), so compare medians across alternating runs, not single runs. Incremental digest caching is not implemented: it would have to be invalidated by every change to any operation, and it was not required to close the divergence.
+The operation log caches its schema-3 digest in memory. Changes to actors or
+revision-visible operations invalidate the cache. Review-queue operations
+and style-base markers preserve a cached digest when they leave its inputs
+the same. The first read after invalidation encodes and hashes the current
+history.
+
+### Revision-token benchmark
+
+`tests/revision_cost.rs` measures a 100,000-operation prose log on the Windows
+reference desktop in the release profile. Each run takes five samples. Each
+sample reads a fresh copy of the log, repeats the read, appends one content
+operation, and reads the resulting revision.
+
+| Read | Before caching, medians (ms) | With caching, medians (ms) |
+|---|---:|---:|
+| First read | 240.4, 236.3 | 167.1, 202.7 |
+| Repeat read | 225.2, 224.7 | 0.0104, 0.0080 |
+| After one edit | 223.4, 223.6 | 166.7, 194.2 |
+
+First reads and reads after edits include a full pass over the history.
+Earlier alternating runs comparing schema 2 and schema 3 gave medians of
+151.6, 165.4, and 194.8 ms for schema 2 and 225.4, 158.2, and 178.6 ms for
+schema 3. Single samples ranged from 137 to 281 ms.
+
+Run the benchmark from `irondocuments-rs`.
+
+```sh
+cargo test --locked --release --test revision_cost -- --ignored --nocapture
+```
 
 ## Preview, inspect, commit
 

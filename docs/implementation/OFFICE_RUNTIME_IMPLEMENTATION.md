@@ -32,19 +32,18 @@ cheap.** Where an item exists only to unblock a later one, that is stated.
 
 ## Phase 0 — Decisions to confirm
 
-These block or reshape work below. None is mine to make.
+The first-release storage and API policy is recorded in the
+[roadmap](../../ROADMAP.md#compatibility). Upstream release coordination
+remains open.
 
-- [ ] **ADF stays the native format.** Office §21 proposes replacing it with a
-      ZIP of protobuf parts. Recommendation is to keep ADF and use protobuf for
-      the §17 IPC/command schemas instead, where generated TypeScript bindings
-      are the actual win. A ZIP member must be inflated whole, which forfeits
-      seek-don't-scan and the in-file retrieval index.
-- [ ] **Freeze the TypeScript engine.** The 24k-line `irondocuments.ts` has no
-      place in the target architecture. Decide whether it is frozen, deprecated
-      with a date, or removed, and record it in `ROADMAP.md`.
+- [x] **Keep ADF as the first-release native format.** The container retains
+      its seekable chunks and in-file retrieval index.
+- [x] **Keep the TypeScript engine in maintenance mode.** The existing package
+      continues to ship while new capabilities are added to Rust.
 - [ ] **Merge `ns-onto-001-multi-surface` before
       `irondocuments-spreadsheets-and-ontology`.** The second vendors code that
-      exists only on the first.
+      exists only on the first. [Ontology draft PR #1](https://github.com/nervosys/Ontology/pull/1) ·
+      [IronDocuments draft PR #27](https://github.com/nervosys/IronDocuments/pull/27)
 - [ ] **Warn the `sovereign-frontier` team before the Ontology merge.** The new
       converse clause may put them red until they declare or unmap whatever
       they serve undeclared, and the revision bump makes existing projections
@@ -267,8 +266,8 @@ revisited.
 - **Writing `.xlsx`, `.docx` or `.pptx`.** ADF is the only format this engine
   writes. Exchange formats are import adapters (Office §22).
 - **Executing VBA.** Macros are parsed and reported; none is executed.
-- **Renaming the `apdf` format identity.** `%aPDF-1.0`, the `.apdf` extension
-  and the `apdf-*` MCP tool names are on-disk and wire contracts. Renaming them
-  invalidates every existing file and every client.
+- **Renaming the `apdf` format identity.** The supported aPDF signatures,
+  extension, and MCP identifiers are recorded in the
+  [compatibility policy](../../ROADMAP.md#compatibility).
 - **A formula function library that chases Excel.** Anything outside the
   implemented set answers `#NAME?` and the sheet still computes.

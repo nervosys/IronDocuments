@@ -7,9 +7,30 @@ A cell reads `yes`, `partial`, `no` or `unknown`, then evidence.
 
 Conventions used below:
 - `write` covers supported output to that format. A partial writer covers a subset or exports source only.
-- `edit` is generic: `editing.rs:105` (`Editor::save`) always writes ADF with the op log appended, so edits are `partial` for every format that has a semantic model.
+- `edit` covers the supported transactions on imported or native content.
+  The editor saves those transactions and their history to ADF. Exchange
+  writers have their own limits in the `write` column.
 - `create` means a writer accepts an in-memory model with no source file.
 - `search` relies on `agent_ops.rs:28` plus `tests/search_recall.rs:50`, which checks every word in the corpus is findable.
+
+## First-release scope
+
+Save editable work as `.adf`. The document and workbook profiles share the
+same container. Slide sections and fixed-layout PDF overlays also use ADF.
+The proposed `.adoc` and separate spreadsheet extensions are deferred.
+
+| Content | Supported workflow | Deferred |
+|---|---|---|
+| Prose | Import or create a supported document, edit supported blocks and styles, save and reopen ADF, and verify prose citations by node ID. Export the declared DOCX subset or use a text-based writer. [CLI and MCP acceptance](M1_EXIT_GATE.md) | Full Word layout and original-package preservation, including comments, tracked changes, and unsupported parts. |
+| Workbooks | Import supported cells and formulas, edit and recalculate values, save and reopen ADF, and export supported XLSX, ODS, or CSV. [Workbook acceptance](M1_EXIT_GATE.md) · [Producer coverage](REAL_WORKBOOKS.md) | General Excel formula and feature parity, including pivot tables, array formulas, conditional formatting, and macros. |
+| Slides | Import PPTX, edit supported slide content and speaker notes in ADF, and export the supported PPTX subset with positioned text and pictures. [Slide transaction tests](../../irondocuments-rs/tests/slide_surfaces.rs) · [PPTX export tests](../../irondocuments-rs/tests/pptx_export.rs) | Chart and diagram editing, animations, transitions, and full PowerPoint fidelity. |
+| Fixed-layout PDF | Read, render, and search. Save highlights and notes in a separate, source-bound ADF overlay. CLI and MCP agents propose the annotations for review. [Cross-surface tests](../../irondocuments-rs/tests/cross_surface.rs) | PDF-native annotation output, form filling, page operations, and PDF creation. |
+
+Legacy DOC, XLS, PPT, and EPUB are read/convert formats for this release.
+Supported imported content can be edited after conversion to native ADF.
+
+The [roadmap](../../ROADMAP.md#compatibility) records the TypeScript package
+and aPDF migration policy.
 
 ## Support table
 
@@ -42,7 +63,7 @@ Notes: `detect.rs:189` `is_supported()` returns `true` for every variant, and `r
 | Format | Implemented (repo evidence) | Externally verified in an independent producer or reader |
 |---|---|---|
 | PDF | Read, render, search, and edit annotations in ADF | Rendering comparisons against PDF.js are recorded in [ROADMAP.md](../../ROADMAP.md). Overlay tests use a tracked source PDF and verify its bytes and display list through ADF. |
-| DOCX | Yes; reads and writes with tests | not recorded. `IMPLEMENTATION_COMPLETION_PLAN.md:279` says no Word/LibreOffice visual acceptance was performed, but the section subject is not confirmed |
+| DOCX | Subset reads and writes with round-trip tests | python-docx and lxml validated the emitted package, metadata, text, styles, links, list starts, and table structure. Word and LibreOffice visual acceptance is open. [DOCX exchange progress](IMPLEMENTATION_COMPLETION_PLAN.md#docx-exchange-progress--2026-10-03) |
 | XLSX | Read and write supported workbooks | `tests/single_export.rs` uses LibreOffice to check displayed values for a specific formula fixture. The test records the `SINGLE` difference. |
 | PPTX | Read, edit in ADF, and export supported decks | G7 records a LibreOffice check of exported PPTX. PowerPoint acceptance remains unverified. [GUI plan](GUI_PLAN.md#g7-engine-positioned-frames-52-and-pptx-writer-54) |
 | DOC / PPT | Read and convert | not recorded |
@@ -57,7 +78,6 @@ Independent verification applies to the specific fixtures and properties listed.
 
 ## Unclear / needs human check
 
-- Whether `IMPLEMENTATION_COMPLETION_PLAN.md:279` refers to DOCX or another format.
 - "Known losses" cells that read `not recorded in source` (DOC, ODP, Text, and the non-hidden-text parts of ODT and RTF) have no loss statement in their parser or writer source. Do not infer losses for them from general knowledge of the formats.
 - Markdown: `text.rs:12-13` says footnote definitions are out of scope, but `text.rs:1047` and the footnote coverage cited in the table say footnotes are read. Confirm which is current.
 - Typesetter (`typeset/mod.rs:665`) draws an inline image as its alt text, and image pixels are not decoded outside the `ocr` feature (`typeset/mod.rs:1513`). The source does not say whether this applies to every format that renders through it, so it is not recorded as a loss for any row.

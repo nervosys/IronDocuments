@@ -330,13 +330,13 @@ This plan extends [Office Runtime — Implementation Plan](OFFICE_RUNTIME_IMPLEM
 ## 0. Establish the completion contract
 
 - [ ] Inventory the current branch, dependencies, open changes, implemented capabilities, and platform build status.
-- [ ] Create a support matrix per format: detect, read, render, search, edit, create, write, round-trip, and known losses. Separate implemented from externally verified support.
-- [ ] Define the first release feature subset for prose, cells, slides, and fixed-layout PDF content. Record advanced features deferred to later releases.
-- [ ] Use ADF as the planning baseline for native storage; record the final container/profile decision before incompatible schema work.
-- [ ] Resolve whether previously requested `adoc` and spreadsheet extensions are aliases, profile extensions, or deferred names. Avoid building competing native containers.
+- [x] Record detection, reading, rendering, search, editing, creation, writing, round-trip evidence, and known losses in the [support matrix](SUPPORT_MATRIX.md). The matrix records independent verification by format.
+- [x] Define the [first-release scope](SUPPORT_MATRIX.md#first-release-scope) for prose, cells, slides, and fixed-layout PDF.
+- [x] Use [ADF as the native container](../../ROADMAP.md#compatibility) for the first release.
+- [x] Defer the proposed `.adoc` and spreadsheet extensions. The document and workbook profiles both use `.adf`.
 - [ ] Define exchange writers for DOCX, XLSX, PPTX, ODT, ODS, ODP, PDF, HTML, Markdown, CSV, and text. Record preservation limits individually.
-- [ ] Treat legacy DOC/XLS/PPT and EPUB as read/convert inputs for the first release unless a native writer is explicitly added to the support matrix.
-- [ ] Record a migration policy for the legacy TypeScript API and existing aPDF files; preserve format magic and wire identifiers.
+- [x] Treat legacy DOC, XLS, PPT, and EPUB as read/convert inputs for the first release.
+- [x] Record the [TypeScript and aPDF migration policy](../../ROADMAP.md#compatibility), including the format signatures and wire identifiers.
 - [ ] Define hardware, workload, and measurable budgets for peak memory, opening latency, edit latency, rendering, search, save, and recalculation.
 - [ ] Record the supported desktop, browser, Android, and iOS environments and license/distribution requirements.
 

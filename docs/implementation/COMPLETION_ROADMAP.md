@@ -56,9 +56,10 @@ WASM build in `web/pkg`.
 - [x] Check `apps/reader/document.adf`. The tracked fixture has no working-tree diff.
 - [x] Check browser build output. `apps/reader/web/pkg/` is ignored, and
       `apps/reader/web/export` is absent from the working tree and index.
-- [ ] Complete the Phase 0 decisions in ORI: merge order of
-      `ns-onto-001-multi-surface` vs this branch; warn `sovereign-frontier`;
-      ADF stays native; freeze or deprecate `irondocuments.ts` (record in `ROADMAP.md`).
+- [x] Record the [first-release storage and API policy](../../ROADMAP.md#compatibility).
+- [ ] Complete upstream release coordination. Merge Ontology before this
+      branch, notify `sovereign-frontier` before the Ontology merge, and resolve
+      the dependency policy after the upstream revision is available on `master`.
       The vendored [Ontology commit](https://github.com/nervosys/Ontology/commit/0bfc51f0cb052040c1a7e9fa04012f76059c60b9)
       is under review in [Ontology draft PR #1](https://github.com/nervosys/Ontology/pull/1).
       On 2026-12-04, local validation of upstream head `830eada` passed 175 Rust
@@ -86,17 +87,16 @@ matrix started (Stage 1), and every Phase 0 decision recorded.
 
 Cheap, unblocks scope decisions, prevents building the wrong thing.
 
-- [ ] Support matrix per format: detect / read / render / search / edit / create /
+- [x] Support matrix per format: detect / read / render / search / edit / create /
       write / round-trip / known losses. Separate *implemented* from *externally verified*.
       The [support matrix](SUPPORT_MATRIX.md) records the current implementation
       and available evidence. Release acceptance remains open for unverified paths.
-- [ ] First-release subset for prose, cells, slides, fixed-layout PDF; list what
-      is deferred.
-- [ ] Decide the `adoc` and spreadsheet extension question (alias, profile, or
-      deferred). Do not create a competing container.
-- [ ] Legacy DOC/XLS/PPT and EPUB declared read/convert-only for v1.
-- [ ] Migration policy for the TypeScript API and existing aPDF files; `apdf`
-      magic and tool names unchanged.
+- [x] Record the [first-release subset and deferred features](SUPPORT_MATRIX.md#first-release-scope)
+      for prose, cells, slides, and fixed-layout PDF.
+- [x] Use `.adf` for both document and spreadsheet profiles. Defer the proposed
+      `.adoc` and separate spreadsheet extensions.
+- [x] Declare legacy DOC, XLS, PPT, and EPUB as read/convert formats for v1.
+- [x] Record the [TypeScript and aPDF migration policy](../../ROADMAP.md#compatibility).
 - [~] Measurable budgets (PROPOSED in BUDGETS.md; devices unnamed, owner sign-off needed): peak memory, open latency,
       edit latency, render, search, save, recalc.
 - [~] Supported environments (proposed in BUDGETS.md): desktop OS list, browsers, Android API level, iOS

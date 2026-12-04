@@ -50,6 +50,25 @@ ceiling.** Agreement on every page means agreement with one renderer's choices,
 including its own approximations. It is a strong practical reference, not ground
 truth.
 
+## Compatibility
+
+ADF is the native editable format for the first release. Prose, workbooks,
+slides, and PDF annotation overlays save as `.adf`. The
+[support matrix](docs/implementation/SUPPORT_MATRIX.md#first-release-scope)
+records the supported editing and exchange paths. The proposed `.adoc` and
+separate spreadsheet extensions are deferred.
+
+The published `irondocuments` TypeScript package is in maintenance mode.
+Existing import paths and public APIs continue to ship. Add new capabilities
+in Rust and expose them through the CLI, MCP, or WASM as appropriate. Migrate
+callers to those interfaces as equivalent operations become available. A
+future WASM-backed package needs a versioned migration path for existing
+TypeScript callers.
+
+Existing aPDF files continue to use the legacy reader. Preserve the
+`%aPDF-1.0` and `%aPDF-1.1` signatures, the `.apdf` extension, and the
+`apdf-*` MCP tool names. ADF and aPDF have separate on-disk formats.
+
 ---
 
 ## Next

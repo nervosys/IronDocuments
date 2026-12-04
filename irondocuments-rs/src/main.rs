@@ -423,7 +423,7 @@ enum Commands {
         #[arg(short, long, default_value = "text")]
         format: String,
     },
-    /// OCR likely-scanned pages (Tesseract CLI, or a PaddleOCR/EasyOCR server)
+    /// OCR likely-scanned pages with Tesseract or a PaddleOCR/EasyOCR server (PDF only)
     #[cfg(feature = "ocr")]
     Ocr {
         /// Path to the PDF file

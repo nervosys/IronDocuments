@@ -309,6 +309,10 @@ pub struct EditAuthority {
 pub const REVISION_SCHEMA: u8 = 3;
 
 impl Command {
+    fn is_cell_write(&self) -> bool {
+        matches!(self, Self::SetCell { .. } | Self::ClearCell { .. })
+    }
+
     pub(crate) fn is_pdf_annotation(&self) -> bool {
         matches!(
             self,
@@ -625,7 +629,11 @@ pub fn preview(
     transaction: Transaction,
 ) -> Result<Preview, Refusal> {
     let base_revision = transaction.base_revision;
-    let staged = stage(log, workbook, actor, authority, transaction)?;
+    let mut staged = stage(log, workbook, actor, authority, transaction)?;
+    staged.workbook = staged.workbook.or_else(|| workbook.cloned());
+    if let Some(book) = staged.workbook.as_mut() {
+        staged.pending_cells.flush(book);
+    }
     let sections = section_views(&staged.log);
     let diff = if log.pdf_pages().is_some() {
         staged
@@ -683,55 +691,79 @@ pub fn execute_with_workbook(
         });
     }
     let staged = stage(log, workbook.as_deref(), actor, authority, transaction)?;
-    if !staged.receipt.replayed && !staged.receipt.operations.is_empty() {
-        *log = staged.log;
-        if let (Some(destination), Some(updated)) = (workbook, staged.workbook) {
-            *destination = updated;
-        }
+    if staged.receipt.replayed || staged.receipt.operations.is_empty() {
+        return Ok(staged.receipt);
     }
-    Ok(staged.receipt)
+    Ok(staged.commit(log, workbook))
 }
 
 pub(crate) struct Staged {
     pub(crate) log: OpLog,
-    pub(crate) workbook: Option<crate::sheet::Workbook>,
+    workbook: Option<crate::sheet::Workbook>,
+    pending_cells: StagedCells,
     pub(crate) receipt: ChangeSet,
+}
+
+impl Staged {
+    pub(crate) fn commit(
+        mut self,
+        log: &mut OpLog,
+        workbook: Option<&mut crate::sheet::Workbook>,
+    ) -> ChangeSet {
+        *log = self.log;
+        if let Some(destination) = workbook {
+            if let Some(updated) = self.workbook {
+                *destination = updated;
+            } else {
+                self.pending_cells.flush(destination);
+            }
+        }
+        self.receipt
+    }
 }
 
 /// Cell writes a transaction has staged but not yet merged into its workbook.
 ///
-/// Merging one write into a sorted cell vector moves every cell after it, so a
-/// transaction of N writes into a large sheet cost N moves of the whole vector.
-/// The writes are kept here instead, keyed by address with the last write
-/// winning, and a read of a cell sees the staged value. [`StagedCells::flush`]
-/// merges them in one pass before anything else looks at the workbook.
+/// Inserting at many addresses would repeatedly shift the sorted cell vector.
+/// Keep the latest write at each address here so reads see the staged value.
+/// [`StagedCells::flush`] applies the writes when a command needs the complete
+/// workbook or when the transaction commits.
 #[derive(Default)]
-struct StagedCells {
+pub(crate) struct StagedCells {
     writes: BTreeMap<(u32, u32, u32), Option<crate::sheet::Cell>>,
 }
 
 impl StagedCells {
     /// The cell at an address as the transaction so far leaves it.
-    fn current(
-        &self,
-        book: &crate::sheet::Workbook,
+    pub(crate) fn cell<'a>(
+        &'a self,
+        book: &'a crate::sheet::Workbook,
         sheet: u32,
         row: u32,
         column: u32,
-    ) -> Option<crate::sheet::Cell> {
+    ) -> Option<&'a crate::sheet::Cell> {
         match self.writes.get(&(sheet, row, column)) {
-            Some(staged) => staged.clone(),
+            Some(staged) => staged.as_ref(),
             None => book
                 .sheets
                 .get(sheet as usize)
-                .and_then(|worksheet| worksheet.cell(row, column))
-                .cloned(),
+                .and_then(|worksheet| worksheet.cell(row, column)),
         }
     }
 
-    /// Merge every staged write into `book`, in one pass per sheet.
+    /// Apply a single write directly or merge a batch in one pass per sheet.
     fn flush(&mut self, book: &mut crate::sheet::Workbook) {
-        if self.writes.is_empty() {
+        if self.writes.len() == 1
+            && let Some(((sheet, row, column), cell)) = self.writes.pop_first()
+        {
+            if let Some(worksheet) = book.sheets.get_mut(sheet as usize) {
+                match cell {
+                    Some(cell) => worksheet.set(cell),
+                    None => {
+                        worksheet.clear(row, column);
+                    }
+                }
+            }
             return;
         }
         let mut per_sheet: BTreeMap<u32, BTreeMap<(u32, u32), Option<crate::sheet::Cell>>> =
@@ -1002,7 +1034,8 @@ pub(crate) fn stage(
             receipt.replayed = true;
             return Ok(Staged {
                 log: log.clone(),
-                workbook: workbook.cloned(),
+                workbook: None,
+                pending_cells: StagedCells::default(),
                 receipt,
             });
         }
@@ -1095,7 +1128,11 @@ pub(crate) fn stage(
     {
         return Err(refuse("PDF documents accept annotation commands"));
     }
-    let mut staged_workbook = workbook.cloned();
+    // Keep cell-only transactions sparse until commit. The full copy is needed
+    // when a command can read or change the entire workbook.
+    let mut staged_workbook = workbook
+        .filter(|_| !transaction.commands.iter().all(Command::is_cell_write))
+        .cloned();
     let mut pending = StagedCells::default();
     let mut result = ChangeSet {
         replayed: false,
@@ -1118,7 +1155,7 @@ pub(crate) fn stage(
         }
         // Only cell writes may stay staged; every other command reads or
         // changes whole sheets, so the workbook must be current first.
-        if !matches!(command, Command::SetCell { .. } | Command::ClearCell { .. })
+        if !command.is_cell_write()
             && let Some(book) = staged_workbook.as_mut()
         {
             pending.flush(book);
@@ -1340,11 +1377,12 @@ pub(crate) fn stage(
                 }
                 let Some(book) = staged_workbook
                     .as_ref()
+                    .or(workbook)
                     .filter(|book| (sheet as usize) < book.sheets.len())
                 else {
                     return Err(refuse("the typed worksheet does not exist"));
                 };
-                let Some(old) = pending.current(book, sheet, row, column) else {
+                let Some(old) = pending.cell(book, sheet, row, column).cloned() else {
                     return Err(refuse("the cell to clear does not exist"));
                 };
                 // Clearing removes the content. A cell with a look keeps it as a
@@ -1732,7 +1770,7 @@ pub(crate) fn stage(
                 (Change::Restore { target }, Some(target))
             }
             Command::SetCell { sheet, cell } => {
-                let Some(book) = staged_workbook.as_ref() else {
+                let Some(book) = staged_workbook.as_ref().or(workbook) else {
                     return Err(refuse("this document has no typed workbook"));
                 };
                 if (sheet as usize) >= book.sheets.len() {
@@ -1745,8 +1783,8 @@ pub(crate) fn stage(
                     return Err(refuse("numeric cells must contain finite values"));
                 }
                 let address = (sheet, cell.row, cell.column);
-                let old = pending.current(book, sheet, cell.row, cell.column);
-                inverse = Some(match &old {
+                let old = pending.cell(book, sheet, cell.row, cell.column);
+                inverse = Some(match old {
                     Some(old) => Command::SetCell {
                         sheet,
                         cell: old.clone(),
@@ -1761,7 +1799,7 @@ pub(crate) fn stage(
                 // the existing cell's style, and a new cell has the default look.
                 // The caller's own style field is not read (design stage S4).
                 let mut cell = cell;
-                cell.style = old.as_ref().map_or(0, |old| old.style);
+                cell.style = old.map_or(0, |old| old.style);
                 let look = crate::cell_style::look_of_index(&book.styles, cell.style);
                 pending
                     .writes
@@ -1893,11 +1931,12 @@ pub(crate) fn stage(
     }
     if !result.operations.is_empty() {
         history.before = crate::history::fingerprint(log, workbook, &result.operations, &staged);
-        history.after = crate::history::fingerprint(
+        history.after = crate::history::fingerprint_with_pending_cells(
             &staged,
-            staged_workbook.as_ref(),
+            staged_workbook.as_ref().or(workbook),
             &result.operations,
             &staged,
+            (!pending.writes.is_empty()).then_some(&pending),
         );
         history.operations = result.operations.clone();
         if let Some(plan) = plan {
@@ -1944,6 +1983,7 @@ pub(crate) fn stage(
     Ok(Staged {
         log: staged,
         workbook: staged_workbook,
+        pending_cells: pending,
         receipt: result,
     })
 }

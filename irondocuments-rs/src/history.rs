@@ -9,7 +9,7 @@
 //! and reverts every member in reverse order as one new transaction.
 use crate::{
     adf::oplog::{Change, Op, OpLog},
-    command::{Coalesce, Command, Refusal},
+    command::{Coalesce, Command, Refusal, StagedCells},
     doc::Block,
     id::NodeId,
 };
@@ -691,6 +691,17 @@ pub fn fingerprint(
     operations: &[NodeId],
     reference: &OpLog,
 ) -> [u8; 32] {
+    fingerprint_with_pending_cells(log, workbook, operations, reference, None)
+}
+
+/// Fingerprint a workbook whose cell writes are still staged by address.
+pub(crate) fn fingerprint_with_pending_cells(
+    log: &OpLog,
+    workbook: Option<&crate::sheet::Workbook>,
+    operations: &[NodeId],
+    reference: &OpLog,
+    pending_cells: Option<&StagedCells>,
+) -> [u8; 32] {
     // A set, not `contains` on a slice: a transaction of N cell edits would
     // otherwise cost N x log length.
     let wanted: std::collections::HashSet<NodeId> = operations.iter().copied().collect();
@@ -721,7 +732,7 @@ pub fn fingerprint(
             )
         })
         .collect();
-    let base = digest_of(
+    let base = digest_with_pending_cells(
         rest,
         |id| {
             blocks
@@ -730,6 +741,7 @@ pub fn fingerprint(
                 .map(|(_, block)| block)
         },
         workbook,
+        pending_cells,
     );
     if !touches_slides && !touches_notebook && pdf_annotations.is_empty() {
         return base;
@@ -756,6 +768,15 @@ pub(crate) fn digest_of<'a>(
     block_of: impl Fn(NodeId) -> Option<&'a Block>,
     workbook: Option<&crate::sheet::Workbook>,
 ) -> [u8; 32] {
+    digest_with_pending_cells(keys, block_of, workbook, None)
+}
+
+fn digest_with_pending_cells<'a>(
+    keys: std::collections::BTreeSet<Touch>,
+    block_of: impl Fn(NodeId) -> Option<&'a Block>,
+    workbook: Option<&crate::sheet::Workbook>,
+    pending_cells: Option<&StagedCells>,
+) -> [u8; 32] {
     // The digest is SHA-256 over the JSON array of `[key, value]` pairs, the
     // bytes `serde_json` writes for those pairs. They are written straight into
     // one buffer. Building a `Value` for the whole workbook, once per sheet key,
@@ -777,21 +798,26 @@ pub(crate) fn digest_of<'a>(
             Touch::Block(id) => write_json(&mut out, &to_value(&block_of(id))),
             // Conservative: any later edit anywhere in the workbook blocks the
             // undo of a structural edit, because positions have shifted.
-            Touch::Sheet(_) => out.extend_from_slice(
-                canonical.get_or_insert_with(|| canonical_workbook_json(workbook)),
-            ),
+            Touch::Sheet(_) => {
+                debug_assert!(pending_cells.is_none());
+                out.extend_from_slice(
+                    canonical.get_or_insert_with(|| canonical_workbook_json(workbook)),
+                );
+            }
             // Fingerprinted by `fingerprint`, which removes these keys first.
             Touch::Slide(_) | Touch::Notebook | Touch::PdfAnnotation(_) => {
                 out.extend_from_slice(b"null")
             }
-            Touch::Cell(sheet, row, column) => write_json(
-                &mut out,
-                &to_value(
-                    &workbook
-                        .and_then(|book| book.sheets.get(sheet as usize))
+            Touch::Cell(sheet, row, column) => {
+                let cell = workbook.and_then(|book| match pending_cells {
+                    Some(cells) => cells.cell(book, sheet, row, column),
+                    None => book
+                        .sheets
+                        .get(sheet as usize)
                         .and_then(|sheet| sheet.cell(row, column)),
-                ),
-            ),
+                });
+                write_json(&mut out, &to_value(&cell));
+            }
         }
         out.push(b']');
     }

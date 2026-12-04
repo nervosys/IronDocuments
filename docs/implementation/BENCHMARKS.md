@@ -27,8 +27,8 @@ rendered table; workbooks are no longer seeded (they have no editable display bl
 is lazy. (2) Log replay merges cell edits in one pass (`Sheet::apply_batch`) instead of a memmove per cell.
 
 ## Remaining known costs
-- A single scattered `Sheet::set` is O(cells) (~3 ms at 1M). The batch benchmark
-  also pays for per-transaction workbook and log cloning, sorting cell writes,
+- A single scattered `Sheet::set` is O(cells) (~3 ms at 1M). The batch run
+  above included per-transaction workbook and log cloning, sorting cell writes,
   and `Editor::state()` serializing the whole workbook as JSON.
 - Reopening a 1M-cell file takes ~8 s. No budget exists yet to judge it.
 - Not measured: 10M cells, memory high-water during edits, incremental recalculation, WASM.
@@ -43,15 +43,34 @@ The timed call is `Editor::execute` with trusted agent authority and one
 The benchmark prepares the request and opens the workbook before starting
 the timer. Each edit uses the previous receipt's revision.
 
+### Baseline
+
 | Numeric cells | Total with formulas | First run, median (range) | Second run, median (range) | Proposed latency target |
 |---:|---:|---:|---:|---:|
 | 100,000 | 101,000 | 66.5 ms (51.3–110.1) | 37.1 ms (32.3–56.7) | < 50 ms |
 | 1,000,000 | 1,010,000 | 607.6 ms (209.4–1,088.2) | 816.3 ms (349.0–1,013.1) | < 250 ms |
 
 The 100k median crossed the proposed target between runs. The 1M median
-exceeded its target in both runs. These measurements establish a desktop
-baseline for the transaction executor. Process memory and latency on the
-other reference devices still need measurement.
+exceeded its target in both runs.
+
+### After staging cell writes by address
+
+The executor now holds cell-only writes by address until validation and
+history recording succeed. A single write uses the worksheet's sorted cell
+index. Both runs used the same desktop, fixtures, and release profile.
+
+| Numeric cells | First run, median (range) | Second run, median (range) |
+|---:|---:|---:|
+| 100,000 | 0.144 ms (0.102–0.218) | 0.137 ms (0.110–0.770) |
+| 1,000,000 | 0.138 ms (0.108–0.328) | 0.174 ms (0.128–0.318) |
+
+Both workloads met their proposed latency targets in both runs. The
+measurements cover the direct executor on the Windows reference desktop.
+Process memory and latency on the other reference devices still need measurement.
+
+The separate million-cell replay benchmark applied 10,000 edits in 41.7 s,
+saved in 4.0 s, and reopened the native workbook in 1.4 s. The edit timing
+includes an `Editor::state()` call per batch.
 
 From `irondocuments-rs`, set `IRON_BENCH_CELLS` to `100000` or `1000000`
 and run the isolated benchmark.

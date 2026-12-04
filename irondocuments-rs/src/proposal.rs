@@ -453,14 +453,11 @@ pub fn accept(
             outcome: ProposalOutcome::Accepted { transaction },
         },
     );
-    *log = staged.log;
-    if let (Some(destination), Some(updated)) = (workbook, staged.workbook) {
-        *destination = updated;
-    }
+    let changes = staged.commit(log, workbook);
     Ok(Acceptance {
         proposal: id,
         transaction,
-        changes: staged.receipt,
+        changes,
     })
 }
 

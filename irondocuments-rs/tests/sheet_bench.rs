@@ -288,7 +288,7 @@ fn single_cell_transaction() {
     assert_eq!(editor.revision(), revision);
     samples.sort_by(f64::total_cmp);
     println!(
-        "single SetCell on {cell_count} cells: median {:.1} ms (range {:.1}–{:.1} ms, {} samples)",
+        "single SetCell on {cell_count} cells: median {:.3} ms (range {:.3}–{:.3} ms, {} samples)",
         samples[samples.len() / 2],
         samples[0],
         samples[samples.len() - 1],

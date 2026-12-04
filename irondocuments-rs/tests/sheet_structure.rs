@@ -278,6 +278,45 @@ fn a_transaction_with_a_refused_sheet_edit_applies_none_of_it() {
 }
 
 #[test]
+fn a_cell_batch_sees_staged_clears_and_preserves_undo() {
+    let mut editor = open(&book());
+    let before = editor.state();
+    let clear = Command::ClearCell {
+        sheet: 0,
+        row: 1,
+        column: 0,
+    };
+    let set = Command::SetCell {
+        sheet: 1,
+        cell: Cell::new(4, 0, Value::Number(12.0)),
+    };
+
+    let refusal = attempt(&mut editor, vec![clear.clone(), set.clone(), clear.clone()])
+        .expect_err("the second clear sees the cell as absent");
+    assert!(
+        refusal.contains("cell to clear does not exist"),
+        "{refusal}"
+    );
+    assert_eq!(editor.state(), before);
+
+    let edit = run(&mut editor, vec![clear, set]);
+    assert_eq!(edit.changed_cells, [(0, 1, 0), (1, 4, 0)]);
+    let edited = workbook_of(&editor);
+    assert!(edited.sheets[0].cell(1, 0).is_none());
+    assert_eq!(
+        edited.sheets[1].cell(4, 0).unwrap().value,
+        Value::Number(12.0),
+    );
+
+    let after = state(&editor);
+    let transaction = edit.transaction.unwrap();
+    undo(&mut editor, transaction);
+    assert_eq!(state(&editor), before["workbook"]);
+    redo(&mut editor, transaction);
+    assert_eq!(state(&editor), after);
+}
+
+#[test]
 fn undo_and_redo_restore_each_sheet_edit_exactly() {
     let mut editor = open(&rich_book());
     let original = state(&editor);

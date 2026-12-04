@@ -11,7 +11,7 @@ use crate::session::Session;
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!(
-        "{}/../../tests/fixtures/{name}",
+        "{}/../../tests/cross_surface/{name}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()

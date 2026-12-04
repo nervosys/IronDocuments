@@ -44,7 +44,10 @@ fn part(bytes: &[u8], name: &str) -> String {
 
 #[test]
 fn the_imported_deck_keeps_its_titles_text_and_notes() {
-    let path = format!("{}/tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/tests/cross_surface/deck.pptx",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let source = Document::open(&std::fs::read(path).unwrap())
         .unwrap()
         .semantic_view()

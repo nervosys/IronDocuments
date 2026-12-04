@@ -13,7 +13,7 @@ use std::path::Path;
 use support::{Cli, Mcp, Scratch, Surface};
 
 fn deck() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deck.pptx")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cross_surface/deck.pptx")
 }
 
 fn request(base: &Value, commands: Value) -> Value {

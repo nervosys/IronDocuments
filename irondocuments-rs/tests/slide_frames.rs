@@ -8,7 +8,10 @@ use irondocuments::editing::{self, Editor};
 use serde_json::{Value, json};
 
 fn deck() -> Editor {
-    let path = format!("{}/tests/fixtures/deck.pptx", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/tests/cross_surface/deck.pptx",
+        env!("CARGO_MANIFEST_DIR")
+    );
     Editor::open(&std::fs::read(path).unwrap(), Some("deck.pptx")).unwrap()
 }
 

@@ -7078,7 +7078,7 @@ mod interaction_tests {
     fn deck_with_a_box() -> Window {
         let mut w = window();
         w.app.open_path(&format!(
-            "{}/../../tests/fixtures/deck.pptx",
+            "{}/../../tests/cross_surface/deck.pptx",
             env!("CARGO_MANIFEST_DIR")
         ));
         w.draw();
@@ -7237,7 +7237,7 @@ mod interaction_tests {
     fn the_slides_tab_lists_a_deck_and_a_click_shows_that_slide() {
         let mut w = window();
         let path = format!(
-            "{}/../../tests/fixtures/deck.pptx",
+            "{}/../../tests/cross_surface/deck.pptx",
             env!("CARGO_MANIFEST_DIR")
         );
         w.app.open_path(&path);
@@ -7257,7 +7257,7 @@ mod interaction_tests {
     fn slide_buttons_add_move_and_delete_and_undo_reverts_each() {
         let mut w = window();
         let path = format!(
-            "{}/../../tests/fixtures/deck.pptx",
+            "{}/../../tests/cross_surface/deck.pptx",
             env!("CARGO_MANIFEST_DIR")
         );
         w.app.open_path(&path);
@@ -7299,7 +7299,7 @@ mod interaction_tests {
     fn the_slides_tab_edits_notes_and_title_as_one_undo_step_each() {
         let mut w = window();
         let path = format!(
-            "{}/../../tests/fixtures/deck.pptx",
+            "{}/../../tests/cross_surface/deck.pptx",
             env!("CARGO_MANIFEST_DIR")
         );
         w.app.open_path(&path);
@@ -7337,7 +7337,7 @@ mod interaction_tests {
     fn the_slide_show_fills_the_window_and_the_keys_run_it() {
         let mut w = window();
         let path = format!(
-            "{}/../../tests/fixtures/deck.pptx",
+            "{}/../../tests/cross_surface/deck.pptx",
             env!("CARGO_MANIFEST_DIR")
         );
         w.app.open_path(&path);
@@ -7566,7 +7566,7 @@ mod interaction_tests {
     fn automation_clicks_like_a_person_and_reports_what_happened() {
         let mut w = window();
         let path = format!(
-            "{}/../../tests/fixtures/deck.pptx",
+            "{}/../../tests/cross_surface/deck.pptx",
             env!("CARGO_MANIFEST_DIR")
         );
         w.app.open_path(&path);

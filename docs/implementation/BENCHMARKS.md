@@ -167,6 +167,32 @@ Dominant remaining costs (measured):
 
 Not done: the 1M compaction row still misses its budget by about 10 s on this machine. The per-transaction copy of the workbook (`workbook.cloned()` in `stage`, about 70 ms at 1M) and the two full-log revision digests per transaction (about 30 ms each at 10k operations) were measured and are small compared with the above; they were not changed. Not measured: low-ref, memory high-water during edits and compaction.
 
+## Million-cell compaction recovery check (2026-12-04)
+
+The recovery check compares typed workbooks before building JSON. If the
+typed values differ, it uses the existing JSON comparison. Workbook layout,
+styles, search, history, and undo/redo are checked before compaction returns.
+`Editor::state()` inserts its generated workbook JSON directly into the
+response, avoiding a second tree of cell values.
+
+The Windows release benchmark keeps 10 of 70 transactions and times the
+build and recovery check together. The fixture now reads `Editor::revision()`
+when preparing transactions. Fixture preparation is outside the timer.
+The input and output were 7,798,963 and 7,776,119 bytes. Every run dropped
+60 transactions.
+
+The comparison used the same harness in optimized, baseline, optimized order.
+User CPU time includes fixture preparation and compaction.
+
+| Build | Compaction wall time | Benchmark user CPU time |
+|---|---:|---:|
+| Baseline (`f347922`) | 124.94 s | 98.67 s |
+| Typed workbook comparison and direct state JSON insertion | 90.12 s, 78.68 s | 64.78 s, 65.64 s |
+
+The optimized runs used 28–37% less compaction wall time in this comparison.
+Both exceeded the 60 s target. A separate instrumented baseline took
+154.19 s. Across those two baseline runs, search comparison took 34–38 s.
+
 ## Worksheet add, remove and rename on a million cells
 
 One run, release build, `cargo test --release --test sheet_structure timing_on_a_million_cells -- --ignored --nocapture`, timed through `execute_with_workbook` on a 1000 x 1000 numeric sheet plus a small sheet, one transaction each:

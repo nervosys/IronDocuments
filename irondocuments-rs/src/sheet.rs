@@ -163,7 +163,7 @@ impl ImportNotes {
 }
 
 /// A workbook: the sheets, plus the names that span them.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Workbook {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sheets: Vec<Sheet>,
@@ -236,7 +236,7 @@ pub fn trim_row_heights(heights: &mut Vec<f64>) {
 }
 
 /// One worksheet.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
     pub name: String,
     /// Non-empty cells, sorted by `(row, column)`. See the module docs.
@@ -650,7 +650,7 @@ impl Range {
 }
 
 /// A named reference, such as `Tax_Rate` standing for `Rates!$B$2`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DefinedName {
     pub name: String,
     /// The formula the name expands to, verbatim.

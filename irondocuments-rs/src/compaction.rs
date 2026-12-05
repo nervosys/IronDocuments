@@ -596,12 +596,16 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
         None
     };
     if let (Some(book_before), Some(book_after)) = (&workbook_before, &workbook_after) {
-        let a = serde_json::to_value(book_before).map_err(|e| fail(e.to_string()))?;
-        let b = serde_json::to_value(book_after).map_err(|e| fail(e.to_string()))?;
-        if a != b {
-            return Err(fail(
-                "the workbook differs, layout or merges included".into(),
-            ));
+        // Equal typed workbooks need no JSON trees. Use the serialized view
+        // on a mismatch (for example, when both workbooks hold NaN).
+        if book_before != book_after {
+            let a = serde_json::to_value(book_before).map_err(|e| fail(e.to_string()))?;
+            let b = serde_json::to_value(book_after).map_err(|e| fail(e.to_string()))?;
+            if a != b {
+                return Err(fail(
+                    "the workbook differs, layout or merges included".into(),
+                ));
+            }
         }
         // The JSON form leaves styles out, so they are compared by digest: the
         // table, every sheet's runs and every cell's look.
@@ -696,9 +700,12 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     // Editor state other than revision and history, and the surviving history.
     let editor_before = Editor::open(source, None)?;
     let mut editor_after = Editor::open(compacted, None)?;
-    let state_before = editor_before.state();
-    let state_after = editor_after.state();
-    let differing = differing_keys(&state_before, &state_after);
+    let state_before = editor_before.state_without_workbook();
+    let state_after = editor_after.state_without_workbook();
+    let mut differing = differing_keys(&state_before, &state_after);
+    if !same_editor_workbook(&editor_before, &editor_after) {
+        differing.push("workbook".into());
+    }
     if !differing.is_empty() {
         return Err(fail(format!(
             "the editor state differs apart from revision and history ({differing:?})"
@@ -737,7 +744,11 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
                 "commands": [{"command": "redo", "transaction": transaction}]
             });
             run_history(&mut editor_after, &redo, "redo")?;
-            if !same_content(&state_after, &editor_after.state()) {
+            let redone = editor_after.state_without_workbook();
+            if state_after["blocks"] != redone["blocks"]
+                || state_after["sections"] != redone["sections"]
+                || !same_editor_workbook(&editor_before, &editor_after)
+            {
                 return Err(fail(
                     "undo then redo of the newest kept edit changed the content".into(),
                 ));
@@ -757,8 +768,7 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
 }
 
 /// The keys, other than revision and history, whose values differ between two
-/// states. Compared in place: a state holds the whole workbook, and copying it
-/// to compare it would cost as much as the check.
+/// editor states. The workbook is checked separately.
 fn differing_keys(before: &serde_json::Value, after: &serde_json::Value) -> Vec<String> {
     let skipped = |key: &str| key == "revision" || key == "history";
     let (Some(a), Some(b)) = (before.as_object(), after.as_object()) else {
@@ -775,12 +785,18 @@ fn differing_keys(before: &serde_json::Value, after: &serde_json::Value) -> Vec<
         .collect()
 }
 
-/// Whether two states hold the same blocks, sections and workbook, compared in
-/// place (see [`differing_keys`]).
-fn same_content(before: &serde_json::Value, after: &serde_json::Value) -> bool {
-    ["blocks", "sections", "workbook"]
-        .iter()
-        .all(|key| before[*key] == after[*key])
+/// The workbook part of editor state, including resolved cell and run styles.
+/// Typed equality avoids rendering every cell to JSON on the common path.
+fn same_editor_workbook(before: &Editor, after: &Editor) -> bool {
+    match (before.state_workbook(), after.state_workbook()) {
+        (Some(before), Some(after)) => {
+            before == after
+                || crate::cell_style::workbook_json(before)
+                    == crate::cell_style::workbook_json(after)
+        }
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// Apply a history command to `editor` as the user, refusing with its reason.

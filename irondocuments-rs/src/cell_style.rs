@@ -359,7 +359,7 @@ impl std::error::Error for StyleError {}
 /// Each component list (fonts, fills, borders) and the look list grow only by
 /// appending, so an index never changes once given. A refused intern changes
 /// nothing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyleTable {
     fonts: Vec<Font>,
     font_ids: HashMap<Font, u32>,

@@ -186,6 +186,22 @@ impl Editor {
     }
 
     pub fn state(&self) -> serde_json::Value {
+        let mut state = self.state_without_workbook();
+        if let Some(workbook) = self.state_workbook() {
+            // workbook_json already returns a Value. Insert it directly so
+            // json! does not serialize every cell into a second tree.
+            state["workbook"] = crate::cell_style::workbook_json(workbook);
+        }
+        state
+    }
+
+    pub(crate) fn state_workbook(&self) -> Option<&Workbook> {
+        self.workbook
+            .as_ref()
+            .filter(|_| self.log.pdf_pages().is_none())
+    }
+
+    pub(crate) fn state_without_workbook(&self) -> serde_json::Value {
         if let Some(pages) = self.log.pdf_pages() {
             return serde_json::json!({
                 "transaction_schema": 2,
@@ -209,7 +225,7 @@ impl Editor {
             .first()
             .map(|section| section.blocks.clone())
             .unwrap_or_default();
-        let mut state = serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","set_style","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{{let mut commands=vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"];if self.log.slide_base().is_some(){commands.extend(["add_slide","duplicate_slide","remove_slide","move_slide","set_slide_title","set_slide_notes","place_frame"]);}commands}},"blocks":first,"sections":sections,"workbook":self.workbook.as_ref().map(crate::cell_style::workbook_json),"scope":"typed workbook cells, or every prose section's blocks (insert_block takes an optional section)"});
+        let mut state = serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","set_style","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{{let mut commands=vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"];if self.log.slide_base().is_some(){commands.extend(["add_slide","duplicate_slide","remove_slide","move_slide","set_slide_title","set_slide_notes","place_frame"]);}commands}},"blocks":first,"sections":sections,"workbook":null,"scope":"typed workbook cells, or every prose section's blocks (insert_block takes an optional section)"});
         if let Some(notebook) = self.notebook() {
             state["notebook"] = serde_json::json!(notebook);
             if let Some(commands) = state["commands"].as_array_mut() {

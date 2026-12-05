@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Compaction cost at two sizes: a 100,000-operation prose log and a 1,000,000-cell
 //! workbook. Ignored by default. The prose history is built in bulk through
-//! `Editor::append_replacements`; the workbook history still goes through the real
-//! executor, which takes minutes in release. Run with:
+//! `Editor::append_replacements`; the workbook history goes through the real
+//! executor. Run with:
 //!
 //! `cargo test --release --test compaction_bench -- --ignored --nocapture`
 //!
@@ -164,7 +164,6 @@ fn workbook_of_one_million_cells() {
 
     // 60 single-cell transactions and 10 structural edits.
     for step in 0..70u32 {
-        let state = editor.state();
         let command = if step % 7 == 6 {
             Command::StructuralEdit {
                 restore_looks: Vec::new(),
@@ -184,7 +183,7 @@ fn workbook_of_one_million_cells() {
                 cell: Cell::new(step, 3, CellValue::Number(f64::from(step) * 7.0)),
             }
         };
-        let value = json!({"base_revision": state["revision"], "commands": [command]});
+        let value = json!({"base_revision": editor.revision(), "commands": [command]});
         let request = editing::request(&value, AGENT_ACTOR, u64::from(step) * 10 + 10).unwrap();
         editor
             .execute(

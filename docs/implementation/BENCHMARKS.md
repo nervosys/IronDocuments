@@ -79,6 +79,68 @@ and run the isolated benchmark.
 cargo test --locked --release --test sheet_bench single_cell_transaction -- --ignored --exact --nocapture
 ```
 
+## Spreadsheet scaling through ten million cells
+
+One Windows reference desktop release run per size and workload. Each fixture
+has one sheet with ten numeric columns and one `SUM` formula every ten rows.
+The workload sizes count numeric cells separately from formulas.
+
+### Native ADF lifecycle
+
+The benchmark builds a native ADF fixture, opens it through `Editor`, applies
+five edits to existing cells, and saves to memory. It then reopens the typed
+workbook with `AdfDoc`, replays the edits, and checks the exact cell count,
+edited values, and an original formula. The working-set row covers the whole
+process, including fixture construction, and uses the Windows process peak
+working-set counter sampled every 200 ms while the process runs.
+
+| Measure | 100k numeric | 1M numeric | 10M numeric |
+|---|---:|---:|---:|
+| Cells reopened, including formulas | 101,000 | 1,010,000 | 10,100,000 |
+| Fixture build | 24.5 ms | 183.0 ms | 2.99 s |
+| ADF fixture encode | 244.7 ms | 1.78 s | 24.10 s |
+| Editor open | 251.9 ms | 3.11 s | 34.38 s |
+| Single `SetCell` median | 0.050 ms | 0.051 ms | 0.046 ms |
+| Single `SetCell` range | 0.043–8.654 ms | 0.042–89.470 ms | 0.044–1,426.974 ms |
+| ADF save to memory | 0.4 ms | 3.1 ms | 70.8 ms |
+| Typed reopen and replay | 50.4 ms | 617.3 ms | 6.05 s |
+| Saved ADF bytes | 445,245 | 4,362,696 | 43,920,706 |
+| Benchmark peak working set | 52.1 MiB | 465.5 MiB | 4,586.9 MiB |
+
+The release support limit and the edit-only process memory budget remain open.
+
+### Sheet model and XLSX export
+
+`sheet_scaling` applies 10,000 deterministic `Sheet::set` calls before the
+lookup, recalculation, row edit, and export timings. Some calls insert cells
+into the middle of the sorted sheet. The fixture initializes formula caches
+to zero. Recalculation evaluated all 111,000 formulas across the three runs
+with no unparsed formulas, cycles, or unsupported functions.
+
+| Measure | 100k numeric | 1M numeric | 10M numeric |
+|---|---:|---:|---:|
+| Sequential `Sheet::set` build | 14.7 ms | 384.1 ms | 3.60 s |
+| 10,000 scattered `Sheet::set` calls | 268.4 ms | 57.01 s | 693.85 s |
+| 100,000 cell lookups | 31.8 ms | 228.2 ms | 696.7 ms |
+| Recalculate all formulas | 11.2 ms | 224.5 ms | 2.89 s |
+| Insert a row at the top | 16.0 ms | 454.1 ms | 4.31 s |
+| Delete a row at the top | 14.3 ms | 272.9 ms | 3.77 s |
+| XLSX export | 126.3 ms | 1.20 s | 15.17 s |
+| Exported XLSX bytes | 4,536,921 | 44,737,209 | 456,757,759 |
+| Occupied cell slots and owned strings, bytes | 11,825,506 | 113,823,954 | 1,133,707,202 |
+| Benchmark peak working set | 20.3 MiB | 243.2 MiB | 2,407.7 MiB |
+
+XLSX timings cover the writer. The [support matrix](SUPPORT_MATRIX.md#support-table)
+records the XLSX reader's per-sheet and ZIP-member limits.
+
+Run each case from `irondocuments-rs` with `IRON_BENCH_CELLS` set to `100000`,
+`1000000`, or `10000000`.
+
+```sh
+cargo test --locked --release --test sheet_bench native_workbook_lifecycle -- --ignored --exact --nocapture
+cargo test --locked --release --test sheet_bench sheet_scaling -- --ignored --exact --nocapture
+```
+
 # Persistence costs (measured 2026-11-04)
 
 Release build, `cargo test --release --test persistence_bench -- --ignored --nocapture`, median of 3 runs per step,

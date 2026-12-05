@@ -30,12 +30,14 @@ before release; desktop-ref numbers alone prove nothing about low memory.
 | Save (ADF) | < 2 s | < 10 s | 8.3 s | met, tight |
 | Reopen + replay | < 2 s | < 5 s | 2.45 s (was 5.3 to 8.4 s; the workbook layout on open is now deferred) | 1M met, one run |
 | xlsx export | < 1 s | < 5 s | 1.5 s | met |
-| In-memory size | <= 120 B/cell | <= 120 B/cell | 104 B/cell | met |
+| In-memory size | <= 120 B/cell | <= 120 B/cell | 112 B per inline `Cell` slot on Windows x64 | Inline slot measured. The estimate for populated slots and owned strings is in the scaling results. |
 
-Peak process memory during edits still needs measurement. The proposed target
-is at most three times the in-memory workbook size. The 1M-cell workload is
-a reference measurement. The supported spreadsheet size remains an open
-release decision, and 10M cells still needs measurement.
+The native ADF benchmark covers 100k, 1M, and 10M populated numeric cells.
+The 1M run peaked at 465.5 MiB of working set across fixture creation, open,
+edit, save, and reopen. The proposed edit-only process memory target remains
+three times the in-memory workbook size and needs its own measurement. The
+supported spreadsheet size remains an open release decision.
+[Spreadsheet scaling results](BENCHMARKS.md#spreadsheet-scaling-through-ten-million-cells)
 
 ## Document budgets (prose, slides, PDF)
 

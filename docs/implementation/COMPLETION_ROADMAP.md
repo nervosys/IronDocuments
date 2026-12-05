@@ -432,7 +432,10 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       length of the text.
       Excel was not available here: its side of each choice is its documented
       behaviour, not a run.
-- [ ] Benchmarks at 100k / 1M / 10M populated cells; publish limits.
+- [x] Benchmark 100k, 1M, and 10M populated numeric cells on the Windows
+      reference desktop. [Spreadsheet scaling results](BENCHMARKS.md#spreadsheet-scaling-through-ten-million-cells)
+      include native ADF lifecycle, sheet-model operations, XLSX export, and
+      peak process working set. The v1 spreadsheet size decision remains open.
 - [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
 - [x] Number formats `@` (text) and scientific (`0.00E+00`, `0.0E+0`, `##0.0E+0`) on
       ODS import, ODS export and `TEXT`, with a bare `#` (`TEXT(0.5,"#")` is "1"). Checked

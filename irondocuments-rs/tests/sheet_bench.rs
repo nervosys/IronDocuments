@@ -120,7 +120,14 @@ fn sheet_scaling() {
     let start = Instant::now();
     let report = recalculate(&mut wb);
     step("(4) recalculate", start);
-    println!("    report={report:?}");
+    println!(
+        "    evaluated={} disagreements={} unparsed={} cycles={} unsupported={}",
+        report.evaluated,
+        report.disagreements.len(),
+        report.unparsed.len(),
+        report.cycles.len(),
+        report.unsupported.len()
+    );
 
     // (5) Worst-case shift: insert one row at the top.
     let start = Instant::now();
@@ -239,7 +246,6 @@ fn replay_of_scattered_edits() {
 #[test]
 #[ignore]
 fn single_cell_transaction() {
-    use irondocuments::command::{Command, EditAuthority, Transaction};
     use irondocuments::editing::Editor;
 
     let rows = (benchmark_cells() / COLS as u64) as u32;
@@ -252,6 +258,77 @@ fn single_cell_transaction() {
     };
     let bytes = xlsx(&workbook).expect("xlsx");
     let mut editor = Editor::open(&bytes, Some("single-cell.xlsx")).expect("open benchmark");
+    measure_cell_transactions(&mut editor, rows / 2, cell_count);
+}
+
+/// The native file lifecycle at the same sizes as the sheet-model benchmark.
+/// Keep the original generated workbook out of the open and edit measurements.
+#[test]
+#[ignore = "benchmark: run in release with --ignored --nocapture"]
+fn native_workbook_lifecycle() {
+    use irondocuments::adf::{AdfDoc, AdfWriter};
+    use irondocuments::doc::SemanticDoc;
+    use irondocuments::editing::Editor;
+    use irondocuments::sheet_edit::MAX_ROWS;
+
+    let rows = u32::try_from(benchmark_cells() / u64::from(COLS)).expect("worksheet row limit");
+    assert!((1..=MAX_ROWS).contains(&rows), "worksheet row limit");
+    let start = Instant::now();
+    let book = Workbook {
+        sheets: vec![build_sheet(rows)],
+        ..Workbook::default()
+    };
+    step("native fixture build", start);
+    let cells = book.cell_count();
+    assert_eq!(cells, (rows * COLS + rows.div_ceil(10)) as usize);
+
+    let start = Instant::now();
+    let input = AdfWriter::new().write_workbook(&book, &SemanticDoc::default(), "adf");
+    step("native fixture encode", start);
+    println!("    native_input_bytes={}", input.len());
+    drop(book);
+
+    let start = Instant::now();
+    let mut editor = Editor::open(&input, Some("scale.adf")).expect("open benchmark");
+    step("native editor open", start);
+    drop(input);
+    let edited_row = rows / 2;
+    measure_cell_transactions(&mut editor, edited_row, cells);
+
+    let start = Instant::now();
+    let saved = editor.save("scale.adf").expect("save edited workbook");
+    step("native save", start);
+    println!("    native_saved_bytes={}", saved.len());
+    drop(editor);
+
+    let start = Instant::now();
+    let workbook = AdfDoc::open(&saved)
+        .and_then(|adf| adf.workbook())
+        .expect("reopen and replay typed workbook");
+    step("native reopen and replay", start);
+    assert_eq!(workbook.cell_count(), cells);
+    let sheet = &workbook.sheets[0];
+    for column in 0..5 {
+        assert_eq!(
+            sheet.cell(edited_row, column).unwrap().value,
+            Value::Number(-1.0)
+        );
+    }
+    assert_eq!(
+        sheet.cell(0, COLS).unwrap().formula.as_deref(),
+        Some("SUM(A1:J1)")
+    );
+    assert!(sheet.cell(rows - 1, COLS - 1).is_some());
+    println!("    native_reopened_cells={}", workbook.cell_count());
+}
+
+fn measure_cell_transactions(
+    editor: &mut irondocuments::editing::Editor,
+    row: u32,
+    cell_count: usize,
+) {
+    use irondocuments::command::{Command, EditAuthority, Transaction};
+
     let actor = editor.agent_actor();
     let authority = EditAuthority {
         actor: actor.id,
@@ -259,7 +336,6 @@ fn single_cell_transaction() {
     };
     let mut revision = editor.revision();
 
-    let row = rows / 2;
     let mut samples = [0.0; 5];
     for (index, elapsed_ms) in samples.iter_mut().enumerate() {
         let column = index as u32;

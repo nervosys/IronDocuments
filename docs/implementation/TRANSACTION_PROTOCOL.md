@@ -93,6 +93,22 @@ time of the whole benchmark process on the same desktop.
 User CPU time fell by about 25% for the full benchmark, including fixture
 construction, encoding, and hashing.
 
+#### Native SHA-256
+
+Native builds hash with RustCrypto SHA-256. The WASM build uses the portable
+implementation. The digest tests compare both backends across block and
+padding boundaries.
+
+Paired release runs on the Windows reference desktop used the same
+100,000-operation fixture and 14,488,878-byte physical log. Wall-clock rows
+report the median of five samples per run. User CPU covers the full benchmark.
+
+| Measure | Portable SHA-256, two runs | Native SHA-256, two runs |
+|---|---:|---:|
+| Physical log hash | 122.5 ms, 80.6 ms | 63.2 ms, 20.1 ms |
+| Revision read after one edit | 249.7 ms, 226.9 ms | 161.7 ms, 168.5 ms |
+| Benchmark user CPU time | 3.328 s, 3.266 s | 2.984 s, 2.969 s |
+
 ## Preview, inspect, commit
 
 1. Read the current blocks or workbook and retain the full revision.

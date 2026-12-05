@@ -710,11 +710,10 @@ file, is still future work.
 claim.** It does not encrypt, sign, or derive keys, so no FIPS 140-3 validated
 module is in use and none is required.
 
-It does now hash with SHA-256, a FIPS 180-4 approved algorithm — but the
-implementation is the crate's own, not a validated module. Approved algorithm
-is not the same as validated implementation. Where a validated module is
-mandated, this does not satisfy SC-13 by itself; the digests are verifiable
-against published vectors, and the tests run them.
+The product hashes with SHA-256, an algorithm specified in FIPS 180-4.
+Native builds use RustCrypto and WebAssembly uses the crate's portable
+implementation. The tests verify digests against published vectors.
+Where a validated module is mandated, this does not satisfy SC-13 by itself.
 
 ### Agent file access — **fixed**
 

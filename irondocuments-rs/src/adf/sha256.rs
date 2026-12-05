@@ -7,20 +7,32 @@
 //! which offers neither: FNV is a hash-table function, and 64 bits falls to a
 //! generic birthday search regardless of the mixing.
 //!
-//! Implemented here rather than pulled in, on the same grounds as the crate's
-//! inflate, base64, XML and JSON-RPC: the default dependency set is three
-//! crates and the wasm blob is measured. SHA-256 is a fixed, fully specified
-//! function with published vectors, so correctness is *testable* rather than
-//! trusted — the tests below run the FIPS 180-4 examples, the empty input, a
-//! multi-block input, and every length either side of the 55/56/64-byte
-//! padding boundaries, which is where implementations actually break.
+//! Native builds use RustCrypto SHA-256, also used by the vendored ontology
+//! crate. WebAssembly builds use the portable routine below. The tests
+//! cover the published vectors and compare the two backends across block
+//! and padding boundaries.
 //!
 //! It hashes public content: no key, no nonce, no secret-dependent branch, so
 //! constant-time behaviour is not a requirement here. Do not reuse this for
 //! HMAC or password hashing without revisiting that.
 
+/// The digest of `bytes`, as 32 bytes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+
+    Sha256::digest(bytes).into()
+}
+
+/// The digest of `bytes`, as 32 bytes.
+#[cfg(target_arch = "wasm32")]
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    portable_sha256(bytes)
+}
+
 /// Round constants: first 32 bits of the fractional parts of the cube roots of
 /// the first 64 primes.
+#[cfg(any(target_arch = "wasm32", test))]
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -34,12 +46,13 @@ const K: [u32; 64] = [
 
 /// Initial state: first 32 bits of the fractional parts of the square roots of
 /// the first 8 primes.
+#[cfg(any(target_arch = "wasm32", test))]
 const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-/// The digest of `bytes`, as 32 bytes.
-pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+#[cfg(any(target_arch = "wasm32", test))]
+fn portable_sha256(bytes: &[u8]) -> [u8; 32] {
     let mut h = H0;
 
     // Whole 64-byte blocks straight from the input.
@@ -88,6 +101,7 @@ pub fn sha256_u64(bytes: &[u8]) -> u64 {
     u64::from_be_bytes(eight)
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
 fn compress(h: &mut [u32; 8], block: &[u8]) {
     debug_assert_eq!(block.len(), 64);
     let mut w = [0u32; 64];
@@ -154,6 +168,16 @@ pub fn hex(digest: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_and_portable_digests_agree_at_block_boundaries() {
+        let bytes: Vec<u8> = (0..8194).map(|i| (i as u8).wrapping_mul(31)).collect();
+        for len in (0..=130).chain([1024, 8193]) {
+            let input = &bytes[1..1 + len];
+            assert_eq!(sha256(input), portable_sha256(input), "length {len}");
+        }
+    }
 
     /// FIPS 180-4 B.1: one-block message.
     #[test]

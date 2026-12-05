@@ -84,20 +84,51 @@ pub struct Item {
 }
 
 pub fn items(log: &OpLog) -> Vec<Item> {
-    log.ops()
-        .filter_map(|op| {
-            if let Change::Transaction { entry } = &op.change {
-                Some(Item {
-                    id: op.id,
-                    actor: op.author,
-                    timestamp: op.timestamp,
-                    action: entry.action.clone(),
-                    operations: entry.operations.clone(),
-                    active: active(log, op.id),
-                    unit: entry.coalesce.as_ref().map(|grouping| grouping.unit),
-                })
-            } else {
-                None
+    let transactions: Vec<_> = log
+        .ops()
+        .filter_map(|op| match &op.change {
+            Change::Transaction { entry } => Some((op, entry)),
+            _ => None,
+        })
+        .collect();
+    let mut latest = HashMap::new();
+    for (op, entry) in &transactions {
+        match entry.action {
+            Action::Edit => {}
+            Action::Undo { transaction } => {
+                latest.insert(transaction, (op.id, false));
+            }
+            Action::Redo { transaction } => {
+                latest.insert(transaction, (op.id, true));
+            }
+        }
+    }
+    // An undo or redo targeting any edit in a unit also applies to all of
+    // its members. Compare operation ids so the last action in log order wins.
+    let mut latest_by_unit = HashMap::new();
+    for (op, entry) in &transactions {
+        if let (Action::Edit, Some(group), Some(&action)) =
+            (&entry.action, &entry.coalesce, latest.get(&op.id))
+        {
+            let latest = latest_by_unit.entry(group.unit).or_insert(action);
+            *latest = (*latest).max(action);
+        }
+    }
+    transactions
+        .into_iter()
+        .map(|(op, entry)| {
+            let unit = entry.coalesce.as_ref().map(|grouping| grouping.unit);
+            let latest_action = latest
+                .get(&op.id)
+                .max(unit.and_then(|unit| latest_by_unit.get(&unit)));
+            Item {
+                id: op.id,
+                actor: op.author,
+                timestamp: op.timestamp,
+                action: entry.action.clone(),
+                operations: entry.operations.clone(),
+                active: latest_action.is_none_or(|(_, redo)| *redo),
+                unit,
             }
         })
         .collect()
@@ -1040,6 +1071,66 @@ pub fn next(log: &OpLog, redo: bool) -> Option<NodeId> {
             None
         }
     })
+}
+
+#[cfg(test)]
+mod item_tests {
+    use super::*;
+
+    #[test]
+    fn history_uses_the_latest_action_across_typing_unit_members() {
+        let mut log = OpLog::new();
+        let group = Grouping {
+            group: "typing".into(),
+            unit: NodeId {
+                counter: 1,
+                actor: 1,
+            },
+        };
+        let mut push = |action, coalesce| {
+            log.push(
+                1,
+                0,
+                Change::Transaction {
+                    entry: Entry {
+                        retry: None,
+                        coalesce,
+                        operations: Vec::new(),
+                        undo: Vec::new(),
+                        redo: Vec::new(),
+                        action,
+                        before: [0; 32],
+                        after: [0; 32],
+                    },
+                },
+            )
+        };
+        let first = push(Action::Edit, Some(group.clone()));
+        let second = push(Action::Edit, Some(group));
+        let standalone = push(Action::Edit, None);
+        push(Action::Undo { transaction: first }, None);
+        push(
+            Action::Redo {
+                transaction: second,
+            },
+            None,
+        );
+        push(
+            Action::Undo {
+                transaction: standalone,
+            },
+            None,
+        );
+
+        let items = items(&log);
+        assert!(items[0].active && items[1].active);
+        assert!(!items[2].active);
+        assert!(
+            items
+                .iter()
+                .all(|item| item.active == active(&log, item.id))
+        );
+    }
 }
 
 #[cfg(test)]

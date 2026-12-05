@@ -280,8 +280,9 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       delete, undo, redo, a pending proposal and a keyed retry; a workbook with merges, layout
       and frozen panes; fault injection at sampled byte offsets; CLI dry-run and create-only
       behavior; idempotence), and an MCP unit test. Benchmark: `tests/compaction_bench.rs`
-      (ignored), numbers in `BENCHMARKS.md`. Retention and what is lost:
-      `TRANSACTION_PROTOCOL.md`, "History compaction".
+      (ignored). Both Windows release runs met the 60 s workbook and 30 s prose
+      targets. [Compaction benchmark results](BENCHMARKS.md#reusing-reopened-editor-state-during-compaction)
+      The [transaction protocol](TRANSACTION_PROTOCOL.md#history-compaction) describes retention.
       *Not done:* the reader `compact` action and its web control, `web/test-compact.mjs`, the
       desktop shell, carrying embedding matrices, and `verify --node` answering `deleted` for
       nodes deleted before the cut.

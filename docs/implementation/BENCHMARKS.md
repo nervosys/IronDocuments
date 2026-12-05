@@ -233,6 +233,27 @@ The two optimized runs finished on opposite sides of the 60 s target. An
 earlier run of the same baseline took 84.78 s. Wall time and user CPU time
 varied across runs. User CPU covers fixture preparation and compaction.
 
+## Reusing reopened editor state during compaction
+
+Recovery reopens the source and compacted files through the editor and uses
+the resulting workbooks and semantic views for the content and search checks.
+The newest retained edit still goes through the normal undo and redo executor.
+History listings collect transaction entries in one scan of the operation log
+and find the latest undo or redo per transaction and typing unit from those entries.
+
+Each Windows release comparison ran optimized, baseline (`fa394a3`), then
+optimized. Input sizes, output sizes, and retained transaction counts matched
+for both fixtures. Both optimized runs met each fixture's wall-time target.
+
+| Fixture | Baseline compaction | Optimized compaction | Target |
+|---|---:|---:|---:|
+| 1M cells, 70 transactions, keep 10 | 69.36 s | 39.96 s, 48.39 s | <60 s |
+| 103,000 prose operations, 1,000 transactions, keep 50 | 70.41 s | 18.55 s, 14.07 s | <30 s |
+
+Whole-benchmark user CPU time went from 48.63 s to 33.50 and 36.22 s for the
+workbook and from 53.89 s to 12.13 and 13.19 s for prose. Separate baseline
+runs took 66.39 s for workbook compaction and 82.14 s for prose compaction.
+
 ## Worksheet add, remove and rename on a million cells
 
 One run, release build, `cargo test --release --test sheet_structure timing_on_a_million_cells -- --ignored --nocapture`, timed through `execute_with_workbook` on a 1000 x 1000 numeric sheet plus a small sheet, one transaction each:

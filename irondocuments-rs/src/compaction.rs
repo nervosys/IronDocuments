@@ -585,20 +585,21 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
         }
     }
 
-    // The workbook, layout included.
+    // Reopen both sides through the editor. Its workbook and semantic view
+    // also supply the content and search checks.
+    let editor_before = Editor::open(source, None)?;
+    let mut editor_after = Editor::open(compacted, None)?;
     let workbook_compared = before.profile() == Profile::Spreadsheet;
-    // Each side's workbook is replayed once; the search index below reuses it.
-    let workbook_before = if workbook_compared {
-        Some(before.workbook()?)
-    } else {
-        None
-    };
-    let workbook_after = if workbook_compared {
-        Some(after.workbook()?)
-    } else {
-        None
-    };
-    if let (Some(book_before), Some(book_after)) = (&workbook_before, &workbook_after) {
+    let workbook_before = editor_before.state_workbook();
+    let workbook_after = editor_after.state_workbook();
+    if workbook_compared {
+        let (Some(book_before), Some(book_after)) = (workbook_before, workbook_after) else {
+            // The editor treats workbook decoding as optional. Report the
+            // underlying decode error when this check requires a workbook.
+            before.workbook()?;
+            after.workbook()?;
+            return Err(fail("the workbook is missing from editor state".into()));
+        };
         // Equal typed workbooks need no JSON trees. Use the serialized view
         // on a mismatch (for example, when both workbooks hold NaN).
         if book_before != book_after {
@@ -620,7 +621,10 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     }
 
     // Search, for words drawn from the document itself.
-    let semantic = before.to_semantic()?;
+    let semantic = match editor_before.semantic() {
+        Some(semantic) => Cow::Borrowed(semantic),
+        None => Cow::Owned(before.to_semantic()?),
+    };
     let mut queries: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     'words: for section in &semantic.sections {
@@ -639,9 +643,8 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
         }
     }
     if !queries.is_empty() {
-        let hits_before =
-            search_texts(&before, workbook_before.as_ref(), Some(&semantic), &queries)?;
-        let hits_after = search_texts(&after, workbook_after.as_ref(), None, &queries)?;
+        let hits_before = search_texts(&before, workbook_before, Some(&semantic), &queries)?;
+        let hits_after = search_texts(&after, workbook_after, editor_after.semantic(), &queries)?;
         for ((query, before), after) in queries.iter().zip(hits_before).zip(hits_after) {
             if before != after {
                 return Err(fail(format!("search for {query:?} differs")));
@@ -675,8 +678,6 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     }
 
     // Editor state other than revision and history, and the surviving history.
-    let editor_before = Editor::open(source, None)?;
-    let mut editor_after = Editor::open(compacted, None)?;
     let state_before = editor_before.state_without_workbook();
     let state_after = editor_after.state_without_workbook();
     let mut differing = differing_keys(&state_before, &state_after);
@@ -693,8 +694,8 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
         .into_iter()
         .filter(|item| cut.is_none_or(|cut| item.id >= cut))
         .collect();
-    if serde_json::to_value(&expected_history).ok()
-        != serde_json::to_value(history::items(&log_after)).ok()
+    let surviving_history = history::items(&log_after);
+    if serde_json::to_value(&expected_history).ok() != serde_json::to_value(&surviving_history).ok()
     {
         return Err(fail(
             "the surviving history is not the source history at or after the cut".into(),
@@ -702,7 +703,7 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
     }
 
     // Undo, then redo, the newest kept edit in effect.
-    let undo_round_trip = match history::items(&log_after)
+    let undo_round_trip = match surviving_history
         .into_iter()
         .filter(|item| item.action == Action::Edit && item.active)
         .max_by_key(|item| item.id)

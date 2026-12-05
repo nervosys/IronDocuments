@@ -9,7 +9,7 @@ use crate::{
         oplog::{Actor, Change, OpLog},
     },
     command::{self, ChangeSet, Command, EditAuthority, Preview, Refusal, Transaction},
-    doc::Block,
+    doc::{Block, SemanticDoc},
     document::Document,
     history::{self, Touch},
     id::NodeId,
@@ -199,6 +199,10 @@ impl Editor {
         self.workbook
             .as_ref()
             .filter(|_| self.log.pdf_pages().is_none())
+    }
+
+    pub(crate) fn semantic(&self) -> Option<&SemanticDoc> {
+        self.document.semantic()
     }
 
     pub(crate) fn state_without_workbook(&self) -> serde_json::Value {

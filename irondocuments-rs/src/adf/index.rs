@@ -198,7 +198,11 @@ impl TermIndexBuilder {
 
     /// Add a chunk's text under `chunk` id.
     pub fn add(&mut self, chunk: u32, text: &str) {
-        for term in tokenize(text) {
+        self.add_terms(chunk, tokenize(text));
+    }
+
+    fn add_terms(&mut self, chunk: u32, terms: impl Iterator<Item = String>) {
+        for term in terms {
             let postings = self.postings.entry(term).or_default();
             // Text is added one chunk at a time and in order, so a repeated
             // term within the same chunk is always the last entry.
@@ -243,6 +247,49 @@ pub fn tokenize(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(|word| word.to_lowercase())
 }
 
+/// Search a stream of chunk texts without retaining terms outside the queries.
+/// Uses the same postings and intersection as the serialized term index.
+pub(crate) fn selected_text_matches(
+    texts: impl Iterator<Item = String>,
+    queries: &[String],
+) -> Vec<Vec<String>> {
+    let selected: std::collections::HashSet<_> = queries
+        .iter()
+        .flat_map(|query| query_terms(query))
+        .collect();
+    let mut builder = TermIndexBuilder::new();
+    let mut chunks = Vec::new();
+    for text in texts {
+        let trimmed = text.trim();
+        let mut terms = tokenize(trimmed)
+            .filter(|term| selected.contains(term))
+            .peekable();
+        if terms.peek().is_some() {
+            builder.add_terms(chunks.len() as u32, terms);
+            chunks.push(trimmed.to_owned());
+        }
+    }
+    let index = TermIndex {
+        postings: builder.postings,
+    };
+    queries
+        .iter()
+        .map(|query| {
+            let mut texts: Vec<_> = index
+                .search_all(query)
+                .into_iter()
+                .map(|id| chunks[id as usize].clone())
+                .collect();
+            texts.sort_unstable();
+            texts
+        })
+        .collect()
+}
+
+fn query_terms(query: &str) -> impl Iterator<Item = String> + '_ {
+    tokenize(query).map(|term| term.to_lowercase())
+}
+
 /// A decoded term index.
 #[derive(Debug, Clone, Default)]
 pub struct TermIndex {
@@ -283,22 +330,23 @@ impl TermIndex {
 
     /// Chunks containing `term`.
     pub fn lookup(&self, term: &str) -> &[u32] {
-        self.postings
-            .get(&term.to_lowercase())
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.lookup_lowercase(&term.to_lowercase())
+    }
+
+    fn lookup_lowercase(&self, term: &str) -> &[u32] {
+        self.postings.get(term).map(Vec::as_slice).unwrap_or(&[])
     }
 
     /// Chunks containing *every* term in the query.
     pub fn search_all(&self, query: &str) -> Vec<u32> {
-        let terms: Vec<String> = tokenize(query).collect();
-        let Some((first, rest)) = terms.split_first() else {
+        let mut terms = query_terms(query);
+        let Some(first) = terms.next() else {
             return Vec::new();
         };
 
-        let mut hits: Vec<u32> = self.lookup(first).to_vec();
-        for term in rest {
-            let next = self.lookup(term);
+        let mut hits: Vec<u32> = self.lookup_lowercase(&first).to_vec();
+        for term in terms {
+            let next = self.lookup_lowercase(&term);
             hits.retain(|chunk| next.binary_search(chunk).is_ok());
             if hits.is_empty() {
                 break;

@@ -1285,6 +1285,66 @@ fn a_workbook_is_searchable_by_row() {
 }
 
 #[test]
+fn replayed_row_search_matches_the_rebuilt_workbook_index() {
+    let mut sheet = Sheet::new("Sales");
+    for (row, text) in [
+        " Alpha beta ",
+        "Alpha beta",
+        "alpha",
+        "İstanbul branch",
+        "   ",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sheet.set(SheetCell::new(row as u32, 0, Value::Text(text.into())));
+    }
+    let book = Workbook {
+        sheets: vec![sheet],
+        ..Workbook::default()
+    };
+    let mut log = OpLog::new();
+    log.push(
+        1,
+        0,
+        Change::SetCell {
+            sheet: 0,
+            cell: SheetCell::new(2, 0, Value::Text("fresh alpha".into())),
+            look: None,
+        },
+    );
+    let bytes =
+        AdfWriter::new()
+            .with_oplog(log)
+            .write_workbook(&book, &SemanticDoc::default(), "xlsx");
+    let stale = AdfDoc::open(&bytes).unwrap();
+    assert!(!stale.index_matches_content().unwrap());
+    let live = stale.workbook().unwrap();
+    let queries = [
+        "ALPHA beta",
+        "fresh",
+        "İstanbul",
+        "alpha alpha",
+        "missing",
+        "!",
+    ]
+    .map(str::to_owned);
+    let rebuilt = stale.current_index_file().unwrap().unwrap();
+    let rebuilt = AdfDoc::open(&rebuilt).unwrap();
+    let expected = rebuilt.stored_search_texts(&queries).unwrap();
+    let actual = super::index::selected_text_matches(
+        live.sheets[0]
+            .rows()
+            .map(|(_, cells)| crate::sheet::row_text(cells)),
+        &queries,
+    );
+    assert_eq!(actual, expected);
+    assert_eq!(actual[0], ["Alpha beta", "Alpha beta"]);
+    assert_eq!(actual[1], ["fresh alpha"]);
+    assert_eq!(actual[2], ["İstanbul branch"]);
+}
+
+#[test]
 fn listing_a_workbook_does_not_decode_its_sheets() {
     let bytes = AdfWriter::new().write_workbook(&rich_workbook(), &workbook_metadata(), "xlsx");
     let file = AdfDoc::open(&bytes).unwrap();

@@ -63,12 +63,14 @@
 //! - Embeddings: the compacted file is written with a rebuilt term index and no
 //!   embedding matrix. The report says so when the source had one.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
 use crate::PdfError;
 use crate::adf::AdfDoc;
+use crate::adf::index::selected_text_matches;
 use crate::adf::oplog::{
     Change, CompactionRecord, Lineage, Op, OpLog, RetainedRetry, section_parent,
 };
@@ -81,6 +83,7 @@ use crate::doc::{Block, SemanticDoc, block_text_into};
 use crate::editing::{Editor, USER_ACTOR};
 use crate::history::{self, Action, Entry, Retry};
 use crate::id::NodeId;
+use crate::sheet::{Workbook, row_text};
 
 /// The transactions kept when no policy is given.
 pub const DEFAULT_KEEP_LAST: usize = 50;
@@ -635,30 +638,10 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
             }
         }
     }
-    // Select the same index that `search` would use on each side. Decode its
-    // postings and retrieval data once for the entire set of queries.
     if !queries.is_empty() {
-        let rebuilt_before = if before.index_matches_content()? {
-            None
-        } else {
-            Some(before.rebuilt_index_file(&semantic, workbook_before.as_ref()))
-        };
-        let rebuilt_after = if after.index_matches_content()? {
-            None
-        } else {
-            let semantic_after = after.to_semantic()?;
-            Some(after.rebuilt_index_file(&semantic_after, workbook_after.as_ref()))
-        };
-        let searched_before = rebuilt_before.as_deref().map(AdfDoc::open).transpose()?;
-        let searched_after = rebuilt_after.as_deref().map(AdfDoc::open).transpose()?;
-        let hits_before = searched_before
-            .as_ref()
-            .unwrap_or(&before)
-            .stored_search_texts(&queries)?;
-        let hits_after = searched_after
-            .as_ref()
-            .unwrap_or(&after)
-            .stored_search_texts(&queries)?;
+        let hits_before =
+            search_texts(&before, workbook_before.as_ref(), Some(&semantic), &queries)?;
+        let hits_after = search_texts(&after, workbook_after.as_ref(), None, &queries)?;
         for ((query, before), after) in queries.iter().zip(hits_before).zip(hits_after) {
             if before != after {
                 return Err(fail(format!("search for {query:?} differs")));
@@ -759,6 +742,49 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
         provenance_nodes_checked,
         undo_round_trip,
     })
+}
+
+/// Read the current index, or reconstruct its answers for stale content.
+fn search_texts<'a>(
+    doc: &'a AdfDoc<'_>,
+    workbook: Option<&Workbook>,
+    semantic: Option<&SemanticDoc>,
+    queries: &[String],
+) -> Result<Vec<Vec<Cow<'a, str>>>, AdfError> {
+    if doc.index_matches_content()? {
+        return Ok(doc
+            .stored_search_texts(queries)?
+            .into_iter()
+            .map(|hits| hits.into_iter().map(Cow::Borrowed).collect())
+            .collect());
+    }
+    if let Some(workbook) = workbook {
+        // The ADF writer indexes the text of every used row. Only postings for
+        // these queries can affect the comparison.
+        let texts = workbook
+            .sheets
+            .iter()
+            .flat_map(|sheet| sheet.rows().map(|(_, cells)| row_text(cells)));
+        return Ok(selected_text_matches(texts, queries)
+            .into_iter()
+            .map(|hits| hits.into_iter().map(Cow::Owned).collect())
+            .collect());
+    }
+
+    let semantic = match semantic {
+        Some(semantic) => Cow::Borrowed(semantic),
+        None => Cow::Owned(doc.to_semantic()?),
+    };
+    let rebuilt = doc.rebuilt_index_file(&semantic, None);
+    Ok(AdfDoc::open(&rebuilt)?
+        .stored_search_texts(queries)?
+        .into_iter()
+        .map(|hits| {
+            hits.into_iter()
+                .map(|text| Cow::Owned(text.to_owned()))
+                .collect()
+        })
+        .collect())
 }
 
 /// The keys, other than revision and history, whose values differ between two

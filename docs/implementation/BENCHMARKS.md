@@ -214,6 +214,25 @@ An earlier run of the same baseline completed compaction in 62.19 s. One
 optimized run met the 60 s target. Whole-benchmark user CPU time fell by
 10–25% in the sequential comparison.
 
+### Searching replayed workbook rows
+
+When a workbook's stored index is stale, the recovery check builds postings
+only for terms in its sampled queries. It uses the replayed rows and the same
+row text, tokenization, and term intersection as ADF search. Each side is
+searched independently. Current indexes are read from the file.
+
+The Windows release benchmark ran optimized, baseline, then optimized. The
+fixture, file sizes, and transaction retention matched the previous run.
+
+| Build | Compaction wall time | Benchmark user CPU time |
+|---|---:|---:|
+| Baseline (`cbdffcf`) | 89.05 s | 57.56 s |
+| Search over replayed rows | 47.15 s, 81.56 s | 39.84 s, 57.05 s |
+
+The two optimized runs finished on opposite sides of the 60 s target. An
+earlier run of the same baseline took 84.78 s. Wall time and user CPU time
+varied across runs. User CPU covers fixture preparation and compaction.
+
 ## Worksheet add, remove and rename on a million cells
 
 One run, release build, `cargo test --release --test sheet_structure timing_on_a_million_cells -- --ignored --nocapture`, timed through `execute_with_workbook` on a 1000 x 1000 numeric sheet plus a small sheet, one transaction each:

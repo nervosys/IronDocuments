@@ -193,6 +193,27 @@ The optimized runs used 28–37% less compaction wall time in this comparison.
 Both exceeded the 60 s target. A separate instrumented baseline took
 154.19 s. Across those two baseline runs, search comparison took 34–38 s.
 
+### Reusing decoded search indexes
+
+The recovery check selects a current or rebuilt index for each side, then
+decodes its postings, retrieval entries, and string heap once for all sampled
+queries. It compares the sorted matching texts for each query, including
+duplicate results, and releases the decoded postings before searching the
+other side.
+
+The same Windows release harness ran in optimized, baseline, optimized
+order. The input and output sizes and the number of dropped transactions
+matched the previous comparison.
+
+| Build | Compaction wall time | Benchmark user CPU time |
+|---|---:|---:|
+| Baseline (`b2b1b78`) | 111.10 s | 64.95 s |
+| One index decode per side | 73.29 s, 56.74 s | 58.56 s, 48.58 s |
+
+An earlier run of the same baseline completed compaction in 62.19 s. One
+optimized run met the 60 s target. Whole-benchmark user CPU time fell by
+10–25% in the sequential comparison.
+
 ## Worksheet add, remove and rename on a million cells
 
 One run, release build, `cargo test --release --test sheet_structure timing_on_a_million_cells -- --ignored --nocapture`, timed through `execute_with_workbook` on a 1000 x 1000 numeric sheet plus a small sheet, one transaction each:

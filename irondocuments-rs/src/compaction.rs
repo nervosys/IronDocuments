@@ -635,40 +635,34 @@ pub fn check(source: &[u8], compacted: &[u8]) -> Result<Verification, PdfError> 
             }
         }
     }
-    // A stale term index is rebuilt once per side, not once per query. Searching
-    // the rebuilt file answers exactly as `search` on the stale document would.
-    // Each side's semantic view is decoded once, here or for the rebuild.
-    let rebuilt_before = if before.index_matches_content()? {
-        None
-    } else {
-        Some(before.rebuilt_index_file(&semantic, workbook_before.as_ref()))
-    };
-    let rebuilt_after = if after.index_matches_content()? {
-        None
-    } else {
-        let semantic_after = after.to_semantic()?;
-        Some(after.rebuilt_index_file(&semantic_after, workbook_after.as_ref()))
-    };
-    let searched_before = match &rebuilt_before {
-        Some(bytes) => AdfDoc::open(bytes)?,
-        None => AdfDoc::open(source)?,
-    };
-    let searched_after = match &rebuilt_after {
-        Some(bytes) => AdfDoc::open(bytes)?,
-        None => AdfDoc::open(compacted)?,
-    };
-    for query in &queries {
-        let results = |doc: &AdfDoc<'_>| -> Result<Vec<String>, PdfError> {
-            let mut texts: Vec<String> = doc
-                .search(query)?
-                .into_iter()
-                .map(|(_, text)| text)
-                .collect();
-            texts.sort();
-            Ok(texts)
+    // Select the same index that `search` would use on each side. Decode its
+    // postings and retrieval data once for the entire set of queries.
+    if !queries.is_empty() {
+        let rebuilt_before = if before.index_matches_content()? {
+            None
+        } else {
+            Some(before.rebuilt_index_file(&semantic, workbook_before.as_ref()))
         };
-        if results(&searched_before)? != results(&searched_after)? {
-            return Err(fail(format!("search for {query:?} differs")));
+        let rebuilt_after = if after.index_matches_content()? {
+            None
+        } else {
+            let semantic_after = after.to_semantic()?;
+            Some(after.rebuilt_index_file(&semantic_after, workbook_after.as_ref()))
+        };
+        let searched_before = rebuilt_before.as_deref().map(AdfDoc::open).transpose()?;
+        let searched_after = rebuilt_after.as_deref().map(AdfDoc::open).transpose()?;
+        let hits_before = searched_before
+            .as_ref()
+            .unwrap_or(&before)
+            .stored_search_texts(&queries)?;
+        let hits_after = searched_after
+            .as_ref()
+            .unwrap_or(&after)
+            .stored_search_texts(&queries)?;
+        for ((query, before), after) in queries.iter().zip(hits_before).zip(hits_after) {
+            if before != after {
+                return Err(fail(format!("search for {query:?} differs")));
+            }
         }
     }
 

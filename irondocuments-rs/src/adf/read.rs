@@ -37,6 +37,22 @@ pub struct AdfDoc<'a> {
     strings_key: Option<(u16, u32)>,
 }
 
+/// Decoded search data for running several queries against one stored index.
+struct StoredSearch<'a> {
+    index: TermIndex,
+    heap: StringHeap<'a>,
+    chunks: Vec<RetrievalChunk>,
+}
+
+impl<'a> StoredSearch<'a> {
+    fn hits(&self, query: &str) -> impl Iterator<Item = (&RetrievalChunk, &'a str)> {
+        self.index.search_all(query).into_iter().filter_map(|id| {
+            let chunk = self.chunks.get(id as usize)?;
+            Some((chunk, self.heap.get(chunk.text)?))
+        })
+    }
+}
+
 impl<'a> AdfDoc<'a> {
     /// Whether `bytes` looks like an ADF document.
     pub fn sniff(bytes: &[u8]) -> bool {
@@ -481,19 +497,45 @@ impl<'a> AdfDoc<'a> {
         if let Some(current) = self.current_index_file()? {
             return AdfDoc::open(&current)?.search(query);
         }
-        let Some(index) = self.term_index() else {
+        let Some(search) = self.stored_search()? else {
             return Ok(Vec::new());
         };
-        let heap = self.strings()?;
-        let chunks = self.retrieval_chunks()?;
+        Ok(search
+            .hits(query)
+            .map(|(chunk, text)| (chunk.clone(), text.to_string()))
+            .collect())
+    }
 
-        Ok(index
-            .search_all(query)
-            .into_iter()
-            .filter_map(|id| {
-                let chunk = chunks.get(id as usize)?;
-                let text = heap.get(chunk.text)?;
-                Some((chunk.clone(), text.to_string()))
+    /// Decode the stored search data. Callers select a current or rebuilt index
+    /// before using it.
+    fn stored_search(&self) -> Result<Option<StoredSearch<'_>>, AdfError> {
+        let Some(index) = self.term_index() else {
+            return Ok(None);
+        };
+        Ok(Some(StoredSearch {
+            index,
+            heap: self.strings()?,
+            chunks: self.retrieval_chunks()?,
+        }))
+    }
+
+    /// Text matches from a current or rebuilt index, sorted for comparison.
+    /// Only the matched strings are borrowed after the decoded index is dropped.
+    pub(crate) fn stored_search_texts(
+        &self,
+        queries: &[String],
+    ) -> Result<Vec<Vec<&str>>, AdfError> {
+        let search = self.stored_search()?;
+        Ok(queries
+            .iter()
+            .map(|query| {
+                let mut texts: Vec<_> = search
+                    .iter()
+                    .flat_map(|search| search.hits(query))
+                    .map(|(_, text)| text)
+                    .collect();
+                texts.sort_unstable();
+                texts
             })
             .collect())
     }

@@ -442,6 +442,10 @@ fn a_document_without_an_index_searches_to_nothing_rather_than_failing() {
     let bytes = AdfWriter::new().write(&SemanticDoc::default(), "adf");
     let adf = AdfDoc::open(&bytes).unwrap();
     assert!(adf.search("anything").unwrap().is_empty());
+    assert_eq!(
+        adf.stored_search_texts(&["anything".into()]).unwrap(),
+        [Vec::<&str>::new()]
+    );
     assert!(adf.search_similar(&[1.0], 5).unwrap().is_empty());
 }
 
@@ -1270,6 +1274,14 @@ fn a_workbook_is_searchable_by_row() {
     let rate = file.search("0.2").unwrap();
     assert_eq!(rate.len(), 1);
     assert_eq!(rate[0].0.section, 1);
+
+    let texts = file
+        .stored_search_texts(&["POWER 583.5".into(), "0.2".into(), "missing".into()])
+        .unwrap();
+    assert_eq!(
+        texts,
+        [vec![hits[0].1.as_str()], vec![rate[0].1.as_str()], vec![]]
+    );
 }
 
 #[test]

@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import assert from 'node:assert/strict';
+import {parseAddress,clearRegion,pasteRegion,rangeCommands} from './range-draft.js';
+assert.deepEqual(parseAddress('XFD1048576'),{row:1048575,column:16383});
+for(const bad of ['XFE1','A1048577','A0','A1:B2','Sheet1!A1'])assert.throws(()=>parseAddress(bad));
+assert.deepEqual(clearRegion('B2:C3'),{row:1,column:1,rows:2,columns:2});
+for(const bad of ['C3:B2','A1:Z1','A1:Y21','A1:A51'])assert.throws(()=>clearRegion(bad));
+const literal=pasteRegion('A1','001\t=SUM(A1:A2)\nTRUE\t\n','text');
+assert.equal(literal.values[0][0].value.value,'001');assert.equal(literal.values[0][1].formula,null);assert.equal(literal.values[1][1].value.value,'');
+const typed=pasteRegion('A1','1\tTRUE\t=1+2\t','typed');
+assert.deepEqual(typed.values[0].map(c=>c.value.type),['number','bool','text','empty']);
+assert.equal(pasteRegion('A1','=1+2','formulas').values[0][0].formula,'1+2');
+for(const [start,text] of [['A1','a\tb\nc'],['XFD1048576','a\tb'],['A1','a'.repeat(1048577)]])assert.throws(()=>pasteRegion(start,text,'text'));
+assert.throws(()=>pasteRegion('A1','=','formulas'));
+assert.throws(()=>pasteRegion('A1','','text'));
+const region=pasteRegion('B2','3\t4','typed');
+const view={sheet:0,row:1,column:1,rows:1,columns:2,row_indices:[1],column_indices:[1,2],cells:[{row:1,column:1,number_format:'0.00',href:'https://example.com'}],merges:[],hidden:false};
+const commands=rangeCommands(region,view,0,false);assert.equal(commands[0].cell.number_format,'0.00');assert.equal(commands[0].cell.href,'https://example.com');assert.equal(commands[1].cell.value.value,4);
+assert.equal(rangeCommands(region,view,0,false,true)[0].command,'clear_cell');
+assert.throws(()=>rangeCommands(region,{...view,row_indices:[]},0,false));
+assert.equal(rangeCommands(region,{...view,row_indices:[],hidden:true},0,true).length,2);
+for(const override of [{merges:[{}]},{merges_truncated:true},{columns:1},{sheet:1}])assert.throws(()=>rangeCommands(region,{...view,...override},0,true));
+console.log('Range parsing, bounds, hidden/merged protection and metadata preservation passed');

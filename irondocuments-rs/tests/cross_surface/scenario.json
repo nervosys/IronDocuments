@@ -1,0 +1,58 @@
+{
+  "prose": {
+    "start": "sectioned.html",
+    "steps": [
+      {"name": "replace_block", "request": {"base_revision": "$chain", "commands": [
+        {"command": "replace_block", "target": "$node:2.0",
+         "block": {"block": "paragraph", "content": [{"inline": "run", "text": "Gamma one, replaced."}]}}]}},
+      {"name": "insert_block", "request": {"idempotency_key": "xs-insert", "base_revision": "$chain", "commands": [
+        {"command": "insert_block", "after": null, "section": 1,
+         "block": {"block": "paragraph", "content": [{"inline": "run", "text": "Inserted at the head of section two."}]}}]}},
+      {"name": "delete_block", "request": {"base_revision": "$chain", "commands": [
+        {"command": "delete_block", "target": "$node:0.1"}]}},
+      {"name": "undo_delete_block", "request": {"base_revision": "$chain", "commands": [
+        {"command": "undo", "transaction": "$tx:delete_block"}]}},
+      {"name": "refused_unknown_node", "request": {"base_revision": "$chain", "commands": [
+        {"command": "replace_block", "target": {"actor": 1, "counter": 999},
+         "block": {"block": "paragraph", "content": [{"inline": "run", "text": "Never applied."}]}}]}},
+      {"name": "idempotent_retry_insert", "replay_of": "insert_block"}
+    ]
+  },
+  "workbook": {
+    "start": "start.xlsx",
+    "steps": [
+      {"name": "set_cell", "request": {"idempotency_key": "xs-set", "base_revision": "$start", "commands": [
+        {"command": "set_cell", "sheet": 0,
+         "cell": {"row": 30, "column": 0, "value": {"type": "text", "value": "XS-SET"}}}]}},
+      {"name": "clear_cell", "request": {"base_revision": "$chain", "commands": [
+        {"command": "clear_cell", "sheet": 0, "row": 0, "column": 0}]}},
+      {"name": "structural_edit", "request": {"base_revision": "$chain", "commands": [
+        {"command": "structural_edit", "sheet": 0,
+         "edit": {"axis": "row", "delete": false, "at": 3, "count": 1}}]}},
+      {"name": "merge_cells", "request": {"base_revision": "$chain", "commands": [
+        {"command": "merge_cells", "sheet": 0, "range": "A40:C40"}]}},
+      {"name": "undo_merge_cells", "request": {"base_revision": "$chain", "commands": [
+        {"command": "undo", "transaction": "$tx:merge_cells"}]}},
+      {"name": "recalculate", "request": {"base_revision": "$chain", "commands": [
+        {"command": "recalculate"}]}},
+      {"name": "refused_no_such_sheet", "request": {"base_revision": "$chain", "commands": [
+        {"command": "set_cell", "sheet": 9,
+         "cell": {"row": 1, "column": 1, "value": {"type": "number", "value": 1.0}}}]}},
+      {"name": "idempotent_retry_set_cell", "replay_of": "set_cell"},
+      {"name": "add_sheet", "request": {"base_revision": "$chain", "commands": [
+        {"command": "add_sheet", "name": "Notes"}]}},
+      {"name": "rename_sheet", "request": {"base_revision": "$chain", "commands": [
+        {"command": "rename_sheet", "sheet": 0, "name": "Main Data"}]}},
+      {"name": "undo_rename_sheet", "request": {"base_revision": "$chain", "commands": [
+        {"command": "undo", "transaction": "$tx:rename_sheet"}]}},
+      {"name": "refused_duplicate_sheet_name", "request": {"base_revision": "$chain", "commands": [
+        {"command": "add_sheet", "name": "NOTES"}]}},
+      {"name": "add_sheet_front", "request": {"base_revision": "$chain", "commands": [
+        {"command": "add_sheet", "name": "Front", "index": 0}]}},
+      {"name": "remove_sheet_front", "request": {"base_revision": "$chain", "commands": [
+        {"command": "remove_sheet", "sheet": 0}]}},
+      {"name": "undo_remove_sheet_front", "request": {"base_revision": "$chain", "commands": [
+        {"command": "undo", "transaction": "$tx:remove_sheet_front"}]}}
+    ]
+  }
+}

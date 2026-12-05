@@ -42,8 +42,8 @@ File format. A file whose log holds a schema-3 retry record is stamped ADF minor
 The operation log caches its schema-3 digest in memory. Changes to actors or
 revision-visible operations invalidate the cache. Review-queue operations
 and style-base markers preserve a cached digest when they leave its inputs
-the same. The first read after invalidation encodes and hashes the current
-history.
+the same. The first read after invalidation hashes the current history and
+can reuse previously encoded operations.
 
 ### Revision-token benchmark
 
@@ -58,7 +58,8 @@ operation, and reads the resulting revision.
 | Repeat read | 225.2, 224.7 | 0.0104, 0.0080 |
 | After one edit | 223.4, 223.6 | 166.7, 194.2 |
 
-First reads and reads after edits include a full pass over the history.
+In these runs, first reads and reads after edits encoded and hashed the full
+history.
 Earlier alternating runs comparing schema 2 and schema 3 gave medians of
 151.6, 165.4, and 194.8 ms for schema 2 and 225.4, 158.2, and 178.6 ms for
 schema 3. Single samples ranged from 137 to 281 ms.
@@ -108,6 +109,30 @@ report the median of five samples per run. User CPU covers the full benchmark.
 | Physical log hash | 122.5 ms, 80.6 ms | 63.2 ms, 20.1 ms |
 | Revision read after one edit | 249.7 ms, 226.9 ms | 161.7 ms, 168.5 ms |
 | Benchmark user CPU time | 3.328 s, 3.266 s | 2.984 s, 2.969 s |
+
+#### Reusing the revision prefix
+
+After an append, the log reuses previously encoded operations and encodes
+only the added operations. It regenerates the header with the current actor
+metadata and operation count and hashes the full byte sequence. A change to
+an operation within the cached prefix discards that prefix. The next read
+then encodes the full revision history.
+
+Each log retains at most 16 MiB of encoded revision data. Cloned logs share
+the retained bytes until they compute a different prefix. Larger histories
+still produce a revision digest and re-encode on the next cache miss.
+
+The Windows release benchmark ran baseline, prefix reuse, prefix reuse, then
+baseline. Both builds used native SHA-256 and produced the same 14,488,878-byte
+physical log. Wall-clock rows give medians of five samples per run. User CPU
+time covers the full benchmark, including fixture construction and controls.
+
+| Measure | Baseline, two runs | Prefix reuse, two runs |
+|---|---:|---:|
+| First revision read | 247.7 ms, 304.1 ms | 223.6 ms, 221.7 ms |
+| Repeat revision read | 0.0058 ms, 0.0059 ms | 0.0060 ms, 0.0057 ms |
+| Revision read after one edit | 212.1 ms, 235.2 ms | 37.6 ms, 30.7 ms |
+| Benchmark user CPU time | 3.750 s, 3.594 s | 2.734 s, 2.828 s |
 
 ## Preview, inspect, commit
 

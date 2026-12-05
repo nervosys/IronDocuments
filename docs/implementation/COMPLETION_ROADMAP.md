@@ -197,8 +197,9 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       (`docs/implementation/CROSS_SURFACE.md`). Schema-2 tokens are accepted for the
       history they name, for one release (`TRANSACTION_PROTOCOL.md`).
 - [~] Revision-token cost. The log caches the schema-3 digest across repeat reads.
-      The first read after a change to its inputs encodes and hashes the full
-      history. [100,000-operation benchmark](TRANSACTION_PROTOCOL.md#revision-token-benchmark)
+      After appends it reuses up to 16 MiB of encoded revision data. Edits within
+      that prefix require re-encoding. Each digest recomputation hashes the full
+      schema-3 byte sequence. [100,000-operation benchmark](TRANSACTION_PROTOCOL.md#reusing-the-revision-prefix)
 
 ### 2c. Persistence and history (ORI phases 3–4, ICP §3)
 - [x] Snapshot/log ownership rule: reopening never drops or double-applies an edit.

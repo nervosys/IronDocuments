@@ -35,7 +35,8 @@
 //! instead of being maintained beside it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry};
-use std::sync::OnceLock;
+use std::ops::Bound::{Excluded, Unbounded};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -354,13 +355,63 @@ pub const STYLE_BASE_ID: OpId = OpId {
     actor: u64::MAX,
 };
 
+/// Limit the temporary encoding retained by a log after hashing its revision.
+const MAX_REVISION_PREFIX_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+struct RevisionPrefix {
+    bytes: Box<[u8]>,
+    operations_offset: usize,
+    count: usize,
+    last: OpId,
+}
+
+impl RevisionPrefix {
+    fn operations(&self) -> &[u8] {
+        &self.bytes[self.operations_offset..]
+    }
+}
+
+#[derive(Debug, Default)]
+struct RevisionCache {
+    digest: OnceLock<[u8; 32]>,
+    prefix: Mutex<Option<Arc<RevisionPrefix>>>,
+}
+
+impl Clone for RevisionCache {
+    fn clone(&self) -> Self {
+        Self {
+            digest: self.digest.clone(),
+            prefix: Mutex::new(self.prefix().clone()),
+        }
+    }
+}
+
+impl RevisionCache {
+    fn prefix(&self) -> MutexGuard<'_, Option<Arc<RevisionPrefix>>> {
+        self.prefix.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn operation_changed(&mut self, id: OpId) {
+        self.digest.take();
+        let prefix = self
+            .prefix
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        // An out-of-order insert, replacement, or removal can change the
+        // bytes already in the prefix.
+        if prefix.as_ref().is_some_and(|prefix| id <= prefix.last) {
+            *prefix = None;
+        }
+    }
+}
+
 /// The log, plus the actors that wrote it.
 #[derive(Debug, Clone, Default)]
 pub struct OpLog {
     ops: BTreeMap<OpId, Op>,
     actors: BTreeMap<u64, Actor>,
-    /// Memoized schema-3 digest of the actors and revision-visible operations.
-    cached_revision_digest: OnceLock<[u8; 32]>,
+    revision_cache: RevisionCache,
     /// Later sections that the imported snapshot holds empty. The log has no
     /// block under them until the first insert, so nothing in it says they
     /// exist; the loader that holds the snapshot records them here. Not
@@ -403,7 +454,7 @@ impl OpLog {
     pub fn register_actor(&mut self, actor: Actor) {
         if self.actors.get(&actor.id) != Some(&actor) {
             self.actors.insert(actor.id, actor);
-            self.cached_revision_digest.take();
+            self.revision_cache.digest.take();
         }
     }
 
@@ -431,10 +482,11 @@ impl OpLog {
     }
 
     fn insert_operation(&mut self, op: Op) {
+        let id = op.id;
         let affects_revision = !op.change.is_outside_revision();
-        let previous = self.ops.insert(op.id, op);
+        let previous = self.ops.insert(id, op);
         if affects_revision || previous.is_some_and(|op| !op.change.is_outside_revision()) {
-            self.cached_revision_digest.take();
+            self.revision_cache.operation_changed(id);
         }
     }
 
@@ -442,10 +494,10 @@ impl OpLog {
     /// already present is ignored, so replaying a log twice is harmless.
     pub fn apply(&mut self, op: Op) {
         if let Entry::Vacant(slot) = self.ops.entry(op.id) {
-            if !op.change.is_outside_revision() {
-                self.cached_revision_digest.take();
+            let inserted = slot.insert(op);
+            if !inserted.change.is_outside_revision() {
+                self.revision_cache.operation_changed(inserted.id);
             }
-            slot.insert(op);
         }
     }
 
@@ -460,7 +512,7 @@ impl OpLog {
         for actor in other.actors.values() {
             if let Entry::Vacant(slot) = self.actors.entry(actor.id) {
                 slot.insert(actor.clone());
-                self.cached_revision_digest.take();
+                self.revision_cache.digest.take();
             }
         }
     }
@@ -733,11 +785,26 @@ impl OpLog {
     /// queue operations digests exactly as it did before the queue existed.
     pub fn revision_digest(&self) -> [u8; 32] {
         *self
-            .cached_revision_digest
-            .get_or_init(|| self.compute_revision_digest())
+            .revision_cache
+            .digest
+            .get_or_init(|| self.compute_revision_digest(&mut self.revision_cache.prefix()))
     }
 
-    fn compute_revision_digest(&self) -> [u8; 32] {
+    fn compute_revision_digest(&self, prefix: &mut Option<Arc<RevisionPrefix>>) -> [u8; 32] {
+        let retained = prefix.as_deref();
+        let start = retained.map_or(Unbounded, |prefix| Excluded(prefix.last));
+        let content = self
+            .ops
+            .range((start, Unbounded))
+            .map(|(_, op)| op)
+            .filter(|op| !op.change.is_outside_revision());
+        let count = retained.map_or(0, |prefix| prefix.count) + content.clone().count();
+        let last = content
+            .clone()
+            .next_back()
+            .map(|op| op.id)
+            .or_else(|| retained.map(|prefix| prefix.last));
+
         let mut out = Writer::new();
         out.bytes.extend_from_slice(REVISION_DIGEST_DOMAIN);
         out.usize(self.actors.len());
@@ -746,13 +813,31 @@ impl OpLog {
             out.bytes_with_len(actor.name.as_bytes());
             out.u8(u8::from(actor.is_agent));
         }
-        let content = self
-            .ops
-            .values()
-            .filter(|op| !op.change.is_outside_revision());
-        out.usize(content.clone().count());
-        encode_ops(&mut out, content, false);
-        crate::adf::sha256::sha256(&out.bytes)
+        out.usize(count);
+        let operations_offset = out.len();
+        if let Some(retained) = retained {
+            let mut suffix = Writer::new();
+            encode_ops(&mut suffix, content, false);
+            let operations = retained.operations();
+            out.bytes.reserve_exact(operations.len() + suffix.len());
+            out.raw(operations);
+            out.raw(&suffix.bytes);
+        } else {
+            encode_ops(&mut out, content, false);
+        }
+
+        let digest = crate::adf::sha256::sha256(&out.bytes);
+        *prefix = last
+            .filter(|_| out.len() <= MAX_REVISION_PREFIX_BYTES)
+            .map(|last| {
+                Arc::new(RevisionPrefix {
+                    bytes: out.bytes.into_boxed_slice(),
+                    operations_offset,
+                    count,
+                    last,
+                })
+            });
+        digest
     }
 
     /// SHA-256 over the review-queue operations alone, in id order, with their
@@ -849,7 +934,7 @@ impl OpLog {
                     .remove(&STYLE_BASE_ID)
                     .is_some_and(|op| !op.change.is_outside_revision())
                 {
-                    self.cached_revision_digest.take();
+                    self.revision_cache.operation_changed(STYLE_BASE_ID);
                 }
             }
         }
@@ -2047,7 +2132,7 @@ mod tests {
         let target = log.ops().next().unwrap().id;
         let before = log.revision_digest();
         let mut replica = log.clone();
-        assert_eq!(replica.cached_revision_digest.get(), Some(&before));
+        assert_eq!(replica.revision_cache.digest.get(), Some(&before));
 
         replica.push(
             1,
@@ -2064,7 +2149,7 @@ mod tests {
         log.merge(&replica);
         assert_eq!(log.revision_digest(), edited);
         log.merge(&replica);
-        assert_eq!(log.cached_revision_digest.get(), Some(&edited));
+        assert_eq!(log.revision_cache.digest.get(), Some(&edited));
         assert_eq!(
             OpLog::parse(&log.encode()).unwrap().revision_digest(),
             edited
@@ -2093,8 +2178,11 @@ mod tests {
         );
         log.set_style_base(Some([7; 32]));
         log.set_style_base(None);
-        assert_eq!(log.cached_revision_digest.get(), Some(&before));
-        assert_eq!(log.revision_digest(), log.compute_revision_digest());
+        assert_eq!(log.revision_cache.digest.get(), Some(&before));
+        assert_eq!(
+            log.revision_digest(),
+            log.compute_revision_digest(&mut None)
+        );
 
         actor.name = "Renamed author".into();
         log.register_actor(actor);
@@ -2109,7 +2197,58 @@ mod tests {
         });
         log.merge(&another);
         assert_ne!(log.revision_digest(), renamed);
-        assert_eq!(log.revision_digest(), log.compute_revision_digest());
+        assert_eq!(
+            log.revision_digest(),
+            log.compute_revision_digest(&mut None)
+        );
+    }
+
+    #[test]
+    fn revision_prefix_grows_on_append_and_rebuilds_for_a_late_merge() {
+        let blocks = vec![Block::paragraph("Original paragraph"); 127];
+        let mut log = from_blocks(&blocks, 1, 0);
+        let target = log.ops().next().unwrap().id;
+        let before = log.revision_digest();
+        let prefix = log.revision_cache.prefix().clone().unwrap();
+        assert_eq!(prefix.count, 127);
+
+        log.push(
+            1,
+            1,
+            Change::Replace {
+                target,
+                block: Block::paragraph("Local edit"),
+            },
+        );
+        assert!(Arc::ptr_eq(
+            log.revision_cache.prefix().as_ref().unwrap(),
+            &prefix,
+        ));
+        let edited = log.revision_digest();
+        assert_ne!(edited, before);
+        assert_eq!(edited, log.compute_revision_digest(&mut None));
+        assert_eq!(log.revision_cache.prefix().as_ref().unwrap().count, 128);
+
+        let mut replica = OpLog::new();
+        replica.apply(Op {
+            id: OpId {
+                counter: 2,
+                actor: 2,
+            },
+            author: 2,
+            timestamp: 2,
+            change: Change::Replace {
+                target,
+                block: Block::paragraph("Earlier remote edit"),
+            },
+        });
+        log.merge(&replica);
+        assert!(log.revision_cache.prefix().is_none());
+        assert_ne!(log.revision_digest(), edited);
+        assert_eq!(
+            log.revision_digest(),
+            log.compute_revision_digest(&mut None)
+        );
     }
 
     fn structural(layout: Option<StructureLayout>) -> Op {

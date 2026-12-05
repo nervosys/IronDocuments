@@ -151,6 +151,14 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       (`apps/reader/web/test-sections.mjs`). Read-only sections carry the core
       refusal text (`UNLOGGED_SECTION_REFUSAL`) as their reason.
 
+*Decision (2026-12-05):* the sheet side of this item is scoped down. Positional
+      sheet edits already rewrite formulas, defined names and sheet-qualified
+      references and undo restores them (`src/sheet_edit.rs`), so stable sheet, row
+      and column ids would be a wire-format change (ADF minor bump, migration, every
+      surface, iOS unverifiable here) without a demonstrated failure to fix. Not
+      started. Remaining positional items are chunks, provenance rows and `chunk_{n}`
+      ids. [Identity survey status](IDENTITY_SURVEY.md#status-as-of-2026-12-05-read-this-before-the-tables)
+
 ### 2b. One mutation path (ORI phase 2, ICP §2)
 - [ ] Extend the existing executor past the first section: nested blocks, runs,
       styles, tables, comments, assets, metadata.

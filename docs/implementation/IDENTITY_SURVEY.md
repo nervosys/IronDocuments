@@ -3,6 +3,27 @@
 
 Read-only survey, no code changed. Paths are relative to `irondocuments-rs/` unless prefixed `apps/`. Line numbers are as of branch `irondocuments-spreadsheets-and-ontology`.
 
+## Status as of 2026-12-05 (read this before the tables)
+
+The tables below are the 2026-11-02 survey and are kept as the record of what was
+found. Several rows no longer hold. Checked against the code on this date:
+
+| Row | Then | Now |
+|---|---|---|
+| `Hit` (reader) | position only | Carries `node: Option<OpId>` beside `section`/`block`; `block` stays as a derived position (`apps/reader/src/session.rs`). |
+| Slides | no id | The reader's `SlideSummary` has a stable `id` that edits name; position is `page`. |
+| Sheet add/remove/rename/move/hide/resize | positional, untracked | `SheetEdit` (`src/sheet_edit.rs`) rewrites formulas, defined names and sheet-qualified references as part of the edit, and undo restores them. |
+| `DefinedName.refers_to` "not rewritten on insert" | breaks | Rewritten (`rewrite_defined_name`). |
+| Sections beyond the first | no ids | Every prose section's blocks have node ids; `verify --node` and search hits name them (roadmap 2a, 2026-11-04). |
+| Reader block selection | `selected: Option<usize>` | Still an outline position. It is cleared by edits that would move it (`tab.selected = None` in the edit handlers) rather than tracked, so it does not go stale silently. Keying it on `NodeId` is possible and would only buy keeping the selection across an edit. |
+
+Still positional, and unchanged: `RetrievalChunk { section, blocks }`
+(`src/adf/index.rs`), provenance rows (`src/adf/provenance.rs`, fixed 64-byte
+rows with no version byte), `chunk_{n}` ids from `generate_chunks`
+(`src/lib.rs`), and sheet commands keyed by sheet index and cell address. The
+first three are ADF wire changes; the last is a decision, not an oversight (see
+the 2026-12-05 entry in `COMPLETION_ROADMAP.md`).
+
 Baseline: `src/id.rs:9` defines `NodeId { counter, actor }` (Lamport-ordered). It is used by `src/command.rs:14-41` (block commands), `src/command.rs:60-62` (transaction ids), `src/history.rs:15-44`, and `src/adf/oplog.rs:50` (`OpId = NodeId`). `OpLog::materialize_with_ids` (`src/adf/oplog.rs:216`) returns `(OpId, Block)` pairs, but most readers discard the id.
 
 ## 1. Retrieval chunks and citations

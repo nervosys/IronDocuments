@@ -996,3 +996,85 @@ fn a_block_deleted_before_the_cut_still_reports_deleted() {
     assert!(!second.changed);
     assert_eq!(again, out);
 }
+
+#[test]
+fn embeddings_follow_the_chunks_whose_text_is_unchanged() {
+    use irondocuments::adf::AdfWriter;
+
+    // The matrix is made for the document as imported, the way an embedder would:
+    // one distinct vector per chunk of the stored index. Edits come after.
+    let imported = Editor::open(DECK, Some("deck.html"))
+        .unwrap()
+        .save("deck.html")
+        .unwrap();
+    let source = AdfDoc::open(&imported).unwrap();
+    let chunks = source.retrieval_chunks().unwrap();
+    assert!(chunks.len() >= 2, "need several chunks");
+    let rows: Vec<Vec<f32>> = (0..chunks.len())
+        .map(|i| {
+            let mut row = vec![0.0; chunks.len()];
+            row[i] = 1.0;
+            row
+        })
+        .collect();
+    let with_matrix = AdfWriter::new()
+        .with_doc_id(source.header().doc_id)
+        .with_oplog(source.oplog().unwrap())
+        .with_embeddings(chunks.len(), rows)
+        .write(&source.to_semantic().unwrap(), "html");
+
+    let mut editor = Editor::open(&with_matrix, Some("deck.adf")).unwrap();
+    let edited = live(&editor.state())[0][0].0.clone();
+    for n in 0..6 {
+        let text = if n == 5 {
+            "Rewritten opening.".to_string()
+        } else {
+            format!("Draft {n}.")
+        };
+        try_apply(
+            &mut editor,
+            AGENT_ACTOR,
+            json!([{"command": "replace_block", "target": edited,
+                "block": serde_json::to_value(Block::paragraph(text)).unwrap()}]),
+            10 + n,
+        )
+        .unwrap();
+    }
+    let saved = editor.save("deck.adf").unwrap();
+    assert!(
+        AdfDoc::open(&saved).unwrap().embeddings().is_some(),
+        "the editor keeps the matrix it was given"
+    );
+
+    let (out, report) = compaction::compact(&saved, Policy { keep_last: 2 }).unwrap();
+    assert!(report.changed);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("embeddings carried")),
+        "{:?}",
+        report.notes
+    );
+    let after = AdfDoc::open(&out).unwrap();
+    assert!(after.embeddings().is_some());
+
+    let query = |at: usize| {
+        let mut q = vec![0.0; chunks.len()];
+        q[at] = 1.0;
+        after.search_similar(&q, 1).unwrap()
+    };
+    // The last chunk's text is untouched, so its vector still finds it.
+    let last = query(chunks.len() - 1);
+    assert_eq!(last.len(), 1);
+    assert!(last[0].1.contains("Gamma three"), "{last:?}");
+    // The rewritten opening is found by term. A zero row ties at score 0 and may
+    // be returned; what must not happen is a confident match on the old vector.
+    assert_eq!(after.search("Rewritten").unwrap().len(), 1);
+    assert!(
+        query(0)
+            .iter()
+            .all(|hit| !hit.1.contains("Rewritten") || hit.2 < 0.5),
+        "an edited chunk must not inherit the old vector"
+    );
+}

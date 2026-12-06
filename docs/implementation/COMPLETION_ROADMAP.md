@@ -298,7 +298,8 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       `desktop_compacts_into_a_sibling_and_says_when_there_is_nothing_to_do`).
       `verify --node` now answers `deleted` for nodes deleted before the cut
       (`a_block_deleted_before_the_cut_still_reports_deleted`).
-      *Not done:* carrying embedding matrices.
+      Embedding rows are carried for chunks whose text is unchanged
+      (`embeddings_follow_the_chunks_whose_text_is_unchanged`).
 
 **Exit gate (M1):** headless create → edit prose and a cell → save → reopen →
 search → verify citation → undo, through CLI and MCP, with measured results

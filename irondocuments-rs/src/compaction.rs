@@ -57,11 +57,10 @@
 //! - Revision tokens issued before the compaction (the token of the state just
 //!   before it is refused by name; older tokens get the generic stale refusal).
 //! - Intermediate states: a superseded edit's content and its position in history.
-//! - Node ids of blocks that were deleted before the cut and are not referenced
-//!   by any kept transaction. Their `verify --node` answer changes from
-//!   `deleted` to `unknown_node`.
-//! - Embeddings: the compacted file is written with a rebuilt term index and no
-//!   embedding matrix. The report says so when the source had one.
+//! - Embeddings: the compacted file has a rebuilt term index. Its matrix keeps a
+//!   row only for a chunk whose text is exactly the text of a chunk the source
+//!   matrix embedded; every other chunk gets a zero row, found by term search
+//!   only. The report says how many rows were carried.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -366,14 +365,22 @@ pub fn compact_with(
             record: Box::new(record),
         },
     });
+    let mut out = build(&adf, kept.clone(), profile, cut, &log, None)?;
     if adf.embeddings().is_some() {
-        report.notes.push(
-            "embeddings are not carried: the compacted file has a rebuilt term index and no embedding matrix"
-                .into(),
-        );
+        match carried_embeddings(&adf, &out)? {
+            Some((dim, rows, carried)) => {
+                let total = rows.len();
+                out = build(&adf, kept, profile, cut, &log, Some((dim, rows)))?;
+                report.notes.push(format!(
+                    "embeddings carried for {carried} of {total} retrieval chunks whose text is unchanged; the others have a zero row and are found by term search only"
+                ));
+            }
+            None => report.notes.push(
+                "embeddings are not carried: no chunk of the compacted file has the text of one the matrix embedded"
+                    .into(),
+            ),
+        }
     }
-
-    let mut out = build(&adf, kept, profile, cut, &log)?;
     tamper(&mut out);
     let verification = check(bytes, &out)?;
 
@@ -500,12 +507,16 @@ fn build(
     profile: Profile,
     cut: NodeId,
     source_log: &OpLog,
+    embeddings: Option<(usize, Vec<Vec<f32>>)>,
 ) -> Result<Vec<u8>, PdfError> {
     let meta = adf.meta()?;
     let heap = adf.strings()?;
     let mut writer = AdfWriter::new()
         .with_doc_id(adf.header().doc_id)
         .with_oplog(kept.clone());
+    if let Some((dim, rows)) = embeddings {
+        writer = writer.with_embeddings(dim, rows);
+    }
     for row in adf.provenance().iter() {
         let mut row: Provenance = row;
         if !row.is_authored() {
@@ -549,6 +560,55 @@ fn build(
         }
     };
     Ok(bytes)
+}
+
+/// An embedding matrix for a compacted file: `(dim, rows, carried)`, where
+/// `carried` counts the rows copied from the source rather than zeroed.
+type CarriedMatrix = (usize, Vec<Vec<f32>>, usize);
+
+/// The embedding rows a compacted file can keep.
+///
+/// The matrix has one row per retrieval chunk, and compaction rebuilds the
+/// chunks from the current content, so rows cannot be copied by position: an
+/// insert above a chunk would hand its vector to other text. A row is carried
+/// only when a new chunk's text is exactly the text of an old chunk, because
+/// then the vector still describes it. Every other chunk gets a zero row, which
+/// never wins a similarity search. `None` when nothing matches.
+fn carried_embeddings(
+    source: &AdfDoc<'_>,
+    rebuilt: &[u8],
+) -> Result<Option<CarriedMatrix>, PdfError> {
+    let Some(matrix) = source.embeddings() else {
+        return Ok(None);
+    };
+    let old_heap = source.strings()?;
+    let mut by_text: HashMap<&str, usize> = HashMap::new();
+    for (index, chunk) in source.retrieval_chunks()?.iter().enumerate() {
+        if let Some(text) = old_heap.get(chunk.text) {
+            by_text.entry(text).or_insert(index);
+        }
+    }
+    let new = AdfDoc::open(rebuilt)?;
+    let new_heap = new.strings()?;
+    let mut carried = 0;
+    let rows: Vec<Vec<f32>> = new
+        .retrieval_chunks()?
+        .iter()
+        .map(|chunk| {
+            let row = new_heap
+                .get(chunk.text)
+                .and_then(|text| by_text.get(text))
+                .and_then(|index| matrix.row(*index));
+            match row {
+                Some(values) => {
+                    carried += 1;
+                    values.collect()
+                }
+                None => vec![0.0; matrix.dim()],
+            }
+        })
+        .collect();
+    Ok((carried > 0).then_some((matrix.dim(), rows, carried)))
 }
 
 /// The recovery check. Reopens `compacted` and proves it says what `source`

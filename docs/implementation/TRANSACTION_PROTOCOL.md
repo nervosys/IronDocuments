@@ -386,7 +386,7 @@ Nothing else is kept. In particular, an operation that a dropped transaction mad
 - **Prose**: the snapshot is the current content of every section. The provenance table is copied, with its source strings re-interned. The document identity (`doc_id`) is unchanged.
 - **Workbook**: the snapshot is the workbook **as it stood at the cut**, with every operation before the cut folded into it, layout, merges, frozen panes and defined names included. Workbook edits are positional, so a workbook cannot be folded to its current state while kept edits still name the cells they moved. Opening replays the kept operations onto the snapshot, as the original file did from its import base.
 
-The snapshot is written by the same writer as an import, so the retrieval index is rebuilt. An embedding matrix is not carried; the report says so when the source had one.
+The snapshot is written by the same writer as an import, so the retrieval index is rebuilt. An embedding matrix is carried row by row, only for chunks whose text is exactly the text of a chunk the source matrix embedded, because the chunks are rebuilt from the current content and a position-by-position copy would give a vector to other text. Other chunks get a zero row and are found by term search only. The report says how many rows were carried, or that none were.
 
 ### Compaction record
 

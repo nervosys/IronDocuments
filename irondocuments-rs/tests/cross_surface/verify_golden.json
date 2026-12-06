@@ -1,0 +1,170 @@
+{
+  "cases": [
+    {
+      "file": "verify.adf",
+      "name": "matched_after_an_insertion_above",
+      "node": {
+        "actor": 1,
+        "counter": 1
+      },
+      "text": "Alpha one.",
+      "verdict": {
+        "current_block": 1,
+        "moved": true,
+        "node": {
+          "actor": 1,
+          "counter": 1
+        },
+        "provenance": {
+          "authored_here": false,
+          "edited_since_import": false,
+          "import_block": 0,
+          "source_page": 0,
+          "text_matches_import": true
+        },
+        "section": 0,
+        "status": "matched"
+      }
+    },
+    {
+      "file": "verify.adf",
+      "name": "matched_after_an_edit",
+      "node": {
+        "actor": 1,
+        "counter": 2
+      },
+      "text": "Alpha two, revised.",
+      "verdict": {
+        "current_block": 2,
+        "moved": true,
+        "node": {
+          "actor": 1,
+          "counter": 2
+        },
+        "provenance": {
+          "authored_here": false,
+          "edited_since_import": true,
+          "import_block": 1,
+          "source_page": 0,
+          "text_matches_import": false
+        },
+        "section": 0,
+        "status": "matched"
+      }
+    },
+    {
+      "file": "verify.adf",
+      "name": "drifted_from_the_import_text",
+      "node": {
+        "actor": 1,
+        "counter": 2
+      },
+      "text": "Alpha two.",
+      "verdict": {
+        "current_block": 2,
+        "moved": true,
+        "node": {
+          "actor": 1,
+          "counter": 2
+        },
+        "provenance": {
+          "authored_here": false,
+          "edited_since_import": true,
+          "import_block": 1,
+          "source_page": 0,
+          "text_matches_import": true
+        },
+        "section": 0,
+        "status": "drifted"
+      }
+    },
+    {
+      "file": "verify.adf",
+      "name": "deleted",
+      "node": {
+        "actor": 1,
+        "counter": 3
+      },
+      "text": "Beta one.",
+      "verdict": {
+        "detail": "the node existed and has been deleted; it can be restored",
+        "node": {
+          "actor": 1,
+          "counter": 3
+        },
+        "status": "deleted"
+      }
+    },
+    {
+      "file": "verify.adf",
+      "name": "unknown_node",
+      "node": {
+        "actor": 1,
+        "counter": 999
+      },
+      "text": "Alpha one.",
+      "verdict": {
+        "detail": "no such node in this document's history",
+        "node": {
+          "actor": 1,
+          "counter": 999
+        },
+        "status": "unknown_node"
+      }
+    },
+    {
+      "file": "verify.adf",
+      "name": "search_hit_verifies",
+      "node": {
+        "actor": 1,
+        "counter": 5
+      },
+      "text": "Gamma one.",
+      "verdict": {
+        "current_block": 0,
+        "moved": false,
+        "node": {
+          "actor": 1,
+          "counter": 5
+        },
+        "provenance": {
+          "authored_here": false,
+          "edited_since_import": false,
+          "import_block": 0,
+          "source_page": 0,
+          "text_matches_import": true
+        },
+        "section": 2,
+        "status": "matched"
+      }
+    },
+    {
+      "file": "sectioned.html",
+      "name": "refused_not_adf",
+      "node": {
+        "actor": 1,
+        "counter": 1
+      },
+      "refused": "only ADF documents carry provenance",
+      "text": "Alpha one."
+    },
+    {
+      "file": "verify.adf",
+      "name": "refused_malformed_node",
+      "node": {
+        "actor": 1,
+        "counter": "one"
+      },
+      "refused": "node",
+      "text": "Alpha one."
+    }
+  ],
+  "file": "verify.adf",
+  "search": {
+    "node": {
+      "actor": 1,
+      "counter": 5
+    },
+    "query": "Gamma"
+  }
+}

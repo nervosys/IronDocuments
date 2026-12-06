@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Headless editing lifecycle shared by file-based clients and the reader.
+use std::collections::{BTreeSet, HashMap};
+
+use crate::{
+    PdfError,
+    adf::{
+        AdfDoc,
+        oplog::{Actor, Change, OpLog},
+    },
+    command::{self, ChangeSet, Command, EditAuthority, Preview, Refusal, Transaction},
+    doc::{Block, SemanticDoc},
+    document::Document,
+    history::{self, Touch},
+    id::NodeId,
+    proposal::{self, Acceptance, ProposalReceipt, ProposalView},
+    sheet::Workbook,
+};
+
+pub const USER_ACTOR: u64 = 1;
+pub const AGENT_ACTOR: u64 = 2;
+
+pub fn agent() -> Actor {
+    Actor {
+        id: AGENT_ACTOR,
+        name: "agent".into(),
+        is_agent: true,
+    }
+}
+
+/// Deterministic import history makes node IDs and revision tokens agree
+/// across clients. Corrupt native history must be reported, not discarded.
+pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
+    let adf = if AdfDoc::sniff(bytes) {
+        Some(AdfDoc::open(bytes)?)
+    } else {
+        None
+    };
+    let mut log = match &adf {
+        Some(adf) => adf.oplog()?,
+        None => OpLog::new(),
+    };
+    // Only a prose document has sections of blocks; a workbook's sections are
+    // its sheets, and its edits are typed cells.
+    let prose = adf
+        .as_ref()
+        .is_none_or(|adf| adf.profile() == crate::adf::Profile::Document);
+    // A workbook is edited through typed cells, never through its rendered
+    // table, so seeding the log with that table only costs memory: it is cloned
+    // and re-encoded on every edit (20 ms per cell edit at 10k cells).
+    // A styled workbook's log holds the style base marker and nothing else until
+    // its first edit, so it is still a fresh workbook.
+    let is_workbook = log.holds_only_style_base()
+        && crate::agent_ops::workbook_of(document.data(), document).is_ok();
+    // Read once, and only when something needs it: a reopened workbook never
+    // does, and for a format without a parsed model this is a typesetting pass.
+    let needs_semantic = !is_workbook && (log.is_empty() || prose);
+    let semantic = needs_semantic.then(|| document.semantic_view());
+    if log.is_empty()
+        && let Some(semantic) = &semantic
+    {
+        // Every prose section is seeded, each under its own parent. A single
+        // section seeds exactly as it always did.
+        log = crate::adf::oplog::from_sections(
+            semantic
+                .sections
+                .iter()
+                .map(|section| section.blocks.as_slice()),
+            USER_ACTOR,
+            0,
+        );
+        log.register_actor(Actor {
+            id: USER_ACTOR,
+            name: "user".into(),
+            is_agent: false,
+        });
+    }
+    if is_workbook {
+        log.register_actor(Actor {
+            id: USER_ACTOR,
+            name: "user".into(),
+            is_agent: false,
+        });
+    }
+    // The editor must replay over the raw notebook hierarchy. Document::open
+    // has already applied the log to its semantic view for read-only clients.
+    if let (Some(adf), Some(semantic)) = (&adf, &semantic)
+        && semantic
+            .sections
+            .first()
+            .is_some_and(|section| section.kind.is_notebook())
+    {
+        let sections = (0..adf.section_count() as u32)
+            .map(|id| adf.section(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(notebook) = crate::notebook::Notebook::from_sections(&sections)
+            .map_err(crate::adf::AdfError::Malformed)?
+        {
+            log.set_notebook_base(notebook);
+        }
+    }
+    // A presentation's slides are recorded so slide edits replay over them.
+    if prose
+        && let Some(semantic) = &semantic
+        && !semantic.sections.is_empty()
+        && semantic
+            .sections
+            .iter()
+            .all(|s| s.kind == crate::doc::SectionKind::Slide)
+    {
+        log.set_slide_base(
+            semantic
+                .sections
+                .iter()
+                .map(|section| {
+                    let mut notes = String::new();
+                    for block in &section.notes {
+                        crate::doc::block_text_into(block, &mut notes);
+                    }
+                    crate::slides::SlideMeta {
+                        title: section.title.clone(),
+                        notes: notes.trim().to_string(),
+                    }
+                })
+                .collect(),
+        );
+    }
+    // A later section that the snapshot holds empty has no block in the log, so
+    // nothing else records that it can take its first one. Each such section is
+    // recorded here, from the snapshot this load holds.
+    if prose && let Some(semantic) = &semantic {
+        for (index, section) in semantic.sections.iter().enumerate() {
+            if section.blocks.is_empty() {
+                log.mark_empty_at_import(index as u32);
+            }
+        }
+    }
+    if document.original_pdf().is_some() {
+        log.set_pdf_pages(document.page_count());
+    }
+    Ok(log)
+}
+
+pub struct Editor {
+    document: Document,
+    log: OpLog,
+    workbook: Option<Workbook>,
+}
+impl Editor {
+    pub fn open(bytes: &[u8], hint: Option<&str>) -> Result<Self, PdfError> {
+        let document = Document::open_with_hint(bytes, hint)?;
+        Self::from_document(document)
+    }
+    pub fn from_document(document: Document) -> Result<Self, PdfError> {
+        let log = load_log(document.data(), &document)?;
+        let workbook = crate::agent_ops::workbook_of(document.data(), &document).ok();
+        Ok(Self {
+            document,
+            log,
+            workbook,
+        })
+    }
+    /// The slides in their current order, empty for anything but a presentation.
+    pub fn slides(&self) -> Vec<crate::slides::Slide> {
+        self.log.slides()
+    }
+    pub fn notebook(&self) -> Option<crate::notebook::Notebook> {
+        self.log.notebook()
+    }
+
+    pub fn search_notebook(
+        &self,
+        query: &str,
+    ) -> Result<Vec<crate::notebook::SearchHit>, &'static str> {
+        self.notebook()
+            .ok_or("this document is not a notebook")?
+            .search(&self.log, query)
+    }
+
+    pub fn agent_actor(&self) -> Actor {
+        self.log.actor(AGENT_ACTOR).cloned().unwrap_or_else(agent)
+    }
+    /// The revision token `state()` reports, without serialising the state.
+    pub fn revision(&self) -> Option<command::Revision> {
+        command::revision(&self.log)
+    }
+
+    pub fn state(&self) -> serde_json::Value {
+        let mut state = self.state_without_workbook();
+        if let Some(workbook) = self.state_workbook() {
+            // workbook_json already returns a Value. Insert it directly so
+            // json! does not serialize every cell into a second tree.
+            state["workbook"] = crate::cell_style::workbook_json(workbook);
+        }
+        state
+    }
+
+    pub(crate) fn state_workbook(&self) -> Option<&Workbook> {
+        self.workbook
+            .as_ref()
+            .filter(|_| self.log.pdf_pages().is_none())
+    }
+
+    pub(crate) fn semantic(&self) -> Option<&SemanticDoc> {
+        self.document.semantic()
+    }
+
+    pub(crate) fn state_without_workbook(&self) -> serde_json::Value {
+        if let Some(pages) = self.log.pdf_pages() {
+            return serde_json::json!({
+                "transaction_schema": 2,
+                "revision": self.revision(),
+                "history": crate::history::items(&self.log),
+                "commands": ["set_pdf_annotation", "remove_pdf_annotation", "undo", "redo"],
+                "blocks": [],
+                "sections": [],
+                "workbook": null,
+                "pdf_pages": pages,
+                "pdf_annotations": self.log.pdf_annotations(),
+                "proposals": proposal::list(&self.log),
+                "queue_revision": proposal::queue_revision(&self.log),
+                "scope": "ADF annotations on the original PDF"
+            });
+        }
+        // `blocks` stays the first prose section, as it always was. `sections`
+        // lists every section, so a block in a later section can be addressed.
+        let sections = command::section_views(&self.log);
+        let first = sections
+            .first()
+            .map(|section| section.blocks.clone())
+            .unwrap_or_default();
+        let mut state = serde_json::json!({"transaction_schema":2,"revision":command::revision(&self.log),"history":crate::history::items(&self.log),"commands":if self.workbook.is_some() {vec!["set_cell","clear_cell","set_style","structural_edit","merge_cells","unmerge_cells","recalculate","undo","redo"]}else{{let mut commands=vec!["insert_block","replace_block","delete_block","restore_block","undo","redo"];if self.log.slide_base().is_some(){commands.extend(["add_slide","duplicate_slide","remove_slide","move_slide","set_slide_title","set_slide_notes","place_frame"]);}commands}},"blocks":first,"sections":sections,"workbook":null,"scope":"typed workbook cells, or every prose section's blocks (insert_block takes an optional section)"});
+        if let Some(notebook) = self.notebook() {
+            state["notebook"] = serde_json::json!(notebook);
+            if let Some(commands) = state["commands"].as_array_mut() {
+                commands.extend([
+                    serde_json::json!("edit_notebook"),
+                    serde_json::json!("set_note_task"),
+                ]);
+            }
+        }
+        // The review queue is listed only once a proposal exists, so a document
+        // without one reports exactly the state it always did.
+        if self.log.has_proposals() {
+            state["proposals"] = serde_json::json!(proposal::list(&self.log));
+            state["queue_revision"] = serde_json::json!(proposal::queue_revision(&self.log));
+        }
+        state
+    }
+    pub fn preview(
+        &self,
+        actor: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+    ) -> Result<Preview, Refusal> {
+        command::preview(
+            &self.log,
+            self.workbook.as_ref(),
+            actor,
+            authority,
+            transaction,
+        )
+    }
+    pub fn execute(
+        &mut self,
+        actor: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+    ) -> Result<ChangeSet, Refusal> {
+        if actor.is_agent {
+            if self.log.notebook_base().is_some() {
+                return Err(Refusal {
+                    because: "notebook edits from an agent require a proposal".into(),
+                });
+            }
+            if self.document.typesetting_source_format() == Some(crate::detect::Format::Typst) {
+                return Err(Refusal {
+                    because: "Typst edits from an agent require a proposal".into(),
+                });
+            }
+        }
+        command::execute_with_workbook(
+            &mut self.log,
+            self.workbook.as_mut(),
+            actor,
+            authority,
+            transaction,
+        )
+    }
+    /// Record a proposal for review. Applies nothing, and the proposer's
+    /// `can_edit` is not consulted.
+    pub fn propose(
+        &mut self,
+        proposer: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+        rationale: &str,
+    ) -> Result<ProposalReceipt, Refusal> {
+        proposal::propose(
+            &mut self.log,
+            self.workbook.as_ref(),
+            proposer,
+            authority,
+            transaction,
+            rationale,
+        )
+    }
+    /// Every proposal in the queue, in the order they were made.
+    pub fn proposals(&self) -> Vec<ProposalView> {
+        proposal::list(&self.log)
+    }
+    /// One proposal, if `id` names one.
+    pub fn proposal(&self, id: NodeId) -> Option<ProposalView> {
+        proposal::get(&self.log, id)
+    }
+    /// The stored commands previewed against the current revision.
+    pub fn preview_proposal(&self, id: NodeId) -> Result<Preview, Refusal> {
+        proposal::preview_stored(&self.log, self.workbook.as_ref(), id)
+    }
+    /// Apply a pending proposal as one transaction by `reviewer`.
+    pub fn accept_proposal(
+        &mut self,
+        reviewer: Actor,
+        authority: EditAuthority,
+        id: NodeId,
+        timestamp: u64,
+    ) -> Result<Acceptance, Refusal> {
+        proposal::accept(
+            &mut self.log,
+            self.workbook.as_mut(),
+            reviewer,
+            authority,
+            id,
+            timestamp,
+        )
+    }
+    /// Reject a pending proposal, keeping `reason` in the queue.
+    pub fn reject_proposal(
+        &mut self,
+        reviewer: Actor,
+        authority: EditAuthority,
+        id: NodeId,
+        reason: &str,
+        timestamp: u64,
+    ) -> Result<NodeId, Refusal> {
+        proposal::reject(&mut self.log, reviewer, authority, id, reason, timestamp)
+    }
+    /// Withdraw a pending proposal. Only its proposer may.
+    pub fn withdraw_proposal(
+        &mut self,
+        proposer: Actor,
+        authority: EditAuthority,
+        id: NodeId,
+        timestamp: u64,
+    ) -> Result<NodeId, Refusal> {
+        proposal::withdraw(&mut self.log, proposer, authority, id, timestamp)
+    }
+    /// Who last wrote a cell, counted from 0. Read-only.
+    pub fn cell_author(
+        &self,
+        sheet: u32,
+        row: u32,
+        column: u32,
+    ) -> Result<serde_json::Value, String> {
+        crate::history::cell_author_json(&self.log, self.workbook.as_ref(), sheet, row, column)
+    }
+    /// Whether an edit can be undone now, and which later edits in effect stand
+    /// in the way. Read-only.
+    pub fn history_conflicts(
+        &self,
+        transaction: NodeId,
+    ) -> Result<crate::history::ConflictReport, Refusal> {
+        crate::history::report(&self.log, self.workbook.as_ref(), transaction)
+    }
+
+    /// Append one transaction per batch of prose block replacements, as `actor`.
+    ///
+    /// Each transaction gets the operations, history entry (undo, redo, action,
+    /// before and after fingerprints), and revision that [`command::execute`]
+    /// writes for the same commands in the same order. The executor does more
+    /// work per command than a history builder needs: it materializes the
+    /// document for each command, copies the log for each transaction, and
+    /// digests the whole log for each revision. Here the block contents are
+    /// tracked once and each transaction costs time proportional to its own
+    /// size, so a history of many transactions builds in time linear in its
+    /// operations. `tests/compaction_bulk.rs` proves the two paths save the same
+    /// bytes.
+    ///
+    /// Every target is checked before anything is appended, so a refusal leaves
+    /// the log unchanged. Prose only; authority is the caller's, as for the host
+    /// that holds the editor. Built for tests and benchmarks: production edits go
+    /// through [`Editor::execute`].
+    #[doc(hidden)]
+    pub fn append_replacements(
+        &mut self,
+        actor: Actor,
+        batches: &[(u64, Vec<(NodeId, Block)>)],
+    ) -> Result<(), Refusal> {
+        let refuse = |because: &str| Refusal {
+            because: because.into(),
+        };
+        if self.workbook.is_some() {
+            return Err(refuse(
+                "workbooks take typed cell commands, not block replacements",
+            ));
+        }
+        if actor.id == 0 {
+            return Err(refuse("actor zero is reserved for the root"));
+        }
+        let mut current: HashMap<NodeId, Block> = self.log.live_blocks().into_iter().collect();
+        if batches
+            .iter()
+            .flat_map(|(_, replacements)| replacements)
+            .any(|(target, _)| !current.contains_key(target))
+        {
+            return Err(refuse("the replacement target is absent or deleted"));
+        }
+        for (timestamp, replacements) in batches {
+            if replacements.is_empty() {
+                continue;
+            }
+            let targets: BTreeSet<Touch> = replacements
+                .iter()
+                .map(|(target, _)| Touch::Block(*target))
+                .collect();
+            let before = history::digest_of(targets.clone(), |id| current.get(&id), None);
+            let mut operations = Vec::with_capacity(replacements.len());
+            let mut undo = Vec::with_capacity(replacements.len());
+            let mut redo = Vec::with_capacity(replacements.len());
+            for (target, block) in replacements {
+                let previous = current[target].clone();
+                undo.push(Command::ReplaceBlock {
+                    target: *target,
+                    block: previous,
+                });
+                redo.push(Command::ReplaceBlock {
+                    target: *target,
+                    block: block.clone(),
+                });
+                let operation = self.log.push(
+                    actor.id,
+                    *timestamp,
+                    Change::Replace {
+                        target: *target,
+                        block: block.clone(),
+                    },
+                );
+                operations.push(operation);
+                current.insert(*target, block.clone());
+            }
+            let after = history::digest_of(targets, |id| current.get(&id), None);
+            // The executor records undo in reverse order of the commands.
+            undo.reverse();
+            let entry = history::Entry {
+                operations,
+                undo,
+                redo,
+                action: history::Action::Edit,
+                before,
+                after,
+                retry: None,
+                coalesce: None,
+            };
+            self.log
+                .push(actor.id, *timestamp, Change::Transaction { entry });
+            self.log.register_actor(actor.clone());
+        }
+        Ok(())
+    }
+
+    /// Preserve original import provenance and snapshots, then append edits.
+    /// Filesystem authority and atomic replacement belong to the host.
+    pub fn save(&self, source_name: &str) -> Result<Vec<u8>, PdfError> {
+        let mut bytes = if self.document.format() == crate::detect::Format::Pdf {
+            crate::agent_ops::write_pdf_overlay(&self.document, source_name)?
+        } else {
+            crate::agent_ops::convert(&self.document, source_name, "adf")?
+        };
+        crate::adf::write::append_ops(&mut bytes, &self.log, None);
+        Ok(bytes)
+    }
+}
+
+/// Decode schema-2 requests while assigning actor identity in the host.
+pub fn request(
+    value: &serde_json::Value,
+    actor: u64,
+    timestamp: u64,
+) -> Result<Transaction, Refusal> {
+    let refuse = |because: &str| Refusal {
+        because: because.into(),
+    };
+    let base = value
+        .get("base_revision")
+        .ok_or_else(|| refuse("base_revision is required; query edit state first"))?;
+    let base_revision = serde_json::from_value(base.clone())
+        .map_err(|_| refuse("base_revision must be the complete schema-2 token or null"))?;
+    let commands = serde_json::from_value(
+        value
+            .get("commands")
+            .ok_or_else(|| refuse("commands is required"))?
+            .clone(),
+    )
+    .map_err(|_| refuse("commands do not match the typed schema"))?;
+    let coalesce = value
+        .get("coalesce")
+        .map(|value| {
+            serde_json::from_value(value.clone()).map_err(|_| {
+                refuse("coalesce must be {\"group\": text, \"window_ms\": optional milliseconds}")
+            })
+        })
+        .transpose()?;
+    Ok(Transaction {
+        coalesce,
+        idempotency_key: value
+            .get("idempotency_key")
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| refuse("idempotency_key must be a string"))
+            })
+            .transpose()?,
+        actor,
+        base_revision,
+        timestamp,
+        commands,
+    })
+}

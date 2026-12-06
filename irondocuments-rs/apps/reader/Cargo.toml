@@ -1,0 +1,59 @@
+[package]
+name = "irondoc-reader"
+version = "1.0.0"
+edition = "2024"
+authors = ["NERVOSYS, LLC"]
+license = "AGPL-3.0-or-later"
+description = "Agentic-first document reader and editor"
+
+# wasm-opt is not reliably available on every machine and the build does not
+# depend on it; the engine crate makes the same call.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
+
+[lib]
+name = "irondoc_reader"
+path = "src/lib.rs"
+# rlib for the desktop binary, cdylib for the wasm build.
+# rlib for the desktop binary, cdylib for wasm and Android, staticlib for iOS
+# (Xcode links a .a into the app bundle).
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[[bin]]
+name = "irondoc-reader"
+path = "src/main.rs"
+# The binary is the desktop shell; mobile and web build the library only.
+required-features = []
+
+[dependencies]
+irondocuments = { path = "../.." }
+# Pin the revision that includes the egui painter's bold and italic rendering.
+# Keep the portable dependency and the desktop dependency below on the same rev.
+dewey = { package = "deweygui", git = "https://github.com/nervosys/DeweyGUI.git", rev = "5906d29043ab6e00abd2097f7406cc26fd6cc1a1", default-features = false }
+serde_json = "1"
+
+# The desktop shell. Mobile and the browser supply their own surface and only
+# need the portable core, so eframe is excluded there rather than failing to
+# link against an NDK that a desktop checkout has no reason to install.
+[target.'cfg(target_os = "android")'.dependencies]
+# JNI string and array marshalling. Hand-rolling it would mean reimplementing
+# the JVM's calling convention, which is not the kind of thing this project
+# hand-rolls on principle.
+jni = "0.21"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
+eframe = "0.31"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "sync"] }
+arboard = { version = "3", default-features = false }
+tempfile = "3"
+# The operating system's open and save dialogs. Desktop only, with eframe: the
+# portable core asks for a path through `dialogs::FileDialogs` and never links
+# this.
+rfd = "0.15"
+# The egui backend is the desktop shell; the portable core needs only the
+# `Painter` trait, which is in Dewey's default-feature-free core.
+dewey = { package = "deweygui", git = "https://github.com/nervosys/DeweyGUI.git", rev = "5906d29043ab6e00abd2097f7406cc26fd6cc1a1", features = ["egui-backend"] }

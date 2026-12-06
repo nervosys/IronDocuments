@@ -330,6 +330,8 @@ pub struct NodeVerifier<'a> {
     log: OpLog,
     ids: HashSet<crate::id::NodeId>,
     deleted: HashSet<crate::id::NodeId>,
+    /// Deleted nodes a compaction folded away: known, but not restorable.
+    folded: HashSet<crate::id::NodeId>,
     rows: HashMap<(u32, u32), Provenance>,
     live: HashMap<crate::id::NodeId, Vec<(crate::id::NodeId, doc::Block)>>,
     originals: HashMap<u32, Vec<crate::id::NodeId>>,
@@ -347,12 +349,17 @@ impl<'a> NodeVerifier<'a> {
         let log = adf.oplog()?;
         let ids = log.ops().map(|op| op.id).collect();
         let deleted = log.deleted();
+        let folded = log
+            .compactions()
+            .flat_map(|record| record.folded_deleted.iter().copied())
+            .collect();
         let rows = provenance_index(&adf);
         Ok(Self {
             adf,
             log,
             ids,
             deleted,
+            folded,
             rows,
             live: HashMap::new(),
             originals: HashMap::new(),
@@ -383,6 +390,13 @@ impl<'a> NodeVerifier<'a> {
         let deleted = self.deleted.contains(&node);
         let named = json!({ "counter": node.counter, "actor": node.actor });
 
+        if self.folded.contains(&node) && current.is_none() && !self.ids.contains(&node) {
+            return Ok(json!({
+                "status": "deleted",
+                "node": named,
+                "detail": "the node was deleted before a compaction folded its history away; it cannot be restored",
+            }));
+        }
         if current.is_none() && !deleted && !self.ids.contains(&node) {
             return Ok(json!({
                 "status": "unknown_node",

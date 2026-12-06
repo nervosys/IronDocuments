@@ -344,6 +344,15 @@ pub fn compact_with(
         source_sha256: crate::adf::sha256::sha256(bytes),
         lineage: lineage_of(&adf, &log)?,
         retries,
+        folded_deleted: {
+            let mut folded: Vec<NodeId> = log
+                .deleted()
+                .into_iter()
+                .filter(|id| !keep.contains(id))
+                .collect();
+            folded.sort();
+            folded
+        },
     };
     let record_id = NodeId {
         counter: log.next_counter(),

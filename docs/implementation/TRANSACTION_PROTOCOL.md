@@ -396,7 +396,8 @@ A compacted log holds one `Change::Compaction` (tag 16, deflated JSON, ADF minor
 - `cut`, `dropped_transactions` and `dropped_operations`;
 - `source_sha256`, the SHA-256 of the file bytes compacted;
 - `lineage`, the import nodes of each section, in import order (below);
-- `retries`, the idempotency records of the dropped keyed transactions (below).
+- `retries`, the idempotency records of the dropped keyed transactions (below);
+- `folded_deleted`, the nodes that were deleted when the compaction ran and whose operations it dropped. `verify --node` answers `deleted` for them, with the detail that they cannot be restored, instead of `unknown_node`. A record written by an older build lacks the field and reads as empty; an older reader ignores it, so the ADF minor is unchanged.
 
 It is a content operation, so the head of the revision moves to it.
 

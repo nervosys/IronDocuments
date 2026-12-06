@@ -224,6 +224,12 @@ pub struct CompactionRecord {
     /// Idempotency records of the dropped keyed transactions, so a retry of one
     /// is still recognized (and not applied a second time).
     pub retries: Vec<RetainedRetry>,
+    /// Nodes that were deleted when this compaction ran and whose operations it
+    /// dropped, sorted. Without it a citation to one reads as an unknown node.
+    /// Absent in a record written by an older build, which reads as empty; an
+    /// older reader ignores it, so the ADF minor is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folded_deleted: Vec<OpId>,
 }
 
 /// The import nodes of one prose section, in import order.

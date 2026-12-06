@@ -296,8 +296,9 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       *Done since:* the reader `compact` action, its web control and `web/test-compact.mjs`
       (`aae854a`), and the desktop File menu entry (2026-12-05,
       `desktop_compacts_into_a_sibling_and_says_when_there_is_nothing_to_do`).
-      *Not done:* carrying embedding matrices, and `verify --node` answering `deleted` for
-      nodes deleted before the cut.
+      `verify --node` now answers `deleted` for nodes deleted before the cut
+      (`a_block_deleted_before_the_cut_still_reports_deleted`).
+      *Not done:* carrying embedding matrices.
 
 **Exit gate (M1):** headless create → edit prose and a cell → save → reopen →
 search → verify citation → undo, through CLI and MCP, with measured results

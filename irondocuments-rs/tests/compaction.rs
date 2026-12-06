@@ -941,3 +941,58 @@ fn an_interrupted_compacted_write_leaves_the_target_byte_identical() {
     .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), out);
 }
+
+#[test]
+fn a_block_deleted_before_the_cut_still_reports_deleted() {
+    let mut editor = Editor::open(DECK, Some("deck.html")).unwrap();
+    let (gone_id, gone_text) = live(&editor.state())[0][1].clone();
+    let gone = irondocuments::id::NodeId {
+        counter: gone_id["counter"].as_u64().unwrap(),
+        actor: gone_id["actor"].as_u64().unwrap(),
+    };
+    try_apply(
+        &mut editor,
+        AGENT_ACTOR,
+        json!([{"command": "delete_block", "target": gone_id}]),
+        10,
+    )
+    .unwrap();
+    for n in 0..6 {
+        let target = live(&editor.state())[1][0].0.clone();
+        try_apply(
+            &mut editor,
+            AGENT_ACTOR,
+            json!([{"command": "replace_block", "target": target,
+                "block": serde_json::to_value(Block::paragraph(format!("Later {n}."))).unwrap()}]),
+            20 + n,
+        )
+        .unwrap();
+    }
+    let bytes = editor.save("deck.html").unwrap();
+    let before = agent_ops::verify_node(&bytes, &gone_text, gone).unwrap();
+    assert_eq!(before["status"], "deleted", "{before}");
+
+    let (out, report) = compaction::compact(&bytes, Policy { keep_last: 3 }).unwrap();
+    assert!(report.changed);
+    let log = AdfDoc::open(&out).unwrap().oplog().unwrap();
+    assert!(
+        log.compactions()
+            .any(|record| record.folded_deleted.contains(&gone)),
+        "the record must name the folded node"
+    );
+    let after = agent_ops::verify_node(&out, &gone_text, gone).unwrap();
+    assert_eq!(after["status"], "deleted", "{after}");
+
+    // A node that never existed is still unknown, and compacting again changes nothing.
+    let never = irondocuments::id::NodeId {
+        counter: 9_999,
+        actor: 7,
+    };
+    assert_eq!(
+        agent_ops::verify_node(&out, "x", never).unwrap()["status"],
+        "unknown_node"
+    );
+    let (again, second) = compaction::compact(&out, Policy { keep_last: 3 }).unwrap();
+    assert!(!second.changed);
+    assert_eq!(again, out);
+}

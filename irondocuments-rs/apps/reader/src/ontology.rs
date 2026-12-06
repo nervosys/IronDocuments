@@ -525,6 +525,13 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
         binding: Binding::Action("recover_file"),
     },
     ChromeCommand {
+        id: "compact_history",
+        menu: "File",
+        label: "Compact history into a copy",
+        shortcut: "",
+        binding: Binding::Action("compact"),
+    },
+    ChromeCommand {
         id: "undo",
         menu: "Edit",
         label: "Undo",

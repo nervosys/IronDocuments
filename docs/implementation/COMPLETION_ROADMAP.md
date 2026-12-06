@@ -156,8 +156,10 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       references and undo restores them (`src/sheet_edit.rs`), so stable sheet, row
       and column ids would be a wire-format change (ADF minor bump, migration, every
       surface, iOS unverifiable here) without a demonstrated failure to fix. Not
-      started. Remaining positional items are chunks, provenance rows and `chunk_{n}`
-      ids. [Identity survey status](IDENTITY_SURVEY.md#status-as-of-2026-12-05-read-this-before-the-tables)
+      started. Chunks and provenance rows stay positional on disk: node identity is
+      derived from them and the log, and compaction keeps it with a lineage record
+      checked by `verify --node` (`tests/compaction.rs`), so no format change is planned.
+      [Identity survey status](IDENTITY_SURVEY.md#status-as-of-2026-12-05-read-this-before-the-tables)
 
 ### 2b. One mutation path (ORI phase 2, ICP §2)
 - [ ] Extend the existing executor past the first section: nested blocks, runs,
@@ -291,8 +293,10 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       (ignored). Both Windows release runs met the 60 s workbook and 30 s prose
       targets. [Compaction benchmark results](BENCHMARKS.md#reusing-reopened-editor-state-during-compaction)
       The [transaction protocol](TRANSACTION_PROTOCOL.md#history-compaction) describes retention.
-      *Not done:* the reader `compact` action and its web control, `web/test-compact.mjs`, the
-      desktop shell, carrying embedding matrices, and `verify --node` answering `deleted` for
+      *Done since:* the reader `compact` action, its web control and `web/test-compact.mjs`
+      (`aae854a`), and the desktop File menu entry (2026-12-05,
+      `desktop_compacts_into_a_sibling_and_says_when_there_is_nothing_to_do`).
+      *Not done:* carrying embedding matrices, and `verify --node` answering `deleted` for
       nodes deleted before the cut.
 
 **Exit gate (M1):** headless create → edit prose and a cell → save → reopen →

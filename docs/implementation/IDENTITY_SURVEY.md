@@ -21,7 +21,9 @@ Still positional, and unchanged: `RetrievalChunk { section, blocks }`
 (`src/adf/index.rs`), provenance rows (`src/adf/provenance.rs`, fixed 64-byte
 rows with no version byte), `chunk_{n}` ids from `generate_chunks`
 (`src/lib.rs`), and sheet commands keyed by sheet index and cell address. The
-first three are ADF wire changes; the last is a decision, not an oversight (see
+first two need no wire change for citation: node identity is derived from them
+and the log, including after compaction (lineage record). The sheet commands are a
+decision, not an oversight (see
 the 2026-12-05 entry in `COMPLETION_ROADMAP.md`).
 
 Baseline: `src/id.rs:9` defines `NodeId { counter, actor }` (Lamport-ordered). It is used by `src/command.rs:14-41` (block commands), `src/command.rs:60-62` (transaction ids), `src/history.rs:15-44`, and `src/adf/oplog.rs:50` (`OpId = NodeId`). `OpLog::materialize_with_ids` (`src/adf/oplog.rs:216`) returns `(OpId, Block)` pairs, but most readers discard the id.

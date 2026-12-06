@@ -374,6 +374,8 @@ enum Msg {
     AutosaveTick,
     /// Recover the damaged ADF file that last failed to open.
     RecoverFile,
+    /// Write a copy of this document with its older history folded away.
+    CompactHistory,
     /// Close the active tab, asking first if it has unsaved changes.
     CloseTab,
     /// Close the tab whose own close control was clicked, asking first if it
@@ -639,6 +641,7 @@ impl App {
             "pdf_note" => Msg::PdfTool(Some(desktop_pdf::Tool::Note)),
             "recover_latest" => Msg::Recover,
             "recover_file" => Msg::RecoverFile,
+            "compact_history" => Msg::CompactHistory,
             "undo" => Msg::Undo,
             "redo" => Msg::Redo,
             "delete_block" => Msg::DeleteSelected,
@@ -1204,6 +1207,25 @@ impl App {
         };
     }
 
+    /// Write `<stem>.compacted.adf` beside the open document. The copy is
+    /// create-only and the document keeps its full history, so there is
+    /// nothing to confirm.
+    fn compact_history(&mut self) {
+        let result = self.run_on_active("compact", &serde_json::json!({}));
+        self.status = match result.get("error").and_then(serde_json::Value::as_str) {
+            Some(why) => format!("Compaction refused: {why}"),
+            None if result["written"] == false => {
+                "Nothing to compact: the history is already within the kept transactions.".into()
+            }
+            None => format!(
+                "Compacted copy written to {}: {} transaction(s) folded, {} kept.                  This document is unchanged.",
+                result["path"].as_str().unwrap_or("a new file"),
+                result["report"]["transactions_dropped"],
+                result["report"]["transactions_kept"],
+            ),
+        };
+    }
+
     /// Write an export to a path the person picks.
     fn export_to_dialog(&mut self, to: &str, scope: Option<irondocuments::notebook::ExportScope>) {
         let Some(index) = self.tabs.active_index() else {
@@ -1327,6 +1349,7 @@ impl Model for App {
             }
             Msg::CloseTabAt(index) => self.request_close(Some(index)),
             Msg::RecoverFile => self.recover_refused(),
+            Msg::CompactHistory => self.compact_history(),
             Msg::New(kind) => match Session::create(kind) {
                 Ok(session) => {
                     self.open_session(session);
@@ -4851,6 +4874,65 @@ Outro
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn desktop_compacts_into_a_sibling_and_says_when_there_is_nothing_to_do() {
+        let directory =
+            std::env::temp_dir().join(format!("irondoc-desktop-compact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let mut app = App::new();
+        let _ = app.update(Msg::CompactHistory);
+        assert!(
+            app.status.starts_with("Compaction refused"),
+            "{}",
+            app.status
+        );
+
+        let write = |name: &str, edits: usize| {
+            let mut seed = Session::create("document").unwrap();
+            for index in 0..edits {
+                seed.insert_block(
+                    ACTOR_USER,
+                    None,
+                    irondocuments::doc::Block::paragraph(format!("Line {index}.")),
+                )
+                .unwrap();
+            }
+            let path = directory.join(name);
+            std::fs::write(&path, seed.prepare_save().unwrap().bytes).unwrap();
+            path
+        };
+        let short = write("short.adf", 1);
+        let long = write("long.adf", irondocuments::compaction::DEFAULT_KEEP_LAST + 5);
+
+        app.open_path(short.to_str().unwrap());
+        let _ = app.update(Msg::CompactHistory);
+        assert!(
+            app.status.starts_with("Nothing to compact"),
+            "{}",
+            app.status
+        );
+        assert!(!directory.join("short.compacted.adf").exists());
+
+        app.open_path(long.to_str().unwrap());
+        let before = std::fs::read(&long).unwrap();
+        let _ = app.update(Msg::CompactHistory);
+        assert!(app.status.starts_with("Compacted copy"), "{}", app.status);
+        assert!(directory.join("long.compacted.adf").exists());
+        assert_eq!(std::fs::read(&long).unwrap(), before);
+        assert!(app.session().is_some());
+
+        // Create-only: a second run refuses instead of overwriting.
+        let _ = app.update(Msg::CompactHistory);
+        assert!(
+            app.status.starts_with("Compaction refused"),
+            "{}",
+            app.status
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

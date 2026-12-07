@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<resources>
+    <color name="reader_window">#16181D</color>
+    <color name="reader_surface">#1B1E25</color>
+    <color name="reader_canvas">#101216</color>
+    <color name="reader_text">#E6E9EF</color>
+    <color name="reader_text_muted">#A3ACBA</color>
+    <color name="reader_accent">#7AAEFF</color>
+
+    <style name="ReaderTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/reader_window</item>
+        <item name="android:colorBackground">@color/reader_window</item>
+        <item name="android:colorAccent">@color/reader_accent</item>
+        <item name="android:textColorPrimary">@color/reader_text</item>
+        <item name="android:textColorSecondary">@color/reader_text_muted</item>
+        <item name="android:textColorHint">@color/reader_text_muted</item>
+        <item name="android:statusBarColor">@color/reader_surface</item>
+        <item name="android:navigationBarColor">@color/reader_surface</item>
+    </style>
+</resources>

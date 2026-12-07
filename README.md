@@ -1,16 +1,16 @@
-# AgenticPDF
+# IronDocuments
 
-[![CI](https://github.com/nervosys/AgenticPDF/actions/workflows/ci.yml/badge.svg)](https://github.com/nervosys/AgenticPDF/actions/workflows/ci.yml)
+[![CI](https://github.com/nervosys/IronDocuments/actions/workflows/ci.yml/badge.svg)](https://github.com/nervosys/IronDocuments/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/library-TypeScript-blue.svg)](https://www.typescriptlang.org/)
 [![Rust](https://img.shields.io/badge/engine-Rust-orange.svg)](https://www.rust-lang.org/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](https://www.npmjs.com/package/agenticpdf)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen.svg)](https://www.npmjs.com/package/irondocuments)
 
 **Agentic-first document processing and rendering for the 21st century**
 
 Two implementations share this repository. The **npm package**
-(`agenticpdf.ts`) is a zero-dependency single TypeScript file for PDF in
-Node and the browser. The **Rust engine** (`agenticpdf-rs/`) is where new
+(`irondocuments.ts`) is a zero-dependency single TypeScript file for PDF in
+Node and the browser. The **Rust engine** (`irondocuments-rs/`) is where new
 capability goes: it reads **seventeen document formats**, renders them, and
 ships a CLI and an MCP server built for agents. See
 [Rust CLI](#rust-cli--multi-format-document-engine) below, or
@@ -24,9 +24,9 @@ ships a CLI and an MCP server built for agents. See
 - **Tool Schemas** — Export OpenAI, Anthropic, and MCP function-calling schemas via `getToolSchemas()` and `getMCPManifest()`
 - **Canvas Rendering** — Full PDF-to-canvas rendering with text, images, vector graphics, and form XObjects
 - **Complete Extraction** — Text, images, forms, annotations, and metadata
-- **Zero Dependencies** — Single TypeScript file (`agenticpdf.ts`), no runtime deps
+- **Zero Dependencies** — Single TypeScript file (`irondocuments.ts`), no runtime deps
 - **Seventeen Formats** *(Rust engine)* — PDF, Word, Excel and PowerPoint (modern and legacy), OpenDocument, EPUB, HTML, Markdown, CSV, RTF, text and ADF, all reaching the same structured model
-- **Agent-Native CLI** *(Rust engine)* — `apdf` with JSON output throughout, a JSON-LD ontology for discovery, and an MCP server
+- **Agent-Native CLI** *(Rust engine)* — `idoc` with JSON output throughout, a JSON-LD ontology for discovery, and an MCP server
 - **Memory Efficient** — Configurable limits, lazy loading, and automatic cleanup
 - **Universal** — Works in browsers and Node.js
 - **Theme Support** — Dark/light mode rendering for viewer UIs
@@ -34,21 +34,21 @@ ships a CLI and an MCP server built for agents. See
 ## Installation
 
 ```bash
-npm install agenticpdf
+npm install irondocuments
 ```
 
 ### Single File
 
 ```bash
-curl -O https://raw.githubusercontent.com/nervosys/agenticpdf/main/agenticpdf.ts
+curl -O https://raw.githubusercontent.com/nervosys/irondocuments/main/irondocuments.ts
 ```
 
 ### Browser (CDN)
 
 ```html
-<script src="https://unpkg.com/agenticpdf/agenticpdf-browser.js"></script>
+<script src="https://unpkg.com/irondocuments/irondocuments-browser.js"></script>
 <script>
-  // AgenticPDF is available as window.AgenticPDF
+  // IronDocuments is available as window.IronDocuments
 </script>
 ```
 
@@ -57,9 +57,9 @@ curl -O https://raw.githubusercontent.com/nervosys/agenticpdf/main/agenticpdf.ts
 ### Text Extraction
 
 ```typescript
-import AgenticPDF from 'agenticpdf';
+import IronDocuments from 'irondocuments';
 
-const pdf = await AgenticPDF.fromFile(file);
+const pdf = await IronDocuments.fromFile(file);
 
 const text = await pdf.extractText({
   preserveFormatting: true,
@@ -168,17 +168,17 @@ Export function-calling schemas for LLM integrations:
 
 ```typescript
 // Full introspection payload (ontology + tools + schemas + guidance)
-const info = AgenticPDF.describeForAgent('openai');
+const info = IronDocuments.describeForAgent('openai');
 
 // Tool schemas for specific platforms
-const openaiTools = AgenticPDF.getToolSchemas('openai');
-const anthropicTools = AgenticPDF.getToolSchemas('anthropic');
+const openaiTools = IronDocuments.getToolSchemas('openai');
+const anthropicTools = IronDocuments.getToolSchemas('anthropic');
 
 // MCP server manifest
-const manifest = AgenticPDF.getMCPManifest();
+const manifest = IronDocuments.getMCPManifest();
 
 // JSON schemas for all types
-const schemas = AgenticPDF.getJSONSchemas();
+const schemas = IronDocuments.getJSONSchemas();
 ```
 
 ### Form Processing
@@ -197,7 +197,7 @@ const html = await pdf.exportAs('html');
 const json = await pdf.exportAs('json', { includeAnnotations: true });
 ```
 
-### aPDF (Agentic PDF) Metadata
+### aPDF (Iron Documents) Metadata
 
 Generate a rich, machine-readable metadata envelope optimized for agentic AI, research linking, and web display:
 
@@ -244,16 +244,16 @@ The aPDF format includes:
 ## Loading Sources
 
 ```typescript
-const pdf = await AgenticPDF.fromFile(file);
-const pdf = await AgenticPDF.fromUrl(url, streamOptions);
-const pdf = await AgenticPDF.fromBuffer(arrayBuffer);
-const pdf = AgenticPDF.fromStream(readableStream, options);
+const pdf = await IronDocuments.fromFile(file);
+const pdf = await IronDocuments.fromUrl(url, streamOptions);
+const pdf = await IronDocuments.fromBuffer(arrayBuffer);
+const pdf = IronDocuments.fromStream(readableStream, options);
 ```
 
 ## Configuration
 
 ```typescript
-const pdf = await AgenticPDF.fromFile(file, {
+const pdf = await IronDocuments.fromFile(file, {
   lazyLoad: true,                        // Load pages on-demand
   useWebWorkers: true,                   // Offload CPU work
   workerUrl: '/pdf-worker.js',
@@ -268,7 +268,7 @@ const pdf = await AgenticPDF.fromFile(file, {
 
 ## Privacy & Telemetry
 
-AgenticPDF collects **anonymous, aggregate usage metrics** to guide development. It is privacy-preserving by design:
+IronDocuments collects **anonymous, aggregate usage metrics** to guide development. It is privacy-preserving by design:
 
 - **Your documents never leave your machine.** No PDF content, extracted text, file names, file paths, URLs, or error messages are ever transmitted. Only coarse metrics are sent: event type, page-count, file-size *bucket* (e.g. `<1MB`), operation duration, feature name, and error *type* (e.g. `TypeError`).
 - All event data is anonymized before sending; any string containing `/`, `\`, or `@`, or longer than 100 characters, is dropped. The collection endpoint is fixed in code and **cannot be reconfigured by callers**, so it can't be repurposed to exfiltrate data.
@@ -277,16 +277,16 @@ AgenticPDF collects **anonymous, aggregate usage metrics** to guide development.
 **To disable telemetry**, use any one of:
 
 ```bash
-export AGENTICPDF_NO_TELEMETRY=1   # or AGENTICPDF_OFFLINE=1
+export IRONDOCUMENTS_NO_TELEMETRY=1   # or IRONDOCUMENTS_OFFLINE=1
 ```
 
 ```typescript
-import { Telemetry } from 'agenticpdf';
+import { Telemetry } from 'irondocuments';
 Telemetry.disable();                       // programmatic opt-out
 ```
 
 ```js
-globalThis.__AGENTICPDF_NO_TELEMETRY__ = true;  // browser, before first use
+globalThis.__IRONDOCUMENTS_NO_TELEMETRY__ = true;  // browser, before first use
 ```
 
 When disabled, no network requests are made. Optional [OpenTelemetry](https://opentelemetry.io/) export is **off** unless you set `OTEL_EXPORTER_OTLP_ENDPOINT` yourself; see `.env.example`.
@@ -326,11 +326,11 @@ npm run examples
 
 ## Architecture
 
-AgenticPDF is a single-file library (`agenticpdf.ts`) with these core components:
+IronDocuments is a single-file library (`irondocuments.ts`) with these core components:
 
 | Component             | Purpose                                                           |
 | --------------------- | ----------------------------------------------------------------- |
-| `AgenticPDF`          | Primary API — factory methods, extraction, rendering, ingestion   |
+| `IronDocuments`          | Primary API — factory methods, extraction, rendering, ingestion   |
 | `PDFParser`           | Binary PDF parsing — xref tables, object streams, page tree       |
 | `StreamingPDFParser`  | Incremental parsing for streaming sources                         |
 | `ContentStreamParser` | PDF content stream operator parsing                               |
@@ -385,7 +385,7 @@ for (const [key, field] of Object.entries(data.fields)) {
 Compare two PDFs and identify differences:
 
 ```typescript
-const other = await AgenticPDF.fromFile(otherFile);
+const other = await IronDocuments.fromFile(otherFile);
 const diff = await pdf.compareWith(other);
 console.log(`Similarity: ${diff.overallSimilarity}`);
 console.log(`Added pages: ${diff.addedPages.length}`);
@@ -474,18 +474,18 @@ AI agents can programmatically discover capabilities:
 
 ```typescript
 // Full introspection in one call (ontology + tools + schemas + guidance)
-const info = AgenticPDF.describeForAgent('openai');
+const info = IronDocuments.describeForAgent('openai');
 
 // Individual discovery endpoints
-const ontology = AgenticPDF.describe();              // Full JSON-LD ontology
-const capabilities = AgenticPDF.getCapabilities();   // Capability map
-const methods = AgenticPDF.getMethodSignatures();     // All method signatures
-const workflows = AgenticPDF.getWorkflows();          // 16 pre-built workflow templates
+const ontology = IronDocuments.describe();              // Full JSON-LD ontology
+const capabilities = IronDocuments.getCapabilities();   // Capability map
+const methods = IronDocuments.getMethodSignatures();     // All method signatures
+const workflows = IronDocuments.getWorkflows();          // 16 pre-built workflow templates
 
 // Tool schemas for LLM function-calling
-const tools = AgenticPDF.getToolSchemas('openai');    // OpenAI, Anthropic, or generic
-const manifest = AgenticPDF.getMCPManifest();         // MCP server manifest
-const schemas = AgenticPDF.getJSONSchemas();          // JSON schemas for all types
+const tools = IronDocuments.getToolSchemas('openai');    // OpenAI, Anthropic, or generic
+const manifest = IronDocuments.getMCPManifest();         // MCP server manifest
+const schemas = IronDocuments.getJSONSchemas();          // JSON schemas for all types
 
 // Instance-level: what's possible with this specific document
 const report = pdf.describeDocument();
@@ -494,35 +494,35 @@ console.log(`Recommended workflows: ${report.recommendedWorkflows}`);
 
 ## CLI
 
-AgenticPDF ships a full-featured CLI (`apdf` / `agenticpdf`):
+IronDocuments ships a full-featured CLI (`irondoc` / `idoc`):
 
 ```bash
 # Text extraction
-apdf text -i document.pdf -o output.txt
+irondoc text -i document.pdf -o output.txt
 
 # Unified AI ingestion (single JSON)
-apdf ingest -i document.pdf -o ingested.json
+irondoc ingest -i document.pdf -o ingested.json
 
 # Streaming AI ingestion (NDJSON to stdout)
-apdf ingest -i document.pdf --ndjson
+irondoc ingest -i document.pdf --ndjson
 
 # Ingest with custom chunk size and per-page text
-apdf ingest -i document.pdf --chunk-size 500 --include-text -o result.json
+irondoc ingest -i document.pdf --chunk-size 500 --include-text -o result.json
 
 # Export tool schemas for AI agent integration
-apdf tool-schema --tool-schema openai
-apdf tool-schema --tool-schema mcp
+irondoc tool-schema --tool-schema openai
+irondoc tool-schema --tool-schema mcp
 
 # Other commands
-apdf meta -i document.pdf          # Metadata
-apdf chunk -i document.pdf         # Semantic chunks
-apdf describe                      # JSON-LD ontology
-apdf generate -i paper.pdf -o paper.apdf  # aPDF format
+irondoc meta -i document.pdf          # Metadata
+irondoc chunk -i document.pdf         # Semantic chunks
+irondoc describe                      # JSON-LD ontology
+irondoc generate -i paper.pdf -o paper.apdf  # aPDF format
 ```
 
 ## Rust CLI — multi-format document engine
 
-A native Rust CLI (`apdf`) is available in `agenticpdf-rs/` for fast extraction
+A native Rust CLI (`idoc`) is available in `irondocuments-rs/` for fast extraction
 without a Node.js runtime. It is not PDF-only: the same commands read Word,
 Excel and PowerPoint in both their modern and their 97-2003 forms, the three
 OpenDocument formats, EPUB, RTF, HTML, Markdown, CSV, plain text and ADF.
@@ -533,24 +533,24 @@ rest take any of the seventeen.
 
 ```bash
 # Build the Rust CLI
-cd agenticpdf-rs && cargo build --release
+cd irondocuments-rs && cargo build --release
 
 # The same commands work across formats
-apdf markdown report.docx
-apdf table budget.xlsx
-apdf markdown deck.pptx
-apdf scan untrusted.rtf
-apdf layout report.docx            # bounding boxes for citations
-apdf displaylist deck.pptx --page 1 # GPU display list, typeset from structure
-apdf text document.pdf
+irondoc markdown report.docx
+irondoc table budget.xlsx
+irondoc markdown deck.pptx
+irondoc scan untrusted.rtf
+irondoc layout report.docx            # bounding boxes for citations
+irondoc displaylist deck.pptx --page 1 # GPU display list, typeset from structure
+irondoc text document.pdf
 
 # Convert anything to Markdown, HTML, JSON or text
-apdf convert report.html --to markdown
-apdf convert untrusted.html --to markdown --sanitize
+irondoc convert report.html --to markdown
+irondoc convert untrusted.html --to markdown --sanitize
 
 # Discovery
-apdf formats            # what this build can read
-apdf describe           # full JSON-LD ontology
+irondoc formats            # what this build can read
+irondoc describe           # full JSON-LD ontology
 ```
 
 Format is identified from **content, not file extension** — a `.docx` renamed
@@ -586,9 +586,9 @@ has: `forms`, `outline`, `images` and `scanned`.
 **Hidden-text scanning works across every format.** Word's `<w:vanish/>`, RTF's
 `\v`, HTML's `display:none` and a PDF's off-page text are all invisible to a
 human reviewer but fully readable by a model — a prompt-injection vector.
-`apdf scan` reports them and `--sanitize` strips them.
+`irondoc scan` reports them and `--sanitize` strips them.
 
-See [agenticpdf-rs/README.md](agenticpdf-rs/README.md) for details.
+See [irondocuments-rs/README.md](irondocuments-rs/README.md) for details.
 
 ## Scripts
 
@@ -604,16 +604,16 @@ npm run ci               # Full CI: typecheck + lint + test:coverage
 
 ## Browser Bundle
 
-The browser bundle (`agenticpdf-browser.js`) is an IIFE that exposes `window.AgenticPDF`:
+The browser bundle (`irondocuments-browser.js`) is an IIFE that exposes `window.IronDocuments`:
 
 ```bash
 npm run build:browser
 ```
 
 ```html
-<script src="agenticpdf-browser.js"></script>
+<script src="irondocuments-browser.js"></script>
 <script>
-  const pdf = await AgenticPDF.fromUrl('document.pdf');
+  const pdf = await IronDocuments.fromUrl('document.pdf');
   const text = await pdf.extractText();
   pdf.close();
 </script>
@@ -624,7 +624,7 @@ npm run build:browser
 Always call `pdf.close()` when done. For large documents, use streaming APIs:
 
 ```typescript
-const pdf = await AgenticPDF.fromFile(file, {
+const pdf = await IronDocuments.fromFile(file, {
   lazyLoad: true,
   maxMemoryUsage: 50 * 1024 * 1024,
 });
@@ -678,7 +678,7 @@ the above closes that class structurally rather than by patching instances.
 
 ### Prompt injection (ATT&CK T1204 / T1059, adapted to agents)
 
-`apdf scan` reports text a human reader cannot see but a model ingests —
+`irondoc scan` reports text a human reader cannot see but a model ingests —
 off-page, zero-size, white-on-white, and format-specific hiding (`w:vanish`,
 `display:none`, hidden rows). Documents are an injection vector into any
 retrieval pipeline; this is a differentiator, and we know of no comparable
@@ -710,26 +710,25 @@ file, is still future work.
 claim.** It does not encrypt, sign, or derive keys, so no FIPS 140-3 validated
 module is in use and none is required.
 
-It does now hash with SHA-256, a FIPS 180-4 approved algorithm — but the
-implementation is the crate's own, not a validated module. Approved algorithm
-is not the same as validated implementation. Where a validated module is
-mandated, this does not satisfy SC-13 by itself; the digests are verifiable
-against published vectors, and the tests run them.
+The product hashes with SHA-256, an algorithm specified in FIPS 180-4.
+Native builds use RustCrypto and WebAssembly uses the crate's portable
+implementation. The tests verify digests against published vectors.
+Where a validated module is mandated, this does not satisfy SC-13 by itself.
 
 ### Agent file access — **fixed**
 
 The MCP server previously read and wrote **any path the process could reach**,
 with no root, allowlist, or confirmation, while the *model* chose that path.
-Both halves were demonstrated: `apdf text <non-document>` returned the bytes
+Both halves were demonstrated: `irondoc text <non-document>` returned the bytes
 verbatim (ATT&CK **T1005**), and `convert --output` silently overwrote an
 existing file (**T1565.001**).
 
 MCP file access is now confined to a set of roots:
 
 ```bash
-apdf mcp                                   # confined to the working directory
-APDF_MCP_ROOTS=/srv/docs:/srv/reports apdf mcp   # explicit roots
-APDF_MCP_ROOTS='*' apdf mcp                # confinement off, deliberately
+irondoc mcp                                   # confined to the working directory
+APDF_MCP_ROOTS=/srv/docs:/srv/reports irondoc mcp   # explicit roots
+APDF_MCP_ROOTS='*' irondoc mcp                # confinement off, deliberately
 ```
 
 Enforcement is by canonicalization rather than string matching, so `..`
@@ -737,8 +736,8 @@ traversal and symlinks planted inside a root are both refused; writes
 canonicalize the parent and re-check any pre-existing target, which may itself
 be a symlink pointing out.
 
-**The CLI is deliberately not confined.** A person running `apdf` already has a
-shell, so `apdf text /etc/passwd` grants nothing `cat` does not. The boundary
+**The CLI is deliberately not confined.** A person running `idoc` already has a
+shell, so `irondoc text /etc/passwd` grants nothing `cat` does not. The boundary
 exists only where a model picks the path.
 
 ### Dependency CVEs
@@ -747,7 +746,7 @@ Scope matters more than the totals; the engine and the GUI differ sharply.
 
 | Surface | Result |
 | --- | --- |
-| **Rust core library** (`agenticpdf`, 53 crates) | **Zero advisories** (`cargo audit`) |
+| **Rust core library** (`irondocuments`, 53 crates) | **Zero advisories** (`cargo audit`) |
 | Rust reader app (desktop GUI) | 2 high (`quick-xml` RUSTSEC-2026-0194/0195, DoS) via `accesskit_unix` → **Linux desktop only**, absent on Windows, macOS, wasm and mobile; 2 unmaintained (`paste`, `ttf-parser`) via egui |
 | **npm, production** | **Zero** (was 26, 1 critical) |
 | npm, including dev | 16 (was 42) — build tooling only, none reachable at runtime |
@@ -777,7 +776,7 @@ authorized CUI boundary.
 | CM.L2-3.4.9 third-party software | Met — all GitHub Actions pinned to commit SHAs |
 | RA.L2-3.11.2 vulnerability scanning | Met — CodeQL, Trivy, Semgrep, gitleaks and TruffleHog re-enabled and running; `cargo audit` and `npm audit` in CI |
 | SI.L2-3.14.1 flaw remediation | Met for production — 0 production CVEs across Rust and npm; 16 dev-only remain |
-| SI.L2-3.14.2 malicious content protection | Met — `apdf scan`, parser caps, no egress |
+| SI.L2-3.14.2 malicious content protection | Met — `irondoc scan`, parser caps, no egress |
 | SI.L2-3.14.6 monitoring | **Partial.** Telemetry is opt-in and now warns on failed start, but there is no security event log |
 | IR.L2-3.6.1 incident handling | Met — [SECURITY.md](SECURITY.md) defines private disclosure and response targets |
 | AU.L2-3.3.1 audit records | Met for documents — the ADF op log records every edit with its author and whether that author was a model |
@@ -796,7 +795,7 @@ authorized CUI boundary.
 
 ## License
 
-AgenticPDF is dual-licensed:
+IronDocuments is dual-licensed:
 
 - **[AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html)** for open-source use
 - **[Commercial License](https://nervosys.ai/licensing)** for proprietary use

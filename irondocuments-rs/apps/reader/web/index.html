@@ -1,0 +1,823 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<!-- viewport-fit=cover so the page reaches under a phone's notch; the toolbar
+     pads itself back out with safe-area insets below. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>IronDocuments Reader</title>
+<style>
+  /* Office Light and Office Dark from src/theme.rs. The reader's palette
+     tests keep these chrome colors aligned with the desktop. */
+  :root {
+    color-scheme: light;
+    --window: #f4f5f7; --surface: #ffffff; --panel: #f7f8fa; --raised: #ffffff;
+    --canvas: #e4e7ec; --border: #d5dae1; --text: #1a1f28; --text-muted: #5b6573;
+    --accent: #2563eb; --accent-text: #ffffff; --selection: #dce8fb;
+    --hover: #eef2f8; --focus-ring: #2563eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --window: #16181d; --surface: #1b1e25; --panel: #1e2129; --raised: #262a34;
+      --canvas: #101216; --border: #2f3541; --text: #e6e9ef; --text-muted: #a3acba;
+      --accent: #7aaeff; --accent-text: #0b1220; --selection: #22344f;
+      --hover: #2a2f3b; --focus-ring: #7aaeff;
+    }
+  }
+  [hidden] { display:none !important; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden;
+    background: var(--window); color: var(--text);
+    font: 15px/1.4 system-ui, -apple-system, sans-serif; }
+  #app { display: flex; flex-direction: column; height: 100%; }
+
+  #toolbar { display: flex; gap: 6px; padding: 8px; padding-top: calc(8px + env(safe-area-inset-top));
+    background: var(--surface); border-bottom: 1px solid var(--border);
+    align-items: center; flex-wrap: wrap; }
+  /* 44px is the smallest reliably tappable target on a phone. */
+  button { min-height: 44px; min-width: 44px; padding: 0 12px;
+    border: 1px solid var(--border); border-radius: 8px; background: var(--raised); color: var(--text);
+    font-size: 15px; cursor: pointer; }
+  @media (hover: hover) {
+    button:not(:disabled):hover { background: var(--hover); }
+  }
+  button:not(:disabled):active { background: var(--accent); color: var(--accent-text); }
+  :is(button, input, select, textarea, #results):focus-visible {
+    outline: 2px solid var(--focus-ring); outline-offset: -2px;
+  }
+  #query { flex: 1; min-width: 120px; min-height: 44px; padding: 0 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--raised); color: var(--text); font-size: 16px; }
+  #query::placeholder { color: var(--text-muted); opacity: 1; }
+  #position { color: var(--text-muted); padding: 0 4px; font-variant-numeric: tabular-nums; }
+
+  #stage { flex: 1; min-height: 0; position: relative; overflow: hidden; background: var(--canvas); }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  #results { position: absolute; inset: 0; overflow-y: auto; display: none;
+    background: var(--window); padding: 8px; -webkit-overflow-scrolling: touch; }
+  #results.visible { display: block; }
+  .hit { padding: 12px; margin-bottom: 8px; border-radius: 8px; background: var(--panel); }
+  .hit small { color: var(--text-muted); }
+
+  #blockEditor { position: absolute; inset: 0; overflow: auto; padding: 16px;
+    background: var(--window); touch-action: pan-y; }
+  #blockEditor h2 { margin-top: 0; }
+  #blockEditor label { display: block; margin: 12px 0; }
+  #blockEditor select, #blockEditor textarea { display: block; width: 100%; min-height: 44px;
+    background: var(--raised); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font: inherit; }
+  #blockEditor textarea { min-height: 140px; }
+  #blockEditor pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #blockList h3 { font-size: 15px; margin: 16px 0 4px; }
+  #blockList ol { list-style: none; margin: 0; padding: 0; }
+  #blockList li { margin: 4px 0; }
+  #blockList button { width: 100%; min-height: 44px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  #blockList button[aria-pressed="true"] { background: var(--selection); }
+  #blockList p { margin: 4px 0; color: var(--text-muted); }
+  #editReview article { border-top: 1px solid var(--border); padding-top: 8px; }
+  .editActions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { padding: 8px; padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    background: var(--surface); color: var(--text-muted); font-size: 13px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #cellEditor { position:absolute; inset:0; overflow:auto; padding:16px; background:var(--window); touch-action:pan-y; }
+  #cellEditor label { display:block; margin:12px 0; } #cellValue, #rangePaste { width:100%; min-height:80px; } #cellGrid { overflow:auto; max-height:280px; touch-action:pan-x pan-y; } #cellGrid button { min-width:110px; } #cellReview { white-space:pre-wrap; overflow-wrap:anywhere; }
+  #exportDialog { width:min(600px,calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; color:var(--text); background:var(--window); border:1px solid var(--border); border-radius:8px; }
+#exportDialog label { display:block; margin:12px 0; } #exportSummary { white-space:pre-wrap; overflow-wrap:anywhere; } #exportDialog select { max-width:100%; min-height:44px; }
+  #cellGrid table { border-collapse:collapse; } #cellGrid th { padding:6px; background:var(--panel); } #cellGrid td { border:1px solid var(--border); vertical-align:top; } #cellGrid td button { width:100%; height:100%; white-space:pre-wrap; overflow-wrap:anywhere; } #cellGrid td[data-merge] { background:var(--panel); } #cellGrid caption { text-align:left; padding:6px; } #cellGrid pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<dialog id="exportDialog" aria-labelledby="exportTitle"><h2 id="exportTitle">Export a copy</h2>
+<label>Format <select id="exportFormat"><option value="xlsx">XLSX workbook</option><option value="ods">ODS literal workbook</option><option value="csv">CSV worksheet</option><option value="docx">DOCX document</option><option value="markdown">Markdown</option><option value="html">HTML</option><option value="text">Plain text</option></select></label>
+<label id="exportSheetLabel" hidden>Visible worksheet <select id="exportSheet"></select></label>
+<p>Save keeps the native document and edit history. Export writes an exchange copy of committed content.</p>
+<pre id="exportSummary" role="status" aria-live="polite"></pre>
+<div class="editActions"><button id="exportPrepare">Prepare export</button><button id="exportDeliver" disabled>Write export</button><button id="exportClose">Close</button></div></dialog>
+<div id="app">
+  <div id="toolbar">
+    <button id="openFile" type="button">Open</button>
+    <input id="file" type="file" hidden />
+    <button id="prev" aria-label="Previous page">‹</button>
+    <span id="position">—</span>
+    <button id="next" aria-label="Next page">›</button>
+    <button id="zoomOut" aria-label="Zoom out">−</button>
+    <button id="zoomIn" aria-label="Zoom in">+</button>
+    <input id="query" aria-label="Search document" placeholder="Search…" enterkeyhint="search" />
+    <button id="newDocument">New document</button>
+    <button id="newWorkbook">New workbook</button><button id="editCells">Cells</button>
+    <button id="editBlocks">Edit blocks</button>
+    <button id="undoEdit">Undo</button>
+    <button id="redoEdit">Redo</button>
+    <button id="save">Save</button><button id="exportOpen">Export</button><button id="compactHistory">Compact history…</button>
+    <button id="confirmSave" hidden>Confirm download saved</button>
+    <button id="cancelSave" hidden>Cancel save</button>
+    <select id="recoveryEntries" aria-label="Unsaved recovery snapshots" hidden></select>
+    <button id="restoreRecovery" hidden>Restore recovery</button>
+    <button id="discardRecovery" hidden>Discard recovery</button>
+    <label class="autosave"><input type="checkbox" id="autosaveToggle" disabled /> Autosave</label>
+    <button id="autosaveRetry" hidden>Retry save</button>
+    <button id="autosaveRestore" hidden>Restore file access</button>
+  </div>
+  <div id="stage">
+    <canvas id="page" role="img" aria-label="Document page"></canvas>
+    <div id="results" role="region" aria-label="Search results" tabindex="0"></div>
+    <section id="cellEditor" aria-label="Workbook editor" hidden><h2>Edit workbook cells</h2>
+<label>Sheet <select id="cellSheet"></select></label><label><input type="checkbox" id="cellHidden"> Inspect hidden cells and sheets</label>
+<label>Address <input id="cellAddress" value="A1"></label><button id="cellGo">Go</button><div id="cellGrid"></div>
+<label>Type <select id="cellType"><option value="number">Number</option><option value="text">Text</option><option value="bool">Boolean</option><option value="formula">Formula</option><option value="empty">Empty value</option><option value="clear">Clear cell</option></select></label>
+<label>Value or formula <textarea id="cellValue"></textarea></label><label><input type="checkbox" id="cellRecalculate" checked> Recalculate formulas</label>
+<details id="rangeEditor"><summary>Paste or clear a range</summary>
+<p>Paste rectangular tab-separated rows. Text mode preserves all values literally. Typed mode converts numbers, booleans and empty fields. Formulas are evaluated only in the explicit formula mode. Value edits preserve formats and links; clear removes them.</p>
+<label>Paste start or clear range <input id="rangeAddress" value="A1" placeholder="A1 or A1:B2"></label>
+<label>Paste interpretation <select id="rangeMode"><option value="text">Literal text</option><option value="typed">Typed values (formulas remain text)</option><option value="formulas">Typed values and formulas</option></select></label>
+<label>Tab-separated values <textarea id="rangePaste"></textarea></label>
+<button id="rangePreview">Preview paste</button><button id="rangeClear">Preview clear range</button></details>
+<div class="editActions"><button id="cellPreview">Preview</button><button id="cellApply" disabled>Apply</button><button id="cellRefresh">Refresh draft base</button><button id="cellDiscard">Discard</button></div><pre id="cellReview"></pre></section>
+    <section id="blockEditor" aria-label="Block editor" hidden>
+      <h2>Edit document blocks</h2>
+      <p>Write a Markdown draft, then preview the complete block changes before applying.</p>
+      <p>Save keeps edits in a native document copy.</p>
+      <div id="blockList" aria-label="Document blocks by section"></div>
+      <label>Change <select id="editOperation"><option value="insert">Insert blocks</option><option value="replace">Replace one block</option><option value="delete">Delete one block</option></select></label>
+      <label id="editTargetLabel">Insert after <select id="editTarget"></select></label>
+      <pre id="editCurrent" aria-label="Current visible block text"></pre>
+      <label>Markdown draft <textarea id="editMarkdown" spellcheck="true"></textarea></label>
+      <div class="editActions">
+        <button id="previewDraft">Preview changes</button><button id="applyDraft" disabled>Apply draft</button>
+        <button id="discardDraft">Discard draft</button><button id="refreshDraft">Refresh document</button>
+      </div>
+      <div id="editReview" aria-label="Proposed changes" hidden></div>
+      <section id="proposalQueue" aria-labelledby="proposalHeading">
+        <h3 id="proposalHeading">Proposed by agents</h3>
+        <p id="proposalEmpty">No proposals. An agent can propose a change; it is not applied until you accept it.</p>
+        <ol id="proposalList" aria-label="Proposed changes awaiting review"></ol>
+      </section>
+    </section>
+  </div>
+  <div id="status" role="status" aria-live="polite">Loading…</div>
+  <div id="recoveryStatus" role="status" aria-live="polite"></div>
+  <div id="autosaveStatus" role="status" aria-live="polite">Autosave is off.</div>
+  <section id="recoverPanel" aria-label="Recover a damaged document" hidden>
+    <p id="recoverError"></p>
+    <div class="editActions"><button id="recoverOpen">Recover…</button><button id="recoverDownload" hidden>Download recovered file</button></div>
+    <pre id="recoverReport" role="status" aria-live="polite"></pre>
+  </section>
+</div>
+
+<script type="module">
+import init, { WebReader } from "./pkg/irondoc_reader.js";
+import { RecoveryStore } from "./recovery.js";
+import { ExportPanel } from "./export.js";
+import { WorkbookEditor } from "./workbook-editor.js";
+import { BlockEditor, compactionCopy, compactionSummary, COMPACT_CONFIRM } from "./editor.js";
+import { ProposalQueue } from "./proposals.js";
+import { Autosave } from "./autosave.js";
+
+const canvas   = document.getElementById("page");
+const ctx      = canvas.getContext("2d");
+const status   = document.getElementById("status");
+const results  = document.getElementById("results");
+const position = document.getElementById("position");
+
+let reader, zoom = 1;
+let blockEditor, workbookEditor, exportPanel, proposalQueue;
+const hasDrafts = () => blockEditor?.hasDraft() || workbookEditor?.hasDraft();
+
+await init();
+reader = new WebReader();
+status.textContent = "Open a document to begin.";
+
+// --- rendering -------------------------------------------------------------
+
+// The canvas is sized in device pixels but laid out in CSS pixels, so the
+// backing store is scaled by devicePixelRatio. Without this a page is soft on
+// every phone made in the last decade.
+function resize() {
+  const ratio = window.devicePixelRatio || 1;
+  const { width, height } = canvas.getBoundingClientRect();
+  canvas.width  = Math.round(width  * ratio);
+  canvas.height = Math.round(height * ratio);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  // The recording is in CSS pixels; this is how many real ones each becomes,
+  // and glyph masks are rasterised to match rather than being blown up.
+  reader.set_device_pixel_ratio(ratio);
+  return { width, height };
+}
+
+
+// Glyph masks, decoded once and kept by content key.
+//
+// A page is thousands of glyph instances over about a hundred distinct
+// masks, so decoding per instance would cost far more than drawing does.
+// Each tile is an offscreen canvas, which drawImage scales and composites;
+// putImageData would replace the pixels underneath instead of blending, and
+// text would arrive in opaque boxes.
+const glyphTiles = new Map();
+
+// Bounded for the same reason the sender is: every zoom level makes its own
+// masks. Both sides must drop them at the same moment, not merely at the same
+// size: the sender omits the pixels for every mask it believes we hold, so a
+// cache we clear on our own schedule leaves it sending keys for tiles we threw
+// away, and the text silently stops appearing. Eviction therefore happens once
+// per recording, in `render`, under the rule the sender uses.
+const MAX_GLYPH_TILES = 4096;
+
+function glyphTile(op) {
+  const cached = glyphTiles.get(op.key);
+  if (cached) return cached;
+  if (!op.pixels) return null;
+
+  const binary = atob(op.pixels);
+  const bytes = new Uint8ClampedArray(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  if (bytes.length < op.iw * op.ih * 4) return null;
+
+  const tile = document.createElement("canvas");
+  tile.width = op.iw;
+  tile.height = op.ih;
+  tile.getContext("2d").putImageData(new ImageData(bytes, op.iw, op.ih), 0, 0);
+  glyphTiles.set(op.key, tile);
+  return tile;
+}
+
+function render() {
+  const { width, height } = resize();
+  ctx.clearRect(0, 0, width, height);
+  if (!reader.page_count()) { position.textContent = "—"; return; }
+
+  // In step with the sender, which drops its record of what we hold once a
+  // recording pushes it past the same bound. It then re-inlines every mask,
+  // which is what refills this map below.
+  if (glyphTiles.size > MAX_GLYPH_TILES) glyphTiles.clear();
+
+  const recording = reader.render_page(width, height, zoom);
+  // Kept so a test can inspect what was actually asked for, rather than
+  // inferring it from pixels alone.
+  window.__lastOps = recording;
+  const ops = JSON.parse(recording);
+  // A key with no pixels for a tile we do not hold draws nothing at all, and
+  // a page of nothing at all is what the reader would show. Counted here and
+  // repaired below rather than passed over.
+  let missingTiles = 0;
+  for (const op of ops) {
+    switch (op.op) {
+      case "fill_rect":
+        ctx.fillStyle = op.color;
+        ctx.fillRect(op.x, op.y, op.w, op.h);
+        break;
+      case "stroke_rect":
+        ctx.strokeStyle = op.color; ctx.lineWidth = op.width;
+        ctx.strokeRect(op.x, op.y, op.w, op.h);
+        break;
+      case "fill_path":
+      case "stroke_path": {
+        if (op.points.length < 2) break;
+        ctx.beginPath();
+        ctx.moveTo(op.points[0][0], op.points[0][1]);
+        for (let i = 1; i < op.points.length; i++) ctx.lineTo(op.points[i][0], op.points[i][1]);
+        if (op.op === "fill_path") { ctx.closePath(); ctx.fillStyle = op.color; ctx.fill(); }
+        else { ctx.strokeStyle = op.color; ctx.lineWidth = op.width; ctx.stroke(); }
+        break;
+      }
+      case "line":
+        ctx.beginPath(); ctx.moveTo(op.x1, op.y1); ctx.lineTo(op.x2, op.y2);
+        ctx.strokeStyle = op.color; ctx.lineWidth = op.width; ctx.stroke();
+        break;
+      case "fill_circle":
+        ctx.beginPath(); ctx.arc(op.x, op.y, op.r, 0, Math.PI * 2);
+        ctx.fillStyle = op.color; ctx.fill();
+        break;
+      case "stroke_circle":
+        ctx.beginPath(); ctx.arc(op.x, op.y, op.r, 0, Math.PI * 2);
+        ctx.strokeStyle = op.color; ctx.lineWidth = op.width; ctx.stroke();
+        break;
+      case "text":
+        // The recording anchors text at its top-left, matching the desktop
+        // painter, so the baseline must be set to match or lines drift up.
+        ctx.textBaseline = "top";
+        ctx.font = `${op.size}px system-ui, sans-serif`;
+        ctx.fillStyle = op.color;
+        ctx.fillText(op.text, op.x, op.y);
+        break;
+      case "image":
+        // Every glyph arrives as an image, so this is the text path. The
+        // recording inlines each distinct mask once under a content key and
+        // refers to it by key after that; a large asset carries no pixels and
+        // still shows its frame until the host resolves it.
+        {
+          const tile = op.key ? glyphTile(op) : null;
+          if (tile) ctx.drawImage(tile, op.x, op.y, op.w, op.h);
+          else {
+            // Pixels we were never sent, for a key we do not hold: the sender
+            // and this cache have fallen out of step.
+            if (op.key && !op.pixels) missingTiles++;
+            ctx.strokeStyle = "#888"; ctx.lineWidth = 1;
+            ctx.strokeRect(op.x, op.y, op.w, op.h);
+          }
+        }
+        break;
+      case "push_clip":
+        ctx.save();
+        ctx.beginPath(); ctx.rect(op.x, op.y, op.w, op.h); ctx.clip();
+        break;
+      case "pop_clip":
+        ctx.restore();
+        break;
+      case "no_geometry":
+        status.textContent = "This format carries no page geometry.";
+        break;
+    }
+  }
+  position.textContent = `${reader.page()} / ${reader.page_count()}`;
+
+  // Repair, once. `forget_images` makes the next recording carry every mask's
+  // pixels again, so the redraw below has everything it needs; the guard is
+  // there because a second failure means something other than a stale cache,
+  // and a reader that loops redrawing is worse than one missing a glyph.
+  if (missingTiles > 0 && !repairing) {
+    repairing = true;
+    reader.forget_images();
+    glyphTiles.clear();
+    try {
+      render();
+    } finally {
+      repairing = false;
+    }
+  }
+}
+
+// Guards the one-shot redraw in `render`.
+let repairing = false;
+
+// --- actions ---------------------------------------------------------------
+
+// One vocabulary: the browser calls the same action names the desktop app and
+// any agent use.
+const recoveryStore = new RecoveryStore();
+const recoveryStatus = document.getElementById("recoveryStatus");
+const recoveryEntries = document.getElementById("recoveryEntries");
+const restoreRecovery = document.getElementById("restoreRecovery");
+const discardRecovery = document.getElementById("discardRecovery");
+const newRecoveryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+let recoveryId = newRecoveryId();
+let restoredRecoveryId = null;
+let lastCheckpointRevision = null;
+let recoveryTimer;
+let recoveryQueue = Promise.resolve();
+function queueRecovery(work) {
+  recoveryQueue = recoveryQueue.then(work).catch((error) => {
+    recoveryStatus.textContent = `Recovery unavailable: ${error.message}. Pending edits remain in memory.`;
+    return { ok: false, error: error.message };
+  });
+  return recoveryQueue;
+}
+async function refreshRecovery() {
+  const entries = await recoveryStore.list();
+  const selected = recoveryEntries.value;
+  recoveryEntries.replaceChildren(...entries.map((entry) => {
+    const option = document.createElement("option");
+    option.value = entry.id;
+    option.textContent = `${entry.title || "Untitled"} — ${new Date(entry.updatedAt).toLocaleString()}`;
+    return option;
+  }));
+  if (entries.some((entry) => entry.id === selected)) recoveryEntries.value = selected;
+  recoveryEntries.hidden = restoreRecovery.hidden = discardRecovery.hidden = entries.length === 0;
+  return entries;
+}
+function flushRecovery() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = undefined;
+  return queueRecovery(async () => {
+    if (!reader.is_dirty()) return { ok: true, checkpointed: false };
+    // A queue change moves no revision, so the queue digest is part of the key.
+    const current = JSON.parse(reader.execute("get_revision", "{}"));
+    const revision = current.revision;
+    const checkpointId = recoveryId;
+    const key = `${checkpointId}:${JSON.stringify(revision)}:${JSON.stringify(current.queue_revision ?? null)}`;
+    if (key === lastCheckpointRevision) return { ok: true, checkpointed: true, id: checkpointId, revision };
+    const snapshot = JSON.parse(reader.execute("recovery_snapshot", "{}"));
+    if (snapshot.error) throw new Error(snapshot.error);
+    await recoveryStore.put({ ...snapshot, id: checkpointId, bytes: new Uint8Array(snapshot.bytes), updatedAt: Date.now() });
+    lastCheckpointRevision = key;
+    recoveryStatus.textContent = "Unsaved recovery updated on this browser.";
+    await refreshRecovery();
+    return { ok: true, checkpointed: true, id: checkpointId, revision: snapshot.revision };
+  });
+}
+function scheduleRecovery() {
+  if (recoveryTimer !== undefined) return;
+  recoveryTimer = setTimeout(() => { recoveryTimer = undefined; flushRecovery(); }, 500);
+}
+function retireRecovery() {
+  clearTimeout(recoveryTimer);
+  recoveryTimer = undefined;
+  const ids = [recoveryId, restoredRecoveryId].filter(Boolean);
+  recoveryId = newRecoveryId();
+  restoredRecoveryId = null;
+  lastCheckpointRevision = null;
+  queueRecovery(async () => {
+    for (const id of ids) await recoveryStore.remove(id);
+    recoveryStatus.textContent = "Save confirmed; this document's recovery cleared.";
+    await refreshRecovery();
+  });
+}
+// --- autosave ----------------------------------------------------------------
+
+// Autosave writes only to a file the user chose: an ADF file opened through the
+// File System Access picker with write access, or one saved with Save. Any
+// other document has no target, so its first save is always an explicit Save
+// As to an .adf name. The timing policy is in autosave.js.
+const autosaveStatus = document.getElementById("autosaveStatus");
+const autosaveToggle = document.getElementById("autosaveToggle");
+const autosaveRetry = document.getElementById("autosaveRetry");
+const autosaveRestore = document.getElementById("autosaveRestore");
+const AUTOSAVE_SETTING = "irondocuments.autosave";
+const ADF_TYPES = [{ description: "IronDocuments ADF", accept: { "application/vnd.nervosys.adf": [".adf"] } }];
+const isAdfName = (name) => /\.adf$/i.test(name || "");
+let target = null; // { handle, name }: the one file autosave may write
+const clockTime = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+function renderAutosave(status) {
+  const time = status.savedAt ? clockTime(status.savedAt) : null;
+  const text = {
+    off: target ? "Autosave is off." : "Autosave needs a file: choose one with Save.",
+    idle: time ? `Saved at ${time}.` : "Nothing to save yet.",
+    pending: "Unsaved changes; autosave will save shortly.",
+    waiting: "Autosave waits until the open draft is applied or discarded.",
+    saving: "Saving…",
+    saved: status.pending ? `Saved at ${time}; newer edits are waiting to be saved.` : `Saved at ${time}.`,
+    failed: `Autosave failed: ${status.reason}. Retrying in ${Math.round(status.retryInMs / 1000)} s.`,
+    paused: `Autosave paused: write access to ${target?.name ?? "the file"} was removed. Restore access to continue.`,
+  }[status.state];
+  autosaveStatus.textContent = text ?? "";
+  autosaveRetry.hidden = status.state !== "failed";
+  autosaveRestore.hidden = status.state !== "paused";
+}
+// A write closes only after all bytes are staged, so a failure aborts the
+// stream and leaves the previous file in place.
+async function writeTarget(handle, bytes) {
+  const writable = await handle.createWritable();
+  try {
+    await writable.write(bytes);
+    await writable.close();
+  } catch (error) {
+    await writable.abort?.().catch(() => {});
+    throw error;
+  }
+}
+const autosave = new Autosave({
+  prepare: () => {
+    const delivery = act("prepare_save");
+    if (delivery.error) throw new Error(delivery.error);
+    return { token: delivery.token, bytes: new Uint8Array(delivery.bytes) };
+  },
+  write: (bytes) => writeTarget(target.handle, bytes),
+  acknowledge: (token) => {
+    const result = act("acknowledge_save", { token });
+    if (result.error) throw new Error(result.error);
+  },
+  cancelDelivery: (token) => act("cancel_save", { token }),
+  isDirty: () => reader.is_dirty(),
+  canSave: () => target !== null && !hasDrafts(),
+  onStatus: renderAutosave,
+});
+// The setting is persisted per browser. Without a stored choice, autosave is on
+// exactly when a target exists.
+function storedAutosaveSetting() {
+  try { return localStorage.getItem(AUTOSAVE_SETTING); } catch { return null; }
+}
+function autosaveWanted() {
+  const stored = storedAutosaveSetting();
+  return stored === null ? target !== null : stored === "on";
+}
+function syncAutosave() {
+  autosaveToggle.disabled = target === null;
+  autosaveToggle.checked = autosaveWanted();
+  autosave.setEnabled(autosaveWanted() && target !== null);
+}
+function setTarget(next) {
+  target = next;
+  syncAutosave();
+}
+function detachTarget() {
+  autosave.cancel();
+  target = null;
+  syncAutosave();
+}
+autosaveToggle.onchange = () => {
+  try { localStorage.setItem(AUTOSAVE_SETTING, autosaveToggle.checked ? "on" : "off"); } catch { /* this page keeps the choice */ }
+  syncAutosave();
+};
+autosaveRetry.onclick = () => autosave.retryNow();
+autosaveRestore.onclick = async () => {
+  if (!target) return;
+  try {
+    // One request per click: the browser shows its prompt, and nothing retries
+    // on its own while access stays removed.
+    const permission = target.handle.requestPermission ? await target.handle.requestPermission({ mode: "readwrite" }) : "granted";
+    if (permission === "granted") autosave.resume();
+    else autosaveStatus.textContent = "Access was not granted, so autosave stays paused. Use Save to choose a file.";
+  } catch (error) {
+    autosaveStatus.textContent = `Could not restore access: ${error.message}`;
+  }
+};
+syncAutosave();
+
+const dispatch = (action, params = {}, user = false) => {
+  if (["create", "open", "open_bytes", "restore_recovery"].includes(action) && hasDrafts()) {
+    return { error: "Apply or discard the current block draft before replacing the document." };
+  }
+  const result = JSON.parse(user ? reader.execute_user(action, JSON.stringify(params)) : reader.execute(action, JSON.stringify(params)));
+  if (!result.error) {
+    if (["create", "open", "open_bytes", "restore_recovery"].includes(action)) { blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); detachTarget(); }
+    if (action === "acknowledge_save" && result.acknowledged && !result.dirty) retireRecovery();
+    else if (reader.is_dirty() && !["recovery_snapshot", "prepare_save", "cancel_save", "compact"].includes(action)) { scheduleRecovery(); autosave.notifyEdit(); }
+  }
+  return result;
+};
+const act = (action, params = {}) => dispatch(action, params);
+const actUser = (action, params = {}) => dispatch(action, params, true);
+proposalQueue = new ProposalQueue({ act: actUser, render, status, onChange: () => blockEditor.refresh() });
+blockEditor = new BlockEditor({ act: actUser, render, status, hasOtherDraft: () => workbookEditor?.hasDraft(), onHistory: () => workbookEditor?.view && workbookEditor.refresh(), onRefresh: () => proposalQueue.refresh() });
+workbookEditor = new WorkbookEditor({ act: actUser, render, status });
+exportPanel = new ExportPanel({ act: actUser, status, hasDrafts });
+// Compaction writes a separate copy and leaves the open document and its history alone.
+document.getElementById("compactHistory").onclick = () => {
+  if (!window.confirm(COMPACT_CONFIRM)) { status.textContent = "Compaction cancelled. Nothing was written."; return; }
+  const result = actUser("compact");
+  if (result.error) { status.textContent = result.error; return; }
+  if (result.written === false) { status.textContent = "Nothing to compact: the history is already within the kept transactions."; return; }
+  const url = URL.createObjectURL(compactionCopy(result));
+  try { Object.assign(document.createElement("a"), { href: url, download: "document.compacted.adf" }).click(); }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  status.textContent = compactionSummary(result.report);
+};
+document.getElementById("newWorkbook").onclick = () => { const result=actUser("create",{kind:"spreadsheet"}); status.textContent=result.error||"Created workbook."; if(!result.error){clearDelivery();render();workbookEditor.open();} };
+document.getElementById("newDocument").onclick = () => {
+  const result = actUser("create", { kind: "document" });
+  status.textContent = result.error || "Created a new document.";
+  if (!result.error) { clearDelivery(); results.classList.remove("visible"); render(); blockEditor.open(); }
+};
+restoreRecovery.onclick = async () => {
+  try {
+    const record = await recoveryStore.get(recoveryEntries.value);
+    if (!record) throw new Error("This recovery was removed by another tab.");
+    const result = act("restore_recovery", { ...record, bytes: Array.from(record.bytes) });
+    if (result.error) throw new Error(result.error);
+    restoredRecoveryId = record.id;
+    lastCheckpointRevision = null;
+    status.textContent = "Recovered unsaved work. Save to keep a separate document.";
+    clearDelivery();
+    render();
+    await flushRecovery();
+  } catch (error) { recoveryStatus.textContent = `Could not restore recovery: ${error.message}`; }
+};
+discardRecovery.onclick = async () => {
+  const id = recoveryEntries.value;
+  await queueRecovery(async () => {
+    await recoveryStore.remove(id);
+    if (id === recoveryId) lastCheckpointRevision = null;
+    if (id === restoredRecoveryId) restoredRecoveryId = null;
+    recoveryStatus.textContent = "Selected recovery discarded; the open document is unchanged.";
+    await refreshRecovery();
+  });
+};
+queueRecovery(async () => {
+  const entries = await refreshRecovery();
+  recoveryStatus.textContent = entries.length ? "Unsaved recovery available. Select one to restore or discard." : "Browser recovery ready.";
+});
+
+// A damaged ADF file is offered for recovery, with the reason it did not open.
+// Only ADF: other formats have nothing to salvage.
+const recoverPanel = document.getElementById("recoverPanel");
+const recoverError = document.getElementById("recoverError");
+const recoverOpen = document.getElementById("recoverOpen");
+const recoverDownload = document.getElementById("recoverDownload");
+const recoverReport = document.getElementById("recoverReport");
+let refusedFile = null; // { name, bytes } that failed to open as ADF
+let recoveredFile = null; // { name, bytes } from the last recovery
+function clearRecovery() {
+  refusedFile = recoveredFile = null;
+  recoverPanel.hidden = true;
+  recoverError.textContent = recoverReport.textContent = "";
+  recoverDownload.hidden = true;
+}
+function offerRecovery(name, bytes, error) {
+  refusedFile = { name, bytes };
+  recoveredFile = null;
+  recoverError.textContent = `Could not open ${name}: ${error}`;
+  recoverReport.textContent = "";
+  recoverOpen.hidden = false;
+  recoverDownload.hidden = true;
+  recoverPanel.hidden = false;
+}
+recoverOpen.onclick = () => {
+  if (!refusedFile) return;
+  const result = act("recover_file", { bytes: Array.from(refusedFile.bytes) });
+  if (result.error) {
+    recoveredFile = null;
+    recoverDownload.hidden = true;
+    recoverReport.textContent = `Recovery refused: ${result.error}`;
+    return;
+  }
+  const { report } = result;
+  recoveredFile = { name: `${refusedFile.name.replace(/\.adf$/i, "")}.recovered.adf`, bytes: new Uint8Array(result.bytes) };
+  const kept = report.operations.recovered;
+  const lost = report.operations.lost_at_least;
+  recoverReport.textContent = [
+    `Kept ${kept} operation(s). Lost ${report.exact ? "" : "at least "}${lost}.`,
+    `Discarded ${report.bytes.discarded} byte(s); missing ${report.bytes.missing} byte(s).`,
+    report.footer_restored ? "The footer was regenerated." : "",
+    report.outcome === "intact" ? "Nothing was lost." : "",
+  ].filter(Boolean).join(" ");
+  recoverDownload.hidden = false;
+};
+recoverDownload.onclick = () => {
+  if (!recoveredFile) return;
+  const url = URL.createObjectURL(new Blob([recoveredFile.bytes], { type: "application/vnd.nervosys.adf" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: recoveredFile.name });
+  try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+};
+
+async function openFile(file, handle = null) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (hasDrafts()) { status.textContent = "Apply or discard the current block draft before opening another document."; return; }
+  const refusedWhileDirty = reader.is_dirty();
+  const info = JSON.parse(reader.open(bytes));
+  if (info.ok) {
+    blockEditor.reset(); workbookEditor.reset(); exportPanel.reset();
+    clearDelivery();
+    clearRecovery();
+    autosave.cancel();
+    // Only native ADF content is a target: a PDF or DOCX that merely carries
+    // an .adf name is an import, and its first save must be a Save As.
+    target = handle && info.format === "adf" && isAdfName(file.name) ? { handle, name: file.name } : null;
+    syncAutosave();
+  } else if (!refusedWhileDirty && (isAdfName(file.name) || (bytes[0] === 0x89 && bytes[1] === 0x41 && bytes[2] === 0x44 && bytes[3] === 0x46))) {
+    offerRecovery(file.name, bytes, info.error);
+  }
+  status.textContent = info.ok
+    ? `${info.title} — ${info.format}, ${info.pages} page(s)`
+    : `Could not open: ${info.error}`;
+  results.classList.remove("visible");
+  render();
+}
+const fileInput = document.getElementById("file");
+fileInput.addEventListener("change", (event) => {
+  const file = event.target.files[0];
+  if (file) openFile(file);
+});
+// Where the File System Access picker exists, Open uses it so an ADF file keeps
+// a handle autosave can write. Asking for write access right after the user
+// picks the file lets the browser prompt once; if it is refused the file opens
+// read-only, with no autosave, and Save As is still available.
+async function openWithPicker() {
+  const [handle] = await window.showOpenFilePicker({ multiple: false });
+  const file = await handle.getFile();
+  let writable = false;
+  if (isAdfName(file.name)) {
+    try {
+      writable = (handle.requestPermission ? await handle.requestPermission({ mode: "readwrite" }) : "granted") === "granted";
+    } catch { writable = false; }
+  }
+  await openFile(file, writable ? handle : null);
+}
+document.getElementById("openFile").addEventListener("click", () => {
+  if (typeof window.showOpenFilePicker !== "function") {
+    fileInput.click();
+    return;
+  }
+  openWithPicker().catch((error) => {
+    if (error.name !== "AbortError") status.textContent = `Could not open: ${error.message}`;
+  });
+});
+
+const go = (delta) => { act("goto_page", { page: reader.page() + delta }); render(); };
+document.getElementById("prev").onclick = () => go(-1);
+document.getElementById("next").onclick = () => go(1);
+document.getElementById("zoomIn").onclick  = () => { zoom = Math.min(zoom * 1.25, 8); render(); };
+document.getElementById("zoomOut").onclick = () => { zoom = Math.max(zoom / 1.25, 0.1); render(); };
+
+const searchInput = document.getElementById("query");
+function searchDocument() {
+  const query = searchInput.value.trim();
+  if (!query) { results.classList.remove("visible"); return; }
+
+  const { hits = [] } = act("search", { query });
+  results.innerHTML = hits.length
+    ? hits.map((hit) => `<div class="hit">${escapeHtml(hit.text)}<br><small>page ${hit.page}</small></div>`).join("")
+    : `<div class="hit">No results for “${escapeHtml(query)}”.</div>`;
+  results.classList.add("visible");
+  status.textContent = `${hits.length} result(s)`;
+}
+function closeSearch(event) {
+  if (event.key === "Escape" && results.classList.contains("visible")) {
+    event.preventDefault();
+    results.classList.remove("visible");
+    searchInput.focus();
+  }
+}
+searchInput.addEventListener("change", searchDocument);
+searchInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    searchDocument();
+  } else {
+    closeSearch(event);
+  }
+});
+results.addEventListener("keydown", closeSearch);
+
+let pendingDelivery = null;
+const saveButton = document.getElementById("save");
+const confirmSave = document.getElementById("confirmSave");
+const cancelSave = document.getElementById("cancelSave");
+function clearDelivery() {
+  pendingDelivery = null;
+  confirmSave.hidden = cancelSave.hidden = true;
+}
+function acknowledgeDelivery(token) {
+  const result = act("acknowledge_save", { token });
+  if (result.error) throw new Error(result.error);
+  clearDelivery();
+  status.textContent = result.dirty ? "Saved snapshot; newer edits remain unsaved." : "Save confirmed.";
+}
+confirmSave.onclick = () => {
+  if (!pendingDelivery) return;
+  try { acknowledgeDelivery(pendingDelivery); }
+  catch (error) { status.textContent = error.message; }
+};
+cancelSave.onclick = () => {
+  if (pendingDelivery) act("cancel_save", { token: pendingDelivery });
+  clearDelivery();
+  status.textContent = "Save confirmation cancelled; pending edits are retained.";
+};
+saveButton.onclick = async () => {
+  saveButton.disabled = true;
+  if (pendingDelivery) act("cancel_save", { token: pendingDelivery });
+  clearDelivery();
+  let token = null;
+  try {
+    // Save As: the chosen .adf file becomes the autosave target, and the save
+    // goes through the same controller, so it is never concurrent with one.
+    const handle = typeof window.showSaveFilePicker === "function"
+      ? await window.showSaveFilePicker({ suggestedName: "document.adf", types: ADF_TYPES }) : null;
+    if (handle) {
+      if (typeof handle.name === "string" && !isAdfName(handle.name)) {
+        throw new Error("choose a name ending in .adf; only native ADF is written to a file");
+      }
+      setTarget({ handle, name: handle.name ?? "document.adf" });
+      const result = await autosave.saveNow();
+      status.textContent = result.state === "failed" ? `Could not save: ${result.reason}`
+        : result.pending ? `File written; ${result.note}`
+        : `Saved to ${target?.name ?? "the file"}.`;
+      return;
+    }
+    const delivery = act("prepare_save");
+    if (delivery.error) throw new Error(delivery.error);
+    token = delivery.token;
+    const bytes = new Uint8Array(delivery.bytes);
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.nervosys.adf" }));
+    const link = Object.assign(document.createElement("a"), { href: url, download: "document.adf" });
+    try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    pendingDelivery = token;
+    confirmSave.hidden = cancelSave.hidden = false;
+    status.textContent = `Download started (${bytes.length} bytes). Confirm after it is saved.`;
+  } catch (error) {
+    if (token) act("cancel_save", { token });
+    status.textContent = error.name === "AbortError" ? "Save cancelled; pending edits are retained." : `Could not save: ${error.message}`;
+  } finally { saveButton.disabled = false; }
+};
+
+// --- touch -----------------------------------------------------------------
+
+// Horizontal swipe turns the page; the threshold keeps a scroll or a stray
+// tap from counting.
+let touchStart = null;
+canvas.addEventListener("touchstart", (e) => { touchStart = e.touches[0]; }, { passive: true });
+canvas.addEventListener("touchend", (e) => {
+  if (!touchStart) return;
+  const dx = e.changedTouches[0].clientX - touchStart.clientX;
+  const dy = e.changedTouches[0].clientY - touchStart.clientY;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) go(dx < 0 ? 1 : -1);
+  touchStart = null;
+}, { passive: true });
+
+window.addEventListener("resize", render);
+window.addEventListener("beforeunload", (event) => {
+  if (reader.is_dirty() || hasDrafts()) event.preventDefault();
+});
+
+function escapeHtml(text) {
+  return text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+// Expose the action surface so an agent driving the page has the same
+// vocabulary as one driving the desktop app.
+window.apdf = { act, render, flushRecovery, refreshRecovery, isDirty: () => reader.is_dirty(), capabilities: () => JSON.parse(reader.capabilities()), autosave: () => autosave.status };
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushRecovery(); });
+</script>
+</body>
+</html>

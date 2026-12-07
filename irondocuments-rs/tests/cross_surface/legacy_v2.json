@@ -1,0 +1,567 @@
+{
+  "actor": 2,
+  "after_edit_revision_v2": {
+    "fingerprint": [
+      36,
+      244,
+      205,
+      203,
+      127,
+      176,
+      39,
+      159,
+      157,
+      219,
+      118,
+      252,
+      237,
+      184,
+      113,
+      190,
+      121,
+      21,
+      12,
+      17,
+      51,
+      88,
+      169,
+      143,
+      43,
+      124,
+      64,
+      82,
+      145,
+      97,
+      32,
+      151
+    ],
+    "head": {
+      "actor": 2,
+      "counter": 8
+    }
+  },
+  "edit": {
+    "receipt": {
+      "changed_cells": [],
+      "changed_nodes": [
+        {
+          "actor": 1,
+          "counter": 1
+        }
+      ],
+      "operations": [
+        {
+          "actor": 2,
+          "counter": 7
+        }
+      ],
+      "replayed": false,
+      "revision": {
+        "fingerprint": [
+          36,
+          244,
+          205,
+          203,
+          127,
+          176,
+          39,
+          159,
+          157,
+          219,
+          118,
+          252,
+          237,
+          184,
+          113,
+          190,
+          121,
+          21,
+          12,
+          17,
+          51,
+          88,
+          169,
+          143,
+          43,
+          124,
+          64,
+          82,
+          145,
+          97,
+          32,
+          151
+        ],
+        "head": {
+          "actor": 2,
+          "counter": 8
+        }
+      },
+      "transaction": {
+        "actor": 2,
+        "counter": 8
+      },
+      "warnings": []
+    },
+    "request": {
+      "base_revision": {
+        "fingerprint": [
+          134,
+          107,
+          91,
+          160,
+          150,
+          7,
+          94,
+          87,
+          98,
+          51,
+          237,
+          85,
+          68,
+          126,
+          148,
+          114,
+          81,
+          203,
+          103,
+          144,
+          136,
+          191,
+          98,
+          246,
+          53,
+          15,
+          182,
+          228,
+          118,
+          150,
+          243,
+          24
+        ],
+        "head": {
+          "actor": 1,
+          "counter": 6
+        }
+      },
+      "commands": [
+        {
+          "block": {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Legacy edit one."
+              }
+            ]
+          },
+          "command": "replace_block",
+          "target": {
+            "actor": 1,
+            "counter": 1
+          }
+        }
+      ]
+    }
+  },
+  "file": "legacy_v2.adf",
+  "final_revision_v2": {
+    "fingerprint": [
+      254,
+      8,
+      203,
+      126,
+      189,
+      76,
+      98,
+      26,
+      1,
+      21,
+      103,
+      67,
+      147,
+      199,
+      227,
+      219,
+      205,
+      32,
+      93,
+      194,
+      163,
+      14,
+      204,
+      16,
+      184,
+      134,
+      62,
+      218,
+      202,
+      255,
+      38,
+      218
+    ],
+    "head": {
+      "actor": 2,
+      "counter": 12
+    }
+  },
+  "final_sections": [
+    {
+      "blocks": [
+        [
+          {
+            "actor": 1,
+            "counter": 1
+          },
+          {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Alpha one."
+              }
+            ]
+          }
+        ],
+        [
+          {
+            "actor": 1,
+            "counter": 2
+          },
+          {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Alpha two."
+              }
+            ]
+          }
+        ]
+      ],
+      "section": 0
+    },
+    {
+      "blocks": [
+        [
+          {
+            "actor": 2,
+            "counter": 9
+          },
+          {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Legacy keyed insert."
+              }
+            ]
+          }
+        ],
+        [
+          {
+            "actor": 1,
+            "counter": 3
+          },
+          {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Beta one."
+              }
+            ]
+          }
+        ],
+        [
+          {
+            "actor": 1,
+            "counter": 4
+          },
+          {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Beta two."
+              }
+            ]
+          }
+        ]
+      ],
+      "section": 1
+    },
+    {
+      "blocks": [
+        [
+          {
+            "actor": 1,
+            "counter": 5
+          },
+          {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Gamma one."
+              }
+            ]
+          }
+        ],
+        [
+          {
+            "actor": 1,
+            "counter": 6
+          },
+          {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Gamma two."
+              }
+            ]
+          }
+        ]
+      ],
+      "section": 2
+    }
+  ],
+  "generated_by": "commit b5c6b5b (revision schema 2 writer), before the schema-3 change",
+  "keyed_insert": {
+    "receipt": {
+      "changed_cells": [],
+      "changed_nodes": [
+        {
+          "actor": 2,
+          "counter": 9
+        }
+      ],
+      "operations": [
+        {
+          "actor": 2,
+          "counter": 9
+        }
+      ],
+      "replayed": false,
+      "revision": {
+        "fingerprint": [
+          162,
+          238,
+          78,
+          118,
+          109,
+          189,
+          170,
+          24,
+          244,
+          42,
+          69,
+          28,
+          183,
+          7,
+          131,
+          252,
+          80,
+          224,
+          155,
+          115,
+          43,
+          236,
+          167,
+          204,
+          117,
+          0,
+          9,
+          54,
+          249,
+          210,
+          75,
+          26
+        ],
+        "head": {
+          "actor": 2,
+          "counter": 10
+        }
+      },
+      "transaction": {
+        "actor": 2,
+        "counter": 10
+      },
+      "warnings": []
+    },
+    "request": {
+      "base_revision": {
+        "fingerprint": [
+          36,
+          244,
+          205,
+          203,
+          127,
+          176,
+          39,
+          159,
+          157,
+          219,
+          118,
+          252,
+          237,
+          184,
+          113,
+          190,
+          121,
+          21,
+          12,
+          17,
+          51,
+          88,
+          169,
+          143,
+          43,
+          124,
+          64,
+          82,
+          145,
+          97,
+          32,
+          151
+        ],
+        "head": {
+          "actor": 2,
+          "counter": 8
+        }
+      },
+      "commands": [
+        {
+          "after": null,
+          "block": {
+            "block": "paragraph",
+            "content": [
+              {
+                "inline": "run",
+                "text": "Legacy keyed insert."
+              }
+            ]
+          },
+          "command": "insert_block",
+          "section": 1
+        }
+      ],
+      "idempotency_key": "legacy-insert"
+    }
+  },
+  "start_file": "sectioned.html",
+  "undo_of_edit": {
+    "receipt": {
+      "changed_cells": [],
+      "changed_nodes": [
+        {
+          "actor": 1,
+          "counter": 1
+        }
+      ],
+      "operations": [
+        {
+          "actor": 2,
+          "counter": 11
+        }
+      ],
+      "replayed": false,
+      "revision": {
+        "fingerprint": [
+          254,
+          8,
+          203,
+          126,
+          189,
+          76,
+          98,
+          26,
+          1,
+          21,
+          103,
+          67,
+          147,
+          199,
+          227,
+          219,
+          205,
+          32,
+          93,
+          194,
+          163,
+          14,
+          204,
+          16,
+          184,
+          134,
+          62,
+          218,
+          202,
+          255,
+          38,
+          218
+        ],
+        "head": {
+          "actor": 2,
+          "counter": 12
+        }
+      },
+      "transaction": {
+        "actor": 2,
+        "counter": 12
+      },
+      "warnings": []
+    },
+    "request": {
+      "base_revision": {
+        "fingerprint": [
+          162,
+          238,
+          78,
+          118,
+          109,
+          189,
+          170,
+          24,
+          244,
+          42,
+          69,
+          28,
+          183,
+          7,
+          131,
+          252,
+          80,
+          224,
+          155,
+          115,
+          43,
+          236,
+          167,
+          204,
+          117,
+          0,
+          9,
+          54,
+          249,
+          210,
+          75,
+          26
+        ],
+        "head": {
+          "actor": 2,
+          "counter": 10
+        }
+      },
+      "commands": [
+        {
+          "command": "undo",
+          "transaction": {
+            "actor": 2,
+            "counter": 8
+          }
+        }
+      ]
+    }
+  }
+}

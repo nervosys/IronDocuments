@@ -1,0 +1,106 @@
+{
+  "proposal": {
+    "actor": 2,
+    "counter": 7
+  },
+  "revision": {
+    "fingerprint": [
+      125,
+      141,
+      226,
+      213,
+      208,
+      25,
+      134,
+      190,
+      3,
+      193,
+      236,
+      228,
+      22,
+      171,
+      172,
+      148,
+      64,
+      2,
+      84,
+      227,
+      65,
+      67,
+      137,
+      64,
+      199,
+      53,
+      70,
+      177,
+      172,
+      12,
+      197,
+      135
+    ],
+    "head": {
+      "actor": 1,
+      "counter": 9
+    },
+    "schema": 3
+  },
+  "sections": [
+    {
+      "blocks": [
+        {
+          "id": {
+            "actor": 1,
+            "counter": 1
+          },
+          "text": "Alpha one."
+        },
+        {
+          "id": {
+            "actor": 1,
+            "counter": 2
+          },
+          "text": "Alpha two."
+        }
+      ],
+      "section": 0
+    },
+    {
+      "blocks": [
+        {
+          "id": {
+            "actor": 1,
+            "counter": 3
+          },
+          "text": "Beta one."
+        },
+        {
+          "id": {
+            "actor": 1,
+            "counter": 4
+          },
+          "text": "Beta two."
+        }
+      ],
+      "section": 1
+    },
+    {
+      "blocks": [
+        {
+          "id": {
+            "actor": 1,
+            "counter": 5
+          },
+          "text": "Accepted."
+        },
+        {
+          "id": {
+            "actor": 1,
+            "counter": 6
+          },
+          "text": "Gamma two."
+        }
+      ],
+      "section": 2
+    }
+  ]
+}

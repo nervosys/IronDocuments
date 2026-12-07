@@ -1,0 +1,127 @@
+{
+  "effect": {
+    "blocks": [
+      [
+        {
+          "actor": 1,
+          "counter": 1
+        },
+        {
+          "block": "paragraph",
+          "content": [
+            {
+              "inline": "run",
+              "text": "Alpha one."
+            }
+          ]
+        }
+      ],
+      [
+        {
+          "actor": 1,
+          "counter": 2
+        },
+        {
+          "block": "paragraph",
+          "content": [
+            {
+              "inline": "run",
+              "text": "Alpha two."
+            }
+          ]
+        }
+      ]
+    ],
+    "diff": [
+      {
+        "after": {
+          "block": "paragraph",
+          "content": [
+            {
+              "inline": "run",
+              "text": "Previewed."
+            }
+          ]
+        },
+        "after_index": 4,
+        "before": {
+          "block": "paragraph",
+          "content": [
+            {
+              "inline": "run",
+              "text": "Gamma one."
+            }
+          ]
+        },
+        "before_index": 4,
+        "kind": "block",
+        "section": 2,
+        "target": {
+          "actor": 1,
+          "counter": 5
+        }
+      }
+    ]
+  },
+  "request": {
+    "base_revision": {
+      "fingerprint": [
+        175,
+        149,
+        255,
+        137,
+        183,
+        140,
+        3,
+        18,
+        118,
+        132,
+        224,
+        66,
+        240,
+        251,
+        111,
+        222,
+        54,
+        122,
+        101,
+        249,
+        88,
+        172,
+        18,
+        137,
+        158,
+        81,
+        226,
+        158,
+        151,
+        99,
+        106,
+        150
+      ],
+      "head": {
+        "actor": 1,
+        "counter": 6
+      },
+      "schema": 3
+    },
+    "commands": [
+      {
+        "block": {
+          "block": "paragraph",
+          "content": [
+            {
+              "inline": "run",
+              "text": "Previewed."
+            }
+          ]
+        },
+        "command": "replace_block",
+        "target": {
+          "actor": 1,
+          "counter": 5
+        }
+      }
+    ]
+  }
+}

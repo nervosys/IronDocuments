@@ -7,9 +7,330 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Reader polish and parity
+
+- Browser, Android, and iOS reader chrome follow the platform's light or dark
+  preference using the desktop Office colors.
+- The desktop palette keeps every keyboard-selected command in view. View >
+  Reduce motion steadies the editing caret. The browser's Open and Search
+  controls work from the keyboard.
+- The desktop reader exposes labeled controls and command palette actions to
+  native assistive technology through AccessKit.
+- The CLI and MCP can search the text of an original PDF.
+
+### PDF annotations (ADF 1.20)
+
+- Drag to highlight a PDF region or click the page to place a note. Save the
+  overlay as ADF to keep the annotations, their history, and the exact source
+  PDF together.
+- Use the review queue to propose adding, updating, or removing annotations
+  through the CLI, MCP, and reader actions.
+
+### Typst markup conversion
+
+- Markdown, HTML and text conversion recognize common Typst markup, including
+  headings, emphasis, lists and raw blocks. Diagnostics name unsupported syntax.
+- Structured prose can export to the Typst subset. Typst source exports keep
+  their exact bytes, and agents propose source edits for human review.
+
+### Notes workspace (ADF 1.19)
+
+- Create notebooks with named sections and pages. Write notes in the shared
+  page editor, check off tasks, add page tags, and search across the notebook.
+  Ctrl+Alt+N adds a page to the current section.
+- The CLI and MCP can create notebooks, read their hierarchy, and search page
+  titles, tags, and content. Agent edits use the review queue.
+- Export a note page or a notebook section to Markdown or HTML from File.
+  The CLI and MCP accept stable page and section IDs for these exports.
+- Notebook files use ADF 1.19 and require a reader with notebook support.
+
+### Slide frames and PowerPoint export (ADF 1.18)
+
+- A slide can hold frames: boxes at a stated position holding text, a picture or
+  a table. `insert_block` adds one and the new `place_frame` command moves or
+  resizes it as one undo step, on the CLI, MCP and the reader. The reader's
+  `get_slides` reads each frame's position back.
+- The reader's slide view picks a frame, moves and resizes it by dragging or with
+  the arrow keys, adds a text box, edits its words and deletes it.
+- `convert --to pptx`, MCP `convert` and the reader's "Export as PowerPoint"
+  write titles, text, pictures, frames and speaker notes. Tables, quotes,
+  dividers, page breaks, hidden text, highlighting and picture captions are
+  refused by name, so a deck holding one cannot be exported yet.
+- **Compatibility:** an ADF file that holds a frame, as content, as a proposed
+  change or in its history, is stamped 1.18. Earlier builds refuse to open it
+  ("unknown block tag"). Other files are written as before.
+
+### Cell looks in the reader grid
+
+- Numbers show in their number format, text and numbers align as the cell says
+  (or as a spreadsheet does by default), wrapped text wraps, and borders are no
+  longer covered by neighbouring cells.
+- The desktop reader displays bold and italic text, including in the grid.
+- The ribbon's scroll arrows no longer go dead after scrolling past the end.
+
+### Worksheet order, visibility and sizes (ADF 1.17)
+
+- New commands, on the CLI, MCP and the reader: `move_sheet`, `set_sheet_hidden`
+  and `resize` (row heights and column widths). Each is undoable.
+- The reader has Move sheet, Hide sheet, Unhide sheet, Row height and Column
+  width buttons, and draws rows and columns at their sizes.
+- **Compatibility:** an ADF file that holds one of these edits is stamped 1.17.
+  Earlier builds refuse to open it ("invalid sheet operation"). Other files are
+  written as before.
+- XLSX export no longer writes a column with no stated width as width zero.
+
+### Browser grid keyboard navigation
+
+- Added merge-aware arrow movement, Home/End and visible-window corner shortcuts with a single Tab stop and visible focus.
+- Navigation skips hidden gaps, preserves logical position across merges and refuses movement while a draft is pending.
+
+### Browser merged-grid presentation
+
+- Workbook merges now display actual row/column spans with headers, clipped-view labels and explicit unavailable anchors.
+- Merged regions remain read-only; invalid/incomplete geometry is labeled, and inspected covered-cell data is rendered safely as text.
+
+### ODS merge preservation
+
+- Added bounded rectangular merge import/export and native persistence with exact covered-cell marker validation.
+- Refuse overlapping ranges, missing anchors and covered modeled data instead of silently discarding content; merged regions remain read-only in the browser.
+
+### ODS fixed-decimal formats
+
+- Added ODS export and typed reimport preservation for `0` through six fixed decimal places, including formatting-only empty cells.
+- Simple numeric data styles are resolved from package styles; unsupported format codes and richer cell styling remain refused.
+
+### Typed literal ODS import
+
+- Supported literal ODS workbooks now reopen as editable typed cells across the shared runtime, preserving types, whitespace, links, sparse positions and hidden content.
+- Added bounded repeat expansion and visibility-style inheritance, with explicit typed-import refusals for unsupported styles, formulas and structures.
+- Browser edit/undo/redo and native save/reopen retain transaction history; unsupported ODS files remain available through document reading.
+
+### Literal-cell ODS export
+
+- Added bounded OpenDocument spreadsheet output for literal typed cells, hyperlinks and worksheet/row/column visibility across shared reader, browser, CLI and MCP conversion surfaces.
+- Unsupported formulas, formats and workbook structures are refused explicitly. ODS reopening remains document reading; typed ODS editing is unfinished.
+
+### Unified browser exchange export
+
+- Added a single export panel for XLSX, CSV, DOCX, Markdown, HTML and plain text, with format limitations and review before delivery.
+- CSV supports selecting a visible worksheet; shared export responses include snapshot revisions.
+- Download and file-picker delivery preserve native unsaved state, history, recovery, pending save tokens and uncommitted drafts.
+
+### Browser rectangular range drafts
+
+- Added bounded tab-separated range paste with literal, typed-value and explicit formula modes, and whole-cell range clearing.
+- Range batches reuse revision-bound review/apply and atomic history; paste retains formats and links, while hidden/merged/incomplete ranges are guarded.
+
+### Browser workbook editing
+
+- Added bounded sparse workbook inspection with explicit hidden-content access.
+- Added a cell grid, A1 navigation and typed cell drafts with before/after transaction review, formula recalculation, stale revision refusal and undo/redo.
+- Value edits preserve number formats and links; explicit clearing removes the entire cell. Merged cells remain read-only in this UI.
+
+
+### Browser autosave recovery checkpoints
+
+- Shared checkpoint/restore actions preserve native history without clearing unsaved state or invalidating save-delivery tokens; restore validates schema, checksum, revision, and size.
+- Browser dirty work is checkpointed to IndexedDB with restore/discard controls, separate page-instance records, metadata-only listing, and explicit storage budgets.
+- Atomic storage failures retain prior checkpoints and pending edits. Confirmed delivery clears only the current/restored record, preserving other tabs' recoveries.
+- Committed snapshots retain IDs and undo/redo after reload; guaranteed crash/power-loss durability and native/mobile autosave remain unfinished.
+
+### Browser save delivery acknowledgement
+
+- Shared reader actions prepare frozen native save bytes with a token, revision, and checksum, then separately acknowledge or cancel delivery. Preparation keeps pending edits unsaved.
+- Stale/superseded/unknown tokens are refused; duplicate acknowledgements cannot clear subsequent edits. One prepared snapshot is retained per session.
+- Browser saves acknowledge completed write streams or request explicit download confirmation; cancelled/failed writes and stale callbacks retain pending edits.
+- Legacy `WebReader.save()` now prepares bytes without clearing dirty state and exposes its token through `save_token()`. Browser open refuses to replace dirty sessions.
+
+### Native reader save targets and conflict recovery
+
+- Desktop controls and native reader agents share retained save paths and open/last-save content baselines. Opened ADF files save to their own paths; imports use sibling `.adf` files.
+- Guarded saves refuse intervening disk changes and existing unowned destinations. Failed writes preserve source bytes, history, saved markers, format, pending edits, and destination tracking.
+- Native save-as to an absent path preserves local edits after conflict and updates the current destination. Serialized output is validated before writing and session state is acknowledged only after successful replacement.
+- Opening or creating another document is refused while unsaved edits remain. Browser saves continue to return bytes; save-as picker UI and export guards remain outstanding.
+
+### Guarded native transaction output
+
+- CLI/MCP transaction commits acquire nonblocking cooperative destination locks before reading their source; contending writers are refused without document replacement.
+- Destination existence and chunked content fingerprints are checked after staging/flush and before rename. External changes cause refusal and staging cleanup while preserving newer work.
+- Locks use persistent hidden sibling files ignored by Git; guarded destinations and lock paths refuse symlinks. Previews and edit-state queries create no lock files.
+- Cooperative guards do not prevent the final verification/rename race with programs ignoring locks; desktop/export adapters remain atomic-only.
+
+### Durable idempotent transactions
+
+- Shared runtime, reader, CLI, and MCP transactions accept optional actor-scoped idempotency keys, persisted with request fingerprints and receipt details in native history.
+- Recognized retries retain original operation/transaction IDs, report `replayed: true` and the current revision, and append no edits even after reopen, later work, or undo.
+- Key reuse with different commands/base revisions, invalid keys, keyed no-op batches, unauthorized calls, and divergent merged key records are refused atomically.
+- Reader retries retain clean saved state; CLI/MCP retries against the committed native file preserve its bytes. Keyed reader undo/redo requires an explicit transaction ID.
+
+### Semantic transaction preview diffs
+
+- Reader, CLI, and MCP previews expose one shared structured diff of net block and typed-cell changes, with complete before/after content and explicit absence.
+- Repeated edits are combined by identity/address; restoring the initial modeled content produces no diff while retaining operation receipts and history.
+- Block diffs include root indexes; cell diffs retain formulas, formats, hyperlinks, and cached values. Undo/redo previews use the same reporting path.
+
+### Durable transaction undo/redo
+
+- Every nonempty runtime commit records a native transaction group with inverse/redo edits and modeled-state fingerprints. Receipts expose the transaction ID separately from content operation IDs.
+- Undo/redo append compensating edits and survive native reopen. Restored blocks keep their IDs and ordering; cell undo restores full values/formulas/formats/caches and removes newly created cells.
+- JSON history decoding preserves exact floating-point cell values, covered by native save/reopen and undo regression tests.
+- Divergent later work on touched content is refused atomically. Unrelated edits remain intact and consecutive undo/redo works after restoration.
+- Reader history queries, revision-aware agent actions, desktop buttons, and existing CLI/MCP transaction paths share this behavior.
+- ADF 1.4 adds restore/clear/history operation tags. History metadata is compressed and bounded to 64 MiB decoded per record. Legacy ADF files remain readable; older decoders cannot replay new tags.
+
+### Shared CLI/MCP editing lifecycle
+
+- Headless engine editing shares history initialization, request decoding, actor assignment, and command execution with the reader.
+- CLI `state` and `transaction` provide revision-aware inspection, previews, and explicit native ADF commits. MCP offers equivalent `edit_state`, `preview_transaction`, and `execute_transaction` tools.
+- File edits preserve original import provenance and append history, so edited quotations report drift after reopening.
+- Commits use atomic output; MCP confines both source and destination paths. Stale and invalid requests and out-of-root outputs leave files unchanged.
+- Reader initialization now reports corrupt native history instead of silently replacing it. Existing agent attribution is retained across file edits.
+
+### Transaction previews and revision correctness
+
+- Shared transaction previews validate and calculate proposed prose/cell changes without modifying live history, actor records, cells, or reader dirty state.
+- Reader `preview_transaction` returns proposed content and receipts and uses the same authority and staging code as commit.
+- Revision tokens now include a SHA-256 fingerprint of complete canonical history. Merging older unseen operations invalidates stale requests even when the largest operation ID stays unchanged.
+- Reader transaction schema 2 refuses old operation-ID-only revision tokens; clients must query a fresh revision. ADF wire encoding is unchanged.
+- No-op batches no longer register actors. Preview staging avoids a redundant copy of the entire history/workbook.
+
+### DOCX exchange
+
+- Shared DOCX output now supports prose headings, paragraphs, character styles, hidden runs, hyperlinks, line/page breaks, simple lists, and tables with horizontal spans.
+- CLI, MCP, reader protocol, and desktop export use the same writer. Binary output requires an output path on CLI/MCP and returns bytes through the portable reader protocol.
+- Unsupported modeled content is refused explicitly. Images, footnotes, complex lists, vertical table merges, authored page geometry, and original package preservation remain unimplemented.
+
+### Workbook editing and exchange
+
+- Atomic typed transactions support cell assignment and explicit recalculation, changed-cell receipts, revision checks, rollback, and calculation warnings.
+- ADF 0.3 stores typed cell operations; workbook sessions replay saved edits and merged history without dropping formulas or cached values.
+- The unified reader creates documents, workbooks, and presentations. Desktop export writes a file; browser save returns the serialized bytes.
+- Shared CSV/XLSX writers are available through reader, CLI, and MCP conversion. XLSX preserves modeled formulas, values, number formats, hyperlinks, names, merges, panes, visibility, and widths. Unmodeled charts, drawings, macros, pivots, and package parts are not preserved.
+- Local reader, CLI, and MCP output uses staged atomic replacement. Failed reader writes restore the unsaved state.
+
+### Shared block-editing runtime
+
+- Runtime `NodeId` now backs the existing `OpId` alias without changing the ADF operation wire encoding.
+- Typed block transactions validate actor authority, insertion anchors, live targets, and base revisions before committing an atomic batch. Receipts name operation IDs and changed node IDs; refusals explain `because`.
+- Reader UI and agent block mutations use the same executor. `get_blocks` includes a revision, and `execute_transaction` accepts that revision plus typed commands. The reader capability description declares the new action.
+- Reader `insert_block`, `replace_block`, and `delete_block` now return `Result`; callers must handle refusals rather than assuming an invalid edit succeeded.
+- Native documents replay their first-section block log when opened through the engine. Repeated saves retain earlier changes, clean saves add no segment, concurrent operations below the saved clock are retained, and newly joining actors keep attribution.
+- Native files without a log seed editable history. Multi-section imports retain later sections instead of duplicating their content into the first section.
+- Edits refresh derived layout. Text search uses current content; the ADF API rejects embedding queries when the persisted embedding index describes an older snapshot.
+
+Block editing still addresses the first section. Structural workbook transactions, model-wide identity, undo, additional exchange writers, and complete interface editing remain tracked in `docs/implementation/IMPLEMENTATION_COMPLETION_PLAN.md`.
+
 ### Added
 
-#### ADF — the Agentic Document Format (`agenticpdf-rs/src/adf/`)
+#### NS-ONTO-001 conformance (`irondocuments-rs/src/ontology.rs`)
+
+The engine now declares itself under the company capability standard, so what
+it does, what a caller must hold to ask, and whether an autonomous caller
+should are three stated facts rather than three inferences from a command name.
+
+- **A manifest** declaring 26 capabilities with effect, authority,
+  agent-safety, reversibility, refusals and evidence; the concepts they return;
+  the three surfaces they are reachable on; and `unmapped` naming what this
+  declaration leaves out — `.ods`/`.xls` cell reading, spreadsheet writing, VBA
+  execution, the deliberately small formula library, and the argument parser's
+  own `help`.
+- **Evidence is real here rather than nominal.** NS-ONTO-001 defines evidence
+  as the command that re-derives a claim independently, which is exactly what
+  `verify` is, so `search` and `chunk` declare it with the command that checks
+  their output.
+- **The vocabulary is vendored** at `irondocuments-rs/vendor/nervosys-ontology`
+  rather than depended on across repositories. NS-ONTO-001 §7.1 makes the copy
+  the delivery mechanism: re-vendoring brings new normative clauses in as
+  failing tests here, which is the earliest they can be learned without
+  watching the hub. A path dependency on a sibling checkout was tried and
+  removed — CI checks out this repository alone, so it built on a developer's
+  machine and nowhere else. `vendor/` is excluded from the workspace, so
+  `--workspace` does not lint or test a copy this project is held to rather
+  than maintains.
+- **A conformance test** (`tests/ontology.rs`) holding the declaration to the
+  running product in both directions: every declared invocation must be
+  reachable on the surface it claims, and every entry point the engine serves
+  must be declared or named in `unmapped`. It reads the command line from the
+  binary's own `--help` and the tools from the MCP tool table, so neither is a
+  list maintained beside the code.
+
+### Fixed
+
+- **`sheet` and `recalc` were unreachable over MCP.** They were added to the
+  command line and to the `describe` ontology and not to the tool table, which
+  is how agents actually reach this engine, so the entire spreadsheet surface
+  was invisible to them. Found by the conformance test above on its first run.
+- The command line and the MCP server now load a workbook through one function
+  (`agent_ops::workbook_of`) rather than two implementations of the same
+  question.
+
+
+#### ADF profiles, and the spreadsheet profile (`irondocuments-rs/src/sheet.rs`)
+
+ADF now says in its header what *kind* of document it holds, so one container
+and one extension cover the document types an office suite needs. Format
+version 1.2.
+
+- **`Profile` in the header** — `document` (the default, and what every file
+  written so far is) or `spreadsheet`. It occupies the word the v1.1 header
+  reserved, so existing files read back as `document` and a v1.1 reader opens a
+  v1.2 file with the chunks it does not know skipped. An unrecognised profile
+  from a future build is carried rather than rejected.
+- **A spreadsheet model** — sparse cells sorted by `(row, column)`, each with a
+  typed value (number, text, boolean or one of the seven spreadsheet errors),
+  the formula behind it *and* the result the source cached, its number format,
+  and its hyperlink. Plus merges, frozen panes, column widths and defined
+  names.
+- **Two chunk kinds** — `Workbook` (the directory: sheet names and defined
+  names) and `Sheet` (one worksheet's cells). Listing a workbook reads the
+  directory and nothing else; opening one sheet decodes one chunk.
+- **`.xlsx` imports as cells**, keeping what the text reader discards: the type
+  of every value, the `<f>` element it used to skip, and the number format that
+  is the only thing distinguishing a date from its serial number.
+- **`irondoc sheet <file>`** — read a spreadsheet as cells, in text or JSON,
+  whole or one sheet at a time. Reads `.xlsx` directly and `.adf` under the
+  spreadsheet profile. Listed in the `describe` ontology.
+- **`convert --to adf` imports a spreadsheet as cells** rather than as a table
+  of text, through the CLI and the MCP surface alike.
+- **Retrieval and provenance at row granularity** — a search hit names the
+  sheet and the row, and `verify` checks a quoted row against what was
+  imported, so a figure taken from a spreadsheet is as checkable as a sentence
+  quoted from a report.
+- **Hidden sheets, rows and columns are kept in the cells and kept out of the
+  text.** Dropping them would make a conversion silently lose part of the
+  workbook it read; rendering them would surface what the author concealed.
+
+#### Recalculation (`irondocuments-rs/src/calc.rs`)
+
+A formula evaluator, so a stored formula can be checked rather than only
+displayed.
+
+- **`irondoc recalc <file>`** reports cells whose stored result no longer
+  follows from their own formula. Nothing is written back — overwriting the
+  cached values would destroy the evidence that they had drifted. Listed in the
+  `describe` ontology.
+- **Dependencies decide evaluation order**, not position, so a total above its
+  inputs is as correct as one below them.
+- Arithmetic with the usual precedence (`^` right-associative), comparisons,
+  `&`, percentages, absolute and sheet-qualified references, ranges and defined
+  names; functions `SUM`, `PRODUCT`, `AVERAGE`, `MIN`, `MAX`, `COUNT`,
+  `COUNTA`, `IF`, `IFERROR`, `AND`, `OR`, `NOT`, `ABS`, `SQRT`, `INT`, `ROUND`,
+  `LEN`, `LEFT`, `RIGHT`, `MID`, `UPPER`, `LOWER`, `TRIM`, `CONCAT`, `NA`.
+- **Cycles are reported, not resolved**; the cell keeps its cached value. An
+  unknown function is `#NAME?` and the rest of the sheet still computes. A
+  formula that will not parse is reported rather than swallowed. Nesting past
+  64 deep is refused rather than overflowing the stack.
+- Numbers compare with a relative tolerance, so a workbook storing `0.3` for
+  `0.1 + 0.2` is not reported as drifted.
+
+Not implemented: `.ods` and `.xls` still take the text path rather than
+producing cells. Nothing writes `.xlsx` back out; ADF remains the only format
+this engine writes. The function library is small by design — anything outside
+it answers `#NAME?`.
+
+### Added
+
+#### ADF — the Agentic Document Format (`irondocuments-rs/src/adf/`)
 
 The engine's own binary format, and the only one it writes as well as reads.
 Designed for retrieval and agent editing rather than for a printer:
@@ -28,10 +349,10 @@ Designed for retrieval and agent editing rather than for a printer:
   Every operation records its author, including whether it was a model.
   Appending an edit to a large document writes the edit, not the document.
 
-Detection, `formats::parse` and the CLI all accept `.adf`; `apdf convert <file>
+Detection, `formats::parse` and the CLI all accept `.adf`; `irondoc convert <file>
 --to adf --output out.adf` writes it.
 
-#### The reader app (`agenticpdf-rs/apps/reader/`)
+#### The reader app (`irondocuments-rs/apps/reader/`)
 
 An agentic-first document reader and editor built on
 [Dewey](https://github.com/nervosys/Dewey), NERVOSYS's Rust GUI framework.
@@ -41,7 +362,7 @@ An agentic-first document reader and editor built on
   all call the same 12 actions through one `Session`. A capability cannot exist
   for one caller and not the others.
 - **Agent surface is an ontology**, not a chat box: Dewey's `OntologyRegistry`
-  plus `execute_action`, discoverable with `apdf-reader --capabilities`.
+  plus `execute_action`, discoverable with `irondoc-reader --capabilities`.
 - **Platforms.** Desktop (egui) and Android (JNI, three ABIs) run; mobile web
   runs as a wasm bundle; iOS compiles but has not been built or run — that
   needs macOS.
@@ -50,9 +371,9 @@ An agentic-first document reader and editor built on
 
 ### Changed
 
-- `Format` gained an `Adf` variant; `apdf convert` gained an `adf` target and
+- `Format` gained an `Adf` variant; `irondoc convert` gained an `adf` target and
   now writes bytes rather than text.
-- `agenticpdf-rs` is now a Cargo workspace, with the library as its root
+- `irondocuments-rs` is now a Cargo workspace, with the library as its root
   package and the app as a member.
 
 ### Security
@@ -63,7 +384,7 @@ CMMC 2.0 Level 2).
 - **MCP file access is confined to a set of roots.** The server previously read
   and wrote any path the process could reach while the *model* chose that path,
   and a document can carry text arguing for a particular one — a confused deputy
-  holding its operator's privileges. `apdf text <any file>` returned the bytes
+  holding its operator's privileges. `irondoc text <any file>` returned the bytes
   verbatim (ATT&CK **T1005**) and `convert --output` silently overwrote an
   existing file (**T1565.001**). The default root is now the working directory
   the operator chose to serve from; `APDF_MCP_ROOTS` sets the list and `*`
@@ -113,7 +434,7 @@ CMMC 2.0 Level 2).
 - The reader showed "Untitled" for documents that name themselves in container
   metadata, such as most PDFs.
 
-- **The `apdf` / `agenticpdf` CLI could not start when installed.** `cli.js`
+- **The `apdf` / `irondocuments` CLI could not start when installed.** `cli.js`
   launches `cli.ts` through `tsx`, but `tsx` was declared nowhere in
   `package.json` — it worked only where an extraneous copy happened to be
   present. It is now a real dependency. `cli.js` also resolves it through
@@ -141,7 +462,7 @@ application rather than only inspect it.
 
 ### Added
 
-#### Core Library (`agenticpdf.ts`)
+#### Core Library (`irondocuments.ts`)
 - **Streaming-First Architecture**: `streamText()`, `streamSemanticChunks()` for memory-efficient processing
 - **AI-Native Design**: Semantic chunking, structural analysis, embedding provider interface
 - **Canvas Rendering**: PDF-to-canvas with text, images, vector graphics, form XObjects
@@ -176,30 +497,30 @@ application rather than only inspect it.
 - Custom binary container: `%aPDF-1.1` magic, JSON metadata + PDF data
 - LZ77 compression with full round-trip fidelity
 - Security: 2GB size caps, bounded metadata, `JSON.parse` safety
-- CLI support: `apdf generate -i paper.pdf -o paper.apdf`
+- CLI support: `irondoc generate -i paper.pdf -o paper.apdf`
 
 #### Ontology & Agent Discovery
-- `AgenticPDF.describe()` returns full JSON-LD ontology
-- `AgenticPDF.getCapabilities()` organized by category
-- `AgenticPDF.getMethodSignatures()` for code generation
-- `AgenticPDF.getWorkflows()` — 16 pre-built workflow templates
+- `IronDocuments.describe()` returns full JSON-LD ontology
+- `IronDocuments.getCapabilities()` organized by category
+- `IronDocuments.getMethodSignatures()` for code generation
+- `IronDocuments.getWorkflows()` — 16 pre-built workflow templates
 - Instance-level `pdf.describeDocument()` for loaded documents
 
 #### Unified Agentic Ingestion
 - `pdf.ingest(options?)` — single call returns metadata, structure, semantic chunks, and stats
 - `pdf.streamIngest(options?)` — streaming NDJSON variant (header → chunks → footer)
-- `AgenticPDF.describeForAgent(format?)` — full introspection payload (ontology + tools + schemas + guidance)
-- `AgenticPDF.getToolSchemas(format)` — OpenAI, Anthropic, and generic function-calling schemas
-- `AgenticPDF.getMCPManifest()` — MCP server manifest for MCP-compatible agents
-- `AgenticPDF.getJSONSchemas()` — JSON schemas for all library types
-- CLI `apdf ingest` command with `--ndjson`, `--include-text`, `--chunk-size` flags
-- CLI `apdf tool-schema` command with `--tool-schema openai|anthropic|generic|mcp`
+- `IronDocuments.describeForAgent(format?)` — full introspection payload (ontology + tools + schemas + guidance)
+- `IronDocuments.getToolSchemas(format)` — OpenAI, Anthropic, and generic function-calling schemas
+- `IronDocuments.getMCPManifest()` — MCP server manifest for MCP-compatible agents
+- `IronDocuments.getJSONSchemas()` — JSON schemas for all library types
+- CLI `irondoc ingest` command with `--ndjson`, `--include-text`, `--chunk-size` flags
+- CLI `irondoc tool-schema` command with `--tool-schema openai|anthropic|generic|mcp`
 - 34 tool definitions, 43 JSON schemas, skill handler for agentic workflows
 
-#### Rust CLI (`agenticpdf-rs/`)
+#### Rust CLI (`irondocuments-rs/`)
 - Native `apdf` binary (801 KB release build, opt-level "z", LTO, stripped)
 - 10 commands: `text`, `meta`, `annotations`, `outline`, `images`, `chunk`, `all`, `describe`, `info`, `generate`
-- `apdf describe` outputs full JSON-LD ontology (673 lines)
+- `irondoc describe` outputs full JSON-LD ontology (673 lines)
 - Parser: annotation extraction, recursive outline parsing, font name detection
 - 10 Rust tests, zero warnings
 
@@ -228,7 +549,7 @@ application rather than only inspect it.
 - API explorer with interactive examples
 
 #### Developer Experience
-- CLI: `apdf` / `agenticpdf` commands via npm bin
+- CLI: `apdf` / `irondocuments` commands via npm bin
 - TypeScript examples in `examples/` (8 scenarios)
 - Jest test suite: **950 tests** across 25 suites — all passing
 - GitHub Actions CI on Node 18/20/22
@@ -276,9 +597,34 @@ Three comprehensive security audit passes (25+ total fixes):
 - **TypeScript**: 5.9.3
 - **Tests**: 950 across 25 suites
 - **License**: AGPL-3.0-or-later
-- **Architecture**: Single file (`agenticpdf.ts`), optional `otel.ts` module
+- **Architecture**: Single file (`irondocuments.ts`), optional `otel.ts` module
 - **Browser Support**: ES2022+
 
 ---
 
-For more details about any release, please see the [GitHub releases page](https://github.com/nervosys/AgenticPDF/releases).
+For more details about any release, please see the [GitHub releases page](https://github.com/nervosys/IronDocuments/releases).
+
+### Native desktop recovery checkpoints
+
+- Checkpoint dirty desktop revisions separately from confirmed saves, using bounded atomic native records and cooperative store locking.
+- Restore latest or selected records explicitly with checksum/history validation; retain dirty state and independent-window checkpoints.
+- Expose native recovery listing, selection and discard; preserve prior records on lock/budget/write refusal and report failures in desktop status.
+
+### Mobile save delivery lifecycle
+
+- Keep mobile edits dirty until a completed host write is acknowledged; expose token-bearing delivery through JNI, C, Swift and Kotlin adapters.
+- Guard unsaved mobile opens, refuse malformed parameters, and freeze compatibility size/fill save bytes without acknowledging persistence.
+- Write Android app-private copies atomically with sync/read-back checks, and iOS app Documents copies atomically before separate sharing.
+
+### Mobile persistent recovery
+
+- Persist dirty mobile drafts through the shared bounded atomic native recovery store without acknowledging document saves.
+- Configure app-private recovery from JNI/C platform entry points; expose checkpoint status, listing, explicit restore/discard and background flush hooks.
+- Preserve previous records and pending edits on storage refusal; keep independent session checkpoints and clear only owned records after confirmed saves.
+- Keep unreadable checkpoint headers visible by ID for explicit discard while refusing untrusted checkpoint size accounting.
+
+### Browser human block editor and review
+
+- Add new-document and Markdown block drafting with read-only previews, explicit apply/discard, stale-revision refusal and undo/redo.
+- Route human and agent clients through one executor while preserving host-selected user/agent attribution and exact reviewed retryable requests.
+- Protect pending drafts during lifecycle replacement, show safe before/after summaries, and reject unsupported browser identifier ranges.

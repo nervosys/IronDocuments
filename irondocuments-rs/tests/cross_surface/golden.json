@@ -1,0 +1,3420 @@
+{
+  "prose": {
+    "final": {
+      "revision": {
+        "fingerprint": [
+          6,
+          43,
+          96,
+          221,
+          202,
+          64,
+          174,
+          24,
+          81,
+          5,
+          208,
+          94,
+          10,
+          180,
+          185,
+          218,
+          193,
+          51,
+          67,
+          123,
+          182,
+          76,
+          206,
+          202,
+          8,
+          241,
+          115,
+          186,
+          16,
+          219,
+          218,
+          92
+        ],
+        "head": {
+          "actor": 2,
+          "counter": 14
+        },
+        "schema": 3
+      },
+      "sections": [
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 1
+              },
+              "text": "Alpha one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 2
+              },
+              "text": "Alpha two."
+            }
+          ],
+          "section": 0
+        },
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 2,
+                "counter": 9
+              },
+              "text": "Inserted at the head of section two."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 3
+              },
+              "text": "Beta one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 4
+              },
+              "text": "Beta two."
+            }
+          ],
+          "section": 1
+        },
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 5
+              },
+              "text": "Gamma one, replaced."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 6
+              },
+              "text": "Gamma two."
+            }
+          ],
+          "section": 2
+        }
+      ],
+      "workbook": null
+    },
+    "start": {
+      "revision": {
+        "fingerprint": [
+          175,
+          149,
+          255,
+          137,
+          183,
+          140,
+          3,
+          18,
+          118,
+          132,
+          224,
+          66,
+          240,
+          251,
+          111,
+          222,
+          54,
+          122,
+          101,
+          249,
+          88,
+          172,
+          18,
+          137,
+          158,
+          81,
+          226,
+          158,
+          151,
+          99,
+          106,
+          150
+        ],
+        "head": {
+          "actor": 1,
+          "counter": 6
+        },
+        "schema": 3
+      },
+      "sections": [
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 1
+              },
+              "text": "Alpha one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 2
+              },
+              "text": "Alpha two."
+            }
+          ],
+          "section": 0
+        },
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 3
+              },
+              "text": "Beta one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 4
+              },
+              "text": "Beta two."
+            }
+          ],
+          "section": 1
+        },
+        {
+          "blocks": [
+            {
+              "id": {
+                "actor": 1,
+                "counter": 5
+              },
+              "text": "Gamma one."
+            },
+            {
+              "id": {
+                "actor": 1,
+                "counter": 6
+              },
+              "text": "Gamma two."
+            }
+          ],
+          "section": 2
+        }
+      ],
+      "workbook": null
+    },
+    "steps": [
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 1,
+            "counter": 5
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 7
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            1,
+            118,
+            169,
+            8,
+            209,
+            165,
+            234,
+            0,
+            206,
+            77,
+            0,
+            187,
+            169,
+            23,
+            22,
+            28,
+            134,
+            207,
+            231,
+            71,
+            110,
+            32,
+            234,
+            4,
+            170,
+            77,
+            116,
+            111,
+            138,
+            24,
+            61,
+            103
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 8
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "replace_block",
+        "transaction": {
+          "actor": 2,
+          "counter": 8
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            94,
+            81,
+            103,
+            183,
+            94,
+            222,
+            8,
+            61,
+            182,
+            100,
+            150,
+            153,
+            34,
+            245,
+            14,
+            139,
+            153,
+            60,
+            112,
+            181,
+            114,
+            55,
+            211,
+            131,
+            108,
+            78,
+            217,
+            73,
+            247,
+            179,
+            81,
+            216
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 10
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "insert_block",
+        "transaction": {
+          "actor": 2,
+          "counter": 10
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 1,
+            "counter": 2
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "Delete"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 11
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            15,
+            117,
+            171,
+            42,
+            76,
+            33,
+            207,
+            204,
+            21,
+            68,
+            191,
+            123,
+            253,
+            253,
+            163,
+            115,
+            248,
+            249,
+            79,
+            233,
+            27,
+            174,
+            17,
+            190,
+            37,
+            176,
+            13,
+            114,
+            246,
+            246,
+            190,
+            187
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 12
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "delete_block",
+        "transaction": {
+          "actor": 2,
+          "counter": 12
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 1,
+            "counter": 2
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "Delete"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "Restore"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 13
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            6,
+            43,
+            96,
+            221,
+            202,
+            64,
+            174,
+            24,
+            81,
+            5,
+            208,
+            94,
+            10,
+            180,
+            185,
+            218,
+            193,
+            51,
+            67,
+            123,
+            182,
+            76,
+            206,
+            202,
+            8,
+            241,
+            115,
+            186,
+            16,
+            219,
+            218,
+            92
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 14
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "undo_delete_block",
+        "transaction": {
+          "actor": 2,
+          "counter": 14
+        },
+        "warnings": []
+      },
+      {
+        "because": "the replacement target is absent or deleted",
+        "revision": {
+          "fingerprint": [
+            6,
+            43,
+            96,
+            221,
+            202,
+            64,
+            174,
+            24,
+            81,
+            5,
+            208,
+            94,
+            10,
+            180,
+            185,
+            218,
+            193,
+            51,
+            67,
+            123,
+            182,
+            76,
+            206,
+            202,
+            8,
+            241,
+            115,
+            186,
+            16,
+            219,
+            218,
+            92
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 14
+          },
+          "schema": 3
+        },
+        "status": "refused",
+        "step": "refused_unknown_node"
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "log_after": [
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 1
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 2
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 3
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 4
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 5
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 1,
+            "id": {
+              "actor": 1,
+              "counter": 6
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "Replace"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "Insert"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "Delete"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "Restore"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "replayed": true,
+        "revision": {
+          "fingerprint": [
+            6,
+            43,
+            96,
+            221,
+            202,
+            64,
+            174,
+            24,
+            81,
+            5,
+            208,
+            94,
+            10,
+            180,
+            185,
+            218,
+            193,
+            51,
+            67,
+            123,
+            182,
+            76,
+            206,
+            202,
+            8,
+            241,
+            115,
+            186,
+            16,
+            219,
+            218,
+            92
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 14
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "idempotent_retry_insert",
+        "transaction": {
+          "actor": 2,
+          "counter": 10
+        },
+        "warnings": []
+      }
+    ]
+  },
+  "workbook": {
+    "final": {
+      "revision": {
+        "fingerprint": [
+          64,
+          125,
+          146,
+          136,
+          187,
+          222,
+          159,
+          183,
+          87,
+          171,
+          89,
+          196,
+          150,
+          81,
+          86,
+          94,
+          124,
+          45,
+          94,
+          191,
+          184,
+          245,
+          201,
+          145,
+          246,
+          232,
+          198,
+          10,
+          29,
+          54,
+          148,
+          208
+        ],
+        "head": {
+          "actor": 2,
+          "counter": 22
+        },
+        "schema": 3
+      },
+      "sections": [
+        {
+          "blocks": [],
+          "section": 0
+        }
+      ],
+      "workbook": {
+        "sheets": [
+          {
+            "name": "Front"
+          },
+          {
+            "cells": [
+              {
+                "column": 1,
+                "row": 0,
+                "value": {
+                  "type": "text",
+                  "value": "Value"
+                }
+              },
+              {
+                "column": 0,
+                "row": 1,
+                "value": {
+                  "type": "text",
+                  "value": "Rent"
+                }
+              },
+              {
+                "column": 1,
+                "row": 1,
+                "value": {
+                  "type": "number",
+                  "value": 1200.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 2,
+                "value": {
+                  "type": "text",
+                  "value": "Food"
+                }
+              },
+              {
+                "column": 1,
+                "row": 2,
+                "value": {
+                  "type": "number",
+                  "value": 450.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 4,
+                "value": {
+                  "type": "text",
+                  "value": "Travel"
+                }
+              },
+              {
+                "column": 1,
+                "row": 4,
+                "value": {
+                  "type": "number",
+                  "value": 90.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 5,
+                "value": {
+                  "type": "text",
+                  "value": "Total"
+                }
+              },
+              {
+                "column": 1,
+                "formula": "B2+B3+B5",
+                "row": 5,
+                "value": {
+                  "type": "number",
+                  "value": 1740.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 31,
+                "value": {
+                  "type": "text",
+                  "value": "XS-SET"
+                }
+              }
+            ],
+            "name": "Ledger"
+          },
+          {
+            "name": "Notes"
+          }
+        ]
+      }
+    },
+    "start": {
+      "revision": null,
+      "sections": [
+        {
+          "blocks": [],
+          "section": 0
+        }
+      ],
+      "workbook": {
+        "sheets": [
+          {
+            "cells": [
+              {
+                "column": 0,
+                "row": 0,
+                "value": {
+                  "type": "text",
+                  "value": "Label"
+                }
+              },
+              {
+                "column": 1,
+                "row": 0,
+                "value": {
+                  "type": "text",
+                  "value": "Value"
+                }
+              },
+              {
+                "column": 0,
+                "row": 1,
+                "value": {
+                  "type": "text",
+                  "value": "Rent"
+                }
+              },
+              {
+                "column": 1,
+                "row": 1,
+                "value": {
+                  "type": "number",
+                  "value": 1200.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 2,
+                "value": {
+                  "type": "text",
+                  "value": "Food"
+                }
+              },
+              {
+                "column": 1,
+                "row": 2,
+                "value": {
+                  "type": "number",
+                  "value": 450.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 3,
+                "value": {
+                  "type": "text",
+                  "value": "Travel"
+                }
+              },
+              {
+                "column": 1,
+                "row": 3,
+                "value": {
+                  "type": "number",
+                  "value": 90.0
+                }
+              },
+              {
+                "column": 0,
+                "row": 4,
+                "value": {
+                  "type": "text",
+                  "value": "Total"
+                }
+              },
+              {
+                "column": 1,
+                "formula": "B2+B3+B4",
+                "row": 4,
+                "value": {
+                  "type": "number",
+                  "value": 1740.0
+                }
+              }
+            ],
+            "name": "Ledger"
+          }
+        ]
+      }
+    },
+    "steps": [
+      {
+        "changed_cells": [
+          [
+            0,
+            30,
+            0
+          ]
+        ],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 1
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            73,
+            126,
+            99,
+            218,
+            113,
+            187,
+            179,
+            67,
+            212,
+            112,
+            114,
+            247,
+            11,
+            36,
+            248,
+            129,
+            26,
+            4,
+            22,
+            46,
+            89,
+            34,
+            7,
+            206,
+            55,
+            142,
+            11,
+            55,
+            42,
+            217,
+            161,
+            41
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 2
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "set_cell",
+        "transaction": {
+          "actor": 2,
+          "counter": 2
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 3
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            55,
+            203,
+            86,
+            2,
+            72,
+            180,
+            29,
+            234,
+            215,
+            61,
+            73,
+            144,
+            249,
+            70,
+            252,
+            57,
+            112,
+            244,
+            114,
+            98,
+            64,
+            44,
+            113,
+            59,
+            183,
+            136,
+            42,
+            0,
+            244,
+            128,
+            2,
+            214
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 4
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "clear_cell",
+        "transaction": {
+          "actor": 2,
+          "counter": 4
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 5
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            110,
+            0,
+            41,
+            147,
+            223,
+            127,
+            249,
+            24,
+            202,
+            202,
+            70,
+            8,
+            73,
+            123,
+            252,
+            57,
+            72,
+            173,
+            206,
+            9,
+            64,
+            194,
+            181,
+            71,
+            172,
+            34,
+            11,
+            87,
+            21,
+            141,
+            92,
+            198
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 6
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "structural_edit",
+        "transaction": {
+          "actor": 2,
+          "counter": 6
+        },
+        "warnings": [
+          "structural edit on sheet 0: cells and references moved; changed cells are not itemized"
+        ]
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 7
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            20,
+            149,
+            79,
+            81,
+            250,
+            36,
+            104,
+            74,
+            30,
+            39,
+            201,
+            62,
+            209,
+            98,
+            176,
+            155,
+            223,
+            62,
+            251,
+            103,
+            125,
+            100,
+            204,
+            119,
+            207,
+            28,
+            50,
+            9,
+            243,
+            167,
+            158,
+            164
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 8
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "merge_cells",
+        "transaction": {
+          "actor": 2,
+          "counter": 8
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 9
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            56,
+            19,
+            233,
+            254,
+            131,
+            53,
+            207,
+            25,
+            220,
+            97,
+            57,
+            209,
+            42,
+            60,
+            143,
+            250,
+            51,
+            229,
+            250,
+            64,
+            234,
+            105,
+            193,
+            6,
+            133,
+            118,
+            12,
+            181,
+            1,
+            88,
+            62,
+            156
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 10
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "undo_merge_cells",
+        "transaction": {
+          "actor": 2,
+          "counter": 10
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            56,
+            19,
+            233,
+            254,
+            131,
+            53,
+            207,
+            25,
+            220,
+            97,
+            57,
+            209,
+            42,
+            60,
+            143,
+            250,
+            51,
+            229,
+            250,
+            64,
+            234,
+            105,
+            193,
+            6,
+            133,
+            118,
+            12,
+            181,
+            1,
+            88,
+            62,
+            156
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 10
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "recalculate",
+        "transaction": null,
+        "warnings": []
+      },
+      {
+        "because": "the worksheet does not exist",
+        "revision": {
+          "fingerprint": [
+            56,
+            19,
+            233,
+            254,
+            131,
+            53,
+            207,
+            25,
+            220,
+            97,
+            57,
+            209,
+            42,
+            60,
+            143,
+            250,
+            51,
+            229,
+            250,
+            64,
+            234,
+            105,
+            193,
+            6,
+            133,
+            118,
+            12,
+            181,
+            1,
+            88,
+            62,
+            156
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 10
+          },
+          "schema": 3
+        },
+        "status": "refused",
+        "step": "refused_no_such_sheet"
+      },
+      {
+        "changed_cells": [
+          [
+            0,
+            30,
+            0
+          ]
+        ],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 1
+          }
+        ],
+        "replayed": true,
+        "revision": {
+          "fingerprint": [
+            56,
+            19,
+            233,
+            254,
+            131,
+            53,
+            207,
+            25,
+            220,
+            97,
+            57,
+            209,
+            42,
+            60,
+            143,
+            250,
+            51,
+            229,
+            250,
+            64,
+            234,
+            105,
+            193,
+            6,
+            133,
+            118,
+            12,
+            181,
+            1,
+            88,
+            62,
+            156
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 10
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "idempotent_retry_set_cell",
+        "transaction": {
+          "actor": 2,
+          "counter": 2
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 11
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            178,
+            25,
+            154,
+            220,
+            3,
+            227,
+            172,
+            214,
+            50,
+            14,
+            96,
+            66,
+            112,
+            252,
+            163,
+            245,
+            19,
+            142,
+            80,
+            172,
+            158,
+            226,
+            252,
+            13,
+            196,
+            183,
+            119,
+            20,
+            56,
+            30,
+            28,
+            197
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 12
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "add_sheet",
+        "transaction": {
+          "actor": 2,
+          "counter": 12
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 13
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            54,
+            213,
+            111,
+            17,
+            115,
+            186,
+            200,
+            98,
+            241,
+            173,
+            70,
+            244,
+            20,
+            39,
+            164,
+            30,
+            28,
+            42,
+            224,
+            113,
+            149,
+            238,
+            1,
+            38,
+            189,
+            72,
+            94,
+            195,
+            241,
+            187,
+            166,
+            188
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 14
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "rename_sheet",
+        "transaction": {
+          "actor": 2,
+          "counter": 14
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 15
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 16
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 15
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            69,
+            164,
+            12,
+            82,
+            155,
+            197,
+            56,
+            79,
+            252,
+            53,
+            20,
+            224,
+            224,
+            128,
+            158,
+            155,
+            108,
+            19,
+            173,
+            155,
+            224,
+            76,
+            254,
+            149,
+            204,
+            65,
+            216,
+            73,
+            128,
+            203,
+            23,
+            115
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 16
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "undo_rename_sheet",
+        "transaction": {
+          "actor": 2,
+          "counter": 16
+        },
+        "warnings": []
+      },
+      {
+        "because": "another sheet is already named \"NOTES\"",
+        "revision": {
+          "fingerprint": [
+            69,
+            164,
+            12,
+            82,
+            155,
+            197,
+            56,
+            79,
+            252,
+            53,
+            20,
+            224,
+            224,
+            128,
+            158,
+            155,
+            108,
+            19,
+            173,
+            155,
+            224,
+            76,
+            254,
+            149,
+            204,
+            65,
+            216,
+            73,
+            128,
+            203,
+            23,
+            115
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 16
+          },
+          "schema": 3
+        },
+        "status": "refused",
+        "step": "refused_duplicate_sheet_name"
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 15
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 16
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 17
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 18
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 17
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            246,
+            82,
+            203,
+            188,
+            21,
+            160,
+            141,
+            113,
+            152,
+            116,
+            182,
+            105,
+            247,
+            87,
+            249,
+            140,
+            58,
+            239,
+            173,
+            184,
+            207,
+            8,
+            5,
+            56,
+            174,
+            34,
+            158,
+            112,
+            18,
+            178,
+            13,
+            89
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 18
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "add_sheet_front",
+        "transaction": {
+          "actor": 2,
+          "counter": 18
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 15
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 16
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 17
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 18
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 19
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 20
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 19
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            253,
+            210,
+            13,
+            154,
+            75,
+            167,
+            254,
+            212,
+            42,
+            54,
+            197,
+            183,
+            214,
+            244,
+            142,
+            24,
+            127,
+            167,
+            43,
+            225,
+            161,
+            153,
+            15,
+            120,
+            164,
+            160,
+            132,
+            146,
+            219,
+            205,
+            96,
+            175
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 20
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "remove_sheet_front",
+        "transaction": {
+          "actor": 2,
+          "counter": 20
+        },
+        "warnings": []
+      },
+      {
+        "changed_cells": [],
+        "changed_nodes": [],
+        "log_after": [
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 1
+            },
+            "kind": "SetCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 2
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 3
+            },
+            "kind": "ClearCell"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 4
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 5
+            },
+            "kind": "Structure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 6
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 7
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 8
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 9
+            },
+            "kind": "MergeCells"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 10
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 11
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 12
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 13
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 14
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 15
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 16
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 17
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 18
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 19
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 20
+            },
+            "kind": "Transaction"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 21
+            },
+            "kind": "SheetStructure"
+          },
+          {
+            "author": 2,
+            "id": {
+              "actor": 2,
+              "counter": 22
+            },
+            "kind": "Transaction"
+          }
+        ],
+        "operations": [
+          {
+            "actor": 2,
+            "counter": 21
+          }
+        ],
+        "replayed": false,
+        "revision": {
+          "fingerprint": [
+            64,
+            125,
+            146,
+            136,
+            187,
+            222,
+            159,
+            183,
+            87,
+            171,
+            89,
+            196,
+            150,
+            81,
+            86,
+            94,
+            124,
+            45,
+            94,
+            191,
+            184,
+            245,
+            201,
+            145,
+            246,
+            232,
+            198,
+            10,
+            29,
+            54,
+            148,
+            208
+          ],
+          "head": {
+            "actor": 2,
+            "counter": 22
+          },
+          "schema": 3
+        },
+        "status": "applied",
+        "step": "undo_remove_sheet_front",
+        "transaction": {
+          "actor": 2,
+          "counter": 22
+        },
+        "warnings": []
+      }
+    ]
+  }
+}

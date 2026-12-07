@@ -1,0 +1,305 @@
+{
+  "proposal": {
+    "actor": 2,
+    "counter": 1
+  },
+  "revision": {
+    "fingerprint": [
+      56,
+      28,
+      103,
+      229,
+      80,
+      151,
+      206,
+      46,
+      163,
+      5,
+      30,
+      109,
+      111,
+      211,
+      224,
+      242,
+      27,
+      119,
+      119,
+      72,
+      98,
+      245,
+      55,
+      156,
+      126,
+      232,
+      129,
+      178,
+      222,
+      167,
+      195,
+      156
+    ],
+    "head": {
+      "actor": 1,
+      "counter": 3
+    },
+    "schema": 3
+  },
+  "workbook": {
+    "sheets": [
+      {
+        "cells": [
+          {
+            "column": 0,
+            "row": 0,
+            "style": {
+              "align": {
+                "horizontal": "center",
+                "indent": 0,
+                "rotation": 0,
+                "vertical": "bottom",
+                "wrap": true
+              },
+              "border": {
+                "bottom": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "left": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "right": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "top": {
+                  "color": "#102030",
+                  "style": "thin"
+                }
+              },
+              "fill": {
+                "bg": "auto",
+                "fg": "#FFEE00",
+                "pattern": 1
+              },
+              "font": {
+                "bold": true,
+                "color": "#C00000",
+                "italic": true,
+                "name": null,
+                "script": "baseline",
+                "size": 0,
+                "strike": false,
+                "underline": "single"
+              }
+            },
+            "value": {
+              "type": "text",
+              "value": "Label"
+            }
+          },
+          {
+            "column": 1,
+            "row": 0,
+            "style": {
+              "align": {
+                "horizontal": "center",
+                "indent": 0,
+                "rotation": 0,
+                "vertical": "bottom",
+                "wrap": true
+              },
+              "border": {
+                "bottom": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "left": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "right": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "top": {
+                  "color": "#102030",
+                  "style": "thin"
+                }
+              },
+              "fill": {
+                "bg": "auto",
+                "fg": "#FFEE00",
+                "pattern": 1
+              },
+              "font": {
+                "bold": true,
+                "color": "#C00000",
+                "italic": true,
+                "name": null,
+                "script": "baseline",
+                "size": 0,
+                "strike": false,
+                "underline": "single"
+              }
+            },
+            "value": {
+              "type": "text",
+              "value": "Value"
+            }
+          },
+          {
+            "column": 0,
+            "row": 1,
+            "style": {
+              "align": {
+                "horizontal": "center",
+                "indent": 0,
+                "rotation": 0,
+                "vertical": "bottom",
+                "wrap": true
+              },
+              "border": {
+                "bottom": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "left": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "right": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "top": {
+                  "color": "#102030",
+                  "style": "thin"
+                }
+              },
+              "fill": {
+                "bg": "auto",
+                "fg": "#FFEE00",
+                "pattern": 1
+              },
+              "font": {
+                "bold": true,
+                "color": "#C00000",
+                "italic": true,
+                "name": null,
+                "script": "baseline",
+                "size": 0,
+                "strike": false,
+                "underline": "single"
+              }
+            },
+            "value": {
+              "type": "text",
+              "value": "Rent"
+            }
+          },
+          {
+            "column": 1,
+            "row": 1,
+            "style": {
+              "align": {
+                "horizontal": "center",
+                "indent": 0,
+                "rotation": 0,
+                "vertical": "bottom",
+                "wrap": true
+              },
+              "border": {
+                "bottom": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "left": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "right": {
+                  "color": "#102030",
+                  "style": "thin"
+                },
+                "top": {
+                  "color": "#102030",
+                  "style": "thin"
+                }
+              },
+              "fill": {
+                "bg": "auto",
+                "fg": "#FFEE00",
+                "pattern": 1
+              },
+              "font": {
+                "bold": true,
+                "color": "#C00000",
+                "italic": true,
+                "name": null,
+                "script": "baseline",
+                "size": 0,
+                "strike": false,
+                "underline": "single"
+              }
+            },
+            "value": {
+              "type": "number",
+              "value": 1200.0
+            }
+          },
+          {
+            "column": 0,
+            "row": 2,
+            "value": {
+              "type": "text",
+              "value": "Food"
+            }
+          },
+          {
+            "column": 1,
+            "row": 2,
+            "value": {
+              "type": "number",
+              "value": 450.0
+            }
+          },
+          {
+            "column": 0,
+            "row": 3,
+            "value": {
+              "type": "text",
+              "value": "Travel"
+            }
+          },
+          {
+            "column": 1,
+            "row": 3,
+            "value": {
+              "type": "number",
+              "value": 90.0
+            }
+          },
+          {
+            "column": 0,
+            "row": 4,
+            "value": {
+              "type": "text",
+              "value": "Total"
+            }
+          },
+          {
+            "column": 1,
+            "formula": "B2+B3+B4",
+            "row": 4,
+            "value": {
+              "type": "number",
+              "value": 1740.0
+            }
+          }
+        ],
+        "name": "Ledger"
+      }
+    ]
+  }
+}

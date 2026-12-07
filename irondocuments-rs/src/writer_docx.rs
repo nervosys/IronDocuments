@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! DOCX output for the supported semantic prose subset.
+use crate::{PdfError, doc::*};
+use std::fmt::Write;
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+fn fail(message: &str) -> PdfError {
+    PdfError::ExportError(message.into())
+}
+fn xml(text: &str) -> Result<String, PdfError> {
+    if text.chars().any(|c| {
+        matches!(c, '\u{fffe}' | '\u{ffff}') || (c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
+    }) {
+        return Err(fail("DOCX content contains an invalid XML character"));
+    }
+    Ok(text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;"))
+}
+fn color(rgb: [f64; 3]) -> Result<String, PdfError> {
+    if rgb
+        .iter()
+        .any(|n| !n.is_finite() || !(0.0..=1.0).contains(n))
+    {
+        return Err(fail("DOCX color must be finite RGB in 0..1"));
+    }
+    Ok(rgb
+        .iter()
+        .map(|n| format!("{:02X}", (n * 255.0).round() as u8))
+        .collect())
+}
+fn run(run: &Run, out: &mut String) -> Result<(), PdfError> {
+    let s = &run.style;
+    if s.superscript && s.subscript {
+        return Err(fail("a run cannot be both superscript and subscript"));
+    }
+    out.push_str("<w:r><w:rPr>");
+    for (enabled, tag) in [
+        (s.bold, "b"),
+        (s.italic, "i"),
+        (s.strikethrough, "strike"),
+        (s.hidden, "vanish"),
+    ] {
+        if enabled {
+            write!(out, "<w:{tag}/>").unwrap();
+        }
+    }
+    if s.underline {
+        out.push_str("<w:u w:val=\"single\"/>");
+    }
+    if s.superscript || s.subscript {
+        write!(
+            out,
+            "<w:vertAlign w:val=\"{}\"/>",
+            if s.superscript {
+                "superscript"
+            } else {
+                "subscript"
+            }
+        )
+        .unwrap();
+    }
+    if let Some(font) = s
+        .font
+        .as_deref()
+        .or(if s.code { Some("Courier New") } else { None })
+    {
+        write!(
+            out,
+            "<w:rFonts w:ascii=\"{0}\" w:hAnsi=\"{0}\"/>",
+            xml(font)?
+        )
+        .unwrap();
+    }
+    if let Some(size) = s.size {
+        if !size.is_finite() || !(1.0..=1638.0).contains(&size) {
+            return Err(fail("DOCX font size is outside supported bounds"));
+        }
+        write!(out, "<w:sz w:val=\"{}\"/>", (size * 2.0).round() as u32).unwrap();
+    }
+    if let Some(rgb) = s.color {
+        write!(out, "<w:color w:val=\"{}\"/>", color(rgb)?).unwrap();
+    }
+    if let Some(rgb) = s.background {
+        write!(out, "<w:shd w:fill=\"{}\"/>", color(rgb)?).unwrap();
+    }
+    out.push_str("</w:rPr>");
+    // Explicit break/tab elements are interoperable with Word and independent readers.
+    let mut segment = String::new();
+    for c in run.text.chars().filter(|c| *c != '\r') {
+        if matches!(c, '\n' | '\t') {
+            write!(out, "<w:t xml:space=\"preserve\">{}</w:t>", xml(&segment)?).unwrap();
+            segment.clear();
+            out.push_str(if c == '\n' { "<w:br/>" } else { "<w:tab/>" });
+        } else {
+            segment.push(c);
+        }
+    }
+    write!(
+        out,
+        "<w:t xml:space=\"preserve\">{}</w:t></w:r>",
+        xml(&segment)?
+    )
+    .unwrap();
+    Ok(())
+}
+#[derive(Default)]
+struct Writer {
+    body: String,
+    links: Vec<String>,
+    numbering: String,
+    instances: String,
+    next_list: u32,
+}
+impl Writer {
+    fn paragraph(&mut self, content: &[Inline], properties: &str) -> Result<(), PdfError> {
+        write!(self.body, "<w:p><w:pPr>{properties}</w:pPr>").unwrap();
+        for inline in content {
+            match inline {
+                Inline::Run(r) => run(r, &mut self.body)?,
+                Inline::Break => self.body.push_str("<w:r><w:br/></w:r>"),
+                Inline::Link { href, runs } => {
+                    if let Some(anchor) = href.strip_prefix('#') {
+                        write!(self.body, "<w:hyperlink w:anchor=\"{}\">", xml(anchor)?).unwrap();
+                    } else {
+                        self.links.push(href.clone());
+                        write!(self.body, "<w:hyperlink r:id=\"link{}\">", self.links.len())
+                            .unwrap();
+                    }
+                    for r in runs {
+                        run(r, &mut self.body)?;
+                    }
+                    self.body.push_str("</w:hyperlink>");
+                }
+                Inline::Image(_) | Inline::FootnoteRef { .. } => {
+                    return Err(fail(
+                        "DOCX images and footnotes are not implemented; export refused",
+                    ));
+                }
+            }
+        }
+        self.body.push_str("</w:p>");
+        Ok(())
+    }
+    fn blocks(&mut self, blocks: &[Block], depth: usize) -> Result<(), PdfError> {
+        if depth > 64 {
+            return Err(fail("DOCX nested content exceeds 64 levels"));
+        }
+        for block in blocks {
+            match block {
+                Block::Heading { level, content } => {
+                    if !(1..=6).contains(level) {
+                        return Err(fail("heading level must be 1..6"));
+                    }
+                    self.paragraph(
+                        content,
+                        &format!(
+                            "<w:pStyle w:val=\"Heading{level}\"/><w:outlineLvl w:val=\"{}\"/>",
+                            level - 1
+                        ),
+                    )?;
+                }
+                Block::Paragraph {
+                    content,
+                    align,
+                    indent,
+                } => {
+                    if !indent.is_finite() || indent.abs() > 100_000.0 {
+                        return Err(fail("DOCX paragraph indent is outside supported bounds"));
+                    }
+                    let align = match align {
+                        Align::Left => "left",
+                        Align::Center => "center",
+                        Align::Right => "right",
+                        Align::Justify => "both",
+                    };
+                    self.paragraph(
+                        content,
+                        &format!(
+                            "<w:jc w:val=\"{align}\"/><w:ind w:left=\"{}\"/>",
+                            (indent * 20.0).round() as i64
+                        ),
+                    )?;
+                }
+                Block::List(list) => {
+                    if list.start == 0 || list.start > i32::MAX as u64 {
+                        return Err(fail("DOCX list start is outside supported bounds"));
+                    }
+                    self.next_list += 1;
+                    let id = self.next_list;
+                    write!(self.numbering,"<w:abstractNum w:abstractNumId=\"{id}\"><w:multiLevelType w:val=\"singleLevel\"/><w:lvl w:ilvl=\"0\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"{}\"/><w:lvlText w:val=\"{}\"/></w:lvl></w:abstractNum>",list.start,if list.ordered {"decimal"} else {"bullet"},if list.ordered {"%1."} else {"•"}).unwrap();
+                    write!(
+                        self.instances,
+                        "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{id}\"/></w:num>"
+                    )
+                    .unwrap();
+                    for item in &list.items {
+                        if item.checked.is_some() || item.blocks.len() != 1 {
+                            return Err(fail(
+                                "DOCX task or multi-block list items are not implemented",
+                            ));
+                        }
+                        let Block::Paragraph {
+                            content,
+                            align,
+                            indent,
+                        } = &item.blocks[0]
+                        else {
+                            return Err(fail("DOCX list items must be paragraphs"));
+                        };
+                        if *align != Align::Left || *indent != 0.0 {
+                            return Err(fail(
+                                "DOCX list paragraph alignment and indentation are not implemented",
+                            ));
+                        }
+                        self.paragraph(
+                            content,
+                            &format!(
+                                "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{id}\"/></w:numPr>"
+                            ),
+                        )?;
+                    }
+                }
+                Block::Table(table) => {
+                    if table.header_rows > table.rows.len() {
+                        return Err(fail("table header row count exceeds table size"));
+                    }
+                    self.body.push_str("<w:tbl><w:tblPr>");
+                    if let Some(caption) = &table.caption {
+                        write!(self.body, "<w:tblCaption w:val=\"{}\"/>", xml(caption)?).unwrap();
+                    }
+                    self.body.push_str("</w:tblPr><w:tblGrid>");
+                    let columns = table
+                        .rows
+                        .first()
+                        .map_or(Some(0), |row| {
+                            row.cells
+                                .iter()
+                                .try_fold(0_usize, |sum, cell| sum.checked_add(cell.col_span))
+                        })
+                        .ok_or_else(|| fail("table column count overflow"))?;
+                    if columns == 0
+                        || columns > 16384
+                        || table.rows.iter().any(|row| {
+                            row.cells
+                                .iter()
+                                .try_fold(0_usize, |sum, cell| sum.checked_add(cell.col_span))
+                                != Some(columns)
+                        })
+                    {
+                        return Err(fail(
+                            "DOCX table rows must have consistent, bounded column spans",
+                        ));
+                    }
+                    if !table.column_widths.is_empty() && table.column_widths.len() != columns {
+                        return Err(fail("table widths must match the column grid"));
+                    }
+                    let defaults = vec![72.0; columns];
+                    let widths = if table.column_widths.is_empty() {
+                        &defaults
+                    } else {
+                        &table.column_widths
+                    };
+                    for width in widths {
+                        if !width.is_finite() || *width <= 0.0 || *width > 100_000.0 {
+                            return Err(fail("invalid DOCX table column width"));
+                        }
+                        write!(
+                            self.body,
+                            "<w:gridCol w:w=\"{}\"/>",
+                            (width * 20.0).round() as u64
+                        )
+                        .unwrap();
+                    }
+                    self.body.push_str("</w:tblGrid>");
+                    for (index, row) in table.rows.iter().enumerate() {
+                        self.body.push_str("<w:tr>");
+                        if index < table.header_rows {
+                            self.body.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+                        }
+                        for cell in &row.cells {
+                            if cell.row_span != 1 || cell.col_span == 0 || cell.col_span > 16384 {
+                                return Err(fail(
+                                    "DOCX vertical table merges are not implemented or column span is invalid",
+                                ));
+                            }
+                            write!(
+                                self.body,
+                                "<w:tc><w:tcPr><w:gridSpan w:val=\"{}\"/></w:tcPr>",
+                                cell.col_span
+                            )
+                            .unwrap();
+                            self.blocks(&cell.blocks, depth + 1)?;
+                            // Word requires every cell to end with a paragraph.
+                            if !matches!(
+                                cell.blocks.last(),
+                                Some(
+                                    Block::Paragraph { .. }
+                                        | Block::Heading { .. }
+                                        | Block::List(_)
+                                )
+                            ) {
+                                self.body.push_str("<w:p/>");
+                            }
+                            self.body.push_str("</w:tc>");
+                        }
+                        self.body.push_str("</w:tr>");
+                    }
+                    self.body.push_str("</w:tbl>");
+                }
+                Block::Code { text, .. } => self.paragraph(
+                    &[Inline::Run(Run::styled(
+                        text,
+                        TextStyle {
+                            code: true,
+                            ..Default::default()
+                        },
+                    ))],
+                    "",
+                )?,
+                Block::PageBreak => self
+                    .body
+                    .push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"),
+                // A word processor flows its text: the box's content is kept
+                // and its position on the slide is not.
+                Block::Frame(frame) => self.blocks(&frame.blocks, depth + 1)?,
+                Block::Quote { .. } | Block::Figure { .. } | Block::Divider => {
+                    return Err(fail(
+                        "DOCX quotes, figures and dividers are not implemented; export refused",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+/// Write modeled prose. Unimplemented content is refused, never silently dropped.
+pub fn docx(document: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
+    if !document.footnotes.is_empty() {
+        return Err(fail("DOCX footnotes are not implemented"));
+    }
+    let mut writer = Writer::default();
+    for (index, section) in document.sections.iter().enumerate() {
+        if section.kind != SectionKind::Flow || !section.notes.is_empty() || section.title.is_some()
+        {
+            return Err(fail(
+                "DOCX requires prose sections without slide notes or section titles",
+            ));
+        }
+        if index > 0 {
+            writer
+                .body
+                .push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+        }
+        writer.blocks(&section.blocks, 0)?;
+        if section.page_size.is_some() {
+            return Err(fail("DOCX authored page geometry is not implemented"));
+        }
+    }
+    let mut rels = format!(
+        "<Relationships xmlns=\"{PKG}\"><Relationship Id=\"numbering\" Type=\"{R}/numbering\" Target=\"numbering.xml\"/>"
+    );
+    for (i, href) in writer.links.iter().enumerate() {
+        write!(rels,"<Relationship Id=\"link{}\" Type=\"{R}/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>",i+1,xml(href)?).unwrap();
+    }
+    write!(
+        rels,
+        "<Relationship Id=\"styles\" Type=\"{R}/styles\" Target=\"styles.xml\"/></Relationships>"
+    )
+    .unwrap();
+    let mut core = String::from(
+        "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">",
+    );
+    for (tag, value) in [
+        ("dc:title", &document.title),
+        ("dc:creator", &document.author),
+        ("dc:subject", &document.subject),
+    ] {
+        if let Some(value) = value {
+            write!(core, "<{tag}>{}</{tag}>", xml(value)?).unwrap();
+        }
+    }
+    core.push_str("</cp:coreProperties>");
+    let mut parts=vec![
+        ("[Content_Types].xml".into(), b"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/><Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/></Types>".to_vec()),
+        ("_rels/.rels".into(),format!("<Relationships xmlns=\"{PKG}\"><Relationship Id=\"document\" Type=\"{R}/officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"core\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/></Relationships>").into_bytes()),
+        ("word/document.xml".into(),format!("<w:document xmlns:w=\"{W}\" xmlns:r=\"{R}\"><w:body>{}</w:body></w:document>",writer.body).into_bytes()),
+        ("word/numbering.xml".into(),format!("<w:numbering xmlns:w=\"{W}\">{}{}</w:numbering>",writer.numbering,writer.instances).into_bytes()),
+        ("word/_rels/document.xml.rels".into(),rels.into_bytes()),("docProps/core.xml".into(),core.into_bytes()),
+    ];
+    let mut styles = format!(
+        "<w:styles xmlns:w=\"{W}\"><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>"
+    );
+    for level in 1..=6 {
+        write!(styles,"<w:style w:type=\"paragraph\" w:styleId=\"Heading{level}\"><w:name w:val=\"heading {level}\"/><w:basedOn w:val=\"Normal\"/><w:pPr><w:keepNext/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>",level-1).unwrap();
+    }
+    styles.push_str("</w:styles>");
+    parts.push(("word/styles.xml".into(), styles.into_bytes()));
+    let content_types = String::from_utf8(parts[0].1.clone()).expect("static XML is UTF-8");
+    parts[0].1=content_types.replace("</Types>","<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/></Types>").into_bytes();
+    crate::container::zip_write::write(&parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn docx_preserves_prose_structure_styles_links_and_hidden_runs() {
+        let mut doc = SemanticDoc::new();
+        doc.title = Some("Report & review".into());
+        doc.author = Some("IronDocuments".into());
+        doc.push(Block::heading(2, "Résumé 文書"));
+        doc.push(Block::Paragraph {
+            content: vec![
+                Inline::Run(Run::styled(
+                    "Styled & visible",
+                    TextStyle {
+                        bold: true,
+                        italic: true,
+                        underline: true,
+                        size: Some(14.0),
+                        color: Some([1.0, 0.0, 0.0]),
+                        ..Default::default()
+                    },
+                )),
+                Inline::Break,
+                Inline::Link {
+                    href: "https://example.com/?a=1&b=2".into(),
+                    runs: vec![Run::plain("Reference")],
+                },
+                Inline::Run(Run::styled(
+                    "hidden evidence",
+                    TextStyle {
+                        hidden: true,
+                        ..Default::default()
+                    },
+                )),
+            ],
+            align: Align::Center,
+            indent: 12.0,
+        });
+        doc.push(Block::List(List {
+            ordered: true,
+            start: 3,
+            items: vec![
+                ListItem {
+                    blocks: vec![Block::paragraph("First item")],
+                    checked: None,
+                },
+                ListItem {
+                    blocks: vec![Block::paragraph("Second item")],
+                    checked: None,
+                },
+            ],
+        }));
+        doc.push(Block::Table(Table {
+            header_rows: 1,
+            rows: vec![
+                Row {
+                    cells: vec![Cell::text("Name"), Cell::text("Value")],
+                },
+                Row {
+                    cells: vec![Cell::text("Revenue"), Cell::text("12.5")],
+                },
+            ],
+            ..Default::default()
+        }));
+        let bytes = docx(&doc).unwrap();
+        let reopened = crate::document::Document::open(&bytes).unwrap();
+        let semantic = reopened.semantic_view();
+        assert_eq!(semantic.title, doc.title);
+        assert_eq!(semantic.author, doc.author);
+        assert!(matches!(
+            semantic.sections[0].blocks[0],
+            Block::Heading { level: 2, .. }
+        ));
+        assert!(semantic.text().contains("Résumé 文書"));
+        assert!(semantic.text().contains("Reference"));
+        assert!(
+            semantic
+                .hidden_text()
+                .iter()
+                .any(|(_, text)| text.contains("hidden evidence"))
+        );
+        assert!(
+            semantic.sections[0]
+                .blocks
+                .iter()
+                .any(|b| matches!(b,Block::List(l) if l.ordered && l.items.len()==2))
+        );
+        assert!(
+            semantic.sections[0]
+                .blocks
+                .iter()
+                .any(|b| matches!(b,Block::Table(t) if t.rows.len()==2))
+        );
+        if let Ok(path) = std::env::var("IRONDOCUMENTS_DOCX_FIXTURE") {
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+    #[test]
+    fn docx_refuses_unsupported_content_and_invalid_values() {
+        let mut doc = SemanticDoc::new();
+        doc.push(Block::Figure {
+            image: ImageRef::default(),
+            caption: None,
+        });
+        assert!(docx(&doc).is_err());
+        doc.sections[0].blocks = vec![Block::paragraph("invalid\u{0001}")];
+        assert!(docx(&doc).is_err());
+        doc.sections[0].blocks = vec![Block::Paragraph {
+            content: vec![],
+            align: Align::Left,
+            indent: f64::NAN,
+        }];
+        assert!(docx(&doc).is_err());
+        doc.sections[0].blocks.clear();
+        doc.sections[0].kind = SectionKind::Sheet;
+        assert!(docx(&doc).is_err());
+    }
+}

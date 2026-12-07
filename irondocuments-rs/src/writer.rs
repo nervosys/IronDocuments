@@ -1,0 +1,831 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Exchange writers for the typed workbook model.
+//! XLSX preserves model fields; it cannot preserve objects absent from that
+//! model (charts, macros, pivots, drawing objects, or arbitrary package parts).
+use crate::PdfError;
+use crate::cell_style::{
+    Align, Border, BorderStyle, Color, Fill, Font, HAlign, Script, Side, StyleTable, Underline,
+    VAlign, Xf, run_at,
+};
+use crate::sheet::{Value, Workbook};
+pub use crate::writer_docx::docx;
+pub use crate::writer_ods::ods;
+pub use crate::writer_pptx::pptx;
+use std::collections::HashMap;
+
+fn xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// RFC 4180 CSV for an explicitly selected worksheet. Hidden rows/columns are
+/// excluded; formulas are exported as cached values rather than expressions.
+pub fn csv(workbook: &Workbook, sheet: usize) -> Result<String, PdfError> {
+    let sheet = workbook
+        .sheets
+        .get(sheet)
+        .ok_or_else(|| PdfError::ExportError("worksheet does not exist".into()))?;
+    if sheet.hidden {
+        return Err(PdfError::ExportError(
+            "cannot export a hidden worksheet as visible CSV".into(),
+        ));
+    }
+    if sheet
+        .cells
+        .iter()
+        .any(|cell| cell.row >= 1_048_576 || cell.column >= 16_384)
+    {
+        return Err(PdfError::ExportError(
+            "cell exceeds supported worksheet bounds".into(),
+        ));
+    }
+    let (rows, columns) = sheet.extent();
+    if u64::from(rows) * u64::from(columns) > 2_000_000 {
+        return Err(PdfError::ExportError(
+            "CSV expansion exceeds two million cells".into(),
+        ));
+    }
+    let mut result = String::new();
+    for row in 0..rows {
+        if sheet.hidden_rows.contains(&row) {
+            continue;
+        }
+        let mut first = true;
+        for column in 0..columns {
+            if sheet.hidden_columns.contains(&column) {
+                continue;
+            }
+            if !first {
+                result.push(',');
+            }
+            first = false;
+            let value = sheet
+                .cell(row, column)
+                .map(|cell| cell.value.to_text())
+                .unwrap_or_default();
+            if value.contains([',', '"', '\r', '\n']) {
+                result.push('"');
+                result.push_str(&value.replace('"', "\"\""));
+                result.push('"');
+            } else {
+                result.push_str(&value);
+            }
+        }
+        result.push_str("\r\n");
+    }
+    Ok(result)
+}
+
+/// Write interoperable SpreadsheetML with typed cells and cached formulas.
+pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
+    const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let fail = |why: &str| PdfError::ExportError(why.into());
+    if workbook.sheets.is_empty() || workbook.sheets.iter().all(|sheet| sheet.hidden) {
+        return Err(fail("XLSX requires at least one visible worksheet"));
+    }
+    let mut formats = Vec::<String>::new();
+    let mut names = std::collections::HashSet::new();
+    for sheet in &workbook.sheets {
+        if sheet.name.is_empty()
+            || sheet.name.chars().count() > 31
+            || sheet.name.contains(['[', ']', ':', '*', '?', '/', '\\'])
+            || !names.insert(sheet.name.to_lowercase())
+        {
+            return Err(fail("invalid or duplicate XLSX worksheet name"));
+        }
+        if sheet
+            .cells
+            .windows(2)
+            .any(|pair| (pair[0].row, pair[0].column) >= (pair[1].row, pair[1].column))
+        {
+            return Err(fail("worksheet cells must be unique and sorted"));
+        }
+        for cell in &sheet.cells {
+            if cell.row >= 1_048_576 || cell.column >= 16_384 {
+                return Err(fail("cell exceeds XLSX worksheet bounds"));
+            }
+            if matches!(cell.value, Value::Number(number) if !number.is_finite()) {
+                return Err(fail("XLSX numeric values must be finite"));
+            }
+            if let Some(format) = &cell.number_format
+                && !formats.contains(format)
+            {
+                formats.push(format.clone());
+            }
+        }
+    }
+    // A workbook with looks (or whole-row and whole-column formats) gets a
+    // `styles.xml` built from its table; one without keeps the header it always
+    // had, so its bytes do not change.
+    let styled = workbook.styles.count() > 1
+        || workbook
+            .sheets
+            .iter()
+            .any(|sheet| !sheet.row_styles.is_empty() || !sheet.column_styles.is_empty());
+    let mut looks = XfList::new();
+    let mut parts = Vec::<(String, Vec<u8>)>::new();
+    let mut types = String::from(
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>",
+    );
+    // Excel opens the first sheet unless told otherwise, and it must not be a
+    // hidden one.
+    let first_shown = workbook
+        .sheets
+        .iter()
+        .position(|sheet| !sheet.hidden)
+        .unwrap_or(0);
+    let views = if first_shown == 0 {
+        String::new()
+    } else {
+        format!("<bookViews><workbookView activeTab=\"{first_shown}\"/></bookViews>")
+    };
+    let mut book = format!("<workbook xmlns=\"{MAIN}\" xmlns:r=\"{REL}\">{views}<sheets>");
+    let mut relations = String::from(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+    );
+    for (index, sheet) in workbook.sheets.iter().enumerate() {
+        let n = index + 1;
+        book.push_str(&format!(
+            "<sheet name=\"{}\" sheetId=\"{n}\" r:id=\"rId{n}\"{} />",
+            xml(&sheet.name),
+            if sheet.hidden {
+                " state=\"hidden\""
+            } else {
+                ""
+            }
+        ));
+        relations.push_str(&format!("<Relationship Id=\"rId{n}\" Type=\"{REL}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"));
+        types.push_str(&format!("<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"));
+        let mut body = format!("<worksheet xmlns=\"{MAIN}\" xmlns:r=\"{REL}\">");
+        if let Some((rows, columns)) = sheet.frozen {
+            let active = if rows == 0 {
+                "topRight"
+            } else if columns == 0 {
+                "bottomLeft"
+            } else {
+                "bottomRight"
+            };
+            body.push_str(&format!("<sheetViews><sheetView workbookViewId=\"0\"><pane xSplit=\"{columns}\" ySplit=\"{rows}\" topLeftCell=\"{}\" activePane=\"{active}\" state=\"frozen\"/></sheetView></sheetViews>", crate::sheet::a1(rows, columns)));
+        }
+        let max_col = sheet.column_widths.len().max(
+            sheet
+                .hidden_columns
+                .iter()
+                .map(|column| *column as usize + 1)
+                .max()
+                .unwrap_or(0),
+        );
+        if max_col > 16_384 {
+            return Err(fail("column metadata exceeds XLSX bounds"));
+        }
+        // Column formats past the last stated column are written as runs; the
+        // ones before it are written per column, with their style.
+        let column_runs_after: Vec<_> = if styled {
+            sheet
+                .column_styles
+                .iter()
+                .filter(|run| run.last as usize >= max_col)
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if max_col > 0 || !column_runs_after.is_empty() {
+            let opened = body.len();
+            body.push_str("<cols>");
+            for column in 0..max_col {
+                let hidden = sheet.hidden_columns.contains(&(column as u32));
+                let width = sheet.column_widths.get(column).copied();
+                if width.is_some_and(|w| !w.is_finite() || w < 0.0) {
+                    return Err(fail("invalid column width"));
+                }
+                let style = match styled {
+                    true => looks.run_style(run_at(&sheet.column_styles, column as u32)),
+                    false => 0,
+                };
+                // Zero states no width. Written as a width it would hide the column.
+                let width = width.filter(|w| *w > 0.0);
+                if width.is_none() && !hidden && style == 0 {
+                    continue;
+                }
+                body.push_str(&format!(
+                    "<col min=\"{}\" max=\"{}\"{}{}{} />",
+                    column + 1,
+                    column + 1,
+                    width
+                        .map(|w| format!(" width=\"{w}\" customWidth=\"1\""))
+                        .unwrap_or_default(),
+                    if hidden { " hidden=\"1\"" } else { "" },
+                    style_attribute(style)
+                ));
+            }
+            for run in &column_runs_after {
+                let first = (run.first as usize).max(max_col);
+                let style = looks.run_style(run.xf);
+                body.push_str(&format!(
+                    "<col min=\"{}\" max=\"{}\"{} />",
+                    first + 1,
+                    run.last + 1,
+                    style_attribute(style)
+                ));
+            }
+            // `<cols>` must hold at least one `<col>`.
+            if body.len() == opened + "<cols>".len() {
+                body.truncate(opened);
+            } else {
+                body.push_str("</cols>");
+            }
+        }
+        body.push_str("<sheetData>");
+        if sheet.row_heights.iter().any(|h| !h.is_finite() || *h < 0.0) {
+            return Err(fail("invalid row height"));
+        }
+        let mut row_ids: std::collections::BTreeSet<u32> =
+            sheet.cells.iter().map(|cell| cell.row).collect();
+        row_ids.extend(sheet.hidden_rows.iter().copied());
+        row_ids.extend(
+            sheet
+                .row_heights
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| **h > 0.0)
+                .map(|(row, _)| row as u32),
+        );
+        // A row format is one `<row>` per row, as the format has no other form.
+        if styled {
+            for run in &sheet.row_styles {
+                row_ids.extend(run.first..=run.last);
+            }
+        }
+        for row in row_ids {
+            if row >= 1_048_576 {
+                return Err(fail("row metadata exceeds XLSX bounds"));
+            }
+            // A stated height is written with customHeight so that readers keep it
+            // rather than recomputing it from the content.
+            let height = sheet
+                .row_heights
+                .get(row as usize)
+                .copied()
+                .filter(|h| *h > 0.0)
+                .map(|h| format!(" ht=\"{h}\" customHeight=\"1\""))
+                .unwrap_or_default();
+            let row_style = match styled {
+                true => looks.run_style(run_at(&sheet.row_styles, row)),
+                false => 0,
+            };
+            body.push_str(&format!(
+                "<row r=\"{}\"{}{}{}>",
+                row + 1,
+                if sheet.hidden_rows.contains(&row) {
+                    " hidden=\"1\""
+                } else {
+                    ""
+                },
+                height,
+                match row_style {
+                    0 => String::new(),
+                    style => format!(" s=\"{style}\" customFormat=\"1\""),
+                }
+            ));
+            let start = sheet.cells.partition_point(|cell| cell.row < row);
+            for cell in sheet.cells[start..]
+                .iter()
+                .take_while(|cell| cell.row == row)
+            {
+                let format = cell
+                    .number_format
+                    .as_ref()
+                    .and_then(|f| formats.iter().position(|s| s == f))
+                    .map_or(0, |s| s + 1) as u32;
+                // Unstyled, the style is the number format's position; styled, it
+                // is the cell format that pairs the look with that number format.
+                let style = match styled {
+                    true => looks.index(cell.style, format),
+                    false => format,
+                };
+                let kind = match &cell.value {
+                    Value::Text(_) if cell.formula.is_some() => "str",
+                    Value::Text(_) => "inlineStr",
+                    Value::Bool(_) => "b",
+                    Value::Error(_) => "e",
+                    _ => "n",
+                };
+                body.push_str(&format!(
+                    "<c r=\"{}\" s=\"{style}\" t=\"{kind}\">",
+                    cell.reference()
+                ));
+                if let Some(formula) = &cell.formula {
+                    // Excel spells SINGLE, the engine's implicit intersection, with a prefix.
+                    let formula = crate::calc::rename_calls(
+                        formula.trim_start_matches('='),
+                        "SINGLE",
+                        "_xlfn.SINGLE",
+                    );
+                    body.push_str(&format!("<f>{}</f>", xml(&formula)));
+                }
+                if let Value::Text(text) = &cell.value {
+                    if cell.formula.is_none() {
+                        body.push_str(&format!(
+                            "<is><t xml:space=\"preserve\">{}</t></is>",
+                            xml(text)
+                        ));
+                    } else {
+                        body.push_str(&format!("<v>{}</v>", xml(text)));
+                    }
+                } else if !cell.value.is_empty() {
+                    let value = match cell.value {
+                        Value::Bool(v) => u8::from(v).to_string(),
+                        Value::Number(v) => v.to_string(),
+                        _ => cell.value.to_text(),
+                    };
+                    body.push_str(&format!("<v>{}</v>", xml(&value)));
+                }
+                body.push_str("</c>");
+            }
+            body.push_str("</row>");
+        }
+        body.push_str("</sheetData>");
+        if !sheet.merges.is_empty() {
+            body.push_str(&format!("<mergeCells count=\"{}\">", sheet.merges.len()));
+            for merge in &sheet.merges {
+                body.push_str(&format!("<mergeCell ref=\"{}\"/>", merge.reference()));
+            }
+            body.push_str("</mergeCells>");
+        }
+        let links: Vec<_> = sheet
+            .cells
+            .iter()
+            .filter(|cell| cell.href.is_some())
+            .collect();
+        if !links.is_empty() {
+            body.push_str("<hyperlinks>");
+            let mut rels = String::from(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+            );
+            for (i, cell) in links.iter().enumerate() {
+                body.push_str(&format!(
+                    "<hyperlink ref=\"{}\" r:id=\"h{i}\"/>",
+                    cell.reference()
+                ));
+                rels.push_str(&format!("<Relationship Id=\"h{i}\" Type=\"{REL}/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>", xml(cell.href.as_deref().unwrap_or_default())));
+            }
+            body.push_str("</hyperlinks>");
+            rels.push_str("</Relationships>");
+            parts.push((
+                format!("xl/worksheets/_rels/sheet{n}.xml.rels"),
+                rels.into_bytes(),
+            ));
+        }
+        body.push_str("</worksheet>");
+        parts.push((format!("xl/worksheets/sheet{n}.xml"), body.into_bytes()));
+    }
+    book.push_str("</sheets>");
+    if !workbook.defined_names.is_empty() {
+        book.push_str("<definedNames>");
+        for name in &workbook.defined_names {
+            book.push_str(&format!(
+                "<definedName name=\"{}\"{}>{}</definedName>",
+                xml(&name.name),
+                name.sheet
+                    .map(|s| format!(" localSheetId=\"{s}\""))
+                    .unwrap_or_default(),
+                xml(&name.refers_to)
+            ));
+        }
+        book.push_str("</definedNames>");
+    }
+    book.push_str("</workbook>");
+    types.push_str("</Types>");
+    relations.push_str(&format!(
+        "<Relationship Id=\"styles\" Type=\"{REL}/styles\" Target=\"styles.xml\"/></Relationships>"
+    ));
+    let styles = match styled {
+        true => styled_stylesheet(&formats, &workbook.styles, &looks),
+        false => unstyled_stylesheet(&formats),
+    };
+    parts.extend([
+        ("[Content_Types].xml".into(), types.into_bytes()),
+        ("_rels/.rels".into(), format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"workbook\" Type=\"{REL}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>").into_bytes()),
+        ("xl/workbook.xml".into(), book.into_bytes()),
+        ("xl/_rels/workbook.xml.rels".into(), relations.into_bytes()),
+        ("xl/styles.xml".into(), styles.into_bytes()),
+    ]);
+    if parts
+        .iter()
+        .any(|(_, bytes)| bytes.iter().any(|b| *b < 32 && !matches!(*b, 9 | 10 | 13)))
+    {
+        return Err(fail("content contains characters XML cannot represent"));
+    }
+    crate::container::zip_write::write(&parts)
+}
+
+/// The cell formats of an xlsx writer for a styled workbook: one per distinct
+/// pair of a look and a number format. The default pair is entry 0.
+struct XfList {
+    entries: Vec<(u32, u32)>,
+    ids: HashMap<(u32, u32), u32>,
+}
+
+impl XfList {
+    fn new() -> XfList {
+        let mut list = XfList {
+            entries: Vec::new(),
+            ids: HashMap::new(),
+        };
+        list.index(0, 0);
+        list
+    }
+
+    /// The index of the cell format for `look` and `format` (`0` for no number
+    /// format, else its position plus one), adding it when new.
+    fn index(&mut self, look: u32, format: u32) -> u32 {
+        if let Some(&id) = self.ids.get(&(look, format)) {
+            return id;
+        }
+        let id = self.entries.len() as u32;
+        self.entries.push((look, format));
+        self.ids.insert((look, format), id);
+        id
+    }
+
+    /// The `s` of a row or column run: `0` when the run carries no look.
+    fn run_style(&mut self, look: u32) -> u32 {
+        match look {
+            0 => 0,
+            look => self.index(look, 0),
+        }
+    }
+}
+
+/// ` style="n"` for a non-default style, else nothing.
+fn style_attribute(style: u32) -> String {
+    match style {
+        0 => String::new(),
+        style => format!(" style=\"{style}\""),
+    }
+}
+
+const SPREADSHEET_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+
+/// The `styles.xml` of a workbook with no looks: the header it has always had,
+/// with one cell format per number format.
+fn unstyled_stylesheet(formats: &[String]) -> String {
+    let mut styles = format!(
+        "<styleSheet xmlns=\"{SPREADSHEET_NS}\"><numFmts count=\"{}\">",
+        formats.len()
+    );
+    for (i, code) in formats.iter().enumerate() {
+        styles.push_str(&format!(
+            "<numFmt numFmtId=\"{}\" formatCode=\"{}\"/>",
+            164 + i,
+            xml(code)
+        ));
+    }
+    styles.push_str("</numFmts><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
+    styles.push_str(&format!("<cellXfs count=\"{}\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>", formats.len()+1));
+    for i in 0..formats.len() {
+        styles.push_str(&format!("<xf numFmtId=\"{}\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>", 164+i));
+    }
+    styles.push_str("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>");
+    styles
+}
+
+/// The `styles.xml` of a styled workbook: the table's fonts, fills and borders,
+/// and one cell format for each entry of `looks`.
+///
+/// Font `k` is written as `k`, and border `k` as `k`. Fill 0 is `none` and fill 1
+/// is `gray125`, as Excel writes them; table fill `k` (k >= 1) is written as `k + 1`.
+fn styled_stylesheet(formats: &[String], table: &StyleTable, looks: &XfList) -> String {
+    let (fonts, fills, borders, _) = table.parts();
+    let mut out = format!(
+        "<styleSheet xmlns=\"{SPREADSHEET_NS}\"><numFmts count=\"{}\">",
+        formats.len()
+    );
+    for (i, code) in formats.iter().enumerate() {
+        out.push_str(&format!(
+            "<numFmt numFmtId=\"{}\" formatCode=\"{}\"/>",
+            164 + i,
+            xml(code)
+        ));
+    }
+    out.push_str(&format!("</numFmts><fonts count=\"{}\">", fonts.len()));
+    for (index, font) in fonts.iter().enumerate() {
+        match index {
+            // The default font is the one a reader assumes for an unformatted cell.
+            0 => out.push_str("<font><sz val=\"11\"/><name val=\"Calibri\"/></font>"),
+            _ => out.push_str(&font_xml(font)),
+        }
+    }
+    out.push_str(&format!(
+        "</fonts><fills count=\"{}\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>",
+        fills.len() + 1
+    ));
+    for fill in fills.iter().skip(1) {
+        out.push_str(&fill_xml(fill));
+    }
+    out.push_str(&format!("</fills><borders count=\"{}\">", borders.len()));
+    for border in borders {
+        out.push_str(&border_xml(border));
+    }
+    out.push_str("</borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>");
+    out.push_str(&format!("<cellXfs count=\"{}\">", looks.entries.len()));
+    for &(look, format) in &looks.entries {
+        let xf = table.xf(look).unwrap_or_default();
+        out.push_str(&cell_format_xml(xf, format));
+    }
+    out.push_str("</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>");
+    out
+}
+
+/// The `fills` index of a table fill: fill 0 is `none`, and table fill `k >= 1`
+/// follows `gray125`.
+fn fill_id(table_fill: u32) -> u32 {
+    match table_fill {
+        0 => 0,
+        k => k + 1,
+    }
+}
+
+fn cell_format_xml(xf: Xf, format: u32) -> String {
+    let number = match format {
+        0 => 0,
+        format => 164 + format - 1,
+    };
+    let mut attributes = format!(
+        "numFmtId=\"{number}\" fontId=\"{}\" fillId=\"{}\" borderId=\"{}\" xfId=\"0\"",
+        xf.font,
+        fill_id(xf.fill),
+        xf.border
+    );
+    if number != 0 {
+        attributes.push_str(" applyNumberFormat=\"1\"");
+    }
+    if xf.font != 0 {
+        attributes.push_str(" applyFont=\"1\"");
+    }
+    if xf.fill != 0 {
+        attributes.push_str(" applyFill=\"1\"");
+    }
+    if xf.border != 0 {
+        attributes.push_str(" applyBorder=\"1\"");
+    }
+    match alignment_xml(xf.align) {
+        Some(child) => format!("<xf {attributes} applyAlignment=\"1\">{child}</xf>"),
+        None => format!("<xf {attributes}/>"),
+    }
+}
+
+fn alignment_xml(align: Align) -> Option<String> {
+    let mut attributes = String::new();
+    let horizontal = match align.horizontal {
+        HAlign::General => None,
+        HAlign::Left => Some("left"),
+        HAlign::Center => Some("center"),
+        HAlign::Right => Some("right"),
+        HAlign::Fill => Some("fill"),
+        HAlign::Justify => Some("justify"),
+        HAlign::CenterContinuous => Some("centerContinuous"),
+        HAlign::Distributed => Some("distributed"),
+    };
+    if let Some(name) = horizontal {
+        attributes.push_str(&format!(" horizontal=\"{name}\""));
+    }
+    let vertical = match align.vertical {
+        VAlign::Bottom => None,
+        VAlign::Top => Some("top"),
+        VAlign::Center => Some("center"),
+        VAlign::Justify => Some("justify"),
+        VAlign::Distributed => Some("distributed"),
+    };
+    if let Some(name) = vertical {
+        attributes.push_str(&format!(" vertical=\"{name}\""));
+    }
+    if align.wrap {
+        attributes.push_str(" wrapText=\"1\"");
+    }
+    if align.indent > 0 {
+        attributes.push_str(&format!(" indent=\"{}\"", align.indent));
+    }
+    if align.rotation > 0 {
+        attributes.push_str(&format!(" textRotation=\"{}\"", align.rotation));
+    }
+    (!attributes.is_empty()).then(|| format!("<alignment{attributes}/>"))
+}
+
+fn font_xml(font: &Font) -> String {
+    let mut out = String::from("<font>");
+    if font.bold {
+        out.push_str("<b/>");
+    }
+    if font.italic {
+        out.push_str("<i/>");
+    }
+    if font.strike {
+        out.push_str("<strike/>");
+    }
+    match font.underline {
+        Underline::None => {}
+        Underline::Single => out.push_str("<u/>"),
+        Underline::Double => out.push_str("<u val=\"double\"/>"),
+    }
+    match font.script {
+        Script::Baseline => {}
+        Script::Superscript => out.push_str("<vertAlign val=\"superscript\"/>"),
+        Script::Subscript => out.push_str("<vertAlign val=\"subscript\"/>"),
+    }
+    if font.size > 0 {
+        out.push_str(&format!("<sz val=\"{}\"/>", f64::from(font.size) / 100.0));
+    }
+    out.push_str(&colour_element("color", font.color));
+    if let Some(name) = &font.name {
+        out.push_str(&format!("<name val=\"{}\"/>", xml(name)));
+    }
+    out.push_str("</font>");
+    out
+}
+
+/// A colour element, or nothing for the automatic colour, which is what a reader
+/// assumes when a colour is absent.
+///
+/// A theme colour is written as a theme reference (`theme` and `tint`) with the RGB
+/// it resolved to beside it. ECMA-376 allows all of these attributes together. The
+/// writer emits no theme part, so a reader with no theme of its own uses the RGB; a
+/// reader with the file's theme resolves the reference. An indexed colour is written
+/// as its palette index, which the file's own palette (or the default) resolves.
+fn colour_element(tag: &str, color: Color) -> String {
+    match color {
+        Color::Auto => String::new(),
+        Color::Rgb(rgb) => format!(
+            "<{tag} rgb=\"FF{:02X}{:02X}{:02X}\"/>",
+            rgb[0], rgb[1], rgb[2]
+        ),
+        Color::Theme { index, tint, rgb } => {
+            let tint = match tint {
+                0 => String::new(),
+                tint => format!(" tint=\"{}\"", f64::from(tint) / 1000.0),
+            };
+            format!(
+                "<{tag} theme=\"{index}\"{tint} rgb=\"FF{:02X}{:02X}{:02X}\"/>",
+                rgb[0], rgb[1], rgb[2]
+            )
+        }
+        Color::Indexed(index) => format!("<{tag} indexed=\"{index}\"/>"),
+    }
+}
+
+fn pattern_name(pattern: u8) -> &'static str {
+    match pattern {
+        1 => "solid",
+        2 => "mediumGray",
+        3 => "darkGray",
+        4 => "lightGray",
+        5 => "darkHorizontal",
+        6 => "darkVertical",
+        7 => "darkDown",
+        8 => "darkUp",
+        9 => "darkGrid",
+        10 => "darkTrellis",
+        11 => "lightHorizontal",
+        12 => "lightVertical",
+        13 => "lightDown",
+        14 => "lightUp",
+        15 => "lightGrid",
+        16 => "lightTrellis",
+        17 => "gray125",
+        18 => "gray0625",
+        _ => "none",
+    }
+}
+
+fn fill_xml(fill: &Fill) -> String {
+    if fill.pattern == 0 {
+        return "<fill><patternFill patternType=\"none\"/></fill>".to_string();
+    }
+    format!(
+        "<fill><patternFill patternType=\"{}\">{}{}</patternFill></fill>",
+        pattern_name(fill.pattern),
+        colour_element("fgColor", fill.fg),
+        colour_element("bgColor", fill.bg)
+    )
+}
+
+fn border_style_name(style: BorderStyle) -> Option<&'static str> {
+    Some(match style {
+        BorderStyle::None => return None,
+        BorderStyle::Thin => "thin",
+        BorderStyle::Medium => "medium",
+        BorderStyle::Thick => "thick",
+        BorderStyle::Double => "double",
+        BorderStyle::Hair => "hair",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::DashDot => "dashDot",
+        BorderStyle::DashDotDot => "dashDotDot",
+        BorderStyle::MediumDashed => "mediumDashed",
+        BorderStyle::MediumDashDot => "mediumDashDot",
+        BorderStyle::MediumDashDotDot => "mediumDashDotDot",
+        BorderStyle::SlantDashDot => "slantDashDot",
+    })
+}
+
+fn side_xml(tag: &str, side: Side) -> String {
+    let colour = colour_element("color", side.color);
+    match border_style_name(side.style) {
+        None if colour.is_empty() => format!("<{tag}/>"),
+        None => format!("<{tag}>{colour}</{tag}>"),
+        Some(name) => format!("<{tag} style=\"{name}\">{colour}</{tag}>"),
+    }
+}
+
+fn border_xml(border: &Border) -> String {
+    format!(
+        "<border>{}{}{}{}<diagonal/></border>",
+        side_xml("left", border.left),
+        side_xml("right", border.right),
+        side_xml("top", border.top),
+        side_xml("bottom", border.bottom)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet::{Cell, CellError, DefinedName, Range, Sheet};
+
+    fn workbook() -> Workbook {
+        let mut sheet = Sheet::new("Revenue & Costs");
+        sheet.set(Cell::new(0, 0, Value::Text("A, \"quoted\"\nlabel".into())));
+        sheet.set(Cell::new(0, 1, Value::Number(12.5)));
+        sheet.set(Cell::computed(1, 1, "B1*2", Value::Number(25.0)));
+        sheet.set(Cell::new(2, 0, Value::Bool(true)));
+        sheet.set(Cell::new(2, 1, Value::Error(CellError::Div0)));
+        let mut link = Cell::new(3, 0, Value::Text("Link".into()));
+        link.href = Some("https://example.org/?a=1&b=2".into());
+        sheet.set(link);
+        let mut date = Cell::new(3, 1, Value::Number(46000.0));
+        date.number_format = Some("yyyy-mm-dd".into());
+        sheet.set(date);
+        sheet.hidden_rows = vec![5];
+        sheet.hidden_columns = vec![3];
+        sheet.column_widths = vec![12.5, 20.0];
+        // Row 6 holds no cell, so its height must still produce a row element.
+        sheet.row_heights = vec![18.0, 0.0, 0.0, 0.0, 0.0, 30.0, 14.5];
+        sheet.frozen = Some((1, 1));
+        sheet.merges = vec![Range::parse("A7:B7").unwrap()];
+        let mut hidden = Sheet::new("Archive");
+        hidden.hidden = true;
+        hidden.set(Cell::new(0, 0, Value::Text("kept but hidden".into())));
+        Workbook {
+            styles: Default::default(),
+            sheets: vec![sheet, hidden],
+            defined_names: vec![DefinedName {
+                name: "Total".into(),
+                refers_to: "'Revenue & Costs'!$B$2".into(),
+                sheet: None,
+            }],
+            import_notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn xlsx_preserves_typed_cells_formulas_and_workbook_structure() {
+        let original = workbook();
+        let bytes = xlsx(&original).unwrap();
+        let restored = crate::formats::parse_workbook(&bytes, crate::detect::Format::Xlsx)
+            .unwrap()
+            .0;
+        assert_eq!(
+            serde_json::to_value(original).unwrap(),
+            serde_json::to_value(restored).unwrap()
+        );
+        if let Ok(path) = std::env::var("IRONDOCUMENTS_EXPORT_FIXTURE") {
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn csv_quotes_fields_and_does_not_expand_unbounded_sparse_grids() {
+        let mut book = workbook();
+        let output = csv(&book, 0).unwrap();
+        assert!(output.starts_with("\"A, \"\"quoted\"\"\nlabel\",12.5\r\n"));
+        assert!(!output.contains("B1*2"));
+        assert!(csv(&book, 1).is_err());
+        book.sheets[0].set(Cell::new(1_000_000, 16_000, Value::Number(1.0)));
+        assert!(csv(&book, 0).is_err());
+    }
+
+    #[test]
+    fn xlsx_refuses_invalid_names_and_nonfinite_cells() {
+        let mut book = workbook();
+        book.sheets[0].name = "invalid/name".into();
+        assert!(xlsx(&book).is_err());
+        book.sheets[0].name = "Valid".into();
+        book.sheets[0].set(Cell::new(0, 1, Value::Number(f64::NAN)));
+        assert!(xlsx(&book).is_err());
+    }
+}

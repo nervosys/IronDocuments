@@ -7,7 +7,7 @@ repositories.
 | --- | --- |
 | **Origin** | `https://github.com/nervosys/Ontology`, crate root |
 | **Standard** | NS-ONTO-001, revision **2026-09-09** |
-| **Source commit** | `0bfc51f` on branch `ns-onto-001-multi-surface` |
+| **Source commit** | `0bfc51f`, merged to `master` as `6c797e4` |
 | **Copied** | `src/`, `Cargo.toml` |
 | **Not copied** | `hub/`, `dashboard/`, `docs/`, `fixtures/`, `shapes/`, `spec/` |
 
@@ -28,15 +28,12 @@ dependency outside it builds on a developer's machine and nowhere else.
 projects emit; a project never reads the hub, and §7 makes that a visibility
 boundary rather than a convenience.
 
-## The source branch caveat
+## Upstream state
 
-The amendment this copy carries — `Invocation`, `Capability::primary_surface`,
-`Route::surface`, and the two §7.4 clauses — is committed and pushed, but on
-`ns-onto-001-multi-surface` rather than on `master`. Until that branch merges,
-this copy is *ahead* of `master`, and re-vendoring from a `master` checkout
-would move it backwards and stop this repository compiling.
-
-Re-vendor from `master` only once the branch has merged.
+The amendment this copy carries (`Invocation`, `Capability::primary_surface`,
+`Route::surface`, and the two §7.4 clauses) merged to Ontology `master` on
+2026-12-07 in [PR #1](https://github.com/nervosys/Ontology/pull/1). All 16 files
+under `src/` matched `6c797e4` that day. Re-vendor from `master`.
 
 ## Re-vendoring
 

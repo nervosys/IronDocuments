@@ -638,7 +638,7 @@ enum Commands {
     Convert {
         /// Path to the document
         file: String,
-        /// Target format: adf, markdown, html, json, text, csv, xlsx, ods, docx, pptx, typst or latex
+        /// Target format: adf, pdf, markdown, html, json, text, csv, xlsx, ods, docx, pptx, typst or latex
         #[arg(short, long, default_value = "markdown")]
         to: String,
         /// Export one note page to Markdown or HTML. Uses the stable ID from get_notebook.
@@ -1838,7 +1838,7 @@ fn cmd_convert(
         Some(path) => irondocuments::file_io::write_atomic(std::path::Path::new(path), &result)?,
         // Binary on stdout would corrupt a terminal, and piping it is what
         // `--output` is for.
-        None if ["adf", "xlsx", "ods", "docx", "pptx"]
+        None if ["adf", "pdf", "xlsx", "ods", "docx", "pptx"]
             .iter()
             .any(|format| to.eq_ignore_ascii_case(format)) =>
         {
@@ -1865,7 +1865,7 @@ fn convert_bytes(
             "typed workbook sanitization is not implemented; inspect the workbook before exporting"
                 .into(),
         )),
-        "xlsx" | "ods" | "csv" | "docx" | "pptx" | "typ" | "typst" | "tex" | "latex" => {
+        "pdf" | "xlsx" | "ods" | "csv" | "docx" | "pptx" | "typ" | "typst" | "tex" | "latex" => {
             irondocuments::agent_ops::convert(document, file, to)?
         }
         "markdown" | "md" | "gfm" | "html" | "text" | "txt" => {
@@ -1900,7 +1900,7 @@ fn convert_bytes(
         }
         other => {
             return Err(PdfError::Unsupported(format!(
-                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods, docx, pptx, typst or latex)"
+                "target format '{other}' (expected adf, pdf, markdown, html, text, json, csv, xlsx, ods, docx, pptx, typst or latex)"
             )));
         }
     })

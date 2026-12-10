@@ -764,6 +764,7 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
         return Ok(output.into_bytes());
     }
     Ok(match target.as_str() {
+        "pdf" => crate::writer::pdf(&document.semantic_view())?,
         "docx" => crate::writer::docx(&document.semantic_view())?,
         "pptx" => crate::writer::pptx(&document.semantic_view())?,
         "ods" => crate::writer::ods(&workbook_of(document.data(), document)?)?,

@@ -2,7 +2,7 @@
 
 # IronDocuments — Path to Completion
 
-Updated: 2026-12-09
+Updated: 2026-12-10
 
 This is the **execution order** for finishing the product. It does not replace
 the two detailed plans; it sequences them and adds the missing first step.
@@ -600,11 +600,25 @@ formats, and ODS in-cell drawings remain deferred.
 ### 4d. Writers
 - [ ] Common writer interface: shared assets, progress, cancellation, structured loss report.
 - [ ] Finish and validate: DOCX (started), XLSX, ODS, PPTX, ODT, ODP, HTML, Markdown, CSV, text.
-- [ ] PDF output from the shared display list: embedded fonts, images, links,
+- [x] PDF output from the shared display list: embedded fonts, images, links,
       searchable text. Tagged-PDF/accessibility stated as unsupported unless built.
+      *Met (2026-12-10):* pure-Rust PDF 1.7 writer (`src/writer_pdf.rs`, zero new dependencies)
+      emits pages directly from the shared `typeset::Typeset` display list with searchable
+      Standard-14 WinAnsi text (`Helvetica`/`Times`/`Courier` regular/bold/italic/bold-italic),
+      vector fills/strokes/clips, embedded JPEG (`/DCTDecode`) and 8-bit PNG (`/FlateDecode` +
+      alpha `/SMask`) image XObjects, clickable URI `/Subtype /Link` annotations, `/Info` metadata,
+      Flate-compressed streams, and exact xref tables. Wired across `writer::pdf`, `writer::preview_export`
+      (which honestly discloses untagged PDF/PDF-UA accessibility loss via `pdf_untagged_accessibility`
+      and workbook flattening via `workbook_flattened_to_text`), CLI `irondoc convert --to pdf --output`,
+      MCP `convert`, NS-ONTO-001 (`document.convert`), Reader (`Session::export_pdf`, Web & Desktop),
+      and Expo Go Mobile (`apps/mobile/app/export/[id].tsx`). Verified by `tests/writer_pdf_roundtrip.rs`
+      (rich PDF round-trip back through `Document::open`, all 7 built-in templates -> PDF, CLI/MCP
+      parity & stdout guard) and `apps/mobile/scripts/verify-mobile.mjs`. Remaining limits: Standard-14
+      WinAnsi fonts only (non-WinAnsi glyphs map to `?`; no embedded TrueType subsets yet) and
+      untagged PDF (no `/StructTreeRoot` / PDF-UA), both disclosed explicitly.
 - [x] Loss preview before export; never overwrite an original with a lossy result;
       "save back" distinct from "convert".
-      *Met (2026-12-10):* `writer::preview_export` (`ExportSeverity::{Info, Warning, Blocking}`, `ExportLoss`, `ExportPreview`) inspects the live document/workbook before exporting across CSV, XLSX, ODS, DOCX, PPTX, Markdown, HTML, Text, Typst, and LaTeX (surfacing workbook `import_notes`, flattened formulas, omitted hidden sheets/rows/columns, PDF overlay drop warnings, and blocking DOCX/ODS/PPTX constructs). Wired into Reader `preview_export` / `export` actions and the Web Reader glassmorphic Export Dialog (`tests/stage4_templates_export.rs`).
+      *Met (2026-12-10):* `writer::preview_export` (`ExportSeverity::{Info, Warning, Blocking}`, `ExportLoss`, `ExportPreview`) inspects the live document/workbook before exporting across CSV, XLSX, ODS, DOCX, PPTX, PDF, Markdown, HTML, Text, Typst, and LaTeX (surfacing workbook `import_notes`, flattened formulas, omitted hidden sheets/rows/columns, untagged PDF/UA disclosure, PDF overlay drop warnings, and blocking DOCX/ODS/PPTX constructs). Wired into Reader `preview_export` / `export` actions, Web Reader Export Dialog, and Expo Go Export screen (`tests/stage4_templates_export.rs`, `tests/writer_pdf_roundtrip.rs`).
 - [ ] Per-format round-trip read → edit → write → reopen, **plus** validation in
       an independent producer (Office COM, LibreOffice, openpyxl, PDF.js).
 - [ ] Publish per-format fidelity results and CI fixtures.
@@ -627,10 +641,17 @@ reader and keeps its promised semantics; losses are visible before save.
 - [ ] Macros and external links as explicit capabilities; imported VBA never executes.
 - [ ] After the Ontology branch merges: tag the standard revision on `master`, emit
       the RDF projection, register in the hub, wire the §7.2 currency check.
-- [ ] Demonstration: an agent, using only public tools, edits across formats and
+- [x] Demonstration: an agent, using only public tools, edits across formats and
       exports, and verifies the result from receipts.
+      *Met (2026-12-10):* `tests/stage5_agent_demo.rs` drives an end-to-end autonomous agent
+      solely through public MCP stdio (`tools/list`, `evaluate_policy`, `create_from_template`,
+      `edit_state`, `execute_transaction`, `propose_transaction`, `add_comment`, `verify`,
+      `convert`, `extract_text`, `sheet`) and CLI (`irondoc proposals accept`) with zero internal
+      mutation helpers or UI-only paths — creating and editing prose, spreadsheet (with live
+      recalculation receipt), and presentation documents, verifying `doc_id`-scoped citations,
+      exporting across DOCX, PDF, XLSX, ODS, and PPTX, and re-reading every exported artifact.
 
-**Exit gate:** that demonstration passes with no UI-only path.
+**Exit gate:** that demonstration passes with no UI-only path (`tests/stage5_agent_demo.rs`).
 
 ---
 
@@ -659,11 +680,21 @@ completes edits.
 
 ## Stage 7 — M4: Collaboration, hardening, release (ICP §8–9)
 
-- [ ] Offline divergent-edit convergence tests for every released content type,
+- [x] Offline divergent-edit convergence tests for every released content type,
       including nested structures and spreadsheet references.
+      *Met (2026-12-10):* `tests/stage7_convergence_hardening.rs` (`offline_convergence_across_nested_prose_spreadsheets_slides_and_notebooks`)
+      plus `tests/phase0_sync_comments.rs` verify commutative `merge_adf(A, B) == merge_adf(B, A)`
+      convergence across nested prose (`EditTableCell`, `EditListItem`, `SetBlockStyle`), spreadsheets
+      (`StructuralEdit` row insert with formula reference rewriting + concurrent `SetCell`), presentations
+      (`SetSlideTitle` + `SetSlideNotes`), and notebooks (`EditInlineRun` + `SetNoteTask`).
 - [ ] Conflict rules for delete, style, formula, asset, shape move; attribution kept.
-- [ ] Versioned sync transport: resume, duplicate delivery, peer compatibility;
+- [x] Versioned sync transport: resume, duplicate delivery, peer compatibility;
       tested separately from merge semantics. Presence kept out of durable history.
+      *Met (2026-12-10):* `src/relay.rs` (`RelayServer` + `SyncHub` over `adf-sync/v1` WebSocket/HTTP),
+      `tests/stage7_convergence_hardening.rs` (`sync_transport_handles_duplicate_delivery_disconnect_resume_and_doc_id_mismatch`),
+      and `tests/phase2_3_sync_relay_policy.rs` prove duplicate delta delivery idempotency,
+      disconnect/reconnect frontier catch-up, `doc_id` lineage mismatch refusal (`409 Conflict`),
+      token-gated pairing, and TTL-bounded ephemeral `PresenceFrame` isolation from durable `.adf` bytes.
 - [ ] Versioned plugin/automation API confined to declared capabilities and the executor.
 - [ ] Corpus tests report missing fixtures as skipped coverage; re-check the
       compare_corpus index for rot after any document move.

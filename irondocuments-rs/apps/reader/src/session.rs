@@ -686,6 +686,11 @@ impl Session {
         irondocuments::writer::pptx(&self.materialized())
     }
 
+    /// Render the live document into PDF 1.7 bytes from the shared display list.
+    pub fn export_pdf(&self) -> Result<Vec<u8>, PdfError> {
+        irondocuments::writer::pdf(&self.materialized())
+    }
+
     /// Who last touched a node, and when.
     pub fn attribution(&self, node: OpId) -> Option<(String, bool, u64)> {
         self.log

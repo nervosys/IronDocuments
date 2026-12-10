@@ -377,11 +377,21 @@ async function runLiveWasmBridgeTest() {
     );
     assert.equal(resolved.thread.status, "resolved");
 
-    // 5. Export pre-flight preview
+    // 5. Export pre-flight preview & PDF binary export over RPC
     const preview = await page.evaluate(() =>
       window.__rpc("execute", { action: "preview_export", args: { to: "docx" } }),
     );
     assert.equal(preview.deliverable, true);
+    const pdfPreview = await page.evaluate(() =>
+      window.__rpc("execute", { action: "preview_export", args: { to: "pdf" } }),
+    );
+    assert.equal(pdfPreview.deliverable, true);
+    const pdfExport = await page.evaluate(() =>
+      window.__rpc("execute_user", { action: "export", args: { to: "pdf" } }),
+    );
+    assert.ok(Array.isArray(pdfExport.bytes) && pdfExport.bytes.length > 200, "Expected PDF bytes");
+    const pdfHeader = String.fromCharCode(...pdfExport.bytes.slice(0, 8));
+    assert.equal(pdfHeader, "%PDF-1.7", "Exported PDF must start with %PDF-1.7");
 
     // 6. Stale proposal re-preview + explicit rebase + WorkspacePolicy check over RPC
     const staleProp = await page.evaluate(() => {

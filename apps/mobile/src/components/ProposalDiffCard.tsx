@@ -2,7 +2,7 @@
 import React, { useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Haptics from "expo-haptics";
-import { ProposalView } from "../engine/transport";
+import { ProposalView, RebaseCheck } from "../engine/transport";
 import { RADII, SPACING } from "../theme/palettes";
 import { useTheme } from "../theme/ThemeProvider";
 
@@ -10,8 +10,13 @@ const QUICK_REASONS = ["Needs citation", "Out of scope", "Rebase required"] as c
 
 interface ProposalDiffCardProps {
   proposal: ProposalView;
-  onAccept: (proposal: ProposalView, selectedCommands?: number[]) => Promise<void>;
+  onAccept: (
+    proposal: ProposalView,
+    selectedCommands?: number[],
+    rebasedRevision?: unknown,
+  ) => Promise<void>;
   onReject: (proposal: ProposalView, reason: string) => Promise<void>;
+  onRepreviewStale?: (proposal: ProposalView) => Promise<RebaseCheck>;
 }
 
 function summarizeCommand(cmd: Record<string, unknown>, index: number): string {
@@ -19,7 +24,12 @@ function summarizeCommand(cmd: Record<string, unknown>, index: number): string {
   return `${index + 1}. ${kind}`;
 }
 
-export function ProposalDiffCard({ proposal, onAccept, onReject }: ProposalDiffCardProps) {
+export function ProposalDiffCard({
+  proposal,
+  onAccept,
+  onReject,
+  onRepreviewStale,
+}: ProposalDiffCardProps) {
   const { palette } = useTheme();
   const label = `${proposal.id.counter}:${proposal.id.actor}`;
   const cmds = proposal.commands ?? [];
@@ -27,6 +37,7 @@ export function ProposalDiffCard({ proposal, onAccept, onReject }: ProposalDiffC
   const [selected, setSelected] = useState<number[]>(() => cmds.map((_, idx) => idx));
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [rebaseCheck, setRebaseCheck] = useState<RebaseCheck | null>(null);
 
   const isPending = proposal.state === "pending";
   const allChecked = selected.length === cmds.length;
@@ -159,6 +170,73 @@ export function ProposalDiffCard({ proposal, onAccept, onReject }: ProposalDiffC
                 : `Accept Proposal ${label}`}
             </Text>
           </Pressable>
+
+          {proposal.state === "stale" && onRepreviewStale ? (
+            <View style={styles.rebaseWrap}>
+              <Pressable
+                onPress={async () => {
+                  if (busy) return;
+                  setBusy(true);
+                  try {
+                    const check = await onRepreviewStale(proposal);
+                    setRebaseCheck(check);
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                style={[
+                  styles.repreviewBtn,
+                  { backgroundColor: palette.panel, borderColor: palette.accent },
+                ]}
+              >
+                <Text style={[styles.repreviewBtnText, { color: palette.accentInk }]}>
+                  Re-preview against current revision
+                </Text>
+              </Pressable>
+
+              {rebaseCheck ? (
+                <View
+                  style={[
+                    styles.rebaseBox,
+                    {
+                      backgroundColor: rebaseCheck.disjoint ? palette.successBg : palette.warnBg,
+                      borderColor: rebaseCheck.disjoint ? palette.success : palette.warn,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.rebaseStatus,
+                      { color: rebaseCheck.disjoint ? palette.success : palette.warn },
+                    ]}
+                  >
+                    {rebaseCheck.disjoint
+                      ? "Disjoint intervening edits — safe to review and accept."
+                      : `Overlapping edits (${rebaseCheck.conflicting_transactions.length} tx) — review carefully.`}
+                  </Text>
+                  {!rebaseCheck.refusal ? (
+                    <Pressable
+                      onPress={async () => {
+                        setBusy(true);
+                        try {
+                          await onAccept(proposal, undefined, rebaseCheck.current_revision);
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      style={[styles.acceptBtn, { backgroundColor: palette.success, marginTop: 8 }]}
+                    >
+                      <Text style={styles.acceptBtnText}>Accept Re-previewed {label}</Text>
+                    </Pressable>
+                  ) : (
+                    <Text style={{ color: palette.danger, fontSize: 12.5, marginTop: 4 }}>
+                      {rebaseCheck.refusal}
+                    </Text>
+                  )}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
 
           <View style={styles.quickRow}>
             {QUICK_REASONS.map((chip) => (
@@ -325,6 +403,28 @@ const styles = StyleSheet.create({
   rejectBtnText: {
     color: "#ffffff",
     fontSize: 13,
+    fontWeight: "700",
+  },
+  rebaseWrap: {
+    gap: 8,
+  },
+  repreviewBtn: {
+    borderWidth: 1,
+    borderRadius: RADII.sm,
+    paddingVertical: 10,
+    alignItems: "center",
+  },
+  repreviewBtnText: {
+    fontSize: 13.5,
+    fontWeight: "700",
+  },
+  rebaseBox: {
+    borderWidth: 1,
+    borderRadius: RADII.sm,
+    padding: SPACING.md,
+  },
+  rebaseStatus: {
+    fontSize: 12.5,
     fontWeight: "700",
   },
 });

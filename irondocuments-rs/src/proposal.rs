@@ -105,6 +105,28 @@ pub struct Acceptance {
     pub accepted_commands: Option<Vec<usize>>,
 }
 
+/// Result of explicitly re-previewing a stale proposal against the current
+/// document revision. Read-only: changes nothing and never rebases silently.
+#[derive(Debug, Clone, Serialize)]
+pub struct RebaseCheck {
+    pub proposal: NodeId,
+    pub original_base: Option<Revision>,
+    pub current_revision: Option<Revision>,
+    /// True when no intervening committed operation since `original_base`
+    /// touched any target referenced by the proposal's commands.
+    pub disjoint: bool,
+    /// Intervening transactions (or standalone ops) whose targets overlap
+    /// with at least one command in the proposal.
+    pub conflicting_transactions: Vec<NodeId>,
+    /// Live Before/After preview against the current revision, when the
+    /// proposal's commands still validate cleanly against current state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Preview>,
+    /// Why re-previewing against the current revision failed, if it could not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
 fn refuse(because: &str) -> Refusal {
     Refusal {
         because: because.into(),
@@ -578,6 +600,326 @@ pub fn accept_subset(
         changes,
         accepted_commands: Some(chosen_indices),
     })
+}
+
+/// Target bucket used to test whether intervening committed edits since a
+/// proposal's original base overlap with the proposal's commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RebaseTarget {
+    Block(NodeId),
+    Cell(u32, u32, u32),
+    Sheet(u32),
+    PdfAnnotation(NodeId),
+    Slide(u32),
+    Notebook,
+}
+
+impl RebaseTarget {
+    fn overlaps(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Block(a), Self::Block(b)) => a == b,
+            (Self::Cell(s1, r1, c1), Self::Cell(s2, r2, c2)) => s1 == s2 && r1 == r2 && c1 == c2,
+            (Self::Cell(s1, _, _), Self::Sheet(s2))
+            | (Self::Sheet(s1), Self::Cell(s2, _, _))
+            | (Self::Sheet(s1), Self::Sheet(s2)) => s1 == s2,
+            (Self::PdfAnnotation(a), Self::PdfAnnotation(b)) => a == b,
+            (Self::Slide(a), Self::Slide(b)) => a == b,
+            (Self::Notebook, Self::Notebook) => true,
+            _ => false,
+        }
+    }
+}
+
+fn command_rebase_target(command: &Command) -> Option<RebaseTarget> {
+    match command {
+        Command::InsertBlock {
+            after: Some(id), ..
+        } => Some(RebaseTarget::Block(*id)),
+        Command::ReplaceBlock { target, .. }
+        | Command::DeleteBlock { target }
+        | Command::RestoreBlock { target }
+        | Command::SetNoteTask { target, .. }
+        | Command::PlaceFrame { target, .. }
+        | Command::EditTableCell { target, .. }
+        | Command::InsertTableRow { target, .. }
+        | Command::DeleteTableRow { target, .. }
+        | Command::EditListItem { target, .. }
+        | Command::InsertListItem { target, .. }
+        | Command::DeleteListItem { target, .. }
+        | Command::EditNestedBlock { target, .. }
+        | Command::EditInlineRun { target, .. }
+        | Command::SetBlockStyle { target, .. } => Some(RebaseTarget::Block(*target)),
+        Command::SetCell { sheet, cell } => Some(RebaseTarget::Cell(*sheet, cell.row, cell.column)),
+        Command::ClearCell { sheet, row, column } => {
+            Some(RebaseTarget::Cell(*sheet, *row, *column))
+        }
+        Command::SetStyle { sheet, .. }
+        | Command::StructuralEdit { sheet, .. }
+        | Command::MergeCells { sheet, .. }
+        | Command::UnmergeCells { sheet, .. }
+        | Command::RemoveSheet { sheet, .. }
+        | Command::RenameSheet { sheet, .. }
+        | Command::MoveSheet { sheet, .. }
+        | Command::SetSheetHidden { sheet, .. }
+        | Command::Resize { sheet, .. } => Some(RebaseTarget::Sheet(*sheet)),
+        Command::AddSheet { index, .. } => Some(RebaseTarget::Sheet(index.unwrap_or(0))),
+        Command::SetPdfAnnotation { id: Some(id), .. } | Command::RemovePdfAnnotation { id } => {
+            Some(RebaseTarget::PdfAnnotation(*id))
+        }
+        Command::RemoveSlide { id }
+        | Command::DuplicateSlide { id }
+        | Command::MoveSlide { id, .. }
+        | Command::SetSlideTitle { id, .. }
+        | Command::SetSlideNotes { id, .. } => Some(RebaseTarget::Slide(*id)),
+        Command::EditNotebook { .. } => Some(RebaseTarget::Notebook),
+        _ => None,
+    }
+}
+
+fn op_rebase_target(op: &Op) -> Option<RebaseTarget> {
+    match &op.change {
+        Change::Insert { left, .. } => left.map(RebaseTarget::Block),
+        Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
+            Some(RebaseTarget::Block(*target))
+        }
+        Change::SetCell { sheet, cell, .. } => {
+            Some(RebaseTarget::Cell(*sheet, cell.row, cell.column))
+        }
+        Change::ClearCell { sheet, row, column } => Some(RebaseTarget::Cell(*sheet, *row, *column)),
+        Change::Structure { sheet, .. }
+        | Change::MergeCells { sheet, .. }
+        | Change::SetStyle { sheet, .. } => Some(RebaseTarget::Sheet(*sheet)),
+        Change::SheetStructure { edit, .. } => Some(RebaseTarget::Sheet(edit.history_position())),
+        Change::NotebookStructure { .. } => Some(RebaseTarget::Notebook),
+        Change::PdfAnnotation { id, .. } => Some(RebaseTarget::PdfAnnotation(*id)),
+        Change::SlideStructure { edit } => Some(RebaseTarget::Slide(match edit {
+            crate::slides::SlideEdit::Add { id, .. }
+            | crate::slides::SlideEdit::Remove { id }
+            | crate::slides::SlideEdit::Move { id, .. }
+            | crate::slides::SlideEdit::SetTitle { id, .. }
+            | crate::slides::SlideEdit::SetNotes { id, .. } => *id,
+        })),
+        _ => None,
+    }
+}
+
+fn intervening_conflicts(
+    log: &OpLog,
+    original_base: Option<Revision>,
+    commands: &[Command],
+) -> Vec<NodeId> {
+    let wanted: Vec<RebaseTarget> = commands.iter().filter_map(command_rebase_target).collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut tx_for_op: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    for op in log.ops() {
+        if let Change::Transaction { entry } = &op.change {
+            for &member in &entry.operations {
+                tx_for_op.insert(member, op.id);
+            }
+        }
+    }
+    let mut past_base = original_base.is_none();
+    let base_head = original_base.map(|rev| rev.head);
+    let mut conflicts = Vec::new();
+    for op in log.ops() {
+        if !past_base {
+            if Some(op.id) == base_head {
+                past_base = true;
+            }
+            continue;
+        }
+        if op.change.is_outside_revision() {
+            continue;
+        }
+        let Some(touched) = op_rebase_target(op) else {
+            continue;
+        };
+        if wanted.iter().any(|w| w.overlaps(touched)) {
+            let group = tx_for_op.get(&op.id).copied().unwrap_or(op.id);
+            if !conflicts.contains(&group) {
+                conflicts.push(group);
+            }
+        }
+    }
+    conflicts
+}
+
+/// Explicitly re-preview an open (typically stale) proposal against the
+/// **current** document revision, reporting whether intervening edits touched
+/// disjoint targets and returning a fresh Before/After diff without mutating
+/// the document.
+pub fn repreview_stale(
+    log: &OpLog,
+    workbook: Option<&Workbook>,
+    id: NodeId,
+) -> Result<RebaseCheck, Refusal> {
+    let view = open_view(log, id)?;
+    match view.state {
+        State::Pending | State::Stale => {}
+        other => {
+            return Err(refuse(&format!(
+                "proposal {} is already {}",
+                label(id),
+                match other {
+                    State::Accepted => "accepted",
+                    State::Rejected => "rejected",
+                    _ => "withdrawn",
+                }
+            )));
+        }
+    }
+    let current = command::revision(log);
+    let conflicts = if view.state == State::Stale {
+        intervening_conflicts(log, view.base_revision, &view.commands)
+    } else {
+        Vec::new()
+    };
+    let (preview, refusal) = match preview_stored(log, workbook, id) {
+        Ok(preview) => (Some(preview), None),
+        Err(err) => (None, Some(err.because)),
+    };
+    Ok(RebaseCheck {
+        proposal: id,
+        original_base: view.base_revision,
+        current_revision: current,
+        disjoint: conflicts.is_empty(),
+        conflicting_transactions: conflicts,
+        preview,
+        refusal,
+    })
+}
+
+/// Explicitly accept a stale proposal AFTER a human reviewer re-previewed it
+/// against `expected_current_revision`. Never rebases silently: refuses unless
+/// `expected_current_revision` matches the live document revision exactly.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_repreviewed(
+    log: &mut OpLog,
+    workbook: Option<&mut Workbook>,
+    reviewer: Actor,
+    authority: EditAuthority,
+    id: NodeId,
+    expected_current_revision: Option<Revision>,
+    selected_commands: Option<&[usize]>,
+    timestamp: u64,
+) -> Result<Acceptance, Refusal> {
+    let view = open_view(log, id)?;
+    check_reviewer(&reviewer, authority, &view)?;
+    match view.state {
+        State::Stale => {}
+        State::Pending => {
+            return match selected_commands {
+                Some(indices) => {
+                    accept_subset(log, workbook, reviewer, authority, id, indices, timestamp)
+                }
+                None => accept(log, workbook, reviewer, authority, id, timestamp),
+            };
+        }
+        other => {
+            return Err(refuse(&format!(
+                "proposal {} is already {}",
+                label(id),
+                match other {
+                    State::Accepted => "accepted",
+                    State::Rejected => "rejected",
+                    _ => "withdrawn",
+                }
+            )));
+        }
+    }
+    if !command::revision_matches(log, expected_current_revision) {
+        return Err(refuse(
+            "the document revision changed after re-preview; re-preview again before accepting",
+        ));
+    }
+
+    let (chosen, chosen_indices) = match selected_commands {
+        None => (view.commands.clone(), None),
+        Some(raw) => {
+            if raw.is_empty() {
+                return Err(refuse(
+                    "selective acceptance requires at least one command index",
+                ));
+            }
+            let mut set = std::collections::BTreeSet::new();
+            for &idx in raw {
+                if idx >= view.commands.len() {
+                    return Err(refuse(&format!(
+                        "command index {idx} is out of bounds for proposal {} ({} command(s))",
+                        label(id),
+                        view.commands.len()
+                    )));
+                }
+                set.insert(idx);
+            }
+            let indices: Vec<usize> = set.into_iter().collect();
+            let cmds: Vec<Command> = indices.iter().map(|&i| view.commands[i].clone()).collect();
+            let subset_marker = if indices.len() == view.commands.len() {
+                None
+            } else {
+                Some(indices)
+            };
+            (cmds, subset_marker)
+        }
+    };
+
+    let rationale = Some(format!(
+        "Human-rebased acceptance of stale proposal {}{}",
+        label(id),
+        chosen_indices.as_ref().map_or(String::new(), |idx| format!(
+            " ({}/{} commands)",
+            idx.len(),
+            view.commands.len()
+        ))
+    ));
+    let transaction = Transaction {
+        idempotency_key: None,
+        actor: reviewer.id,
+        base_revision: expected_current_revision,
+        coalesce: None,
+        rationale,
+        timestamp,
+        commands: chosen,
+    };
+    let mut staged = command::stage(
+        log,
+        workbook.as_deref(),
+        reviewer.clone(),
+        authority,
+        transaction,
+    )?;
+    let transaction = staged.receipt.transaction;
+    staged.log.push(
+        reviewer.id,
+        timestamp,
+        Change::ProposalResolution {
+            proposal: id,
+            outcome: ProposalOutcome::Accepted { transaction },
+        },
+    );
+    let changes = staged.commit(log, workbook);
+    Ok(Acceptance {
+        proposal: id,
+        transaction,
+        changes,
+        accepted_commands: chosen_indices,
+    })
+}
+
+/// Propose a transaction while enforcing a [`crate::policy::WorkspacePolicy`].
+pub fn propose_with_policy(
+    log: &mut OpLog,
+    workbook: Option<&Workbook>,
+    proposer: Actor,
+    authority: EditAuthority,
+    transaction: Transaction,
+    rationale: &str,
+    policy: &crate::policy::WorkspacePolicy,
+) -> Result<ProposalReceipt, Refusal> {
+    policy.evaluate_transaction(&proposer, &transaction.commands, true, log)?;
+    propose(log, workbook, proposer, authority, transaction, rationale)
 }
 
 /// Preview a stored proposal against its own base, as its proposer. The

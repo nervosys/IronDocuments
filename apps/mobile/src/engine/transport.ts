@@ -118,6 +118,24 @@ export interface CellRegionWindow {
   }>;
 }
 
+export interface RebaseCheck {
+  proposal: OpId;
+  original_base: unknown;
+  current_revision: unknown;
+  disjoint: boolean;
+  conflicting_transactions: OpId[];
+  preview?: Record<string, unknown> | null;
+  refusal?: string | null;
+}
+
+export interface PolicyDecision {
+  allowed: boolean;
+  actor_id: number;
+  role: string;
+  action: string;
+  reason: string;
+}
+
 export interface SyncFrontier {
   schema: number;
   doc_id: string;
@@ -204,6 +222,24 @@ export class EngineClient {
     return this.transport.execute("preview_proposal", { proposal }, false);
   }
 
+  async repreviewStaleProposal(proposal: OpId): Promise<RebaseCheck> {
+    const res = await this.transport.execute("repreview_stale_proposal", { proposal }, false);
+    if (typeof res.error === "string") throw new Error(res.error);
+    return res.rebase as RebaseCheck;
+  }
+
+  async evaluatePolicy(
+    action: string,
+    role = "drafting_agent",
+    actorId?: number,
+  ): Promise<PolicyDecision> {
+    const params: Record<string, unknown> = { action, role };
+    if (typeof actorId === "number") params.actor_id = actorId;
+    const res = await this.transport.execute("evaluate_policy", params, false);
+    if (typeof res.error === "string") throw new Error(res.error);
+    return res.decision as PolicyDecision;
+  }
+
   proposeTransaction(
     baseRevision: unknown,
     commands: Array<Record<string, unknown>>,
@@ -216,10 +252,13 @@ export class EngineClient {
     );
   }
 
-  acceptProposal(proposal: OpId, selectedCommands?: number[]) {
+  acceptProposal(proposal: OpId, selectedCommands?: number[], rebasedRevision?: unknown) {
     const params: Record<string, unknown> = { proposal };
     if (selectedCommands && selectedCommands.length > 0) {
       params.selected_commands = selectedCommands;
+    }
+    if (rebasedRevision !== undefined) {
+      params.rebased_revision = rebasedRevision;
     }
     return this.transport.execute("accept_proposal", params, true);
   }

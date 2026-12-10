@@ -162,14 +162,75 @@ export class ProposalQueue {
 
     group.append(accept, reasonLabel, reject);
     wrapper.append(group);
+
+    // Explicit human-assisted rebase for stale proposals (never silent).
+    if (proposal.state === "stale") {
+      const rebaseBox = document.createElement("div");
+      rebaseBox.className = "rebaseBox";
+      const repreviewBtn = document.createElement("button");
+      repreviewBtn.type = "button";
+      repreviewBtn.className = "btn-repreview";
+      repreviewBtn.textContent = `Re-preview ${label} against current revision`;
+      const resultSlot = document.createElement("div");
+      resultSlot.className = "rebaseResult";
+      resultSlot.hidden = true;
+
+      repreviewBtn.onclick = () => {
+        const res = this.act("repreview_stale_proposal", { proposal: proposal.id });
+        resultSlot.replaceChildren();
+        resultSlot.hidden = false;
+        if (res.error) {
+          const err = document.createElement("p");
+          err.className = "proposalRejection";
+          err.textContent = res.error;
+          resultSlot.append(err);
+          return;
+        }
+        const check = res.rebase;
+        const badge = document.createElement("p");
+        badge.className = check.disjoint ? "rebaseBadge disjoint" : "rebaseBadge overlap";
+        badge.textContent = check.disjoint
+          ? "Intervening edits touched disjoint targets. Review the fresh diff below before accepting."
+          : `Overlapping intervening edits detected (${(check.conflicting_transactions || []).length} transaction(s)). Review carefully before accepting.`;
+        resultSlot.append(badge);
+
+        if (check.refusal) {
+          const ref = document.createElement("p");
+          ref.className = "proposalRejection";
+          ref.textContent = `Cannot apply against current revision: ${check.refusal}`;
+          resultSlot.append(ref);
+          return;
+        }
+        if (check.preview?.diff) {
+          const diffWrap = document.createElement("div");
+          diffWrap.className = "diffList";
+          appendDiff(diffWrap, check.preview.diff);
+          resultSlot.append(diffWrap);
+        }
+        const acceptRebased = document.createElement("button");
+        acceptRebased.type = "button";
+        acceptRebased.className = "btn-accept btn-accept-rebased";
+        acceptRebased.textContent = `Accept re-previewed ${label}`;
+        acceptRebased.onclick = () =>
+          this.resolve("accept_proposal", proposal, "", null, check.current_revision);
+        resultSlot.append(acceptRebased);
+      };
+
+      rebaseBox.append(repreviewBtn, resultSlot);
+      wrapper.append(rebaseBox);
+    }
+
     return wrapper;
   }
 
-  resolve(action, proposal, reason = "", selectedCommands = null) {
+  resolve(action, proposal, reason = "", selectedCommands = null, rebasedRevision = undefined) {
     const params = { proposal: proposal.id };
     if (action === "reject_proposal") params.reason = reason;
     if (action === "accept_proposal" && Array.isArray(selectedCommands)) {
       params.selected_commands = selectedCommands;
+    }
+    if (action === "accept_proposal" && rebasedRevision !== undefined) {
+      params.rebased_revision = rebasedRevision;
     }
     const result = this.act(action, params);
     if (result.error) {
@@ -177,7 +238,9 @@ export class ProposalQueue {
       this.refresh();
       return;
     }
-    if (action === "accept_proposal" && Array.isArray(selectedCommands)) {
+    if (action === "accept_proposal" && rebasedRevision !== undefined) {
+      this.status.textContent = "Accepted re-previewed stale proposal against current revision.";
+    } else if (action === "accept_proposal" && Array.isArray(selectedCommands)) {
       const total = proposal.commands?.length || selectedCommands.length;
       this.status.textContent = `Accepted ${selectedCommands.length} of ${total} proposed change(s).`;
     } else {

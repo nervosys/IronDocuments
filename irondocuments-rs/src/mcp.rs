@@ -114,6 +114,8 @@ pub fn tool_defs() -> Vec<Value> {
         json!({"name":"add_comment","description":"Create a new anchored comment thread on a document, block node, cell range, or PDF region without changing content revision, writing native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"anchor":{"type":"object","description":"Comment anchor: {anchor_kind:\"document\"}, {anchor_kind:\"block\",node:{counter,actor},char_range?:[start,end]}, {anchor_kind:\"cell_range\",sheet:0,range:{first_row,first_column,last_row,last_column}}, or {anchor_kind:\"pdf_region\",page:1,bounds:[l,b,r,t]}"},"body":{"type":"string","description":"Non-empty comment text (up to 4096 bytes; supports @mentions)"},"citations":{"type":"array","description":"Optional array of {doc_id, node:{counter,actor}, quote_hash} provenance citations"},"linked_proposal":{"type":"object","description":"Optional proposal id {counter,actor} linked to this thread"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["body","output"])}),
         json!({"name":"reply_comment","description":"Append a reply to an existing anchored comment thread without changing content revision, writing native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"thread":{"type":"object","description":"Thread id {counter, actor} from list_comments","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]},"body":{"type":"string","description":"Non-empty reply text (up to 4096 bytes)"},"citations":{"type":"array","description":"Optional array of provenance citation refs"},"linked_proposal":{"type":"object","description":"Optional proposal id {counter, actor}"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["thread","body","output"])}),
         json!({"name":"resolve_comment","description":"Resolve or reopen an existing anchored comment thread without changing content revision, writing native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"thread":{"type":"object","description":"Thread id {counter, actor} from list_comments","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]},"resolved":{"type":"boolean","description":"True to resolve the thread, false to reopen it (default true)"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["thread","output"])}),
+        json!({"name":"repreview_stale_proposal","description":"Re-preview an open (typically stale) proposal against the current revision, reporting whether intervening edits are disjoint and returning a fresh before/after diff without mutating the document.","inputSchema":path_schema(json!({"proposal":{"type":"object","description":"Proposal id {counter, actor} from list_proposals","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]}}),&["proposal"])}),
+        json!({"name":"evaluate_policy","description":"Evaluate a multi-agent WorkspacePolicy role and scope verdict for an actor and action (NS-ONTO-001 governance). Read-only.","inputSchema":{"type":"object","properties":{"action":{"type":"string","description":"Action name (e.g. read, add_comment, propose_transaction, accept_proposal, execute_transaction)"},"role":{"type":"string","description":"Role: viewer | reviewer | research_agent | drafting_agent | formatting_agent"},"actor_id":{"type":"integer","description":"Actor ID (default 2)"},"is_agent":{"type":"boolean","description":"Whether the actor is an agent (default true)"},"policy":{"type":"object","description":"Optional full WorkspacePolicy JSON overriding role defaults"}},"required":["action"]}}),
         json!({"name":"list_templates","description":"List built-in agentic document, spreadsheet, presentation, and notebook templates with typed parameter schemas and slot editing guidance. Takes no arguments.","inputSchema":{"type":"object","properties":{},"required":[]}}),
         json!({"name":"create_from_template","description":"Instantiate a built-in template into a new native ADF file at a confined create-only output path, returning live doc_id, schema-3 revision, and addressable slot coordinates for immediate follow-up transactions.","inputSchema":{"type":"object","properties":{"template_id":{"type":"string","description":"Template id returned by list_templates (e.g. exec_brief, tech_spec, meeting_notes, budget_model, kpi_tracker, pitch_deck, research_notebook)"},"output":{"type":"string","description":"New native ADF output path within served roots; must not already exist"},"params":{"type":"object","description":"Optional map of template parameter names to string values","additionalProperties":{"type":"string"}}},"required":["template_id","output"]}}),
         json!({"name":"create_notebook","description":"Create a blank notebook in a new confined ADF output file.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"output":{"type":"string"}},"required":["output"]}}),
@@ -298,6 +300,44 @@ fn run_tool_in(
     if name == "list_templates" {
         return to_json(&json!({ "templates": crate::templates::list_templates() }));
     }
+    if name == "evaluate_policy" {
+        let action = args
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or("missing required argument: action")?;
+        let actor_id = args.get("actor_id").and_then(Value::as_u64).unwrap_or(2);
+        let role = parse_policy_role(
+            args.get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("drafting_agent"),
+        )?;
+        let is_agent = args
+            .get("is_agent")
+            .and_then(Value::as_bool)
+            .unwrap_or(matches!(
+                role,
+                crate::policy::Role::ResearchAgent
+                    | crate::policy::Role::DraftingAgent
+                    | crate::policy::Role::FormattingAgent
+            ));
+        let policy = match args.get("policy") {
+            Some(v) if !v.is_null() => {
+                serde_json::from_value::<crate::policy::WorkspacePolicy>(v.clone())
+                    .map_err(|e| format!("invalid policy JSON: {e}"))?
+            }
+            _ => {
+                let mut p = crate::policy::WorkspacePolicy::standard();
+                p.set_actor(actor_id, role, role.default_scope(), "evaluated");
+                p
+            }
+        };
+        let actor = crate::adf::oplog::Actor {
+            id: actor_id,
+            name: format!("actor-{actor_id}"),
+            is_agent,
+        };
+        return to_json(&policy.evaluate_action(&actor, action));
+    }
 
     #[cfg(target_arch = "wasm32")]
     if name == "merge_documents" {
@@ -470,6 +510,7 @@ fn run_tool_in(
             | "add_comment"
             | "reply_comment"
             | "resolve_comment"
+            | "repreview_stale_proposal"
     ) {
         let editor = crate::editing::Editor::from_document(document).map_err(|e| e.to_string())?;
         if name == "edit_state" {
@@ -515,6 +556,15 @@ fn run_tool_in(
                 "comments": editor.comments(),
                 "comments_revision": editor.comments_revision(),
             }));
+        }
+        if name == "repreview_stale_proposal" {
+            let value = args
+                .get("proposal")
+                .cloned()
+                .ok_or_else(|| "missing required argument: proposal".to_string())?;
+            let id: crate::id::NodeId = serde_json::from_value(value)
+                .map_err(|_| "proposal must be a proposal id {counter, actor}".to_string())?;
+            return to_json(&editor.repreview_stale_proposal(id).map_err(|r| r.because)?);
         }
         if matches!(name, "add_comment" | "reply_comment" | "resolve_comment") {
             let output = args
@@ -1098,6 +1148,19 @@ fn structural_edit_request(args: &Value, editor: &crate::editing::Editor) -> Res
     });
     let revision = serde_json::to_value(editor.revision()).map_err(|e| e.to_string())?;
     Ok(json!({ "base_revision": revision, "commands": [command] }))
+}
+
+fn parse_policy_role(name: &str) -> Result<crate::policy::Role, String> {
+    match name.to_ascii_lowercase().as_str() {
+        "viewer" => Ok(crate::policy::Role::Viewer),
+        "reviewer" => Ok(crate::policy::Role::Reviewer),
+        "research_agent" => Ok(crate::policy::Role::ResearchAgent),
+        "drafting_agent" => Ok(crate::policy::Role::DraftingAgent),
+        "formatting_agent" => Ok(crate::policy::Role::FormattingAgent),
+        other => Err(format!(
+            "unknown role '{other}'; expected viewer, reviewer, research_agent, drafting_agent, or formatting_agent"
+        )),
+    }
 }
 
 fn to_json<T: serde::Serialize + ?Sized>(v: &T) -> Result<String, String> {

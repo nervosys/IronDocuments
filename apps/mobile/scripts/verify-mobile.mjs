@@ -68,6 +68,7 @@ function checkExpoGoManifest() {
     "app/doc/[id].tsx",
     "app/template/[id].tsx",
     "app/export/[id].tsx",
+    "src/components/PresencePill.tsx",
     "src/engine/transport.ts",
     "src/engine/wasmBridge.ts",
     "src/engine/companionBridge.ts",
@@ -382,8 +383,65 @@ async function runLiveWasmBridgeTest() {
     );
     assert.equal(preview.deliverable, true);
 
+    // 6. Stale proposal re-preview + explicit rebase + WorkspacePolicy check over RPC
+    const staleProp = await page.evaluate(() => {
+      return window.__rpc("execute", { action: "get_blocks", args: {} }).then(async (b) => {
+        const last = b.blocks[b.blocks.length - 1];
+        const prop = await window.__rpc("execute", {
+          action: "propose_transaction",
+          args: {
+            base_revision: b.revision,
+            rationale: "Mobile stale rebase check",
+            commands: [
+              {
+                command: "replace_block",
+                target: last.id,
+                block: { block: "paragraph", content: [{ inline: "run", text: "MOBILE_REBASED_OK" }] },
+              },
+            ],
+          },
+        });
+        await window.__rpc("execute_user", {
+          action: "execute_transaction",
+          args: {
+            base_revision: b.revision,
+            commands: [
+              {
+                command: "replace_block",
+                target: b.blocks[0].id,
+                block: { block: "heading", level: 1, content: [{ inline: "run", text: "Mobile Disjoint Title" }] },
+              },
+            ],
+          },
+        });
+        return prop;
+      });
+    });
+    const recheck = await page.evaluate(
+      (id) => window.__rpc("execute", { action: "repreview_stale_proposal", args: { proposal: id } }),
+      staleProp.proposal.id,
+    );
+    assert.equal(recheck.rebase.disjoint, true);
+    const rebasedAcc = await page.evaluate(
+      ({ id, rev }) =>
+        window.__rpc("execute_user", {
+          action: "accept_proposal",
+          args: { proposal: id, rebased_revision: rev },
+        }),
+      { id: staleProp.proposal.id, rev: recheck.rebase.current_revision },
+    );
+    assert.ok(rebasedAcc.acceptance?.transaction, "Expected explicit mobile rebase acceptance");
+
+    const denied = await page.evaluate(() =>
+      window.__rpc("execute", {
+        action: "evaluate_policy",
+        args: { role: "research_agent", action: "propose_transaction" },
+      }),
+    );
+    assert.equal(denied.decision.allowed, false);
+
     console.log(
-      "PASS [4/4] Live WASM WebView RPC bridge verified (templates, render, selective hunks, comments, export preview)",
+      "PASS [4/4] Live WASM WebView RPC bridge verified (templates, render, selective hunks, stale rebase, comments, policy, export preview)",
     );
   } finally {
     await browser?.close();

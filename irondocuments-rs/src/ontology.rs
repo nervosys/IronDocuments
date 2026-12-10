@@ -528,6 +528,25 @@ fn capabilities() -> Vec<Capability> {
         })
         .reachable(Invocation::machine("resolve_proposal")),
         Capability::cli_read(
+            "document.proposal_repreview",
+            "proposals",
+            "Re-preview a stale proposal against the current revision, reporting whether intervening edits are disjoint and returning a fresh before/after diff so a reviewer can decide explicitly without silent rebasing. Read-only.",
+        )
+        .requiring(local())
+        .reachable(Invocation::machine("repreview_stale_proposal")),
+        Capability::cli_read(
+            "document.policy_evaluate",
+            "policy",
+            "Evaluate a multi-agent WorkspacePolicy role and scope verdict for an actor and action or command batch without mutating state. Read-only.",
+        )
+        .reachable(Invocation::machine("evaluate_policy")),
+        Capability::cli_read(
+            "document.sync_serve",
+            "serve",
+            "Run a local adf-sync/v1 WebSocket + HTTP relay with token-gated LAN pairing, ephemeral presence frames, and remote CancelToken signaling for a native ADF file.",
+        )
+        .requiring(local()),
+        Capability::cli_read(
             "engine.mcp",
             "mcp",
             "Serve the engine's capabilities over the Model Context Protocol on stdio.",

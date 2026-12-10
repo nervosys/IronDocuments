@@ -8,7 +8,7 @@ import { useTheme } from "@/theme/ThemeProvider";
 
 export default function TemplateConfigModal() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { palette } = useTheme();
+  const { palette, scaled, lineHeightFor, borderWidth } = useTheme();
   const { client, templates, setActiveDoc, refreshState } = useEngine();
   const router = useRouter();
 
@@ -72,49 +72,79 @@ export default function TemplateConfigModal() {
       style={[styles.screen, { backgroundColor: palette.window }]}
       contentContainerStyle={styles.content}
     >
-      <Text style={[styles.title, { color: palette.text }]}>{spec.title}</Text>
-      <Text style={[styles.summary, { color: palette.textMuted }]}>{spec.summary}</Text>
+      <Text
+        accessibilityRole="header"
+        style={[styles.title, { color: palette.text, fontSize: scaled(20) }]}
+      >
+        {spec.title}
+      </Text>
+      <Text
+        style={[
+          styles.summary,
+          { color: palette.textMuted, fontSize: scaled(14), lineHeight: lineHeightFor(14) },
+        ]}
+      >
+        {spec.summary}
+      </Text>
 
       <View
         style={[
           styles.guidance,
-          { backgroundColor: palette.selection, borderColor: palette.accent },
+          { backgroundColor: palette.selection, borderColor: palette.accent, borderWidth },
         ]}
       >
-        <Text style={[styles.guidanceEyebrow, { color: palette.accentInk }]}>
+        <Text style={[styles.guidanceEyebrow, { color: palette.accentInk, fontSize: scaled(11.5) }]}>
           AGENT SLOT GUIDANCE
         </Text>
-        <Text style={[styles.guidanceCopy, { color: palette.text }]}>{spec.agent_guidance}</Text>
+        <Text
+          style={[
+            styles.guidanceCopy,
+            { color: palette.text, fontSize: scaled(13.5), lineHeight: lineHeightFor(13.5) },
+          ]}
+        >
+          {spec.agent_guidance}
+        </Text>
       </View>
 
       {spec.params.map((param) => (
         <View key={param.name} style={styles.field}>
-          <Text style={[styles.label, { color: palette.text }]}>
+          <Text style={[styles.label, { color: palette.text, fontSize: scaled(14) }]}>
             {param.label}
-            {param.required ? " *" : ""}
+            {param.required ? " (required)" : ""}
           </Text>
           {param.kind === "enum" && param.options && param.options.length > 0 ? (
-            <View style={styles.enumRow}>
+            <View
+              style={styles.enumRow}
+              accessibilityRole="radiogroup"
+              accessibilityLabel={param.label}
+            >
               {param.options.map((opt) => {
                 const chosen = (values[param.name] ?? param.default_value) === opt;
                 return (
                   <Pressable
                     key={opt}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: chosen }}
+                    accessibilityLabel={`${param.label}: ${opt}`}
                     onPress={() => setValues((prev) => ({ ...prev, [param.name]: opt }))}
                     style={[
                       styles.enumChip,
                       {
+                        minHeight: 48,
+                        justifyContent: "center",
                         backgroundColor: chosen ? palette.accent : palette.surface,
                         borderColor: chosen ? palette.accent : palette.border,
+                        borderWidth,
                       },
                     ]}
                   >
                     <Text
                       style={[
                         styles.enumText,
-                        { color: chosen ? palette.accentText : palette.text },
+                        { color: chosen ? palette.accentText : palette.text, fontSize: scaled(13.5) },
                       ]}
                     >
+                      {chosen ? "✓ " : ""}
                       {opt}
                     </Text>
                   </Pressable>
@@ -123,6 +153,8 @@ export default function TemplateConfigModal() {
             </View>
           ) : (
             <TextInput
+              accessibilityLabel={param.label}
+              accessibilityHint={param.description ?? undefined}
               value={values[param.name] ?? ""}
               onChangeText={(text) => setValues((prev) => ({ ...prev, [param.name]: text }))}
               keyboardType={param.kind === "number" ? "numeric" : "default"}
@@ -131,9 +163,12 @@ export default function TemplateConfigModal() {
               style={[
                 styles.input,
                 {
+                  minHeight: 48,
                   backgroundColor: palette.raised,
                   borderColor: palette.border,
+                  borderWidth,
                   color: palette.text,
+                  fontSize: scaled(14.5),
                 },
               ]}
             />
@@ -142,11 +177,14 @@ export default function TemplateConfigModal() {
       ))}
 
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Create ${spec.title} native ADF document`}
+        accessibilityState={{ disabled: busy }}
         onPress={() => void createDocument()}
         disabled={busy}
-        style={[styles.createBtn, { backgroundColor: palette.accent }]}
+        style={[styles.createBtn, { minHeight: 48, backgroundColor: palette.accent }]}
       >
-        <Text style={[styles.createBtnText, { color: palette.accentText }]}>
+        <Text style={[styles.createBtnText, { color: palette.accentText, fontSize: scaled(15) }]}>
           {busy ? "Creating…" : "Create Native ADF Document"}
         </Text>
       </Pressable>

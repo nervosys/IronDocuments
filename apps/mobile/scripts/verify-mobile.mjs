@@ -79,7 +79,7 @@ function checkExpoGoManifest() {
   for (const rel of requiredFiles) {
     assert.ok(fs.existsSync(path.join(mobileRoot, rel)), `Missing required mobile file: ${rel}`);
   }
-  console.log("PASS [1/4] Expo Go zero-eject manifest & screen tree verified");
+  console.log("PASS [1/5] Expo Go zero-eject manifest & screen tree verified");
 }
 
 // --- 2. Office Palette Parity & WCAG AA Contrast Gate ----------------------
@@ -132,9 +132,11 @@ function checkPaletteParity() {
     ["focus_ring", "focusRing"],
   ];
 
-  for (const [rustFn, tsConst] of [
-    ["light", "OFFICE_LIGHT"],
-    ["dark", "OFFICE_DARK"],
+  for (const [rustFn, tsConst, minContrast] of [
+    ["light", "OFFICE_LIGHT", 4.5],
+    ["dark", "OFFICE_DARK", 4.5],
+    ["high_contrast_light", "HIGH_CONTRAST_LIGHT", 7.0],
+    ["high_contrast_dark", "HIGH_CONTRAST_DARK", 7.0],
   ]) {
     const rustPal = parseRustPalette(rustSrc, rustFn);
     const tsPal = parseTsPalette(tsSrc, tsConst);
@@ -155,13 +157,62 @@ function checkPaletteParity() {
       ["danger on surface", tsPal.danger, tsPal.surface],
       ["success on surface", tsPal.success, tsPal.surface],
       ["warn on surface", tsPal.warn, tsPal.surface],
+      ["dangerText on danger", tsPal.dangerText, tsPal.danger],
+      ["successText on success", tsPal.successText, tsPal.success],
+      ["warnText on warn", tsPal.warnText, tsPal.warn],
     ];
     for (const [label, fg, bg] of textPairs) {
       const ratio = contrastRatio(fg, bg);
-      assert.ok(ratio >= 4.5, `${tsConst} ${label} failed WCAG AA: ${ratio.toFixed(2)} < 4.5`);
+      assert.ok(
+        ratio >= minContrast,
+        `${tsConst} ${label} failed contrast: ${ratio.toFixed(2)} < ${minContrast}`,
+      );
     }
   }
-  console.log("PASS [2/4] Exact 18-token Office Light/Dark parity & WCAG AA contrast verified");
+  console.log(
+    "PASS [2/5] Exact 18-token Office (AA) & High Contrast (AAA >= 7:1) palette parity & badge contrast verified",
+  );
+}
+
+// --- 2b. Mobile VoiceOver / TalkBack & Low-Vision Accessibility Gate -------
+function checkMobileAccessibilitySemantics() {
+  const checkedFiles = [
+    "app/(tabs)/index.tsx",
+    "app/(tabs)/settings.tsx",
+    "app/(tabs)/threads.tsx",
+    "app/doc/[id].tsx",
+    "app/export/[id].tsx",
+    "app/template/[id].tsx",
+    "src/components/PageViewport.tsx",
+    "src/components/ExportLossList.tsx",
+    "src/components/ProposalDiffCard.tsx",
+    "src/components/TemplateCard.tsx",
+    "src/components/ThreadCard.tsx",
+    "src/components/SheetGrid.tsx",
+    "src/components/PresencePill.tsx",
+  ];
+  for (const rel of checkedFiles) {
+    const src = fs.readFileSync(path.join(mobileRoot, rel), "utf8");
+    assert.ok(
+      src.includes("accessibilityRole") || src.includes("accessibilityLabel"),
+      `Missing VoiceOver/TalkBack accessibility props in ${rel}`,
+    );
+  }
+  const viewport = fs.readFileSync(
+    path.join(mobileRoot, "src", "components", "PageViewport.tsx"),
+    "utf8",
+  );
+  assert.ok(!viewport.includes("slice(0, 60)"), "PageViewport must not truncate page text for screen readers");
+  assert.ok(viewport.includes("accessibilityLiveRegion"), "PageViewport must announce page changes politely");
+  assert.ok(viewport.includes("minHeight: 48"), "PageViewport controls must meet 48dp touch targets");
+  const provider = fs.readFileSync(
+    path.join(mobileRoot, "src", "theme", "ThemeProvider.tsx"),
+    "utf8",
+  );
+  assert.ok(provider.includes("AccessibilityInfo"), "ThemeProvider must observe OS AccessibilityInfo");
+  console.log(
+    "PASS [3/5] Mobile VoiceOver/TalkBack semantics, 48dp targets, reflow, and AccessibilityInfo verified",
+  );
 }
 
 // --- 3. RecoveryStore Contract Verification --------------------------------
@@ -170,7 +221,7 @@ function checkRecoveryStoreInvariants() {
   assert.ok(src.includes("export const RECOVERY_SCHEMA = 1;"));
   assert.ok(src.includes("export const MAX_RECOVERY_BYTES = 64 * 1024 * 1024;"));
   assert.ok(src.includes("record.sha256.length !== 32"));
-  console.log("PASS [3/4] Schema-1 RecoveryStore invariants verified");
+  console.log("PASS [4/5] Schema-1 RecoveryStore invariants verified");
 }
 
 // --- 4. Live WASM WebView Bridge End-to-End Test via Playwright ------------
@@ -451,7 +502,7 @@ async function runLiveWasmBridgeTest() {
     assert.equal(denied.decision.allowed, false);
 
     console.log(
-      "PASS [4/4] Live WASM WebView RPC bridge verified (templates, render, selective hunks, stale rebase, comments, policy, export preview)",
+      "PASS [5/5] Live WASM WebView RPC bridge verified (templates, render, selective hunks, stale rebase, comments, policy, export preview)",
     );
   } finally {
     await browser?.close();
@@ -461,6 +512,7 @@ async function runLiveWasmBridgeTest() {
 
 checkExpoGoManifest();
 checkPaletteParity();
+checkMobileAccessibilitySemantics();
 checkRecoveryStoreInvariants();
 await runLiveWasmBridgeTest();
 console.log("\nALL MOBILE VERIFICATION CHECKS PASSED!");

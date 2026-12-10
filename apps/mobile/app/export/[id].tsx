@@ -22,7 +22,7 @@ const FORMATS = [
 ] as const;
 
 export default function ExportPreviewModal() {
-  const { palette } = useTheme();
+  const { palette, scaled, lineHeightFor, borderWidth } = useTheme();
   const { client, activeDoc } = useEngine();
   const [format, setFormat] = useState<string>(
     activeDoc?.kind === "spreadsheet"
@@ -94,30 +94,52 @@ export default function ExportPreviewModal() {
       style={[styles.screen, { backgroundColor: palette.window }]}
       contentContainerStyle={styles.content}
     >
-      <Text style={[styles.heading, { color: palette.text }]}>Pre-Flight Fidelity Check</Text>
-      <Text style={[styles.subtitle, { color: palette.textMuted }]}>
+      <Text
+        accessibilityRole="header"
+        style={[styles.heading, { color: palette.text, fontSize: scaled(20) }]}
+      >
+        Pre-Flight Fidelity Check
+      </Text>
+      <Text
+        style={[
+          styles.subtitle,
+          { color: palette.textMuted, fontSize: scaled(13.5), lineHeight: lineHeightFor(13.5) },
+        ]}
+      >
         IronDocuments runs preview_export before generating bytes so you never silently lose
         formulas, citations, or block structure.
       </Text>
 
-      <View style={styles.formatRow}>
+      <View
+        style={styles.formatRow}
+        accessibilityRole="radiogroup"
+        accessibilityLabel="Export target format"
+      >
         {FORMATS.map((f) => {
           const active = format === f.id;
           return (
             <Pressable
               key={f.id}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+              accessibilityLabel={`Export as ${f.label}`}
               onPress={() => setFormat(f.id)}
               style={[
                 styles.formatChip,
                 {
                   backgroundColor: active ? palette.accent : palette.surface,
                   borderColor: active ? palette.accent : palette.border,
+                  borderWidth,
                 },
               ]}
             >
               <Text
-                style={[styles.formatText, { color: active ? palette.accentText : palette.text }]}
+                style={[
+                  styles.formatText,
+                  { color: active ? palette.accentText : palette.text, fontSize: scaled(13.5) },
+                ]}
               >
+                {active ? "✓ " : ""}
                 {f.label}
               </Text>
             </Pressable>
@@ -127,12 +149,16 @@ export default function ExportPreviewModal() {
 
       {error ? (
         <View
+          accessibilityRole="alert"
+          accessibilityLiveRegion="assertive"
           style={[
             styles.errorBox,
-            { backgroundColor: palette.dangerBg, borderColor: palette.danger },
+            { backgroundColor: palette.dangerBg, borderColor: palette.danger, borderWidth },
           ]}
         >
-          <Text style={[styles.errorText, { color: palette.danger }]}>{error}</Text>
+          <Text style={[styles.errorText, { color: palette.danger, fontSize: scaled(13.5) }]}>
+            [!] {error}
+          </Text>
         </View>
       ) : null}
 
@@ -141,6 +167,9 @@ export default function ExportPreviewModal() {
       ) : null}
 
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Share ${format.toUpperCase()} copy`}
+        accessibilityState={{ disabled: !preview?.deliverable || busy }}
         onPress={() => void deliverExport()}
         disabled={!preview?.deliverable || busy}
         style={[
@@ -148,7 +177,15 @@ export default function ExportPreviewModal() {
           { backgroundColor: preview?.deliverable ? palette.success : palette.disabled },
         ]}
       >
-        <Text style={styles.deliverBtnText}>
+        <Text
+          style={[
+            styles.deliverBtnText,
+            {
+              color: preview?.deliverable ? palette.successText : palette.text,
+              fontSize: scaled(15),
+            },
+          ]}
+        >
           {busy ? "Generating…" : `Share ${format.toUpperCase()} Copy`}
         </Text>
       </Pressable>

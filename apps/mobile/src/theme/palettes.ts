@@ -7,6 +7,7 @@ export interface PaletteTokens {
   id: string;
   name: string;
   isDark: boolean;
+  isHighContrast?: boolean;
   window: string;
   surface: string;
   panel: string;
@@ -23,10 +24,13 @@ export interface PaletteTokens {
   hover: string;
   danger: string;
   dangerBg: string;
+  dangerText: string;
   success: string;
   successBg: string;
+  successText: string;
   warn: string;
   warnBg: string;
+  warnText: string;
   focusRing: string;
 }
 
@@ -50,10 +54,13 @@ export const OFFICE_LIGHT: PaletteTokens = {
   hover: "#eef2f8",
   danger: "#b42318",
   dangerBg: "#fef3f2",
+  dangerText: "#ffffff",
   success: "#067647",
   successBg: "#ecfdf3",
+  successText: "#ffffff",
   warn: "#93370d",
   warnBg: "#fffaeb",
+  warnText: "#ffffff",
   focusRing: "#2563eb",
 };
 
@@ -77,11 +84,76 @@ export const OFFICE_DARK: PaletteTokens = {
   hover: "#2a2f3b",
   danger: "#ff8a80",
   dangerBg: "#311a1a",
+  dangerText: "#0b1220",
   success: "#6cd39b",
   successBg: "#132a1e",
+  successText: "#0b1220",
   warn: "#f5b85c",
   warnBg: "#2e2412",
+  warnText: "#0b1220",
   focusRing: "#7aaeff",
+};
+
+export const HIGH_CONTRAST_LIGHT: PaletteTokens = {
+  id: "hc-light",
+  name: "High Contrast Light (AAA)",
+  isDark: false,
+  isHighContrast: true,
+  window: "#f2f4f7",
+  surface: "#ffffff",
+  panel: "#f5f6f8",
+  raised: "#ffffff",
+  canvas: "#e8ebf0",
+  border: "#000000",
+  text: "#000000",
+  textMuted: "#1f2937",
+  disabled: "#6b7280",
+  accent: "#003399",
+  accentInk: "#003399",
+  accentText: "#ffffff",
+  selection: "#cce0ff",
+  hover: "#dcebff",
+  danger: "#8b0000",
+  dangerBg: "#ffeaea",
+  dangerText: "#ffffff",
+  success: "#005a2b",
+  successBg: "#e6faee",
+  successText: "#ffffff",
+  warn: "#6e3200",
+  warnBg: "#fff4d6",
+  warnText: "#ffffff",
+  focusRing: "#000000",
+};
+
+export const HIGH_CONTRAST_DARK: PaletteTokens = {
+  id: "hc-dark",
+  name: "High Contrast Dark (AAA)",
+  isDark: true,
+  isHighContrast: true,
+  window: "#000000",
+  surface: "#000000",
+  panel: "#0a0c10",
+  raised: "#11141b",
+  canvas: "#000000",
+  border: "#ffffff",
+  text: "#ffffff",
+  textMuted: "#e2e8f0",
+  disabled: "#7a8496",
+  accent: "#66d9ff",
+  accentInk: "#66d9ff",
+  accentText: "#000000",
+  selection: "#113355",
+  hover: "#162436",
+  danger: "#ff9999",
+  dangerBg: "#2b0909",
+  dangerText: "#000000",
+  success: "#66ff99",
+  successBg: "#062614",
+  successText: "#000000",
+  warn: "#ffe066",
+  warnBg: "#291e00",
+  warnText: "#000000",
+  focusRing: "#ffe600",
 };
 
 export const WARM_PAPER: PaletteTokens = {
@@ -104,10 +176,13 @@ export const WARM_PAPER: PaletteTokens = {
   hover: "#efeae0",
   danger: "#b42318",
   dangerBg: "#fef3f2",
+  dangerText: "#ffffff",
   success: "#067647",
   successBg: "#ecfdf3",
+  successText: "#ffffff",
   warn: "#93370d",
   warnBg: "#fffaeb",
+  warnText: "#ffffff",
   focusRing: "#1d4ed8",
 };
 
@@ -131,21 +206,33 @@ export const MIDNIGHT_INK: PaletteTokens = {
   hover: "#243145",
   danger: "#ff8a80",
   dangerBg: "#311a1a",
+  dangerText: "#081222",
   success: "#6cd39b",
   successBg: "#132a1e",
+  successText: "#081222",
   warn: "#f5b85c",
   warnBg: "#2e2412",
+  warnText: "#081222",
   focusRing: "#60a5fa",
 };
 
 export const PALETTES: readonly PaletteTokens[] = [
   OFFICE_LIGHT,
   OFFICE_DARK,
+  HIGH_CONTRAST_LIGHT,
+  HIGH_CONTRAST_DARK,
   WARM_PAPER,
   MIDNIGHT_INK,
 ];
 
-export type ThemePreference = "system" | "office-light" | "office-dark" | "warm-paper" | "midnight-ink";
+export type ThemePreference =
+  | "system"
+  | "office-light"
+  | "office-dark"
+  | "hc-light"
+  | "hc-dark"
+  | "warm-paper"
+  | "midnight-ink";
 
 export function resolvePalette(
   preference: ThemePreference,

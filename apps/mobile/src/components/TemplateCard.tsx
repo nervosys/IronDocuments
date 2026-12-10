@@ -18,35 +18,49 @@ interface TemplateCardProps {
 }
 
 export function TemplateCard({ template, onPress }: TemplateCardProps) {
-  const { palette } = useTheme();
+  const { palette, scaled, lineHeightFor, borderWidth } = useTheme();
 
   return (
     <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${template.title}, ${KIND_LABELS[template.kind]} template, ${template.params.length} parameters. ${template.summary}`}
+      accessibilityHint="Opens template configuration screen"
       onPress={() => onPress(template)}
       style={({ pressed }) => [
         styles.card,
         {
           backgroundColor: pressed ? palette.hover : palette.surface,
           borderColor: palette.border,
+          borderWidth,
         },
       ]}
     >
       <View style={styles.header}>
         <View style={[styles.kindPill, { backgroundColor: palette.selection }]}>
-          <Text style={[styles.kindText, { color: palette.accentInk }]}>
+          <Text style={[styles.kindText, { color: palette.accentInk, fontSize: scaled(11.5) }]}>
             {KIND_LABELS[template.kind]}
           </Text>
         </View>
-        <Text style={[styles.paramCount, { color: palette.textMuted }]}>
+        <Text style={[styles.paramCount, { color: palette.textMuted, fontSize: scaled(12) }]}>
           {template.params.length} field{template.params.length === 1 ? "" : "s"}
         </Text>
       </View>
-      <Text style={[styles.title, { color: palette.text }]}>{template.title}</Text>
-      <Text style={[styles.summary, { color: palette.textMuted }]} numberOfLines={2}>
+      <Text style={[styles.title, { color: palette.text, fontSize: scaled(16.5) }]}>
+        {template.title}
+      </Text>
+      <Text
+        style={[
+          styles.summary,
+          { color: palette.textMuted, fontSize: scaled(13.5), lineHeight: lineHeightFor(13.5) },
+        ]}
+        numberOfLines={3}
+      >
         {template.summary}
       </Text>
       <View style={styles.footer}>
-        <Text style={[styles.cta, { color: palette.accentInk }]}>Configure & Launch →</Text>
+        <Text style={[styles.cta, { color: palette.accentInk, fontSize: scaled(13.5) }]}>
+          Configure &amp; Launch →
+        </Text>
       </View>
     </Pressable>
   );

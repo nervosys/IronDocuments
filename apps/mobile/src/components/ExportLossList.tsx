@@ -10,35 +10,45 @@ interface ExportLossListProps {
   deliverable: boolean;
 }
 
+const SEVERITY_PREFIX: Record<ExportLoss["severity"], string> = {
+  blocking: "[!]",
+  warning: "[▲]",
+  info: "[i]",
+};
+
 export function ExportLossList({ losses, deliverable }: ExportLossListProps) {
-  const { palette } = useTheme();
+  const { palette, scaled, lineHeightFor, borderWidth } = useTheme();
 
   if (losses.length === 0) {
     return (
       <View
+        accessibilityRole="summary"
+        accessibilityLiveRegion="polite"
         style={[
           styles.cleanBanner,
-          { backgroundColor: palette.successBg, borderColor: palette.success },
+          { backgroundColor: palette.successBg, borderColor: palette.success, borderWidth },
         ]}
       >
-        <Text style={[styles.cleanText, { color: palette.success }]}>
-          Clean export: no fidelity losses detected for this format.
+        <Text style={[styles.cleanText, { color: palette.success, fontSize: scaled(13.5) }]}>
+          ✓ Clean export: no fidelity losses detected for this format.
         </Text>
       </View>
     );
   }
 
   return (
-    <View style={styles.list}>
+    <View style={styles.list} accessibilityLabel={`${losses.length} export fidelity findings`}>
       {!deliverable ? (
         <View
+          accessibilityRole="alert"
+          accessibilityLiveRegion="assertive"
           style={[
             styles.cleanBanner,
-            { backgroundColor: palette.dangerBg, borderColor: palette.danger },
+            { backgroundColor: palette.dangerBg, borderColor: palette.danger, borderWidth },
           ]}
         >
-          <Text style={[styles.cleanText, { color: palette.danger }]}>
-            Export blocked until blocking items are resolved or another format is chosen.
+          <Text style={[styles.cleanText, { color: palette.danger, fontSize: scaled(13.5) }]}>
+            [!] Export blocked until blocking items are resolved or another format is chosen.
           </Text>
         </View>
       ) : null}
@@ -46,22 +56,36 @@ export function ExportLossList({ losses, deliverable }: ExportLossListProps) {
       {losses.map((loss, idx) => {
         const colors =
           loss.severity === "blocking"
-            ? { bg: palette.dangerBg, ink: palette.danger }
+            ? { bg: palette.dangerBg, ink: palette.danger, badgeFg: palette.dangerText }
             : loss.severity === "warning"
-              ? { bg: palette.warnBg, ink: palette.warn }
-              : { bg: palette.selection, ink: palette.accentInk };
+              ? { bg: palette.warnBg, ink: palette.warn, badgeFg: palette.warnText }
+              : { bg: palette.selection, ink: palette.accent, badgeFg: palette.accentText };
 
         return (
           <View
             key={`${loss.code}-${idx}`}
-            style={[styles.item, { backgroundColor: colors.bg, borderColor: colors.ink }]}
+            accessible
+            accessibilityLabel={`${loss.severity}: ${loss.message}`}
+            style={[
+              styles.item,
+              { backgroundColor: colors.bg, borderColor: colors.ink, borderWidth },
+            ]}
           >
             <View style={[styles.badge, { backgroundColor: colors.ink }]}>
-              <Text style={styles.badgeText}>{loss.severity.toUpperCase()}</Text>
+              <Text style={[styles.badgeText, { color: colors.badgeFg, fontSize: scaled(11) }]}>
+                {SEVERITY_PREFIX[loss.severity]} {loss.severity.toUpperCase()}
+              </Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.message, { color: palette.text }]}>{loss.message}</Text>
-              <Text style={[styles.meta, { color: palette.textMuted }]}>
+              <Text
+                style={[
+                  styles.message,
+                  { color: palette.text, fontSize: scaled(13.5), lineHeight: lineHeightFor(13.5) },
+                ]}
+              >
+                {loss.message}
+              </Text>
+              <Text style={[styles.meta, { color: palette.textMuted, fontSize: scaled(12) }]}>
                 {loss.code}
                 {loss.location ? ` · ${loss.location}` : ""}
                 {typeof loss.count === "number" ? ` (${loss.count})` : ""}
@@ -79,38 +103,31 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   cleanBanner: {
-    borderWidth: 1,
     borderRadius: RADII.sm,
     padding: SPACING.md,
   },
   cleanText: {
-    fontSize: 13,
-    fontWeight: "600",
+    fontWeight: "700",
   },
   item: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: SPACING.sm,
-    borderWidth: 1,
     borderRadius: RADII.sm,
     padding: SPACING.md,
   },
   badge: {
     borderRadius: RADII.pill,
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 4,
   },
   badgeText: {
-    color: "#ffffff",
-    fontSize: 10.5,
     fontWeight: "700",
   },
   message: {
-    fontSize: 13,
-    lineHeight: 18,
+    lineHeight: 19,
   },
   meta: {
-    fontSize: 11.5,
-    marginTop: 2,
+    marginTop: 3,
   },
 });

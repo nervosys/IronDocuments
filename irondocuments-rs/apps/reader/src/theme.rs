@@ -22,6 +22,8 @@ use rodeo::RODEO_PALETTES;
 pub enum Mode {
     Light,
     Dark,
+    HighContrastLight,
+    HighContrastDark,
     Rodeo(RodeoTheme),
 }
 
@@ -30,15 +32,26 @@ pub struct RodeoTheme(usize);
 
 impl Mode {
     pub fn choices() -> impl Iterator<Item = Self> {
-        [Self::Light, Self::Dark]
-            .into_iter()
-            .chain((0..RODEO_PALETTES.len()).map(|index| Self::Rodeo(RodeoTheme(index))))
+        [
+            Self::Light,
+            Self::Dark,
+            Self::HighContrastLight,
+            Self::HighContrastDark,
+        ]
+        .into_iter()
+        .chain((0..RODEO_PALETTES.len()).map(|index| Self::Rodeo(RodeoTheme(index))))
+    }
+
+    pub fn is_high_contrast(self) -> bool {
+        matches!(self, Self::HighContrastLight | Self::HighContrastDark)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Light => "Office Light",
             Self::Dark => "Office Dark",
+            Self::HighContrastLight => "High Contrast Light (AAA)",
+            Self::HighContrastDark => "High Contrast Dark (AAA)",
             Self::Rodeo(RodeoTheme(index)) => RODEO_PALETTES[index].name,
         }
     }
@@ -47,6 +60,8 @@ impl Mode {
         match self {
             Self::Light => "theme-office-light",
             Self::Dark => "theme-office-dark",
+            Self::HighContrastLight => "theme-high-contrast-light",
+            Self::HighContrastDark => "theme-high-contrast-dark",
             Self::Rodeo(RodeoTheme(index)) => RODEO_PALETTES[index].control_id,
         }
     }
@@ -112,6 +127,8 @@ impl Palette {
         match mode {
             Mode::Light => Palette::light(),
             Mode::Dark => Palette::dark(),
+            Mode::HighContrastLight => Palette::high_contrast_light(),
+            Mode::HighContrastDark => Palette::high_contrast_dark(),
             Mode::Rodeo(RodeoTheme(index)) => RODEO_PALETTES[index].palette,
         }
     }
@@ -159,6 +176,54 @@ impl Palette {
             success: rgb(0x6CD39B),
             warn: rgb(0xF5B85C),
             focus_ring: rgb(0x7AAEFF),
+        }
+    }
+
+    /// WCAG AAA (>= 7:1 on every text/surface pair) light chrome for low-vision users.
+    pub const fn high_contrast_light() -> Palette {
+        Palette {
+            window: rgb(0xF2F4F7),
+            surface: rgb(0xFFFFFF),
+            panel: rgb(0xF5F6F8),
+            raised: rgb(0xFFFFFF),
+            canvas: rgb(0xE8EBF0),
+            border: rgb(0x000000),
+            text: rgb(0x000000),
+            text_muted: rgb(0x1F2937),
+            disabled: rgb(0x6B7280),
+            accent: rgb(0x003399),
+            accent_ink: rgb(0x003399),
+            accent_text: rgb(0xFFFFFF),
+            selection: rgb(0xCCE0FF),
+            hover: rgb(0xDCEBFF),
+            danger: rgb(0x8B0000),
+            success: rgb(0x005A2B),
+            warn: rgb(0x6E3200),
+            focus_ring: rgb(0x000000),
+        }
+    }
+
+    /// WCAG AAA (>= 7:1 on every text/surface pair) dark chrome for low-vision users.
+    pub const fn high_contrast_dark() -> Palette {
+        Palette {
+            window: rgb(0x000000),
+            surface: rgb(0x000000),
+            panel: rgb(0x0A0C10),
+            raised: rgb(0x11141B),
+            canvas: rgb(0x000000),
+            border: rgb(0xFFFFFF),
+            text: rgb(0xFFFFFF),
+            text_muted: rgb(0xE2E8F0),
+            disabled: rgb(0x7A8496),
+            accent: rgb(0x66D9FF),
+            accent_ink: rgb(0x66D9FF),
+            accent_text: rgb(0x000000),
+            selection: rgb(0x113355),
+            hover: rgb(0x162436),
+            danger: rgb(0xFF9999),
+            success: rgb(0x66FF99),
+            warn: rgb(0xFFE066),
+            focus_ring: rgb(0xFFE600),
         }
     }
 
@@ -319,9 +384,38 @@ mod tests {
     }
 
     #[test]
+    fn high_contrast_palettes_pass_wcag_aaa_on_every_surface() {
+        for mode in [Mode::HighContrastLight, Mode::HighContrastDark] {
+            assert!(mode.is_high_contrast());
+            let name = mode.name();
+            let palette = Palette::for_mode(mode);
+            for (pair, fg, bg) in palette.text_pairs() {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= 7.0,
+                    "{name} {pair}: {ratio:.2}:1 is below WCAG AAA 7.0:1"
+                );
+            }
+            let focus_ratio = contrast_ratio(palette.focus_ring, palette.surface);
+            assert!(
+                focus_ratio >= 7.0,
+                "{name} focus ring on surface: {focus_ratio:.2}:1 is below 7.0:1"
+            );
+        }
+    }
+
+    #[test]
     fn modes_select_their_own_palette() {
         assert_eq!(Palette::for_mode(Mode::Light), Palette::light());
         assert_eq!(Palette::for_mode(Mode::Dark), Palette::dark());
+        assert_eq!(
+            Palette::for_mode(Mode::HighContrastLight),
+            Palette::high_contrast_light()
+        );
+        assert_eq!(
+            Palette::for_mode(Mode::HighContrastDark),
+            Palette::high_contrast_dark()
+        );
         assert_ne!(Palette::light().window, Palette::dark().window);
     }
 }

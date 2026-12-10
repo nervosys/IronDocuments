@@ -84,6 +84,68 @@ enum ProposalCommands {
 
 #[cfg(feature = "cli")]
 #[derive(Subcommand)]
+enum CommentCommands {
+    /// List anchored comment threads in the document
+    List { file: String },
+    /// Start a new anchored comment thread and write native ADF
+    Add {
+        file: String,
+        /// Comment body text (supports @mentions)
+        #[arg(long)]
+        body: String,
+        /// Anchor to a block node id as `counter:actor`
+        #[arg(long)]
+        node: Option<String>,
+        /// Anchor to a spreadsheet zero-based sheet index (paired with --range)
+        #[arg(long)]
+        sheet: Option<usize>,
+        /// Anchor to an A1 range such as B2 or A1:C5 (paired with --sheet)
+        #[arg(long)]
+        range: Option<String>,
+        /// Optional linked proposal id as `counter:actor`
+        #[arg(long)]
+        proposal: Option<String>,
+        /// Native ADF destination
+        #[arg(short, long)]
+        output: String,
+    },
+    /// Append a reply to an existing comment thread and write native ADF
+    Reply {
+        file: String,
+        /// Thread id as `counter:actor`
+        id: String,
+        /// Reply body text
+        #[arg(long)]
+        body: String,
+        /// Optional linked proposal id as `counter:actor`
+        #[arg(long)]
+        proposal: Option<String>,
+        /// Native ADF destination
+        #[arg(short, long)]
+        output: String,
+    },
+    /// Mark a comment thread resolved and write native ADF
+    Resolve {
+        file: String,
+        /// Thread id as `counter:actor`
+        id: String,
+        /// Native ADF destination
+        #[arg(short, long)]
+        output: String,
+    },
+    /// Reopen a resolved comment thread and write native ADF
+    Reopen {
+        file: String,
+        /// Thread id as `counter:actor`
+        id: String,
+        /// Native ADF destination
+        #[arg(short, long)]
+        output: String,
+    },
+}
+
+#[cfg(feature = "cli")]
+#[derive(Subcommand)]
 enum HistoryCommands {
     /// Report who last wrote one cell. Read-only
     CellAuthor {
@@ -635,6 +697,21 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Deterministically merge two native ADF replicas sharing the same doc_id lineage (ADF only)
+    Merge {
+        /// Path to the local native ADF replica
+        ours: String,
+        /// Path to the remote native ADF replica with the same doc_id
+        theirs: String,
+        /// New native ADF output path (must not already exist)
+        #[arg(short, long)]
+        output: String,
+    },
+    /// List, add, reply to, resolve, or reopen anchored agentic comment threads
+    Comments {
+        #[command(subcommand)]
+        action: CommentCommands,
+    },
     /// List built-in agentic templates with typed parameters and slot guidance
     Templates {
         /// Output format: text or json
@@ -871,6 +948,12 @@ fn run_cli() {
                 discard_backup,
                 dry_run,
             ),
+            Commands::Merge {
+                ours,
+                theirs,
+                output,
+            } => cmd_merge(&ours, &theirs, &output),
+            Commands::Comments { action } => cmd_comments(action),
             Commands::Templates { format } => cmd_templates(&format),
             Commands::New {
                 template,
@@ -2759,6 +2842,191 @@ fn cmd_formats(format: &str) -> Result<(), PdfError> {
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_merge(ours: &str, theirs: &str, output: &str) -> Result<(), PdfError> {
+    let ours_bytes = fs::read(ours)?;
+    let theirs_bytes = fs::read(theirs)?;
+    let (merged, report) = irondocuments::sync::merge_adf(&ours_bytes, &theirs_bytes)?;
+    irondocuments::file_io::create_atomic_checked(
+        std::path::Path::new(output),
+        &merged,
+        &irondocuments::file_io::verify_adf,
+    )?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": output,
+            "bytes": merged.len(),
+            "report": report,
+        }))
+        .map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
+    use irondocuments::adf::oplog::Actor;
+    use irondocuments::comments::{self, CommentAnchor};
+    use irondocuments::editing::USER_ACTOR;
+
+    let now_millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let human = Actor {
+        id: USER_ACTOR,
+        name: "user".into(),
+        is_agent: false,
+    };
+
+    match action {
+        CommentCommands::List { file } => {
+            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            print_json(&serde_json::json!({
+                "comments": editor.comments(),
+                "comments_revision": editor.comments_revision(),
+            }))
+        }
+        CommentCommands::Add {
+            file,
+            body,
+            node,
+            sheet,
+            range,
+            proposal,
+            output,
+        } => {
+            let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
+            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let anchor = if let Some(node_str) = node {
+                let id = comments::parse_id(&node_str).ok_or_else(|| {
+                    PdfError::Unsupported(format!(
+                        "invalid --node '{node_str}'; expected counter:actor"
+                    ))
+                })?;
+                CommentAnchor::Block {
+                    node: id,
+                    char_range: None,
+                }
+            } else if let Some(range_str) = range {
+                let parsed = irondocuments::sheet::Range::parse(&range_str).ok_or_else(|| {
+                    PdfError::Unsupported(format!("invalid --range '{range_str}'"))
+                })?;
+                CommentAnchor::CellRange {
+                    sheet: sheet.unwrap_or(0),
+                    range: parsed,
+                }
+            } else {
+                CommentAnchor::Document
+            };
+            let linked_proposal = match proposal {
+                Some(text) => Some(comments::parse_id(&text).ok_or_else(|| {
+                    PdfError::Unsupported(format!(
+                        "invalid --proposal '{text}'; expected counter:actor"
+                    ))
+                })?),
+                None => None,
+            };
+            let thread = editor
+                .add_comment(
+                    human,
+                    anchor,
+                    &body,
+                    Vec::new(),
+                    linked_proposal,
+                    false,
+                    now_millis,
+                )
+                .map_err(|r| PdfError::Unsupported(r.because))?;
+            let bytes = editor.save(&file)?;
+            guard.write_adf(&bytes)?;
+            print_json(&serde_json::json!({
+                "output": output,
+                "bytes": bytes.len(),
+                "thread": thread,
+                "comments_revision": editor.comments_revision(),
+            }))
+        }
+        CommentCommands::Reply {
+            file,
+            id,
+            body,
+            proposal,
+            output,
+        } => {
+            let thread_id = comments::parse_id(&id).ok_or_else(|| {
+                PdfError::Unsupported(format!("invalid thread id '{id}'; expected counter:actor"))
+            })?;
+            let linked_proposal = match proposal {
+                Some(text) => Some(comments::parse_id(&text).ok_or_else(|| {
+                    PdfError::Unsupported(format!(
+                        "invalid --proposal '{text}'; expected counter:actor"
+                    ))
+                })?),
+                None => None,
+            };
+            let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
+            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let thread = editor
+                .reply_comment(
+                    human,
+                    thread_id,
+                    &body,
+                    Vec::new(),
+                    linked_proposal,
+                    false,
+                    now_millis,
+                )
+                .map_err(|r| PdfError::Unsupported(r.because))?;
+            let bytes = editor.save(&file)?;
+            guard.write_adf(&bytes)?;
+            print_json(&serde_json::json!({
+                "output": output,
+                "bytes": bytes.len(),
+                "thread": thread,
+                "comments_revision": editor.comments_revision(),
+            }))
+        }
+        CommentCommands::Resolve { file, id, output } => {
+            let thread_id = comments::parse_id(&id).ok_or_else(|| {
+                PdfError::Unsupported(format!("invalid thread id '{id}'; expected counter:actor"))
+            })?;
+            let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
+            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let thread = editor
+                .set_comment_resolved(human, thread_id, true, now_millis)
+                .map_err(|r| PdfError::Unsupported(r.because))?;
+            let bytes = editor.save(&file)?;
+            guard.write_adf(&bytes)?;
+            print_json(&serde_json::json!({
+                "output": output,
+                "bytes": bytes.len(),
+                "thread": thread,
+                "comments_revision": editor.comments_revision(),
+            }))
+        }
+        CommentCommands::Reopen { file, id, output } => {
+            let thread_id = comments::parse_id(&id).ok_or_else(|| {
+                PdfError::Unsupported(format!("invalid thread id '{id}'; expected counter:actor"))
+            })?;
+            let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
+            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let thread = editor
+                .set_comment_resolved(human, thread_id, false, now_millis)
+                .map_err(|r| PdfError::Unsupported(r.because))?;
+            let bytes = editor.save(&file)?;
+            guard.write_adf(&bytes)?;
+            print_json(&serde_json::json!({
+                "output": output,
+                "bytes": bytes.len(),
+                "thread": thread,
+                "comments_revision": editor.comments_revision(),
+            }))
+        }
+    }
 }
 
 #[cfg(feature = "cli")]

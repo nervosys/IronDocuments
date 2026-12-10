@@ -313,7 +313,8 @@ fn touch(id: NodeId, change: &Change) -> Option<Touch> {
         | Change::Proposal { .. }
         | Change::ProposalResolution { .. }
         | Change::Compaction { .. }
-        | Change::StyleBase { .. } => None,
+        | Change::StyleBase { .. }
+        | Change::Comment { .. } => None,
     }
 }
 

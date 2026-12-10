@@ -12,6 +12,7 @@ pub mod agent_ops;
 pub mod calc;
 pub mod cell_style;
 pub mod command;
+pub mod comments;
 pub mod compaction;
 pub mod container;
 pub mod crypt;
@@ -46,6 +47,7 @@ pub mod shading;
 pub mod sheet;
 pub mod sheet_edit;
 pub mod slides;
+pub mod sync;
 pub mod tables;
 pub mod templates;
 pub mod testing;
@@ -641,6 +643,8 @@ fn build_ontology_inner() -> serde_json::Value {
         "commands": [
             {"name":"templates","description":"List built-in agentic document, spreadsheet, presentation, and notebook templates with their typed parameter schemas and agent slot guidance.","usage":"irondoc templates [--format text|json]","parameters":[{"name":"--format","type":"enum","values":["text","json"],"default":"text","description":"Output format"}]},
             {"name":"new","description":"Instantiate a built-in template into a new native ADF file (create-only; never overwrites an existing file) and emit live doc_id, revision, and addressable slot coordinates.","usage":"irondoc new --template <ID> --output <PATH> [--param KEY=VALUE ...]","parameters":[{"name":"--template","type":"string","required":true,"description":"Template id from `irondoc templates`"},{"name":"--output","type":"string","required":true,"description":"New native ADF output path (must not already exist)"},{"name":"--param","type":"string","required":false,"description":"Repeatable KEY=VALUE parameter assignment"}]},
+            {"name":"merge","description":"Deterministically merge two native ADF replicas sharing the same doc_id lineage into a new create-only ADF file (ADF only), reporting added operations and any concurrent conflicts.","usage":"irondoc merge <OURS> <THEIRS> --output <PATH>","parameters":[{"name":"ours","type":"string","required":true,"description":"Path to local native ADF replica"},{"name":"theirs","type":"string","required":true,"description":"Path to remote native ADF replica with matching doc_id"},{"name":"--output","type":"string","required":true,"description":"New merged native ADF output path (must not already exist)"}]},
+            {"name":"comments","description":"List, add, reply to, resolve, or reopen anchored agentic comment threads stored in a native ADF document.","usage":"irondoc comments list <FILE> | irondoc comments add <FILE> --body text [--node COUNTER:ACTOR | --sheet N --range A1:B2] --output path | irondoc comments reply|resolve|reopen <FILE> <THREAD_ID> --output path","parameters":[{"name":"file","type":"string","required":true,"description":"Path to the document"},{"name":"--body","type":"string","required":false,"description":"Comment text (add/reply)"},{"name":"--output","type":"string","required":false,"description":"Native ADF output path (mutating subcommands)"}]},
             {"name":"create_notebook","description":"Create a blank notebook in a new ADF file (ADF 1.19).","usage":"irondoc create_notebook --output path [--title text]","parameters":[{"name":"--output","type":"string","required":true},{"name":"--title","type":"string","required":false,"default":"Untitled"}]},
             {"name":"get_notebook","description":"Read notebook sections and pages with their stable identities and revision.","usage":"irondoc get_notebook <FILE>","parameters":[{"name":"file","type":"string","required":true}]},
             {"name":"search_notebook","description":"Search titles, tags and blocks across all pages of a notebook.","usage":"irondoc search_notebook <FILE> <QUERY>","parameters":[{"name":"file","type":"string","required":true},{"name":"query","type":"string","required":true}]},

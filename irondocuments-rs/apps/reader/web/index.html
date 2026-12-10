@@ -404,6 +404,98 @@
     min-height: 36px; padding: 0 10px; border: 1px solid var(--border);
     border-radius: 8px; background: var(--raised); color: var(--text); font: inherit;
   }
+  .hunkSelector {
+    margin: 10px 0 6px; padding: 10px 12px; border: 1px solid var(--border);
+    border-radius: var(--radius-sm); background: var(--surface);
+  }
+  .hunkSelector legend {
+    font-size: 12px; font-weight: 700; color: var(--text-muted); padding: 0 4px;
+  }
+  .hunkItem {
+    display: flex !important; align-items: center; gap: 8px;
+    margin: 6px 0 !important; font-size: 13px !important; font-weight: 500 !important;
+    cursor: pointer;
+  }
+
+  /* --- Anchored Comments & Discussion Threads ------------------------------ */
+  #commentSection {
+    margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border);
+  }
+  .commentTopBar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 8px; margin-bottom: 10px;
+  }
+  .commentTopBar h3 {
+    margin: 0; font-size: 16px; letter-spacing: -0.015em;
+    display: inline-flex; align-items: center; gap: 8px;
+  }
+  #commentCount {
+    padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+    background: var(--panel); border: 1px solid var(--border); color: var(--text-muted);
+  }
+  .commentComposer {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius-md); padding: 12px 14px; margin-bottom: 12px;
+  }
+  .commentComposerRow {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px;
+  }
+  .commentComposerRow label {
+    display: inline-flex !important; align-items: center; gap: 6px;
+    margin: 0 !important; font-size: 12.5px !important;
+  }
+  #commentBody {
+    width: 100%; min-height: 64px; padding: 8px 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--raised); color: var(--text); font: 400 13.5px/1.45 system-ui, sans-serif;
+  }
+  #commentEmpty { color: var(--text-muted); font-size: 13.5px; margin: 6px 0; }
+  #commentList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+  .commentCard {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius-md); padding: 12px 14px;
+  }
+  .commentCard.status-open { border-left: 4px solid var(--accent); }
+  .commentCard.status-resolved { border-left: 4px solid var(--success); opacity: 0.88; }
+  .commentCard.status-orphaned { border-left: 4px solid var(--warn); }
+  .commentHeader {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 6px; margin-bottom: 8px;
+  }
+  .anchorBadge {
+    font: 600 11.5px/1.2 var(--mono); padding: 3px 8px; border-radius: 6px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text);
+  }
+  .statusPill {
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.03em;
+  }
+  .statusPill.status-open { background: var(--info-bg); color: var(--info); border: 1px solid var(--info-border); }
+  .statusPill.status-resolved { background: var(--success-bg); color: var(--success); border: 1px solid var(--success-border); }
+  .statusPill.status-orphaned { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }
+  .commentMessages { display: flex; flex-direction: column; gap: 8px; }
+  .commentMsg {
+    padding: 8px 10px; border-radius: 8px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .commentMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 4px; }
+  .agentTag, .taintTag, .proposalRefTag, .citeBadge, .mentionChip {
+    display: inline-block; padding: 1px 6px; border-radius: 6px;
+    font: 600 11px/1.3 var(--mono);
+  }
+  .agentTag { background: var(--info-bg); color: var(--info); border: 1px solid var(--info-border); }
+  .taintTag { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-border); }
+  .proposalRefTag { background: var(--panel); color: var(--text-muted); border: 1px solid var(--border); }
+  .mentionChip { background: var(--selection); color: var(--accent); font-weight: 700; }
+  .commentBody { margin: 0; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .commentCitations { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .citeBadge { background: var(--panel); border: 1px solid var(--border); color: var(--text-muted); }
+  .commentActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+  .commentActions input {
+    flex: 1 1 180px; min-height: 36px; padding: 0 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--raised); color: var(--text); font: 400 13.5px/1.3 system-ui, sans-serif;
+  }
 
   /* --- Spreadsheet Cell Editor & Grid -------------------------------------- */
   #cellEditor {
@@ -688,6 +780,35 @@
             <p id="proposalEmpty">No proposals. An agent can propose a change; it is not applied until you accept it.</p>
             <ol id="proposalList" aria-label="Proposed changes awaiting review"></ol>
           </section>
+          <section id="commentSection" aria-labelledby="commentHeading">
+            <div class="commentTopBar">
+              <h3 id="commentHeading">Anchored comments <span id="commentCount">0</span></h3>
+              <label>Filter
+                <select id="commentFilter" aria-label="Filter comment threads">
+                  <option value="all">All threads</option>
+                  <option value="open">Open</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="orphaned">Orphaned</option>
+                </select>
+              </label>
+            </div>
+            <div class="commentComposer">
+              <div class="commentComposerRow">
+                <label>Anchor
+                  <select id="commentAnchorMode" aria-label="Comment anchor">
+                    <option value="document">Whole document</option>
+                    <option value="block">Selected block</option>
+                  </select>
+                </label>
+              </div>
+              <textarea id="commentBody" aria-label="New comment" placeholder="Add a review note, @mention an agent or reviewer…"></textarea>
+              <div class="editActions">
+                <button id="commentPost" type="button" class="btn-primary">Post comment</button>
+              </div>
+            </div>
+            <p id="commentEmpty">No comment threads yet. Comments live in the ADF log without invalidating active revisions.</p>
+            <ol id="commentList" aria-label="Anchored comment threads"></ol>
+          </section>
         </div>
       </div>
     </section>
@@ -752,6 +873,7 @@ import { ExportPanel } from "./export.js";
 import { WorkbookEditor } from "./workbook-editor.js";
 import { BlockEditor, compactionCopy, compactionSummary, COMPACT_CONFIRM } from "./editor.js";
 import { ProposalQueue } from "./proposals.js";
+import { CommentPanel } from "./comments.js";
 import { Autosave } from "./autosave.js";
 import { TemplateGallery } from "./templates.js";
 
@@ -763,7 +885,7 @@ const position = document.getElementById("position");
 const proposalBadge = document.getElementById("proposalBadge");
 
 let reader, zoom = 1;
-let blockEditor, workbookEditor, exportPanel, proposalQueue, templateGallery;
+let blockEditor, workbookEditor, exportPanel, proposalQueue, commentPanel, templateGallery;
 const hasDrafts = () => blockEditor?.hasDraft() || workbookEditor?.hasDraft();
 
 // Manual light/dark override without altering OS media-query default behavior.
@@ -1084,7 +1206,7 @@ const dispatch = (action, params = {}, user = false) => {
   const result = JSON.parse(user ? reader.execute_user(action, JSON.stringify(params)) : reader.execute(action, JSON.stringify(params)));
   if (!result.error) {
     if (["create", "create_from_template", "open", "open_bytes", "restore_recovery"].includes(action)) {
-      blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); detachTarget();
+      blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); commentPanel?.reset(); detachTarget();
       if (proposalBadge) { proposalBadge.textContent = "0"; proposalBadge.hidden = true; }
     }
     if (action === "acknowledge_save" && result.acknowledged && !result.dirty) retireRecovery();
@@ -1098,18 +1220,30 @@ const dispatch = (action, params = {}, user = false) => {
 const act = (action, params = {}) => dispatch(action, params);
 const actUser = (action, params = {}) => dispatch(action, params, true);
 
+commentPanel = new CommentPanel({
+  act: actUser,
+  status,
+  getSelectedNode: () => {
+    const raw = document.getElementById("editTarget")?.value;
+    if (!raw || raw === "null" || raw.startsWith("section:")) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return typeof parsed?.counter === "number" && typeof parsed?.actor === "number" ? parsed : null;
+    } catch { return null; }
+  },
+});
 proposalQueue = new ProposalQueue({
   act: actUser,
   render,
   status,
-  onChange: () => blockEditor.refresh(),
+  onChange: () => { blockEditor.refresh(); commentPanel.refresh(); },
   onCountChange: (pending) => {
     if (!proposalBadge) return;
     proposalBadge.textContent = String(pending);
     proposalBadge.hidden = pending === 0;
   },
 });
-blockEditor = new BlockEditor({ act: actUser, render, status, hasOtherDraft: () => workbookEditor?.hasDraft(), onHistory: () => workbookEditor?.view && workbookEditor.refresh(), onRefresh: () => proposalQueue.refresh() });
+blockEditor = new BlockEditor({ act: actUser, render, status, hasOtherDraft: () => workbookEditor?.hasDraft(), onHistory: () => workbookEditor?.view && workbookEditor.refresh(), onRefresh: () => { proposalQueue.refresh(); commentPanel.refresh(); } });
 workbookEditor = new WorkbookEditor({ act: actUser, render, status });
 exportPanel = new ExportPanel({ act: actUser, status, hasDrafts });
 templateGallery = new TemplateGallery({
@@ -1238,7 +1372,7 @@ async function openFile(file, handle = null) {
   const refusedWhileDirty = reader.is_dirty();
   const info = JSON.parse(reader.open(bytes));
   if (info.ok) {
-    blockEditor.reset(); workbookEditor.reset(); exportPanel.reset();
+    blockEditor.reset(); workbookEditor.reset(); exportPanel.reset(); commentPanel.reset();
     if (proposalBadge) { proposalBadge.textContent = "0"; proposalBadge.hidden = true; }
     clearDelivery();
     clearRecovery();

@@ -104,7 +104,8 @@ const LINK: &str = "needs inline links in prose (gap 13, R4)";
 const HEADER: &str = "needs header and footer fields (gap 8, R4)";
 const TEXT: &str = "needs a text insert command (R1)";
 const SHAPE: &str = "needs a positioned shape model (gap 9, R7)";
-const COMMENT: &str = "needs a comment model (gap 5, R3)";
+const COMMENT: &str =
+    "comments are append-only; resolve threads instead of hard-deleting (ADF 1.21)";
 const FOOTNOTE: &str = "the DOCX writer refuses footnotes (R4)";
 const LAYOUT: &str = "needs page setup fields (gap 8, R5)";
 const SPELL: &str = "needs a spellcheck engine (Q3, R3)";
@@ -695,7 +696,7 @@ pub const RIBBON: &[RibbonGroup] = &[
                 "Comment",
                 "Ctrl+Alt+M",
                 G::Comment,
-                plan("add_comment", COMMENT),
+                act("add_comment"),
             ),
             b(
                 "doc_footnote",
@@ -868,7 +869,7 @@ pub const RIBBON: &[RibbonGroup] = &[
                 "New comment",
                 "Ctrl+Alt+M",
                 G::Comment,
-                plan("add_comment", COMMENT),
+                act("add_comment"),
             ),
             b(
                 "doc_delete_comment",
@@ -882,14 +883,14 @@ pub const RIBBON: &[RibbonGroup] = &[
                 "Previous",
                 "",
                 G::Generic,
-                plan("list_comments", COMMENT),
+                act("list_comments"),
             ),
             b(
                 "doc_next_comment",
                 "Next",
                 "",
                 G::Generic,
-                plan("list_comments", COMMENT),
+                act("list_comments"),
             ),
         ],
     },
@@ -1550,7 +1551,7 @@ pub const RIBBON: &[RibbonGroup] = &[
                 "Note",
                 "Shift+F2",
                 G::Comment,
-                plan("add_comment", COMMENT),
+                act("add_comment"),
             ),
             b(
                 "cell_symbol",
@@ -1758,13 +1759,7 @@ pub const RIBBON: &[RibbonGroup] = &[
         tab: "Review",
         name: "Notes and protection",
         buttons: &[
-            b(
-                "cell_notes",
-                "Notes",
-                "",
-                G::Comment,
-                plan("add_comment", COMMENT),
-            ),
+            b("cell_notes", "Notes", "", G::Comment, act("add_comment")),
             b(
                 "cell_protect",
                 "Protect sheet",
@@ -2179,7 +2174,7 @@ pub const RIBBON: &[RibbonGroup] = &[
                 "Comment",
                 "Ctrl+Alt+M",
                 G::Comment,
-                plan("add_comment", COMMENT),
+                act("add_comment"),
             ),
             b(
                 "slide_notes",

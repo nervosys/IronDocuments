@@ -99,6 +99,10 @@ pub struct Acceptance {
     pub proposal: NodeId,
     pub transaction: Option<NodeId>,
     pub changes: ChangeSet,
+    /// When only a subset of commands from the proposal was accepted, lists
+    /// the zero-based indices that were committed. Omitted on full acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_commands: Option<Vec<usize>>,
 }
 
 fn refuse(because: &str) -> Refusal {
@@ -460,6 +464,119 @@ pub fn accept(
         proposal: id,
         transaction,
         changes,
+        accepted_commands: None,
+    })
+}
+
+/// Apply a human-selected subset of commands from a pending proposal in one
+/// atomic reviewer-attributed transaction. Refuses stale proposals, invalid
+/// indices, or empty selections.
+pub fn accept_subset(
+    log: &mut OpLog,
+    workbook: Option<&mut Workbook>,
+    reviewer: Actor,
+    authority: EditAuthority,
+    id: NodeId,
+    selected_commands: &[usize],
+    timestamp: u64,
+) -> Result<Acceptance, Refusal> {
+    let view = open_view(log, id)?;
+    check_reviewer(&reviewer, authority, &view)?;
+    match view.state {
+        State::Pending => {}
+        State::Stale => {
+            return Err(refuse(&format!(
+                "proposal {} is stale: the document changed after it was proposed; preview and propose again",
+                label(id)
+            )));
+        }
+        other => {
+            return Err(refuse(&format!(
+                "proposal {} is already {}",
+                label(id),
+                match other {
+                    State::Accepted => "accepted",
+                    State::Rejected => "rejected",
+                    _ => "withdrawn",
+                }
+            )));
+        }
+    }
+    if selected_commands.is_empty() {
+        return Err(refuse(
+            "selective acceptance requires at least one command index",
+        ));
+    }
+    let mut indices = std::collections::BTreeSet::new();
+    for &idx in selected_commands {
+        if idx >= view.commands.len() {
+            return Err(refuse(&format!(
+                "command index {idx} is out of bounds for proposal {} ({} command(s))",
+                label(id),
+                view.commands.len()
+            )));
+        }
+        indices.insert(idx);
+    }
+    if indices.len() == view.commands.len() {
+        return accept(log, workbook, reviewer, authority, id, timestamp);
+    }
+
+    let recorded = preview_digest(&preview_as_proposed(log, workbook.as_deref(), id)?);
+    let expected = match proposal_op(log, id).map(|op| &op.change) {
+        Some(Change::Proposal { preview_digest, .. }) => *preview_digest,
+        _ => return Err(refuse("no proposal has that id")),
+    };
+    if recorded != expected {
+        return Err(refuse(&format!(
+            "proposal {} no longer previews the changes it was made with; withdraw it and propose again",
+            label(id)
+        )));
+    }
+
+    let chosen_indices: Vec<usize> = indices.into_iter().collect();
+    let chosen: Vec<Command> = chosen_indices
+        .iter()
+        .map(|&idx| view.commands[idx].clone())
+        .collect();
+    let rationale = Some(format!(
+        "Selective acceptance of proposal {} ({}/{} commands)",
+        label(id),
+        chosen.len(),
+        view.commands.len()
+    ));
+
+    let transaction = Transaction {
+        idempotency_key: None,
+        actor: reviewer.id,
+        base_revision: view.base_revision,
+        coalesce: None,
+        rationale,
+        timestamp,
+        commands: chosen,
+    };
+    let mut staged = command::stage(
+        log,
+        workbook.as_deref(),
+        reviewer.clone(),
+        authority,
+        transaction,
+    )?;
+    let transaction = staged.receipt.transaction;
+    staged.log.push(
+        reviewer.id,
+        timestamp,
+        Change::ProposalResolution {
+            proposal: id,
+            outcome: ProposalOutcome::Accepted { transaction },
+        },
+    );
+    let changes = staged.commit(log, workbook);
+    Ok(Acceptance {
+        proposal: id,
+        transaction,
+        changes,
+        accepted_commands: Some(chosen_indices),
     })
 }
 

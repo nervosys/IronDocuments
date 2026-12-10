@@ -458,6 +458,7 @@ fn kept_operations(
             Change::Transaction { .. } => kept_transactions.contains(&op.id),
             Change::Proposal { .. }
             | Change::ProposalResolution { .. }
+            | Change::Comment { .. }
             | Change::Compaction { .. }
             // The style base marker names the styles chunks of the file it sits
             // in. It is kept whatever its age, and `build` rewrites it from the

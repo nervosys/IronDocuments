@@ -358,6 +358,7 @@ pub fn preview_stored(
         actor: view.proposer,
         base_revision: command::revision(log),
         coalesce: None,
+        rationale: None,
         timestamp: 0,
         commands: view.commands,
     };
@@ -434,6 +435,7 @@ pub fn accept(
         actor: reviewer.id,
         base_revision: view.base_revision,
         coalesce: None,
+        rationale: None,
         timestamp,
         commands: view.commands,
     };
@@ -479,6 +481,7 @@ fn preview_as_proposed(
         actor: view.proposer,
         base_revision: view.base_revision,
         coalesce: None,
+        rationale: None,
         timestamp: 0,
         commands: view.commands,
     };

@@ -2,7 +2,7 @@
 
 # IronDocuments — Path to Completion
 
-Updated: 2026-12-03
+Updated: 2026-12-09
 
 This is the **execution order** for finishing the product. It does not replace
 the two detailed plans; it sequences them and adds the missing first step.
@@ -117,7 +117,15 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
 - [ ] `src/id.rs` with `NodeId`; consume `materialize_with_ids` in the model.
 - [ ] IDs on sections, nested blocks, tables, assets, slides, shapes, sheets, rows, columns.
 - [ ] Reordering and row/column insertion keep references to existing objects.
-- [ ] Scope ids to document lineage so copies cannot verify each other's citations.
+- [x] Scope ids to document lineage so copies cannot verify each other's citations.
+      *Met (2026-12-09):* `AdfDoc::doc_id_hex()`, `Editor::doc_id()`, and `Session::doc_id()`
+      expose the 16-byte ADF lineage ID (32-char lowercase hex). `agent_ops::verify_node_for_doc`,
+      `NodeVerifier::verify_for_doc`, `Editor::verify_node`, `Session::verify_node_for_doc`,
+      CLI `verify --doc-id <HEX>`, MCP `verify {doc_id}`, and Reader `verify {doc_id}` all refuse
+      cross-document citations with `"citation lineage mismatch"` when the lineage ID disagrees.
+      Tests: `tests/stage2_runtime.rs` (`doc_lineage_scoping_and_original_import_node_evidence`),
+      `apps/reader/src/session.rs` (`reader_first_save_of_non_adf_preserves_original_snapshot_and_provenance`).
+      Remaining: callers that omit `doc_id` keep legacy unscoped verification for compatibility.
 - [ ] Version the ADF encoding; deterministic migration for older files, tested
       against saved fixtures.
 - [ ] Migrate chunks, provenance and reader selections off positions.
@@ -195,8 +203,28 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       `order` share the same RGA routine. The equivalence is checked against a
       per-section reference over random multi-section logs, and across an encode and
       parse (`src/adf/oplog.rs`, `section_index_tests`). No timing is recorded.
-- [ ] Idempotency keys, cancellation, transaction cause/rationale.
-- [ ] Changed ids, invalidated layout/index regions and recalc effects in receipts.
+      *Partial (2026-12-09), nested prose & inline style commands:* targeted undoable commands
+      `edit_table_cell`, `insert_table_row`, `delete_table_row`, `edit_list_item`, `insert_list_item`,
+      `delete_list_item`, `edit_nested_block` (`Quote`/`Frame`), `edit_inline_run`, and `set_block_style`
+      apply as `Change::Replace` with no ADF wire bump, preserving spans, sibling children, frame
+      geometry, undo/redo, conflict detection, and proposals (`tests/stage2_runtime.rs`).
+      Remaining: comments, binary asset commands, and prose/workbook metadata commands.
+- [x] Idempotency keys, cancellation, transaction cause/rationale.
+      *Met (2026-12-09):* durable actor-scoped idempotency keys (`TRANSACTION_PROTOCOL.md`);
+      cooperative `CancelToken` across `execute_cancellable`, `execute_with_workbook_cancellable`,
+      `preview_cancellable`, `Editor::execute_cancellable`, `Editor::preview_cancellable`, and
+      `calc::recalculate_cancellable` with atomic zero-mutation abort (`CANCELLED_REFUSAL`);
+      optional `rationale` (`"cause"` alias in request JSON, up to 4096 UTF-8 bytes) persisted on
+      `history::Entry`, fingerprinted in keyed retries when present, echoed in `ChangeSet` and
+      `history::Item`, and accepted across Library, CLI (`transaction --rationale` / `style --rationale`),
+      MCP, and Reader (`tests/stage2_runtime.rs`).
+- [x] Changed ids, invalidated layout/index regions and recalc effects in receipts.
+      *Met (2026-12-09):* `ChangeSet` reports `changed_nodes`, `changed_cells`, `invalidated`
+      (`Invalidation { sections, sheets, slides, pages, layout, index, workbook_structure }`, omitted on
+      no-op/replayed retries), and structured `recalc` (`RecalcEffects { evaluated, changed_cells,
+      cycles, unparsed, unsupported }` when `Command::Recalculate` ran). Style-only edits (`set_block_style`,
+      style-only `edit_inline_run`, `place_frame`) set `layout: true, index: false`; PDF overlay edits
+      name only `pages` (`tests/stage2_runtime.rs`).
 - [x] Prove CLI, MCP, reader and web produce equivalent semantic results for the
       same actor, base revision and commands (cross-surface test).
       *Done (2026-11-04):* receipts, the complete revision token after every
@@ -249,8 +277,25 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       offers **Recover…** (browser) or `r` (desktop), through the `recover_file` action. The
       recovered file is written beside the damaged one, create-only, or downloaded in the
       browser. Tested by the reader unit tests and `web/test-autosave.mjs`.
-- [ ] Rebuild or incrementally patch retrieval index, provenance, cached geometry after edits.
-- [ ] Original-import evidence kept; edited nodes keep identity but are distinguishable.
+- [x] Rebuild or incrementally patch retrieval index, provenance, cached geometry after edits.
+      *Met (2026-12-09):* `AdfDoc::index_matches_content` now detects `SheetStructure`,
+      `SlideStructure`, and `NotebookStructure`, and `AdfDoc::to_semantic()` replays slide edits so
+      `AdfDoc::search` stays current across sheet/slide mutations (`tests/stage2_runtime.rs`).
+      Reader `Session` maintains a cached per-section `LiveSearchIndex` patched incrementally from
+      `ChangeSet::invalidated` (skipping re-index on style/layout-only edits and re-indexing only
+      invalidated prose sections), performs selective PDF page-texture invalidation and skips layout
+      rebuilds when `!invalidated.layout`, verifies nodes in memory via `NodeVerifier::open_with_live_log`
+      without re-serializing the archive, and preserves original import snapshots + provenance on
+      first save of non-ADF imports (`apps/reader/src/session.rs`). Limits: non-PDF layout edits still
+      re-typeset the document via `Document::replace_semantic`, and persisted ADF index chunks stay
+      snapshot-time until `compaction::compact`.
+- [x] Original-import evidence kept; edited nodes keep identity but are distinguishable.
+      *Met (2026-12-09):* import snapshots and `ProvenanceTable` remain untouched across saves on both
+      `Editor::save` and Reader `Session::save`. `agent_ops::node_evidence`, `NodeVerifier::evidence`,
+      `Editor::node_evidence`, and `Session::node_evidence` return `doc_id`, live/deleted status,
+      `edited_since_import`, `original_import` (`import_block`, `source_page`, `authored_here`,
+      `import_hash`, `import_text` — retained even for deleted imported nodes), `current_text`,
+      last-editor `attribution`, and `edit_ops` (`tests/stage2_runtime.rs`, `apps/reader/src/session.rs`).
 - [x] Undo coalescing (typing units), selective rollback with conflict detection. A transaction
       with `coalesce: {group}` joins the previous edit by the same actor on the same block or cell
       when it is within 1500 ms of the caller's timestamps and nothing else touched that target in

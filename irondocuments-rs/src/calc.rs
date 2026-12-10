@@ -856,12 +856,27 @@ type Write = (usize, u32, u32, Value);
 /// Recompute every formula, reporting what it found and returning the values
 /// that a recalculation should write. [`check`] keeps only the report.
 fn survey(workbook: &Workbook) -> (RecalcReport, Vec<Write>) {
+    survey_cancellable(workbook, None).expect("uncancellable survey always completes")
+}
+
+/// Cooperative-cancellation variant of [`survey`]. Returns `None` if `cancel`
+/// is signalled before evaluation completes.
+fn survey_cancellable(
+    workbook: &Workbook,
+    cancel: Option<&crate::command::CancelToken>,
+) -> Option<(RecalcReport, Vec<Write>)> {
     let mut engine = Engine::new(workbook);
     let mut report = RecalcReport::default();
     let mut writes = Vec::new();
 
     for (index, sheet) in workbook.sheets.iter().enumerate() {
+        if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+            return None;
+        }
         for cell in sheet.formulas() {
+            if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+                return None;
+            }
             let address = (index, cell.row, cell.column);
             let computed = engine.value_of(address);
             report.evaluated += 1;
@@ -903,7 +918,7 @@ fn survey(workbook: &Workbook) -> (RecalcReport, Vec<Write>) {
         }
     }
 
-    (report, writes)
+    Some((report, writes))
 }
 
 /// Recompute every formula and write the results into the workbook.
@@ -913,7 +928,19 @@ fn survey(workbook: &Workbook) -> (RecalcReport, Vec<Write>) {
 /// and a zero or an error would be an invention. The exception is an
 /// unsupported cell with nothing stored, which takes `#NAME?`.
 pub fn recalculate(workbook: &mut Workbook) -> RecalcReport {
-    let (report, writes) = survey(workbook);
+    recalculate_cancellable(workbook, None).expect("uncancellable recalculate always completes")
+}
+
+/// Recompute every formula with cooperative cancellation. If `cancel` is
+/// triggered before completion, returns `None` and leaves `workbook` unchanged.
+pub fn recalculate_cancellable(
+    workbook: &mut Workbook,
+    cancel: Option<&crate::command::CancelToken>,
+) -> Option<RecalcReport> {
+    let (report, writes) = survey_cancellable(workbook, cancel)?;
+    if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+        return None;
+    }
     let updates: HashMap<Address, Value> = writes
         .into_iter()
         .map(|(index, row, column, value)| ((index, row, column), value))
@@ -929,7 +956,7 @@ pub fn recalculate(workbook: &mut Workbook) -> RecalcReport {
             }
         }
     }
-    report
+    Some(report)
 }
 
 /// Whether a function is implemented. Every other name answers `#NAME?` and is

@@ -100,6 +100,8 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
         }
     }
     // A presentation's slides are recorded so slide edits replay over them.
+    // For ADF files, read the raw snapshot sections (just like notebooks above)
+    // because `Document::open` already replayed `SlideStructure` into `semantic`.
     if prose
         && let Some(semantic) = &semantic
         && !semantic.sections.is_empty()
@@ -108,9 +110,17 @@ pub fn load_log(bytes: &[u8], document: &Document) -> Result<OpLog, PdfError> {
             .iter()
             .all(|s| s.kind == crate::doc::SectionKind::Slide)
     {
+        let raw_slides = match &adf {
+            Some(adf) => Some(
+                (0..adf.section_count() as u32)
+                    .map(|id| adf.section(id))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            None => None,
+        };
+        let base_sections = raw_slides.as_deref().unwrap_or(&semantic.sections);
         log.set_slide_base(
-            semantic
-                .sections
+            base_sections
                 .iter()
                 .map(|section| {
                     let mut notes = String::new();
@@ -185,6 +195,36 @@ impl Editor {
         command::revision(&self.log)
     }
 
+    /// Document lineage ID (32-character lowercase hex) when opened from ADF.
+    pub fn doc_id(&self) -> Option<String> {
+        AdfDoc::open(self.document.data())
+            .ok()
+            .map(|adf| adf.doc_id_hex())
+    }
+
+    /// Verify a quotation against a live node in memory (including unsaved edits),
+    /// optionally enforcing document lineage matching via `expected_doc_id`.
+    pub fn verify_node(
+        &self,
+        text: &str,
+        node: NodeId,
+        expected_doc_id: Option<&str>,
+    ) -> Result<serde_json::Value, PdfError> {
+        let mut verifier =
+            crate::agent_ops::NodeVerifier::open_with_live_log(self.document.data(), &self.log)?;
+        match expected_doc_id {
+            Some(doc_id) => verifier.verify_for_doc(doc_id, text, node),
+            None => verifier.verify(text, node),
+        }
+    }
+
+    /// Inspect original-import evidence alongside live state and attribution
+    /// for one node in memory (including unsaved edits).
+    pub fn node_evidence(&self, node: NodeId) -> Result<serde_json::Value, PdfError> {
+        crate::agent_ops::NodeVerifier::open_with_live_log(self.document.data(), &self.log)?
+            .evidence(node)
+    }
+
     pub fn state(&self) -> serde_json::Value {
         let mut state = self.state_without_workbook();
         if let Some(workbook) = self.state_workbook() {
@@ -253,12 +293,22 @@ impl Editor {
         authority: EditAuthority,
         transaction: Transaction,
     ) -> Result<Preview, Refusal> {
-        command::preview(
+        self.preview_cancellable(actor, authority, transaction, None)
+    }
+    pub fn preview_cancellable(
+        &self,
+        actor: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+        cancel: Option<&command::CancelToken>,
+    ) -> Result<Preview, Refusal> {
+        command::preview_cancellable(
             &self.log,
             self.workbook.as_ref(),
             actor,
             authority,
             transaction,
+            cancel,
         )
     }
     pub fn execute(
@@ -266,6 +316,15 @@ impl Editor {
         actor: Actor,
         authority: EditAuthority,
         transaction: Transaction,
+    ) -> Result<ChangeSet, Refusal> {
+        self.execute_cancellable(actor, authority, transaction, None)
+    }
+    pub fn execute_cancellable(
+        &mut self,
+        actor: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+        cancel: Option<&command::CancelToken>,
     ) -> Result<ChangeSet, Refusal> {
         if actor.is_agent {
             if self.log.notebook_base().is_some() {
@@ -279,12 +338,13 @@ impl Editor {
                 });
             }
         }
-        command::execute_with_workbook(
+        command::execute_with_workbook_cancellable(
             &mut self.log,
             self.workbook.as_mut(),
             actor,
             authority,
             transaction,
+            cancel,
         )
     }
     /// Record a proposal for review. Applies nothing, and the proposer's
@@ -460,6 +520,7 @@ impl Editor {
                 after,
                 retry: None,
                 coalesce: None,
+                rationale: None,
             };
             self.log
                 .push(actor.id, *timestamp, Change::Transaction { entry });
@@ -510,8 +571,24 @@ pub fn request(
             })
         })
         .transpose()?;
+    let parse_text = |key: &str| -> Result<Option<String>, Refusal> {
+        match value.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(refuse(&format!("{key} must be a string"))),
+        }
+    };
+    let rationale = match (parse_text("rationale")?, parse_text("cause")?) {
+        (Some(r), Some(c)) if r != c => {
+            return Err(refuse("rationale and cause disagree; supply only one"));
+        }
+        (Some(r), _) => Some(r),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    };
     Ok(Transaction {
         coalesce,
+        rationale,
         idempotency_key: value
             .get("idempotency_key")
             .map(|value| {

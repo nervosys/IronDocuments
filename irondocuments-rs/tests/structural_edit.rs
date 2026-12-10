@@ -44,6 +44,7 @@ fn run(editor: &mut Editor, commands: Vec<Command>) -> irondocuments::command::C
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
                 coalesce: None,
+                rationale: None,
                 timestamp: 1,
                 commands,
             },
@@ -204,6 +205,7 @@ fn a_later_edit_blocks_undo_of_a_structural_edit() {
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
                 coalesce: None,
+                rationale: None,
                 timestamp: 2,
                 commands: vec![Command::Undo {
                     transaction: receipt.transaction.unwrap(),
@@ -235,6 +237,7 @@ fn out_of_bounds_edits_are_refused() {
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
                 coalesce: None,
+                rationale: None,
                 timestamp: 1,
                 commands: vec![Command::StructuralEdit {
                     restore_looks: Vec::new(),

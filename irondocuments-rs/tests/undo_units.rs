@@ -680,6 +680,7 @@ fn set_cell(
             group: group.into(),
             window_ms: None,
         }),
+        rationale: None,
         timestamp,
         commands: vec![Command::SetCell {
             sheet: 0,

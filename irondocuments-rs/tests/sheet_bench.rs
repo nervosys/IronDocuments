@@ -219,6 +219,7 @@ fn replay_of_scattered_edits() {
                     actor: editing::AGENT_ACTOR,
                     base_revision: revision,
                     coalesce: None,
+                    rationale: None,
                     timestamp: batch + 1,
                     commands,
                 },
@@ -344,6 +345,7 @@ fn measure_cell_transactions(
             actor: actor.id,
             base_revision: revision,
             coalesce: None,
+            rationale: None,
             timestamp: index as u64 + 1,
             commands: vec![Command::SetCell {
                 sheet: 0,

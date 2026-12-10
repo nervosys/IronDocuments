@@ -711,7 +711,12 @@ pub(crate) fn execute_as(
                     "verify requires a 'node' object, {\"counter\": n, \"actor\": n}, as search returns it",
                 );
             };
-            match session.verify_node(text, node) {
+            let verdict = match params.get("doc_id") {
+                None | Some(Value::Null) => session.verify_node(text, node),
+                Some(Value::String(doc_id)) => session.verify_node_for_doc(doc_id, text, node),
+                Some(_) => return error("verify 'doc_id' must be a 32-character hex string"),
+            };
+            match verdict {
                 Ok(verdict) => verdict,
                 Err(why) => error(&why.to_string()),
             }

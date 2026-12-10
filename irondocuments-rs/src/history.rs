@@ -49,6 +49,10 @@ pub struct Entry {
     pub retry: Option<Box<Retry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coalesce: Option<Grouping>,
+    /// Optional caller-supplied cause / rationale recorded on the transaction.
+    /// Absent for transactions without one so existing wire bytes stay unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
     pub operations: Vec<NodeId>,
     pub undo: Vec<Command>,
     pub redo: Vec<Command>,
@@ -81,6 +85,9 @@ pub struct Item {
     /// The undo unit this edit belongs to, when it was coalesced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<NodeId>,
+    /// Caller-supplied cause / rationale, when provided on the transaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 
 pub fn items(log: &OpLog) -> Vec<Item> {
@@ -129,6 +136,7 @@ pub fn items(log: &OpLog) -> Vec<Item> {
                 operations: entry.operations.clone(),
                 active: latest_action.is_none_or(|(_, redo)| *redo),
                 unit,
+                rationale: entry.rationale.clone(),
             }
         })
         .collect()
@@ -318,6 +326,15 @@ fn command_touch(command: &Command) -> Option<Touch> {
         Command::ReplaceBlock { target, .. }
         | Command::SetNoteTask { target, .. }
         | Command::PlaceFrame { target, .. }
+        | Command::EditTableCell { target, .. }
+        | Command::InsertTableRow { target, .. }
+        | Command::DeleteTableRow { target, .. }
+        | Command::EditListItem { target, .. }
+        | Command::InsertListItem { target, .. }
+        | Command::DeleteListItem { target, .. }
+        | Command::EditNestedBlock { target, .. }
+        | Command::EditInlineRun { target, .. }
+        | Command::SetBlockStyle { target, .. }
         | Command::DeleteBlock { target }
         | Command::RestoreBlock { target } => Some(Touch::Block(*target)),
         Command::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
@@ -1095,6 +1112,7 @@ mod item_tests {
                     entry: Entry {
                         retry: None,
                         coalesce,
+                        rationale: None,
                         operations: Vec::new(),
                         undo: Vec::new(),
                         redo: Vec::new(),

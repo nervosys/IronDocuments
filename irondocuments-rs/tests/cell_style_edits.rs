@@ -88,6 +88,7 @@ fn run(editor: &mut Editor, commands: Vec<Command>) -> irondocuments::command::C
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
                 coalesce: None,
+                rationale: None,
                 timestamp: 1,
                 commands,
             },

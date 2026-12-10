@@ -566,6 +566,7 @@ fn proposal_on(replica: &mut OpLog, actor: u64, text: &str) -> NodeId {
         actor,
         base_revision: revision,
         coalesce: None,
+        rationale: None,
         timestamp: 10,
         commands: vec![Command::InsertBlock {
             after: None,

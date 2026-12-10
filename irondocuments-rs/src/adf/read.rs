@@ -202,6 +202,16 @@ impl<'a> AdfDoc<'a> {
         self.header.doc_id
     }
 
+    /// Lowercase 32-character hex representation of this document's lineage ID.
+    pub fn doc_id_hex(&self) -> String {
+        let mut out = String::with_capacity(32);
+        for byte in self.header.doc_id {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    }
+
     pub fn chunks(&self) -> &[ChunkEntry] {
         &self.entries
     }
@@ -613,12 +623,16 @@ impl<'a> AdfDoc<'a> {
                         | super::oplog::Change::ClearCell { .. }
                         | super::oplog::Change::Structure { .. }
                         | super::oplog::Change::MergeCells { .. }
+                        | super::oplog::Change::SheetStructure { .. }
                         | super::oplog::Change::SetStyle { .. }
                 )
             }));
         }
         if log.is_empty() || self.profile() != Profile::Document {
             return Ok(true);
+        }
+        if log.has_slide_structure() || log.has_notebook_structure() {
+            return Ok(false);
         }
         let encode = |blocks: &[crate::doc::Block]| {
             serde_json::to_vec(blocks)
@@ -700,6 +714,68 @@ impl<'a> AdfDoc<'a> {
             return Err(AdfError::Malformed("notebook edit without a notebook"));
         }
         if !log.is_empty() && self.profile() == Profile::Document {
+            if !document.sections.is_empty()
+                && document
+                    .sections
+                    .iter()
+                    .all(|s| s.kind == crate::doc::SectionKind::Slide)
+                && log.has_slide_structure()
+            {
+                let mut slide_log = log;
+                slide_log.set_slide_base(
+                    document
+                        .sections
+                        .iter()
+                        .map(|section| {
+                            let mut notes = String::new();
+                            for block in &section.notes {
+                                crate::doc::block_text_into(block, &mut notes);
+                            }
+                            crate::slides::SlideMeta {
+                                title: section.title.clone(),
+                                notes: notes.trim().to_string(),
+                            }
+                        })
+                        .collect(),
+                );
+                let mut blocks: std::collections::HashMap<u32, Vec<crate::doc::Block>> = slide_log
+                    .sections_with_ids()
+                    .into_iter()
+                    .map(|(section, list)| {
+                        (section, list.into_iter().map(|(_, block)| block).collect())
+                    })
+                    .collect();
+                let template = document.sections.first().cloned().unwrap_or_default();
+                let mut originals: Vec<Option<Section>> =
+                    document.sections.drain(..).map(Some).collect();
+                document.sections = slide_log
+                    .slides()
+                    .into_iter()
+                    .map(|slide| {
+                        let mut section = originals
+                            .get_mut(slide.id as usize)
+                            .and_then(Option::take)
+                            .unwrap_or_else(|| Section {
+                                blocks: Vec::new(),
+                                notes: Vec::new(),
+                                title: None,
+                                ..template.clone()
+                            });
+                        if let Some(list) = blocks.remove(&slide.id) {
+                            section.blocks = list;
+                        }
+                        section.title = slide.title;
+                        section.notes = slide
+                            .notes
+                            .lines()
+                            .filter(|line| !line.trim().is_empty())
+                            .map(crate::doc::Block::paragraph)
+                            .collect();
+                        section
+                    })
+                    .collect();
+                return Ok(document);
+            }
             for (section, live) in log.sections_with_ids() {
                 let blocks: Vec<crate::doc::Block> =
                     live.into_iter().map(|(_, block)| block).collect();

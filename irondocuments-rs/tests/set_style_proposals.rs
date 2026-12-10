@@ -116,6 +116,7 @@ fn request(editor: &Editor, actor: u64, timestamp: u64, commands: Vec<Command>) 
         actor,
         base_revision: serde_json::from_value(editor.state()["revision"].clone()).unwrap(),
         coalesce: None,
+        rationale: None,
         timestamp,
         commands,
     }

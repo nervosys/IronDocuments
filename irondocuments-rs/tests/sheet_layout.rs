@@ -51,6 +51,7 @@ fn attempt(editor: &mut Editor, commands: Vec<Command>) -> Result<Option<NodeId>
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
                 coalesce: None,
+                rationale: None,
                 timestamp: 1,
                 commands,
             },

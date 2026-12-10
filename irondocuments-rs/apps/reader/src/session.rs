@@ -92,6 +92,27 @@ pub struct ProseSection {
 /// shown in a bigger window is a different set of textures.
 type TextureKey = (usize, usize);
 
+/// Cached per-section entry for incremental live search after edits.
+#[derive(Debug, Clone)]
+struct IndexedBlock {
+    block: u32,
+    node: Option<OpId>,
+    page: usize,
+    text: String,
+    lower: String,
+}
+
+/// Incrementally patched in-memory search index for an open [`Session`].
+///
+/// Built lazily on first search and patched per invalidated prose section on
+/// edits so untouched sections are not re-walked.
+#[derive(Default)]
+struct LiveSearchIndex {
+    initialized: bool,
+    dirty_sections: std::collections::BTreeSet<u32>,
+    sections: std::collections::BTreeMap<u32, Vec<IndexedBlock>>,
+}
+
 pub struct Session {
     document: Document,
     /// The document's own embedded fonts, so text is drawn with the glyphs
@@ -100,6 +121,8 @@ pub struct Session {
     /// Original bytes, kept so a save can append to an ADF file rather than
     /// rewriting it, and so re-detection never has to guess.
     source: Vec<u8>,
+    /// Optional file name / extension hint supplied when the session opened.
+    source_hint: Option<String>,
     typesetting_source: Option<Format>,
     pending_delivery: Option<PendingDelivery>,
     last_delivery: Option<String>,
@@ -128,6 +151,8 @@ pub struct Session {
     /// rather than a cell because the mobile shells keep the session in a
     /// `static` and so require `Send`.
     textures: Mutex<HashMap<TextureKey, Arc<Vec<crate::canvas::Texture>>>>,
+    /// Cached per-section live search index, patched incrementally on edits.
+    search_index: Mutex<LiveSearchIndex>,
 }
 
 impl Session {
@@ -212,6 +237,7 @@ impl Session {
             document,
             fonts,
             source: bytes,
+            source_hint: hint.map(str::to_owned),
             typesetting_source,
             pending_delivery: None,
             last_delivery: None,
@@ -227,6 +253,7 @@ impl Session {
             dirty: false,
             autosave_target: false,
             textures: Mutex::new(HashMap::new()),
+            search_index: Mutex::new(LiveSearchIndex::default()),
         })
     }
 
@@ -781,57 +808,183 @@ impl Session {
 
     /// Check a quotation against a node, as `irondoc verify --node` and MCP
     /// `verify` do. It answers for the document as it stands, unsaved edits
-    /// included, by verifying the bytes a save would write. Only ADF carries
-    /// provenance, so any other format is refused with the text the other
-    /// surfaces give.
+    /// included, directly against the retained import snapshot and live op log
+    /// without re-serializing the archive. Only ADF carries provenance, so any
+    /// other format is refused with the text the other surfaces give.
     pub fn verify_node(&self, text: &str, node: OpId) -> Result<serde_json::Value, PdfError> {
+        self.verify_node_opt(text, node, None)
+    }
+
+    /// Lineage-scoped [`Session::verify_node`]: refuses if `expected_doc_id`
+    /// does not match the ADF document's `doc_id`.
+    pub fn verify_node_for_doc(
+        &self,
+        expected_doc_id: &str,
+        text: &str,
+        node: OpId,
+    ) -> Result<serde_json::Value, PdfError> {
+        self.verify_node_opt(text, node, Some(expected_doc_id))
+    }
+
+    fn verify_node_opt(
+        &self,
+        text: &str,
+        node: OpId,
+        expected_doc_id: Option<&str>,
+    ) -> Result<serde_json::Value, PdfError> {
         if self.document.format() != Format::Adf {
             return Err(PdfError::Unsupported(
                 "only ADF documents carry provenance; convert to adf first".into(),
             ));
         }
-        let bytes = self.save_bytes()?;
-        irondocuments::agent_ops::verify_node(&bytes, text, node)
+        let mut verifier =
+            irondocuments::agent_ops::NodeVerifier::open_with_live_log(&self.source, &self.log)?;
+        match expected_doc_id {
+            Some(doc_id) => verifier.verify_for_doc(doc_id, text, node),
+            None => verifier.verify(text, node),
+        }
     }
 
-    /// Linear fallback: every block whose text contains all the query's terms.
-    fn scan(&self, query: &str) -> Vec<Hit> {
-        let semantic = self.materialized();
-        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        // The node of every live block, by section, read once. A workbook's
-        // sections are sheets and carry no nodes.
-        let live: Vec<(usize, Vec<OpId>)> = if self.workbook.is_some() {
-            Vec::new()
-        } else {
-            self.log
-                .sections_with_ids()
-                .into_iter()
-                .map(|(section, blocks)| {
-                    (
-                        section as usize,
-                        blocks.into_iter().map(|(id, _)| id).collect(),
-                    )
-                })
-                .collect()
+    /// Inspect original-import evidence alongside live state and attribution
+    /// for one node in memory (including unsaved edits).
+    pub fn node_evidence(&self, node: OpId) -> Result<serde_json::Value, PdfError> {
+        if self.document.format() != Format::Adf {
+            return Err(PdfError::Unsupported(
+                "only ADF documents carry provenance; convert to adf first".into(),
+            ));
+        }
+        irondocuments::agent_ops::NodeVerifier::open_with_live_log(&self.source, &self.log)?
+            .evidence(node)
+    }
+
+    /// Document lineage id (32-char lowercase hex) when opened from or saved as ADF.
+    pub fn doc_id(&self) -> Option<String> {
+        AdfDoc::open(&self.source).ok().map(|adf| adf.doc_id_hex())
+    }
+
+    /// Incrementally patch or invalidate the cached live search index based on
+    /// the transaction's [`Invalidation`] report.
+    fn invalidate_search(&self, invalidated: Option<&irondocuments::command::Invalidation>) {
+        let Ok(mut index) = self.search_index.lock() else {
+            return;
         };
+        if !index.initialized {
+            return;
+        }
+        match invalidated {
+            Some(inv) if !inv.index => {
+                // Layout/style/frame/PDF-overlay only: indexed text is unchanged.
+            }
+            Some(inv)
+                if !inv.workbook_structure
+                    && !inv.sections.is_empty()
+                    && self.workbook.is_none()
+                    && self.log.slide_base().is_none() =>
+            {
+                for &section in &inv.sections {
+                    index.dirty_sections.insert(section);
+                }
+            }
+            _ => {
+                index.initialized = false;
+                index.dirty_sections.clear();
+                index.sections.clear();
+            }
+        }
+    }
+
+    /// Build indexed entries for one section.
+    fn index_section_blocks(
+        &self,
+        section_index: u32,
+        blocks: &[Block],
+        ids: Option<&[OpId]>,
+    ) -> Vec<IndexedBlock> {
+        let mut out = Vec::with_capacity(blocks.len());
+        for (block_index, block) in blocks.iter().enumerate() {
+            let mut text = String::new();
+            irondocuments::doc::block_text_into(block, &mut text);
+            let trimmed = text.trim().to_string();
+            let lower = trimmed.to_lowercase();
+            let node = ids.and_then(|ids| ids.get(block_index).copied());
+            let page = if self.workbook.is_none() {
+                self.page_of_block(section_index, block_index).unwrap_or(1)
+            } else {
+                1
+            };
+            out.push(IndexedBlock {
+                block: block_index as u32,
+                node,
+                page,
+                text: trimmed,
+                lower,
+            });
+        }
+        out
+    }
+
+    /// Cached, incrementally patched live search over the materialized document.
+    fn scan(&self, query: &str) -> Vec<Hit> {
+        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut index) = self.search_index.lock() else {
+            return Vec::new();
+        };
+        if !index.initialized {
+            let semantic = self.materialized();
+            let live: HashMap<u32, Vec<OpId>> = if self.workbook.is_some() {
+                HashMap::new()
+            } else {
+                self.log
+                    .sections_with_ids()
+                    .into_iter()
+                    .map(|(section, blocks)| {
+                        (section, blocks.into_iter().map(|(id, _)| id).collect())
+                    })
+                    .collect()
+            };
+            index.sections.clear();
+            index.dirty_sections.clear();
+            for (section_index, section) in semantic.sections.iter().enumerate() {
+                let sec = section_index as u32;
+                let entries = self.index_section_blocks(
+                    sec,
+                    &section.blocks,
+                    live.get(&sec).map(Vec::as_slice),
+                );
+                index.sections.insert(sec, entries);
+            }
+            index.initialized = true;
+        } else if !index.dirty_sections.is_empty() {
+            let dirty: Vec<u32> = std::mem::take(&mut index.dirty_sections)
+                .into_iter()
+                .collect();
+            let live_sections: HashMap<u32, Vec<(OpId, Block)>> =
+                self.log.sections_with_ids().into_iter().collect();
+            for sec in dirty {
+                if let Some(pairs) = live_sections.get(&sec) {
+                    let ids: Vec<OpId> = pairs.iter().map(|(id, _)| *id).collect();
+                    let blocks: Vec<Block> = pairs.iter().map(|(_, b)| b.clone()).collect();
+                    let entries = self.index_section_blocks(sec, &blocks, Some(&ids));
+                    index.sections.insert(sec, entries);
+                } else {
+                    index.sections.remove(&sec);
+                }
+            }
+        }
 
         let mut hits = Vec::new();
-        for (section_index, section) in semantic.sections.iter().enumerate() {
-            for (block_index, block) in section.blocks.iter().enumerate() {
-                let mut text = String::new();
-                irondocuments::doc::block_text_into(block, &mut text);
-                let haystack = text.to_lowercase();
-                if terms.iter().all(|term| haystack.contains(term.as_str())) {
-                    let node = live
-                        .iter()
-                        .find(|(section, _)| *section == section_index)
-                        .and_then(|(_, ids)| ids.get(block_index).copied());
+        for (&section_index, entries) in &index.sections {
+            for entry in entries {
+                if terms.iter().all(|term| entry.lower.contains(term.as_str())) {
                     hits.push(Hit {
-                        section: section_index as u32,
-                        block: block_index as u32,
-                        node,
-                        page: 1,
-                        text: text.trim().to_string(),
+                        section: section_index,
+                        block: entry.block,
+                        node: entry.node,
+                        page: entry.page,
+                        text: entry.text.clone(),
                         score: None,
                     });
                 }
@@ -888,7 +1041,8 @@ impl Session {
         )?;
         if !changes.replayed && !changes.operations.is_empty() {
             self.dirty = true;
-            self.refresh_content();
+            self.refresh_content_for(changes.invalidated.as_ref());
+            self.invalidate_search(changes.invalidated.as_ref());
         }
         Ok(changes)
     }
@@ -946,7 +1100,8 @@ impl Session {
         self.dirty = true;
         // The acceptance changes content only when its commands changed something.
         if acceptance.transaction.is_some() {
-            self.refresh_content();
+            self.refresh_content_for(acceptance.changes.invalidated.as_ref());
+            self.invalidate_search(acceptance.changes.invalidated.as_ref());
         }
         Ok(acceptance)
     }
@@ -1046,7 +1201,8 @@ impl Session {
         }
         self.log = log;
         self.dirty = true;
-        self.refresh_content();
+        self.refresh_content_for(None);
+        self.invalidate_search(None);
         Ok(())
     }
 
@@ -1062,9 +1218,19 @@ impl Session {
         irondocuments::agent_ops::workbook_of(&self.source, &self.document)
     }
 
-    fn refresh_content(&mut self) {
-        // Annotation edits only replace the overlay painted above the canvas.
+    fn refresh_content_for(&mut self, invalidated: Option<&irondocuments::command::Invalidation>) {
+        // Annotation edits only replace the overlay painted above the canvas;
+        // drop only the affected PDF page textures if any were named.
         if self.is_pdf() {
+            if let Some(inv) = invalidated
+                && !inv.pages.is_empty()
+                && let Ok(mut textures) = self.textures.lock()
+            {
+                textures.retain(|&(page_idx, _), _| !inv.pages.contains(&((page_idx + 1) as u32)));
+            }
+            return;
+        }
+        if invalidated.is_some_and(|inv| !inv.layout) {
             return;
         }
         let semantic = self.materialized();
@@ -1128,6 +1294,7 @@ impl Session {
             actor: id,
             base_revision: irondocuments::command::revision(&self.log),
             coalesce,
+            rationale: None,
             timestamp: crate::now_millis(),
             commands,
         };
@@ -1168,16 +1335,37 @@ impl Session {
         } else if self.workbook.is_some() {
             // The base, not the live workbook: the log is written after it and
             // replayed on reopen, so starting from the live cells would apply
-            // every structural edit twice.
+            // every structural edit twice. Record import provenance so saved
+            // workbooks carry verifiable row evidence.
             let base = self.base_workbook()?;
-            Ok(AdfWriter::new()
-                .with_oplog(self.log.clone())
-                .write_workbook(&base, &self.materialized(), self.document.format().id()))
+            let source_name = self
+                .source_hint
+                .as_deref()
+                .unwrap_or(self.document.format().id());
+            let mut file = irondocuments::agent_ops::write_adf_workbook(
+                &base,
+                &self.materialized(),
+                source_name,
+                self.document.format(),
+            );
+            irondocuments::adf::write::append_ops(&mut file, &self.log, None);
+            Ok(file)
         } else {
-            let semantic = self.materialized();
-            Ok(AdfWriter::new()
-                .with_oplog(self.log.clone())
-                .write(&semantic, self.document.format().id()))
+            // Re-open untouched original import bytes so the ADF snapshot holds
+            // the import-time original with full provenance and edits live only
+            // in the appended op log (matching Editor::save).
+            let source_name = self
+                .source_hint
+                .as_deref()
+                .unwrap_or(self.document.format().id());
+            let original = Document::open_with_hint(&self.source, self.source_hint.as_deref())?;
+            let mut file = irondocuments::agent_ops::write_adf(
+                &original.semantic_view(),
+                source_name,
+                original.format(),
+            );
+            irondocuments::adf::write::append_ops(&mut file, &self.log, None);
+            Ok(file)
         }
     }
 
@@ -1190,6 +1378,7 @@ impl Session {
         self.document = reopened;
         self.saved_mark = self.log.ops().next_back().map(|op| op.id);
         self.dirty = false;
+        self.invalidate_search(None);
     }
 
     pub fn prepare_save(&mut self) -> Result<SaveDelivery, PdfError> {
@@ -1436,7 +1625,15 @@ impl Session {
                 .collect();
             let template = semantic.sections.first().cloned().unwrap_or_default();
             let mut originals: Vec<Option<irondocuments::doc::Section>> =
-                semantic.sections.drain(..).map(Some).collect();
+                if AdfDoc::sniff(&self.source)
+                    && let Ok(adf) = AdfDoc::open(&self.source)
+                {
+                    (0..adf.section_count() as u32)
+                        .map(|id| adf.section(id).ok())
+                        .collect()
+                } else {
+                    semantic.sections.drain(..).map(Some).collect()
+                };
             semantic.sections = self
                 .log
                 .slides()
@@ -2719,6 +2916,7 @@ mod tests {
             actor: ACTOR_AGENT,
             base_revision: irondocuments::command::revision(session.log()),
             coalesce: None,
+            rationale: None,
             timestamp: 12,
             commands: vec![Command::ReplaceBlock {
                 target,
@@ -2778,5 +2976,126 @@ mod tests {
     fn opening_rubbish_fails_rather_than_producing_an_empty_document() {
         assert!(Session::open(vec![0x00, 0x01, 0x02, 0x03]).is_err());
         assert!(Session::open(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn reader_first_save_of_non_adf_preserves_original_snapshot_and_provenance() {
+        let mut session = Session::open_with_hint(
+            b"# Report\n\nOriginal sentence.\n".to_vec(),
+            Some("report.md"),
+        )
+        .unwrap();
+        let para_id = session.blocks()[1].0;
+        session
+            .replace_block(ACTOR_USER, para_id, Block::paragraph("Edited sentence."))
+            .unwrap();
+        let saved = session.save().unwrap();
+
+        let reopened = Session::open(saved).unwrap();
+        let doc_id = reopened.doc_id().expect("saved ADF carries doc_id");
+        assert_eq!(doc_id.len(), 32);
+
+        // Live text matches and provenance proves the node was edited since import.
+        let matched = reopened
+            .verify_node_for_doc(&doc_id, "Edited sentence.", para_id)
+            .unwrap();
+        assert_eq!(matched["status"], "matched");
+        assert_eq!(matched["provenance"]["edited_since_import"], true);
+        assert_eq!(matched["provenance"]["text_matches_import"], false);
+
+        // Quoting original import text reports drifted with text_matches_import=true.
+        let drifted = reopened
+            .verify_node_for_doc(&doc_id, "Original sentence.", para_id)
+            .unwrap();
+        assert_eq!(drifted["status"], "drifted");
+        assert_eq!(drifted["provenance"]["text_matches_import"], true);
+
+        // Wrong doc_id lineage is refused.
+        assert!(
+            reopened
+                .verify_node_for_doc(
+                    "00000000000000000000000000000000",
+                    "Edited sentence.",
+                    para_id
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("citation lineage mismatch")
+        );
+
+        // node_evidence keeps original import text beside current edited text.
+        let ev = reopened.node_evidence(para_id).unwrap();
+        assert_eq!(ev["original_import"]["import_text"], "Original sentence.");
+        assert_eq!(ev["current_text"], "Edited sentence.");
+        assert_eq!(ev["edited_since_import"], true);
+    }
+
+    #[test]
+    fn live_search_index_patches_only_invalidated_sections_and_skips_style_only_edits() {
+        let html = b"<section><p>Alpha section zero.</p></section><section><p>Bravo section one.</p></section><section><p>Charlie section two.</p></section>";
+        let mut session = Session::open_with_hint(html.to_vec(), Some("multi.html")).unwrap();
+
+        // First search populates the live index across all 3 sections.
+        let hits = session.search("Bravo");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].section, 1);
+        assert!(session.search_index.lock().unwrap().initialized);
+        assert!(
+            session
+                .search_index
+                .lock()
+                .unwrap()
+                .dirty_sections
+                .is_empty()
+        );
+
+        // Edit section 1 only: only section 1 is marked dirty.
+        let sec1_id = session.prose_sections()[1].blocks[0].0.unwrap();
+        session
+            .replace_block(ACTOR_USER, sec1_id, Block::paragraph("Delta section one."))
+            .unwrap();
+        {
+            let guard = session.search_index.lock().unwrap();
+            assert!(
+                guard.initialized,
+                "incremental patch should keep index initialized"
+            );
+            assert_eq!(
+                guard.dirty_sections.iter().copied().collect::<Vec<_>>(),
+                vec![1]
+            );
+        }
+
+        // Next search refreshes only section 1 and finds the updated text.
+        assert!(session.search("Bravo").is_empty());
+        let delta = session.search("Delta");
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0].section, 1);
+        assert!(
+            session
+                .search_index
+                .lock()
+                .unwrap()
+                .dirty_sections
+                .is_empty()
+        );
+
+        // Style-only edit leaves 0 dirty sections in the live search index.
+        session
+            .apply_commands(
+                ACTOR_USER,
+                vec![Command::SetBlockStyle {
+                    target: sec1_id,
+                    align: Some(irondocuments::doc::Align::Center),
+                    indent: Some(12.0),
+                    heading_level: None,
+                }],
+            )
+            .unwrap();
+        {
+            let guard = session.search_index.lock().unwrap();
+            assert!(guard.initialized);
+            assert!(guard.dirty_sections.is_empty());
+        }
     }
 }

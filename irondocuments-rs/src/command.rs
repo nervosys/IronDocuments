@@ -65,6 +65,75 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         z: Option<u32>,
     },
+    /// Replace the nested blocks inside one cell of a prose table without
+    /// resending the whole table. Preserves `col_span` and `row_span`.
+    EditTableCell {
+        target: NodeId,
+        row: usize,
+        column: usize,
+        blocks: Vec<Block>,
+    },
+    /// Insert a new row of cells into a prose table at `at` (`0..=rows.len()`).
+    InsertTableRow {
+        target: NodeId,
+        at: usize,
+        cells: Vec<Vec<Block>>,
+    },
+    /// Delete row `row` from a prose table. Refuses deleting the last row.
+    DeleteTableRow {
+        target: NodeId,
+        row: usize,
+    },
+    /// Replace the blocks (and optionally task checkbox state) of one item in
+    /// a prose list without resending sibling items.
+    EditListItem {
+        target: NodeId,
+        item: usize,
+        blocks: Vec<Block>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checked: Option<bool>,
+    },
+    /// Insert a new item into a prose list at `at` (`0..=items.len()`).
+    InsertListItem {
+        target: NodeId,
+        at: usize,
+        blocks: Vec<Block>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checked: Option<bool>,
+    },
+    /// Delete item `item` from a prose list. Refuses deleting the last item.
+    DeleteListItem {
+        target: NodeId,
+        item: usize,
+    },
+    /// Replace one child block inside a `Quote` or `Frame` without resending
+    /// sibling blocks or frame coordinates.
+    EditNestedBlock {
+        target: NodeId,
+        index: usize,
+        block: Block,
+    },
+    /// Update text and/or inline [`TextStyle`] on a single `Inline::Run` inside
+    /// a `Paragraph` or `Heading` without replacing the whole block.
+    EditInlineRun {
+        target: NodeId,
+        index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<crate::doc::TextStyle>,
+    },
+    /// Update paragraph alignment/indent or heading level (`1..=6`) without
+    /// resending block content.
+    SetBlockStyle {
+        target: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<crate::doc::Align>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        indent: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heading_level: Option<u8>,
+    },
     SetCell {
         sheet: u32,
         cell: crate::sheet::Cell,
@@ -251,6 +320,96 @@ where
     }
 }
 
+/// Refusal message returned when a transaction is aborted via [`CancelToken`].
+pub const CANCELLED_REFUSAL: &str = "transaction cancelled";
+
+/// Longest transaction rationale accepted, in UTF-8 bytes.
+pub const MAX_RATIONALE_BYTES: usize = crate::proposal::MAX_TEXT_BYTES;
+
+/// Cooperative cancellation token for transaction staging and recalculation.
+///
+/// Cloning shares the same cancellation state. Signalling [`CancelToken::cancel`]
+/// causes in-flight [`execute_cancellable`], [`execute_with_workbook_cancellable`],
+/// or [`preview_cancellable`] calls to abort cleanly without mutating live state.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken {
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Downstream cache and view regions invalidated by a committed transaction.
+///
+/// Replayed idempotent retries apply no new operations and omit this field.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invalidation {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slides: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layout: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub index: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workbook_structure: bool,
+}
+
+impl Invalidation {
+    pub fn is_empty(&self) -> bool {
+        self.sections.is_empty()
+            && self.sheets.is_empty()
+            && self.slides.is_empty()
+            && self.pages.is_empty()
+            && !self.layout
+            && !self.index
+            && !self.workbook_structure
+    }
+
+    fn normalize(&mut self) {
+        self.sections.sort_unstable();
+        self.sections.dedup();
+        self.sheets.sort_unstable();
+        self.sheets.dedup();
+        self.slides.sort_unstable();
+        self.slides.dedup();
+        self.pages.sort_unstable();
+        self.pages.dedup();
+    }
+}
+
+/// Structured recalculation effects captured when `Command::Recalculate` runs
+/// inside a transaction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecalcEffects {
+    pub evaluated: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_cells: Vec<(u32, u32, u32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycles: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unparsed: Vec<(String, String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported: Vec<(String, String, String)>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,6 +422,10 @@ pub struct Transaction {
     /// keystrokes. Absent for every other transaction. See [`Coalesce`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coalesce: Option<Coalesce>,
+    /// Optional cause / rationale for this transaction (at most 4096 UTF-8
+    /// bytes). Persisted on the history entry and echoed in receipts/history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
 }
 
 /// Asks for this edit to join the undo unit of the previous edit in the same
@@ -290,6 +453,16 @@ pub struct ChangeSet {
     pub changed_nodes: Vec<NodeId>,
     pub changed_cells: Vec<(u32, u32, u32)>,
     pub warnings: Vec<String>,
+    /// Optional cause / rationale recorded on the transaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// Downstream layout, index, section, sheet, slide, and page regions
+    /// invalidated by this commit. Omitted on no-op or replayed retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalidated: Option<Invalidation>,
+    /// Structured recalculation summary when `Command::Recalculate` ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalc: Option<RecalcEffects>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -413,17 +586,18 @@ fn request_fingerprint(
     actor: u64,
     base: Option<Revision>,
     commands: &[Command],
+    rationale: Option<&str>,
 ) -> serde_json::Result<[u8; 32]> {
     #[derive(Serialize)]
     struct SchemaTwoBase {
         head: NodeId,
         fingerprint: [u8; 32],
     }
-    let bytes = match base {
-        Some(base) if base.schema == REVISION_SCHEMA => {
+    let bytes = match (base, rationale) {
+        (Some(base), None) if base.schema == REVISION_SCHEMA => {
             serde_json::to_vec(&(actor, Some(base), commands))?
         }
-        Some(base) => serde_json::to_vec(&(
+        (Some(base), None) => serde_json::to_vec(&(
             actor,
             Some(SchemaTwoBase {
                 head: base.head,
@@ -431,7 +605,22 @@ fn request_fingerprint(
             }),
             commands,
         ))?,
-        None => serde_json::to_vec(&(actor, None::<SchemaTwoBase>, commands))?,
+        (None, None) => serde_json::to_vec(&(actor, None::<SchemaTwoBase>, commands))?,
+        (Some(base), Some(reason)) if base.schema == REVISION_SCHEMA => {
+            serde_json::to_vec(&(actor, Some(base), commands, reason))?
+        }
+        (Some(base), Some(reason)) => serde_json::to_vec(&(
+            actor,
+            Some(SchemaTwoBase {
+                head: base.head,
+                fingerprint: base.fingerprint,
+            }),
+            commands,
+            reason,
+        ))?,
+        (None, Some(reason)) => {
+            serde_json::to_vec(&(actor, None::<SchemaTwoBase>, commands, reason))?
+        }
     };
     Ok(crate::adf::sha256::sha256(&bytes))
 }
@@ -628,8 +817,20 @@ pub fn preview(
     authority: EditAuthority,
     transaction: Transaction,
 ) -> Result<Preview, Refusal> {
+    preview_cancellable(log, workbook, actor, authority, transaction, None)
+}
+
+/// Cooperative-cancellation variant of [`preview`].
+pub fn preview_cancellable(
+    log: &OpLog,
+    workbook: Option<&crate::sheet::Workbook>,
+    actor: Actor,
+    authority: EditAuthority,
+    transaction: Transaction,
+    cancel: Option<&CancelToken>,
+) -> Result<Preview, Refusal> {
     let base_revision = transaction.base_revision;
-    let mut staged = stage(log, workbook, actor, authority, transaction)?;
+    let mut staged = stage_cancellable(log, workbook, actor, authority, transaction, cancel)?;
     staged.workbook = staged.workbook.or_else(|| workbook.cloned());
     if let Some(book) = staged.workbook.as_mut() {
         staged.pending_cells.flush(book);
@@ -677,6 +878,17 @@ pub fn execute(
     execute_with_workbook(log, None, actor, authority, transaction)
 }
 
+/// Cooperative-cancellation variant of [`execute`].
+pub fn execute_cancellable(
+    log: &mut OpLog,
+    actor: Actor,
+    authority: EditAuthority,
+    transaction: Transaction,
+    cancel: Option<&CancelToken>,
+) -> Result<ChangeSet, Refusal> {
+    execute_with_workbook_cancellable(log, None, actor, authority, transaction, cancel)
+}
+
 /// Stage workbook and block changes together before committing either.
 pub fn execute_with_workbook(
     log: &mut OpLog,
@@ -685,12 +897,38 @@ pub fn execute_with_workbook(
     authority: EditAuthority,
     transaction: Transaction,
 ) -> Result<ChangeSet, Refusal> {
+    execute_with_workbook_cancellable(log, workbook, actor, authority, transaction, None)
+}
+
+/// Cooperative-cancellation variant of [`execute_with_workbook`]. Aborting at
+/// any point returns [`CANCELLED_REFUSAL`] and leaves `log` and `workbook`
+/// completely untouched.
+pub fn execute_with_workbook_cancellable(
+    log: &mut OpLog,
+    workbook: Option<&mut crate::sheet::Workbook>,
+    actor: Actor,
+    authority: EditAuthority,
+    transaction: Transaction,
+    cancel: Option<&CancelToken>,
+) -> Result<ChangeSet, Refusal> {
     if actor.is_agent && log.pdf_pages().is_some() {
         return Err(Refusal {
             because: "PDF annotations from an agent require a proposal".into(),
         });
     }
-    let staged = stage(log, workbook.as_deref(), actor, authority, transaction)?;
+    let staged = stage_cancellable(
+        log,
+        workbook.as_deref(),
+        actor,
+        authority,
+        transaction,
+        cancel,
+    )?;
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(Refusal {
+            because: CANCELLED_REFUSAL.into(),
+        });
+    }
     if staged.receipt.replayed || staged.receipt.operations.is_empty() {
         return Ok(staged.receipt);
     }
@@ -942,17 +1180,166 @@ fn sheet_undo_command(edit: SheetEdit, restore: SheetRestore) -> Command {
     }
 }
 
+fn validate_rationale(raw: Option<String>) -> Result<Option<String>, Refusal> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.len() > MAX_RATIONALE_BYTES {
+        return Err(Refusal {
+            because: "the rationale is longer than 4096 bytes".into(),
+        });
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
+    {
+        return Err(Refusal {
+            because: "rationale must not contain control characters".into(),
+        });
+    }
+    Ok(Some(text))
+}
+
+fn record_invalidation(
+    log: &OpLog,
+    change: &Change,
+    previous_pdf_page: Option<u32>,
+    is_place_frame: bool,
+    invalidated: &mut Invalidation,
+) {
+    let record_section = |section: u32, invalidated: &mut Invalidation| {
+        invalidated.sections.push(section);
+        if log.slide_base().is_some() {
+            invalidated.slides.push(section);
+        }
+    };
+    match change {
+        Change::Insert { parent, .. } => {
+            if let Some(section) = section_of_parent(*parent) {
+                record_section(section, invalidated);
+            }
+            invalidated.layout = true;
+            invalidated.index = true;
+        }
+        Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
+            if let Some(section) = log.parent_of(*target).and_then(section_of_parent) {
+                record_section(section, invalidated);
+            }
+            invalidated.layout = true;
+            if !is_place_frame {
+                invalidated.index = true;
+            }
+        }
+        Change::SetCell { sheet, .. } | Change::ClearCell { sheet, .. } => {
+            invalidated.sheets.push(*sheet);
+            invalidated.layout = true;
+            invalidated.index = true;
+        }
+        Change::SetStyle { sheet, .. } => {
+            invalidated.sheets.push(*sheet);
+            invalidated.layout = true;
+        }
+        Change::Structure { sheet, .. } | Change::MergeCells { sheet, .. } => {
+            invalidated.sheets.push(*sheet);
+            invalidated.layout = true;
+            invalidated.index = true;
+            invalidated.workbook_structure = true;
+        }
+        Change::SheetStructure { edit, .. } => {
+            match edit {
+                SheetEdit::Add { index, .. }
+                | SheetEdit::Remove { index }
+                | SheetEdit::Rename { index, .. }
+                | SheetEdit::SetHidden { index, .. }
+                | SheetEdit::Resize { index, .. } => invalidated.sheets.push(*index),
+                SheetEdit::Move { index, to } => {
+                    invalidated.sheets.push(*index);
+                    invalidated.sheets.push(*to);
+                }
+            }
+            invalidated.layout = true;
+            invalidated.workbook_structure = true;
+            if !matches!(edit, SheetEdit::Resize { .. }) {
+                invalidated.index = true;
+            }
+        }
+        Change::SlideStructure { edit } => {
+            use crate::slides::SlideEdit as E;
+            let id = match edit {
+                E::Add { id, .. }
+                | E::Remove { id }
+                | E::Move { id, .. }
+                | E::SetTitle { id, .. }
+                | E::SetNotes { id, .. } => *id,
+            };
+            invalidated.slides.push(id);
+            invalidated.sections.push(id);
+            invalidated.layout = true;
+            invalidated.index = true;
+        }
+        Change::NotebookStructure { edit } => {
+            use crate::notebook::NotebookEdit as N;
+            match edit {
+                N::AddPage { id: Some(id), .. }
+                | N::RemovePage { id }
+                | N::ToggleTag { id, .. }
+                | N::RenamePage { id, .. } => invalidated.sections.push(*id),
+                _ => {}
+            }
+            invalidated.layout = true;
+            invalidated.index = true;
+        }
+        Change::PdfAnnotation { annotation, .. } => {
+            if let Some(page) = previous_pdf_page {
+                invalidated.pages.push(page);
+            }
+            if let Some(ann) = annotation {
+                invalidated.pages.push(ann.page() as u32);
+            }
+        }
+        Change::Transaction { .. }
+        | Change::Proposal { .. }
+        | Change::ProposalResolution { .. }
+        | Change::Compaction { .. }
+        | Change::StyleBase { .. } => {}
+    }
+}
+
 /// Shared staging avoids a second full log/workbook copy for dry runs.
 pub(crate) fn stage(
     log: &OpLog,
     workbook: Option<&crate::sheet::Workbook>,
     actor: Actor,
     authority: EditAuthority,
+    transaction: Transaction,
+) -> Result<Staged, Refusal> {
+    stage_cancellable(log, workbook, actor, authority, transaction, None)
+}
+
+pub(crate) fn stage_cancellable(
+    log: &OpLog,
+    workbook: Option<&crate::sheet::Workbook>,
+    actor: Actor,
+    authority: EditAuthority,
     mut transaction: Transaction,
+    cancel: Option<&CancelToken>,
 ) -> Result<Staged, Refusal> {
     let refuse = |because: &str| Refusal {
         because: because.into(),
     };
+    let check_cancelled = || {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            Err(Refusal {
+                because: CANCELLED_REFUSAL.into(),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    check_cancelled()?;
     if !authority.can_edit || authority.actor != transaction.actor || actor.id != transaction.actor
     {
         return Err(refuse("the caller lacks editing authority for this actor"));
@@ -968,6 +1355,7 @@ pub(crate) fn stage(
             "base_revision uses a revision schema this build does not recognize; refresh the document state",
         ));
     }
+    let rationale = validate_rationale(transaction.rationale.take())?;
     let current_revision = revision(log);
     let retry = transaction
         .idempotency_key
@@ -982,6 +1370,7 @@ pub(crate) fn stage(
                 transaction.actor,
                 transaction.base_revision,
                 &transaction.commands,
+                rationale.as_deref(),
             )
             .map_err(|_| refuse("the request cannot be fingerprinted"))?;
             Ok((
@@ -1070,6 +1459,7 @@ pub(crate) fn stage(
         after: [0; 32],
         retry: None,
         coalesce: None,
+        rationale: rationale.clone(),
     };
     let budget = transaction
         .commands
@@ -1134,6 +1524,7 @@ pub(crate) fn stage(
         .filter(|_| !transaction.commands.iter().all(Command::is_cell_write))
         .cloned();
     let mut pending = StagedCells::default();
+    let mut invalidated = Invalidation::default();
     let mut result = ChangeSet {
         replayed: false,
         transaction: None,
@@ -1142,9 +1533,13 @@ pub(crate) fn stage(
         changed_nodes: Vec::new(),
         changed_cells: Vec::new(),
         warnings: Vec::new(),
+        rationale: rationale.clone(),
+        invalidated: None,
+        recalc: None,
     };
     let mut queue: std::collections::VecDeque<Command> = transaction.commands.into();
     while let Some(command) = queue.pop_front() {
+        check_cancelled()?;
         // A duplicate becomes the operations that build the copy, read from the
         // state this command sees, including earlier commands of the batch.
         if let Command::DuplicateSlide { id } = command {
@@ -1165,7 +1560,21 @@ pub(crate) fn stage(
                 return Err(refuse("recalculation requires a typed workbook"));
             };
             let previous = book.clone();
-            let report = crate::calc::recalculate(book);
+            let Some(report) = crate::calc::recalculate_cancellable(book, cancel) else {
+                return Err(refuse(CANCELLED_REFUSAL));
+            };
+            let effects = result.recalc.get_or_insert_with(RecalcEffects::default);
+            effects.evaluated += report.evaluated;
+            effects.cycles.extend(report.cycles.iter().cloned());
+            effects.unparsed.extend(
+                report
+                    .unparsed
+                    .iter()
+                    .map(|(sheet, cell, why)| (sheet.clone(), cell.clone(), why.to_string())),
+            );
+            effects
+                .unsupported
+                .extend(report.unsupported.iter().cloned());
             result
                 .warnings
                 .extend(report.cycles.iter().map(|(sheet, cell)| {
@@ -1222,6 +1631,12 @@ pub(crate) fn stage(
                         if !result.changed_cells.contains(&address) {
                             result.changed_cells.push(address);
                         }
+                        if !effects.changed_cells.contains(&address) {
+                            effects.changed_cells.push(address);
+                        }
+                        invalidated.sheets.push(sheet as u32);
+                        invalidated.layout = true;
+                        invalidated.index = true;
                     }
                 }
             }
@@ -1236,6 +1651,15 @@ pub(crate) fn stage(
                 | Command::DeleteBlock { .. }
                 | Command::PlaceFrame { .. }
                 | Command::SetNoteTask { .. }
+                | Command::EditTableCell { .. }
+                | Command::InsertTableRow { .. }
+                | Command::DeleteTableRow { .. }
+                | Command::EditListItem { .. }
+                | Command::InsertListItem { .. }
+                | Command::DeleteListItem { .. }
+                | Command::EditNestedBlock { .. }
+                | Command::EditInlineRun { .. }
+                | Command::SetBlockStyle { .. }
         ) {
             staged.live_blocks()
         } else {
@@ -1259,6 +1683,20 @@ pub(crate) fn stage(
             live
         };
         let exists = |id: NodeId| live.iter().any(|(node, _)| *node == id);
+        let is_layout_only = matches!(
+            command,
+            Command::PlaceFrame { .. }
+                | Command::SetBlockStyle { .. }
+                | Command::EditInlineRun { text: None, .. }
+        );
+        let previous_pdf_page = match &command {
+            Command::SetPdfAnnotation { id: Some(id), .. }
+            | Command::RemovePdfAnnotation { id } => staged
+                .pdf_annotation(*id)
+                .flatten()
+                .map(|ann| ann.page() as u32),
+            _ => None,
+        };
         let mut redo = command.clone();
         let mut inverse = None;
         let (change, target) = match command {
@@ -1892,6 +2330,369 @@ pub(crate) fn stage(
                 };
                 (Change::Replace { target, block }, Some(target))
             }
+            Command::EditTableCell {
+                target,
+                row,
+                column,
+                blocks,
+            } => {
+                if crate::doc::holds_frame(&blocks) {
+                    return Err(refuse(
+                        "a frame is placed directly on a slide, not inside another block",
+                    ));
+                }
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the table block is absent or deleted"));
+                };
+                let Block::Table(mut table) = old.clone() else {
+                    return Err(refuse("the target block is not a table"));
+                };
+                let cell = table
+                    .rows
+                    .get_mut(row)
+                    .and_then(|r| r.cells.get_mut(column))
+                    .ok_or_else(|| refuse("the table cell coordinate is out of bounds"))?;
+                cell.blocks = blocks;
+                let block = Block::Table(table);
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: block.clone(),
+                };
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::InsertTableRow { target, at, cells } => {
+                if cells.is_empty() {
+                    return Err(refuse(
+                        "an inserted table row must contain at least one cell",
+                    ));
+                }
+                if cells.iter().any(|c| crate::doc::holds_frame(c)) {
+                    return Err(refuse(
+                        "a frame is placed directly on a slide, not inside another block",
+                    ));
+                }
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the table block is absent or deleted"));
+                };
+                let Block::Table(mut table) = old.clone() else {
+                    return Err(refuse("the target block is not a table"));
+                };
+                if at > table.rows.len() {
+                    return Err(refuse("the table row insertion index is out of bounds"));
+                }
+                let row = crate::doc::Row {
+                    cells: cells
+                        .into_iter()
+                        .map(|blocks| crate::doc::Cell {
+                            blocks,
+                            ..crate::doc::Cell::default()
+                        })
+                        .collect(),
+                };
+                table.rows.insert(at, row);
+                let block = Block::Table(table);
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: block.clone(),
+                };
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::DeleteTableRow { target, row } => {
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the table block is absent or deleted"));
+                };
+                let Block::Table(mut table) = old.clone() else {
+                    return Err(refuse("the target block is not a table"));
+                };
+                if row >= table.rows.len() {
+                    return Err(refuse("the table row index is out of bounds"));
+                }
+                if table.rows.len() <= 1 {
+                    return Err(refuse(
+                        "cannot delete the last row of a table; use delete_block instead",
+                    ));
+                }
+                table.rows.remove(row);
+                if row < table.header_rows {
+                    table.header_rows -= 1;
+                }
+                let block = Block::Table(table);
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: block.clone(),
+                };
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::EditListItem {
+                target,
+                item,
+                blocks,
+                checked,
+            } => {
+                if crate::doc::holds_frame(&blocks) {
+                    return Err(refuse(
+                        "a frame is placed directly on a slide, not inside another block",
+                    ));
+                }
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the list block is absent or deleted"));
+                };
+                let Block::List(mut list) = old.clone() else {
+                    return Err(refuse("the target block is not a list"));
+                };
+                let entry = list
+                    .items
+                    .get_mut(item)
+                    .ok_or_else(|| refuse("the list item index is out of bounds"))?;
+                entry.blocks = blocks;
+                if let Some(state) = checked {
+                    entry.checked = Some(state);
+                }
+                let block = Block::List(list);
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: block.clone(),
+                };
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::InsertListItem {
+                target,
+                at,
+                blocks,
+                checked,
+            } => {
+                if crate::doc::holds_frame(&blocks) {
+                    return Err(refuse(
+                        "a frame is placed directly on a slide, not inside another block",
+                    ));
+                }
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the list block is absent or deleted"));
+                };
+                let Block::List(mut list) = old.clone() else {
+                    return Err(refuse("the target block is not a list"));
+                };
+                if at > list.items.len() {
+                    return Err(refuse("the list item insertion index is out of bounds"));
+                }
+                list.items
+                    .insert(at, crate::doc::ListItem { blocks, checked });
+                let block = Block::List(list);
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: block.clone(),
+                };
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::DeleteListItem { target, item } => {
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the list block is absent or deleted"));
+                };
+                let Block::List(mut list) = old.clone() else {
+                    return Err(refuse("the target block is not a list"));
+                };
+                if item >= list.items.len() {
+                    return Err(refuse("the list item index is out of bounds"));
+                }
+                if list.items.len() <= 1 {
+                    return Err(refuse(
+                        "cannot delete the last item of a list; use delete_block instead",
+                    ));
+                }
+                list.items.remove(item);
+                let block = Block::List(list);
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: block.clone(),
+                };
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::EditNestedBlock {
+                target,
+                index,
+                block: child,
+            } => {
+                if crate::doc::holds_frame(std::slice::from_ref(&child)) {
+                    return Err(refuse(
+                        "a frame is placed directly on a slide, not inside another block",
+                    ));
+                }
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the container block is absent or deleted"));
+                };
+                let mut updated = old.clone();
+                let children = match &mut updated {
+                    Block::Quote { blocks } => blocks,
+                    Block::Frame(frame) => &mut frame.blocks,
+                    _ => {
+                        return Err(refuse(
+                            "the target block is not a quote or slide frame container",
+                        ));
+                    }
+                };
+                let slot = children
+                    .get_mut(index)
+                    .ok_or_else(|| refuse("the nested block index is out of bounds"))?;
+                *slot = child;
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: updated.clone(),
+                };
+                (
+                    Change::Replace {
+                        target,
+                        block: updated,
+                    },
+                    Some(target),
+                )
+            }
+            Command::EditInlineRun {
+                target,
+                index,
+                text,
+                style,
+            } => {
+                if text.is_none() && style.is_none() {
+                    return Err(refuse("edit_inline_run requires text, style, or both"));
+                }
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the text block is absent or deleted"));
+                };
+                let mut updated = old.clone();
+                let content = match &mut updated {
+                    Block::Paragraph { content, .. } | Block::Heading { content, .. } => content,
+                    _ => {
+                        return Err(refuse(
+                            "inline runs can only be edited on paragraph or heading blocks",
+                        ));
+                    }
+                };
+                let slot = content
+                    .get_mut(index)
+                    .ok_or_else(|| refuse("the inline run index is out of bounds"))?;
+                let crate::doc::Inline::Run(run) = slot else {
+                    return Err(refuse("the inline element at that index is not a text run"));
+                };
+                if let Some(new_text) = text {
+                    run.text = new_text;
+                }
+                if let Some(new_style) = style {
+                    run.style = new_style;
+                }
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: updated.clone(),
+                };
+                (
+                    Change::Replace {
+                        target,
+                        block: updated,
+                    },
+                    Some(target),
+                )
+            }
+            Command::SetBlockStyle {
+                target,
+                align,
+                indent,
+                heading_level,
+            } => {
+                if align.is_none() && indent.is_none() && heading_level.is_none() {
+                    return Err(refuse(
+                        "set_block_style requires align, indent, or heading_level",
+                    ));
+                }
+                let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the target block is absent or deleted"));
+                };
+                let mut updated = old.clone();
+                match &mut updated {
+                    Block::Paragraph {
+                        align: cur_align,
+                        indent: cur_indent,
+                        ..
+                    } => {
+                        if heading_level.is_some() {
+                            return Err(refuse("heading_level applies only to heading blocks"));
+                        }
+                        if let Some(new_align) = align {
+                            *cur_align = new_align;
+                        }
+                        if let Some(new_indent) = indent {
+                            if !new_indent.is_finite()
+                                || !(0.0..=crate::doc::MAX_FRAME).contains(&new_indent)
+                            {
+                                return Err(refuse(
+                                    "paragraph indent must be finite and within supported bounds",
+                                ));
+                            }
+                            *cur_indent = new_indent;
+                        }
+                    }
+                    Block::Heading { level, .. } => {
+                        if align.is_some() || indent.is_some() {
+                            return Err(refuse("align and indent apply only to paragraph blocks"));
+                        }
+                        let new_level = heading_level.expect("validated above");
+                        if !(1..=6).contains(&new_level) {
+                            return Err(refuse("heading_level must be between 1 and 6"));
+                        }
+                        *level = new_level;
+                    }
+                    _ => {
+                        return Err(refuse(
+                            "block styles apply only to paragraph or heading blocks",
+                        ));
+                    }
+                }
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: old.clone(),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: updated.clone(),
+                };
+                (
+                    Change::Replace {
+                        target,
+                        block: updated,
+                    },
+                    Some(target),
+                )
+            }
             Command::DeleteBlock { target } => {
                 if !exists(target) {
                     return Err(refuse("the deletion target is absent or deleted"));
@@ -1900,6 +2701,13 @@ pub(crate) fn stage(
                 (Change::Delete { target }, Some(target))
             }
         };
+        record_invalidation(
+            &staged,
+            &change,
+            previous_pdf_page,
+            is_layout_only,
+            &mut invalidated,
+        );
         let is_cell = matches!(
             change,
             Change::SetCell { .. }
@@ -1926,10 +2734,15 @@ pub(crate) fn stage(
             result.changed_nodes.push(changed);
         }
     }
+    check_cancelled()?;
     if let Some(book) = staged_workbook.as_mut() {
         pending.flush(book);
     }
     if !result.operations.is_empty() {
+        invalidated.normalize();
+        if !invalidated.is_empty() {
+            result.invalidated = Some(invalidated);
+        }
         history.before = crate::history::fingerprint(log, workbook, &result.operations, &staged);
         history.after = crate::history::fingerprint_with_pending_cells(
             &staged,
@@ -1950,8 +2763,10 @@ pub(crate) fn stage(
         if let Some((key, fingerprint, base_schema)) = retry {
             // Revision includes this record, so persist only the receipt's
             // non-circular fields and return the live revision on retries.
+            // Replays apply no new ops, so they carry no live invalidation.
             let mut receipt = result.clone();
             receipt.revision = None;
+            receipt.invalidated = None;
             history.retry = Some(Box::new(crate::history::Retry {
                 key,
                 fingerprint,
@@ -2014,6 +2829,7 @@ mod tests {
             actor: 2,
             base_revision: None,
             coalesce: None,
+            rationale: None,
             timestamp: 1,
             commands: vec![Command::InsertBlock {
                 after: None,
@@ -2101,6 +2917,7 @@ mod tests {
             actor: 2,
             base_revision: old,
             coalesce: None,
+            rationale: None,
             timestamp: 7,
             commands: vec![Command::InsertBlock {
                 after: None,
@@ -2161,6 +2978,7 @@ mod tests {
             actor: 2,
             base_revision: revision(&log),
             coalesce: None,
+            rationale: None,
             timestamp: 9,
             commands: vec![Command::ReplaceBlock {
                 target,
@@ -2195,6 +3013,7 @@ mod tests {
             actor: 2,
             base_revision: None,
             coalesce: None,
+            rationale: None,
             timestamp: 8,
             commands: vec![
                 Command::SetCell {
@@ -2261,6 +3080,7 @@ mod tests {
             actor: 2,
             base_revision: None,
             coalesce: None,
+            rationale: None,
             timestamp: 9,
             commands: vec![Command::Recalculate],
         };
@@ -2298,6 +3118,7 @@ mod tests {
             actor: 2,
             base_revision: None,
             coalesce: None,
+            rationale: None,
             timestamp: 1,
             commands: vec![],
         };
@@ -2342,6 +3163,7 @@ mod tests {
             actor: 2,
             base_revision: revision(&log),
             coalesce: None,
+            rationale: None,
             timestamp: 1,
             commands: vec![
                 Command::InsertBlock {
@@ -2382,6 +3204,7 @@ mod tests {
             actor: 1,
             base_revision: revision(&log),
             coalesce: None,
+            rationale: None,
             timestamp: 1,
             commands: vec![Command::ReplaceBlock {
                 target,

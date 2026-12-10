@@ -321,6 +321,24 @@ pub fn verify_node(data: &[u8], text: &str, node: crate::id::NodeId) -> Result<V
     NodeVerifier::open(data)?.verify(text, node)
 }
 
+/// Check a quotation against a node scoped to an expected document lineage ID
+/// (`doc_id`, 32-character hex). Refuses if `data` belongs to a different
+/// document lineage so separate copies cannot verify each other's citations.
+pub fn verify_node_for_doc(
+    data: &[u8],
+    expected_doc_id: &str,
+    text: &str,
+    node: crate::id::NodeId,
+) -> Result<Value, PdfError> {
+    NodeVerifier::open(data)?.verify_for_doc(expected_doc_id, text, node)
+}
+
+/// Inspect original-import evidence alongside current state and edit
+/// attribution for one node (live, deleted, or compacted).
+pub fn node_evidence(data: &[u8], node: crate::id::NodeId) -> Result<Value, PdfError> {
+    NodeVerifier::open(data)?.evidence(node)
+}
+
 /// A document opened once for many `verify --node` answers. Opening verifies
 /// the file and decodes its log; each answer then reads only what its node
 /// needs, from caches filled on first use. Its answers are those of
@@ -347,6 +365,22 @@ impl<'a> NodeVerifier<'a> {
         }
         let adf = AdfDoc::open(data)?;
         let log = adf.oplog()?;
+        Ok(Self::from_adf_and_log(adf, log))
+    }
+
+    /// Open an ADF snapshot with an in-memory live [`OpLog`] (including unsaved
+    /// edits) without re-serializing the ADF archive.
+    pub fn open_with_live_log(data: &'a [u8], live_log: &OpLog) -> Result<Self, PdfError> {
+        if !AdfDoc::sniff(data) {
+            return Err(PdfError::Unsupported(
+                "only ADF documents carry provenance; convert to adf first".into(),
+            ));
+        }
+        let adf = AdfDoc::open(data)?;
+        Ok(Self::from_adf_and_log(adf, live_log.clone()))
+    }
+
+    fn from_adf_and_log(adf: AdfDoc<'a>, log: OpLog) -> Self {
         let ids = log.ops().map(|op| op.id).collect();
         let deleted = log.deleted();
         let folded = log
@@ -354,7 +388,7 @@ impl<'a> NodeVerifier<'a> {
             .flat_map(|record| record.folded_deleted.iter().copied())
             .collect();
         let rows = provenance_index(&adf);
-        Ok(Self {
+        Self {
             adf,
             log,
             ids,
@@ -363,7 +397,7 @@ impl<'a> NodeVerifier<'a> {
             rows,
             live: HashMap::new(),
             originals: HashMap::new(),
-        })
+        }
     }
 
     /// The answer for quotation `text` of `node`, as [`verify_node`] gives it.
@@ -447,6 +481,147 @@ impl<'a> NodeVerifier<'a> {
                 _ => false,
             },
             "provenance": provenance,
+        }))
+    }
+
+    /// The document lineage ID (`doc_id`) as 32-character lowercase hex.
+    pub fn doc_id(&self) -> String {
+        self.adf.doc_id_hex()
+    }
+
+    /// Lineage-scoped [`NodeVerifier::verify`]. Refuses if `expected_doc_id`
+    /// does not match this ADF document's `doc_id`.
+    pub fn verify_for_doc(
+        &mut self,
+        expected_doc_id: &str,
+        text: &str,
+        node: crate::id::NodeId,
+    ) -> Result<Value, PdfError> {
+        let actual = self.adf.doc_id_hex();
+        if expected_doc_id.trim().to_ascii_lowercase() != actual {
+            return Err(PdfError::Unsupported(
+                "citation lineage mismatch: this document's lineage id does not match the cited document"
+                    .into(),
+            ));
+        }
+        self.verify(text, node)
+    }
+
+    /// Inspect original-import evidence alongside live content, edit count,
+    /// and last-editor attribution for `node`, preserving original import
+    /// evidence even if `node` was edited or deleted.
+    pub fn evidence(&mut self, node: crate::id::NodeId) -> Result<Value, PdfError> {
+        let parent = self.log.parent_of(node);
+        let section = parent.and_then(crate::adf::oplog::section_of_parent);
+        let home = section.unwrap_or(0);
+        if !self.originals.contains_key(&home) {
+            let nodes = original_nodes_in(&self.adf, &self.log, &self.rows, home);
+            self.originals.insert(home, nodes);
+        }
+        let log = &self.log;
+        let live: &[(crate::id::NodeId, doc::Block)] = match parent {
+            Some(parent) => self
+                .live
+                .entry(parent)
+                .or_insert_with(|| log.materialize_with_ids(parent))
+                .as_slice(),
+            None => &[],
+        };
+        let current = live.iter().position(|(id, _)| *id == node);
+        let deleted = self.deleted.contains(&node);
+        let folded = self.folded.contains(&node) && current.is_none() && !self.ids.contains(&node);
+        let status = if folded {
+            "folded_deleted"
+        } else if deleted {
+            "deleted"
+        } else if current.is_some() {
+            "live"
+        } else {
+            "unknown_node"
+        };
+        let named = json!({ "counter": node.counter, "actor": node.actor });
+        let current_text = current.map(|index| {
+            let mut out = String::new();
+            doc::block_text_into(&live[index].1, &mut out);
+            out.trim().to_string()
+        });
+
+        let imported_as = self.originals[&home].iter().position(|id| *id == node);
+        let import_row =
+            imported_as.and_then(|block| self.rows.get(&(home, block as u32)).copied());
+        let import_text = imported_as.and_then(|block| {
+            self.adf
+                .section(home)
+                .ok()
+                .and_then(|sec| sec.blocks.get(block).cloned())
+                .map(|blk| {
+                    let mut out = String::new();
+                    doc::block_text_into(&blk, &mut out);
+                    out.trim().to_string()
+                })
+        });
+
+        let hex32 = |bytes: &[u8; 32]| {
+            let mut out = String::with_capacity(64);
+            for b in bytes {
+                use std::fmt::Write;
+                let _ = write!(&mut out, "{b:02x}");
+            }
+            out
+        };
+        let digest = |value: &str| crate::adf::provenance::Provenance::hash_text(value.trim());
+
+        let original_import = import_row.map(|row| {
+            json!({
+                "import_block": imported_as,
+                "source_page": row.page,
+                "authored_here": row.is_authored(),
+                "import_hash": hex32(&row.hash),
+                "import_text": import_text,
+            })
+        });
+
+        let edited_since_import = match (&import_row, &current_text) {
+            (Some(row), Some(text)) => row.hash != digest(text),
+            (Some(_), None) => true,
+            (None, _) => status != "unknown_node",
+        };
+
+        let attribution = self.log.attribution(node).map(|(actor, timestamp)| {
+            json!({
+                "author_id": actor.id,
+                "author_name": actor.name,
+                "by_agent": actor.is_agent,
+                "timestamp": timestamp,
+            })
+        });
+
+        let edit_ops = self
+            .log
+            .ops()
+            .filter(|op| match &op.change {
+                crate::adf::oplog::Change::Replace { target, .. }
+                | crate::adf::oplog::Change::Delete { target }
+                | crate::adf::oplog::Change::Restore { target } => *target == node,
+                _ => false,
+            })
+            .count();
+
+        Ok(json!({
+            "doc_id": self.adf.doc_id_hex(),
+            "node": named,
+            "status": status,
+            "section": section,
+            "current_block": current,
+            "moved": match (current, imported_as) {
+                (Some(now), Some(then)) => now != then,
+                _ => false,
+            },
+            "edited_since_import": edited_since_import,
+            "original_import": original_import,
+            "current_text": current_text,
+            "attribution": attribution,
+            "edit_ops": edit_ops,
         }))
     }
 }

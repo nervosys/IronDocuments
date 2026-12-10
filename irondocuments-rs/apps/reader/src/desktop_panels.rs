@@ -703,6 +703,17 @@ fn describe(session: &super::Session, command: &Command) -> Option<String> {
         } => {
             format!("Place a slide frame at {x}, {y}, sized {width} by {height} points")
         }
+        Command::EditTableCell { row, column, .. } => {
+            format!("Edit table cell ({}, {})", row + 1, column + 1)
+        }
+        Command::InsertTableRow { at, .. } => format!("Insert table row at {}", at + 1),
+        Command::DeleteTableRow { row, .. } => format!("Delete table row {}", row + 1),
+        Command::EditListItem { item, .. } => format!("Edit list item {}", item + 1),
+        Command::InsertListItem { at, .. } => format!("Insert list item at {}", at + 1),
+        Command::DeleteListItem { item, .. } => format!("Delete list item {}", item + 1),
+        Command::EditNestedBlock { index, .. } => format!("Edit nested block {}", index + 1),
+        Command::EditInlineRun { index, .. } => format!("Edit inline text run {}", index + 1),
+        Command::SetBlockStyle { .. } => "Update block style".into(),
         Command::RestoreBlock { .. } => "Restore a deleted block".into(),
         Command::StructuralEdit {
             sheet: index, edit, ..

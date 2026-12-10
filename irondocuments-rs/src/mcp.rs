@@ -113,7 +113,7 @@ pub fn tool_defs() -> Vec<Value> {
         json!({"name":"get_notebook","description":"Read notebook sections and pages with stable IDs. Propose hierarchy changes using edit_notebook and page content using block commands.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"search_notebook","description":"Search note titles and blocks on every page.","inputSchema":path_schema(json!({"query":{"type":"string"}}),&["query"])}),
         json!({"name":"edit_state","description":"Read editable block IDs, typed workbook cells, or PDF annotation IDs and overlay coordinates, with a clock-free schema-3 revision token.","inputSchema":path_schema(json!({}),&[])}),
-        json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"}}),&["transaction"])}),
+        json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries and optional rationale"}}),&["transaction"])}),
         json!({"name":"get_cell_author","description":"Report who last wrote one cell. known is false when the cell is as imported, or when rows, columns, merges or sheets changed after the last write. Read-only.","inputSchema":path_schema(json!({"sheet":{"type":"integer","description":"Zero-based sheet index"},"row":{"type":"integer","description":"Zero-based row"},"column":{"type":"integer","description":"Zero-based column"}}),&["sheet","row","column"])}),
         json!({"name":"history_conflicts","description":"Report whether one recorded edit can be undone now, and the later edits still in effect that touch the same blocks or cells (each with its transaction id and overlapping targets). An undo of an edit in a typing unit reverts the whole unit, and names the unit's latest transaction. Read-only.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"Transaction id of the edit, {counter, actor}, as given by edit_state history","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]}}),&["transaction"])}),
         json!({"name":"list_proposals","description":"List the staged-change review queue: every proposed transaction with its state (pending, stale, accepted, rejected or withdrawn), its proposer, rationale, commands and the revision it was previewed against. Read-only.","inputSchema":path_schema(json!({}),&[])}),
@@ -122,7 +122,7 @@ pub fn tool_defs() -> Vec<Value> {
         json!({"name":"resolve_proposal","description":"Withdraw one of this agent's own pending proposals. Accepting or rejecting needs a human reviewer, so this tool refuses those actions; use the reader or `irondoc proposals`. Writes native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"proposal":{"type":"object","description":"Proposal id as given by list_proposals","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]},"action":{"type":"string","enum":["withdraw","accept","reject"]},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["proposal","action","output"])}),
         json!({"name":"compact","description":"Compact a native ADF document's history into a new file at an explicit confined output path, which must not already exist (create-only). Keeps the newest keep_last transactions (default 50) and folds older history into the snapshot, keeping node ids, the review queue and the import lineage. Before anything is written the result is reopened and compared with the source (content, ids, workbook layout, search, verify --node, editor state, undo then redo of the newest kept edit); a failed check writes nothing. dry_run reports what would change without writing. In-place replacement is CLI only.","inputSchema":path_schema(json!({"keep_last":{"type":"integer","minimum":0,"description":"Transactions to keep, undo and redo entries included; default 50"},"output":{"type":"string","description":"New native ADF path within served roots; must not already exist. Required unless dry_run."},"dry_run":{"type":"boolean","description":"Report only; write nothing"}}),&[])}),
         json!({"name":"recover","description":"Salvage a truncated native ADF document into a new file at an explicit confined output path, which must not already exist. Keeps the snapshot and every operation that decodes whole, and reports which operations were kept and which were lost. Refuses a damaged snapshot or an op log altered in place. Never changes the input.","inputSchema":path_schema(json!({"output":{"type":"string","description":"New native ADF path within served roots; must not already exist"}}),&["output"])}),
-        json!({"name":"execute_transaction","description":"Apply a typed transaction and atomically write native ADF to an explicit confined output path. Preserves original import provenance and history; optional idempotency_key recognizes committed retries; stale new or invalid batches are refused.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
+        json!({"name":"execute_transaction","description":"Apply a typed transaction and atomically write native ADF to an explicit confined output path. Preserves original import provenance and history; optional idempotency_key recognizes committed retries and optional rationale is recorded in history; stale new or invalid batches are refused.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries and optional rationale"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
         json!({
             "name": "formats",
             "description": "List every document format this engine can read, with each one's capabilities. Takes no arguments. Call this first if unsure whether a file is supported.",
@@ -154,7 +154,8 @@ pub fn tool_defs() -> Vec<Value> {
                 "text": { "type": "string", "description": "The text being attributed to the document" },
                 "section": { "type": "integer", "description": "Section index the text is claimed to come from (import-time position)" },
                 "block": { "type": "integer", "description": "Block index within that section (import-time position)" },
-                "node": { "type": "object", "description": "Stable node identity; takes precedence over section and block", "properties": { "counter": { "type": "integer" }, "actor": { "type": "integer" } }, "required": ["counter", "actor"] }
+                "node": { "type": "object", "description": "Stable node identity; takes precedence over section and block", "properties": { "counter": { "type": "integer" }, "actor": { "type": "integer" } }, "required": ["counter", "actor"] },
+                "doc_id": { "type": "string", "description": "Optional 32-character hex document lineage ID; refuses if the document belongs to a different lineage" }
             }), &["text"])
         }),
         json!({
@@ -568,12 +569,28 @@ fn run_tool_in(
                 .get("text")
                 .and_then(|t| t.as_str())
                 .ok_or_else(|| "missing required argument: text".to_string())?;
+            let expected_doc_id = match args.get("doc_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(id)) => Some(id.as_str()),
+                Some(_) => return Err("doc_id must be a 32-character hex string".to_string()),
+            };
             if let Some(node) = args.get("node") {
                 let id = serde_json::from_value::<crate::id::NodeId>(node.clone())
                     .map_err(|_| "node must be {\"counter\": n, \"actor\": n}".to_string())?;
-                return crate::agent_ops::verify_node(&data, text, id)
-                    .map(|verdict| verdict.to_string())
-                    .map_err(|e| e.to_string());
+                let verdict = match expected_doc_id {
+                    Some(doc_id) => crate::agent_ops::verify_node_for_doc(&data, doc_id, text, id),
+                    None => crate::agent_ops::verify_node(&data, text, id),
+                };
+                return verdict.map(|v| v.to_string()).map_err(|e| e.to_string());
+            }
+            if let Some(doc_id) = expected_doc_id {
+                let adf = crate::adf::AdfDoc::open(&data).map_err(|e| e.to_string())?;
+                if doc_id.trim().to_ascii_lowercase() != adf.doc_id_hex() {
+                    return Err(
+                        "citation lineage mismatch: this document's lineage id does not match the cited document"
+                            .to_string(),
+                    );
+                }
             }
             let section = args.get("section").and_then(Value::as_u64).unwrap_or(0) as u32;
             let block = args.get("block").and_then(Value::as_u64).unwrap_or(0) as u32;

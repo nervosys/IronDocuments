@@ -265,6 +265,7 @@ fn edit_round_trip(bytes: &[u8], name: &str) -> String {
             actor: editing::AGENT_ACTOR,
             base_revision: revision,
             coalesce: None,
+            rationale: None,
             timestamp: 1,
             commands: vec![Command::StructuralEdit {
                 restore_looks: Vec::new(),

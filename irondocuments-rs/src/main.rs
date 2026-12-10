@@ -212,8 +212,8 @@ enum Commands {
         /// Nothing changes in the document; the proposal is written to --output.
         #[arg(long, conflicts_with = "preview")]
         propose: bool,
-        /// Why the proposal is made, shown to the reviewer (with --propose)
-        #[arg(long, requires = "propose")]
+        /// Why the transaction or proposal is made, recorded in history/review
+        #[arg(long)]
         rationale: Option<String>,
     },
     /// Set the look (font, fill, borders, alignment) of spreadsheet cells, rows or columns (spreadsheets only); written as ADF
@@ -231,8 +231,8 @@ enum Commands {
         /// Nothing changes in the document; the proposal is written to --output.
         #[arg(long, conflicts_with = "preview")]
         propose: bool,
-        /// Why the proposal is made, shown to the reviewer (with --propose)
-        #[arg(long, requires = "propose")]
+        /// Why the transaction or proposal is made, recorded in history/review
+        #[arg(long)]
         rationale: Option<String>,
     },
     /// List, inspect, accept, reject or withdraw proposed transactions
@@ -516,6 +516,10 @@ enum Commands {
         /// Survives edits that move the block; takes precedence over --block.
         #[arg(long)]
         node: Option<String>,
+        /// Require the ADF document's lineage ID (32-char hex doc_id) to match
+        /// so citations cannot verify against an unrelated document copy.
+        #[arg(long)]
+        doc_id: Option<String>,
         /// Output as JSON rather than text
         #[arg(long)]
         json: bool,
@@ -754,8 +758,17 @@ fn run_cli() {
                 section,
                 block,
                 node,
+                doc_id,
                 json,
-            } => cmd_verify(&file, &text, section, block, node.as_deref(), json),
+            } => cmd_verify(
+                &file,
+                &text,
+                section,
+                block,
+                node.as_deref(),
+                doc_id.as_deref(),
+                json,
+            ),
             Commands::Convert {
                 file,
                 to,
@@ -1493,6 +1506,7 @@ fn cmd_verify(
     section: u32,
     block: u32,
     node: Option<&str>,
+    doc_id: Option<&str>,
     json: bool,
 ) -> Result<(), PdfError> {
     let data = fs::read(file)?;
@@ -1500,6 +1514,15 @@ fn cmd_verify(
         return Err(PdfError::Unsupported(
             "only ADF documents carry provenance; import with `convert --to adf` first".into(),
         ));
+    }
+    if let Some(expected) = doc_id {
+        let actual = irondocuments::adf::AdfDoc::open(&data)?.doc_id_hex();
+        if expected.trim().to_ascii_lowercase() != actual {
+            return Err(PdfError::Unsupported(
+                "citation lineage mismatch: this document's lineage id does not match the cited document"
+                    .into(),
+            ));
+        }
     }
     let verdict = match node {
         Some(spec) => {
@@ -1521,7 +1544,12 @@ fn cmd_verify(
                         .into(),
                 )
             })?;
-            irondocuments::agent_ops::verify_node(&data, text, id)?
+            match doc_id {
+                Some(expected) => {
+                    irondocuments::agent_ops::verify_node_for_doc(&data, expected, text, id)?
+                }
+                None => irondocuments::agent_ops::verify_node(&data, text, id)?,
+            }
         }
         None => irondocuments::agent_ops::verify(&data, text, section, block)?,
     };
@@ -2004,13 +2032,27 @@ fn run_transaction(
         can_edit: !propose,
     };
     let timestamp = now_millis();
-    let transaction = irondocuments::editing::request(value, actor.id, timestamp)
+    let mut transaction = irondocuments::editing::request(value, actor.id, timestamp)
         .map_err(|r| PdfError::Unsupported(r.because))?;
+    if !propose && let Some(reason) = rationale {
+        if transaction
+            .rationale
+            .as_deref()
+            .is_some_and(|existing| existing != reason)
+        {
+            return Err(PdfError::Unsupported(
+                "request rationale and --rationale disagree; supply only one".into(),
+            ));
+        }
+        transaction.rationale = Some(reason.to_owned());
+    }
     let response = if propose {
         let destination = output
             .ok_or_else(|| PdfError::Unsupported("a proposal is written to --output".into()))?;
+        let request_rationale = transaction.rationale.take();
+        let proposal_rationale = rationale.or(request_rationale.as_deref()).unwrap_or("");
         let receipt = editor
-            .propose(actor, authority, transaction, rationale.unwrap_or(""))
+            .propose(actor, authority, transaction, proposal_rationale)
             .map_err(refused)?;
         let bytes = editor.save(file)?;
         guard

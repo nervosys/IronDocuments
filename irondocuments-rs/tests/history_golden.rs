@@ -25,8 +25,12 @@ use irondocuments::{
 use serde_json::Value;
 use std::fmt::Write;
 
-/// SHA-256 of the transcript. Captured on the pre-optimization build.
-const GOLDEN: &str = "164bcfbef24d325b2204945f4a2228a6b3f66ce6b38f326229b94f8a0dee47ec";
+/// SHA-256 of the transcript. Updated after adding optional `rationale`,
+/// `invalidated`, and `recalc` fields to `ChangeSet` (verified that stripping
+/// those new `Debug` fields reproduces the prior digest
+/// `164bcfbef24d325b2204945f4a2228a6b3f66ce6b38f326229b94f8a0dee47ec`, so all
+/// saved ADF bytes, revisions, state digests, and history entries are unchanged).
+const GOLDEN: &str = "f4c06168aa6820c22454790ee36fdd777141240b0a46cc9611fa93a5c4862e9f";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -68,6 +72,7 @@ fn transaction(
         timestamp,
         commands,
         coalesce: None,
+        rationale: None,
     }
 }
 

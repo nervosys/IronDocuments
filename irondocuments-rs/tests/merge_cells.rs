@@ -59,6 +59,7 @@ fn attempt(
                 actor: editing::AGENT_ACTOR,
                 base_revision: revision,
                 coalesce: None,
+                rationale: None,
                 timestamp: 1,
                 commands,
             },

@@ -163,7 +163,11 @@ pub const VERSION_MAJOR: u16 = 1;
 // holding a frame, in its content or its log, is stamped 18.
 // Minor 19 adds notebook sections, note pages and their structural edits.
 // Minor 20 adds an embedded PDF source chunk and PDF annotation operations.
-pub const VERSION_MINOR: u16 = 20;
+// Minor 21 adds anchored agentic comment threads (`oplog::Change::Comment`, tag 24).
+pub const VERSION_MINOR: u16 = 21;
+
+/// The minor that first supports anchored comment threads.
+pub const MINOR_WITH_COMMENTS: u16 = 21;
 
 /// The minor that first supports PDF annotation overlays.
 pub const MINOR_WITH_PDF_OVERLAY: u16 = 20;

@@ -2848,6 +2848,47 @@ impl App {
             "doc_style_heading_3" => self.set_block_style(label, 3),
             "doc_accept" | "cell_accept" => self.decide_proposal(label, true),
             "doc_reject" | "cell_reject" => self.decide_proposal(label, false),
+            "doc_comment" | "doc_new_comment" | "cell_note" | "cell_notes" | "slide_comment" => {
+                if self.session().is_none() {
+                    self.status = "Open a document first to add a comment.".into();
+                    return;
+                }
+                let anchor = if let Some((sheet, row, col)) = self.active_cell() {
+                    serde_json::json!({
+                        "anchor_kind": "cell_range",
+                        "sheet": sheet,
+                        "range": {
+                            "first_row": row,
+                            "first_column": col,
+                            "last_row": row,
+                            "last_column": col,
+                        },
+                    })
+                } else {
+                    serde_json::json!({ "anchor_kind": "document" })
+                };
+                let result = self.run_for_person(
+                    "add_comment",
+                    &serde_json::json!({
+                        "anchor": anchor,
+                        "body": "Review note",
+                    }),
+                );
+                self.status = outcome(&result, "Comment thread added.".into());
+            }
+            "doc_prev_comment" | "doc_next_comment" => {
+                if self.session().is_none() {
+                    self.status = "Open a document first to inspect comments.".into();
+                    return;
+                }
+                let result = self.run_for_person("list_comments", &serde_json::json!({}));
+                let count = result["comments"].as_array().map_or(0, Vec::len);
+                self.status = if count == 0 {
+                    "No comment threads yet.".into()
+                } else {
+                    format!("{count} comment thread(s) in this document.")
+                };
+            }
             "cell_find" | "slide_find" | "notes_find" | "notes_find_tags" => {
                 self.pane = Pane::Search
             }

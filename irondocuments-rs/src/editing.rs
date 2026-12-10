@@ -420,6 +420,95 @@ impl Editor {
     ) -> Result<NodeId, Refusal> {
         proposal::withdraw(&mut self.log, proposer, authority, id, timestamp)
     }
+
+    /// Accept a human-selected subset of commands from a pending proposal.
+    pub fn accept_proposal_subset(
+        &mut self,
+        reviewer: Actor,
+        authority: EditAuthority,
+        id: NodeId,
+        selected_commands: &[usize],
+        timestamp: u64,
+    ) -> Result<Acceptance, Refusal> {
+        proposal::accept_subset(
+            &mut self.log,
+            self.workbook.as_mut(),
+            reviewer,
+            authority,
+            id,
+            selected_commands,
+            timestamp,
+        )
+    }
+
+    /// List all anchored comment threads in the document.
+    pub fn comments(&self) -> Vec<crate::comments::CommentThread> {
+        crate::comments::list(&self.log)
+    }
+
+    /// Digest over comment operations (changes independently of document revision).
+    pub fn comments_revision(&self) -> [u8; 32] {
+        crate::comments::comments_revision(&self.log)
+    }
+
+    /// Create a new anchored comment thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_comment(
+        &mut self,
+        actor: Actor,
+        anchor: crate::comments::CommentAnchor,
+        body: &str,
+        citations: Vec<crate::comments::CitationRef>,
+        linked_proposal: Option<NodeId>,
+        untrusted_data: bool,
+        timestamp: u64,
+    ) -> Result<crate::comments::CommentThread, Refusal> {
+        crate::comments::create_thread(
+            &mut self.log,
+            actor,
+            anchor,
+            body,
+            citations,
+            linked_proposal,
+            untrusted_data,
+            timestamp,
+        )
+    }
+
+    /// Reply to an existing anchored comment thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reply_comment(
+        &mut self,
+        actor: Actor,
+        thread: NodeId,
+        body: &str,
+        citations: Vec<crate::comments::CitationRef>,
+        linked_proposal: Option<NodeId>,
+        untrusted_data: bool,
+        timestamp: u64,
+    ) -> Result<crate::comments::CommentThread, Refusal> {
+        crate::comments::reply(
+            &mut self.log,
+            actor,
+            thread,
+            body,
+            citations,
+            linked_proposal,
+            untrusted_data,
+            timestamp,
+        )
+    }
+
+    /// Resolve or reopen an anchored comment thread.
+    pub fn set_comment_resolved(
+        &mut self,
+        actor: Actor,
+        thread: NodeId,
+        resolved: bool,
+        timestamp: u64,
+    ) -> Result<crate::comments::CommentThread, Refusal> {
+        crate::comments::set_resolved(&mut self.log, actor, thread, resolved, timestamp)
+    }
     /// Who last wrote a cell, counted from 0. Read-only.
     pub fn cell_author(
         &self,

@@ -197,6 +197,12 @@ pub enum Change {
         id: OpId,
         annotation: Option<crate::pdf_overlay::Annotation>,
     },
+    /// Anchored agentic comment thread operation (ADF 1.21, tag 24).
+    /// Outside the document revision token so discussions never invalidate open
+    /// transactions.
+    Comment {
+        action: crate::comments::CommentAction,
+    },
 }
 
 /// What a compaction recorded. Stored as deflated JSON under tag 16.
@@ -275,13 +281,15 @@ impl Change {
         )
     }
 
+    pub fn is_comment(&self) -> bool {
+        matches!(self, Change::Comment { .. })
+    }
+
     /// Whether this change is left out of the revision token. The review queue is,
-    /// and so is the style base marker: the writer sets it at save time to describe
-    /// the styles chunks in the file, not an edit. Counting it would give a saved
-    /// and reopened styled workbook a different token from the live one it came
-    /// from, so every client base would go stale on reopen.
+    /// anchored comment threads are, and so is the style base marker: the writer
+    /// sets it at save time to describe the styles chunks in the file, not an edit.
     pub fn is_outside_revision(&self) -> bool {
-        self.is_queue() || matches!(self, Change::StyleBase { .. })
+        self.is_queue() || self.is_comment() || matches!(self, Change::StyleBase { .. })
     }
 }
 
@@ -352,6 +360,7 @@ const TAG_SET_STYLE: u8 = 19;
 const TAG_SLIDE_STRUCTURE: u8 = 21;
 const TAG_NOTEBOOK_STRUCTURE: u8 = 22;
 const TAG_PDF_ANNOTATION: u8 = 23;
+const TAG_COMMENT: u8 = 24;
 
 /// The id of the style-base marker. Operation ids count from 1, and section
 /// parents are `{counter 0, actor n}` for small `n`, so the largest actor id
@@ -863,6 +872,26 @@ impl OpLog {
         crate::adf::sha256::sha256(&out.bytes)
     }
 
+    /// SHA-256 over the anchored comment operations alone, in id order, with
+    /// their timestamps.
+    pub fn comments_digest(&self) -> [u8; 32] {
+        let mut out = Writer::new();
+        out.bytes.extend_from_slice(COMMENTS_DIGEST_DOMAIN);
+        let comments: Vec<&Op> = self
+            .ops
+            .values()
+            .filter(|op| op.change.is_comment())
+            .collect();
+        out.usize(comments.len());
+        encode_ops(&mut out, comments, true);
+        crate::adf::sha256::sha256(&out.bytes)
+    }
+
+    /// Whether the log holds anchored comment operations (ADF minor 21).
+    pub fn has_comments(&self) -> bool {
+        self.ops.values().any(|op| op.change.is_comment())
+    }
+
     /// Whether the log holds review-queue operations. Such a log needs ADF
     /// minor 11, which older readers refuse by tag.
     pub fn has_proposals(&self) -> bool {
@@ -878,18 +907,22 @@ impl OpLog {
     }
 
     /// The encoding the schema-2 revision digest is computed over: [`OpLog::encode`]
-    /// with the review queue left out, so a schema-2 token keeps matching the
-    /// history it was issued for when proposals are added beside it. Identical to
-    /// `encode` for a log without queue operations.
+    /// with the review queue and comments left out, so a schema-2 token keeps
+    /// matching the history it was issued for when proposals or comments are added
+    /// beside it. Identical to `encode` for a log without queue or comment ops.
     pub fn encode_without_queue(&self) -> Vec<u8> {
-        if !self.has_proposals() {
+        if !self.has_proposals() && !self.has_comments() {
             return self.encode();
         }
         let mut content = OpLog::new();
         for actor in self.actors.values() {
             content.register_actor(actor.clone());
         }
-        for op in self.ops.values().filter(|op| !op.change.is_queue()) {
+        for op in self
+            .ops
+            .values()
+            .filter(|op| !op.change.is_queue() && !op.change.is_comment())
+        {
             content.apply(op.clone());
         }
         content.encode()
@@ -1300,6 +1333,9 @@ const REVISION_DIGEST_DOMAIN: &[u8] = b"irondocuments revision schema 3\0";
 /// Domain separator for [`OpLog::queue_digest`].
 const QUEUE_DIGEST_DOMAIN: &[u8] = b"irondocuments review queue\0";
 
+/// Domain separator for [`OpLog::comments_digest`].
+const COMMENTS_DIGEST_DOMAIN: &[u8] = b"irondocuments comment threads\0";
+
 fn encode_ops<'a>(out: &mut Writer, ops: impl IntoIterator<Item = &'a Op>, stamped: bool) {
     let mut blocks = codec::StandaloneBlockEncoder::default();
     for op in ops {
@@ -1512,6 +1548,10 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool, blocks: &mut codec::Stand
             out.bytes_with_len(
                 &serde_json::to_vec(&(id, annotation)).expect("PDF annotations serialize"),
             );
+        }
+        Change::Comment { action } => {
+            out.u8(TAG_COMMENT);
+            out.bytes_with_len(&serde_json::to_vec(action).expect("comments serialize"));
         }
         Change::StyleBase { digest } => {
             out.u8(TAG_STYLE_BASE);
@@ -1990,6 +2030,15 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
             let (id, annotation) = serde_json::from_slice(bytes)
                 .map_err(|_| AdfError::Malformed("invalid PDF annotation operation"))?;
             Change::PdfAnnotation { id, annotation }
+        }
+        TAG_COMMENT => {
+            let bytes = reader.bytes_with_len()?;
+            if bytes.len() > 65_536 {
+                return Err(AdfError::Malformed("oversized comment operation"));
+            }
+            let action = serde_json::from_slice(bytes)
+                .map_err(|_| AdfError::Malformed("invalid comment operation"))?;
+            Change::Comment { action }
         }
         TAG_STYLE_BASE => Change::StyleBase {
             digest: reader.digest()?,

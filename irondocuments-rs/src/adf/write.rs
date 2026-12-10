@@ -34,6 +34,7 @@ use super::{
 /// reader would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_comments() => super::MINOR_WITH_COMMENTS,
         Some(log) if log.has_pdf_annotations() => super::MINOR_WITH_PDF_OVERLAY,
         Some(log) if log.has_notebook_structure() => super::MINOR_WITH_NOTEBOOKS,
         Some(log) if log.has_frames() => super::MINOR_WITH_FRAMES,

@@ -13,6 +13,19 @@ const STATE_TEXT = {
   withdrawn: "Withdrawn by its proposer",
 };
 
+function describeCommand(cmd, index) {
+  const num = index + 1;
+  if (!cmd || typeof cmd !== "object") return `Change ${num}`;
+  const kind = cmd.command || "edit";
+  if (cmd.target && typeof cmd.target === "object") {
+    return `${num}. ${kind.replaceAll("_", " ")} (${cmd.target.counter}:${cmd.target.actor})`;
+  }
+  if (typeof cmd.row === "number" && typeof cmd.column === "number") {
+    return `${num}. ${kind.replaceAll("_", " ")} (S${(cmd.sheet ?? 0) + 1} R${cmd.row + 1}C${cmd.column + 1})`;
+  }
+  return `${num}. ${kind.replaceAll("_", " ")}`;
+}
+
 export class ProposalQueue {
   constructor({ act, render, status, onChange = () => {}, onCountChange = () => {} }) {
     this.act = act; this.render = render; this.status = status; this.onChange = onChange; this.onCountChange = onCountChange;
@@ -82,6 +95,34 @@ export class ProposalQueue {
   }
 
   controls(proposal, label) {
+    const wrapper = document.createElement("div");
+    wrapper.className = "proposalControlWrap";
+    const cmds = Array.isArray(proposal.commands) ? proposal.commands : [];
+    const checkboxes = [];
+
+    if (proposal.state === "pending" && cmds.length > 1) {
+      const fieldset = document.createElement("fieldset");
+      fieldset.className = "hunkSelector";
+      const legend = document.createElement("legend");
+      legend.textContent = `Select changes to accept (${cmds.length} commands)`;
+      fieldset.append(legend);
+      cmds.forEach((cmd, idx) => {
+        const row = document.createElement("label");
+        row.className = "hunkItem";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = true;
+        box.dataset.hunkIndex = String(idx);
+        box.setAttribute("aria-label", `Include change ${idx + 1} of proposal ${label}`);
+        const text = document.createElement("span");
+        text.textContent = describeCommand(cmd, idx);
+        row.append(box, text);
+        fieldset.append(row);
+        checkboxes.push(box);
+      });
+      wrapper.append(fieldset);
+    }
+
     const group = document.createElement("div");
     group.className = "editActions proposalControls";
     const accept = document.createElement("button");
@@ -89,7 +130,21 @@ export class ProposalQueue {
     accept.className = "btn-accept";
     accept.textContent = `Accept proposal ${label}`;
     accept.disabled = proposal.state !== "pending";
-    accept.onclick = () => this.resolve("accept_proposal", proposal);
+    const selectedIndices = () => checkboxes
+      .filter((box) => box.checked)
+      .map((box) => Number(box.dataset.hunkIndex));
+    for (const box of checkboxes) {
+      box.addEventListener("change", () => {
+        if (proposal.state === "pending") {
+          accept.disabled = selectedIndices().length === 0;
+        }
+      });
+    }
+    accept.onclick = () => {
+      const picked = checkboxes.length > 1 ? selectedIndices() : null;
+      const subset = picked && picked.length < cmds.length ? picked : null;
+      this.resolve("accept_proposal", proposal, "", subset);
+    };
 
     const reasonLabel = document.createElement("label");
     reasonLabel.className = "rejectReasonLabel";
@@ -106,21 +161,30 @@ export class ProposalQueue {
     reject.onclick = () => this.resolve("reject_proposal", proposal, reason.value);
 
     group.append(accept, reasonLabel, reject);
-    return group;
+    wrapper.append(group);
+    return wrapper;
   }
 
-  resolve(action, proposal, reason = "") {
+  resolve(action, proposal, reason = "", selectedCommands = null) {
     const params = { proposal: proposal.id };
     if (action === "reject_proposal") params.reason = reason;
+    if (action === "accept_proposal" && Array.isArray(selectedCommands)) {
+      params.selected_commands = selectedCommands;
+    }
     const result = this.act(action, params);
     if (result.error) {
       this.status.textContent = result.error;
       this.refresh();
       return;
     }
-    this.status.textContent = action === "accept_proposal"
-      ? "Accepted proposal. The document now includes its change."
-      : "Rejected proposal. The document is unchanged.";
+    if (action === "accept_proposal" && Array.isArray(selectedCommands)) {
+      const total = proposal.commands?.length || selectedCommands.length;
+      this.status.textContent = `Accepted ${selectedCommands.length} of ${total} proposed change(s).`;
+    } else {
+      this.status.textContent = action === "accept_proposal"
+        ? "Accepted proposal. The document now includes its change."
+        : "Rejected proposal. The document is unchanged.";
+    }
     this.render();
     this.refresh();
     this.onChange();

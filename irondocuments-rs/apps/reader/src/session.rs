@@ -1124,6 +1124,114 @@ impl Session {
         Ok(acceptance)
     }
 
+    /// Apply a reviewer-selected subset of commands from a pending proposal.
+    pub fn accept_proposal_subset(
+        &mut self,
+        reviewer: irondocuments::adf::oplog::Actor,
+        authority: irondocuments::command::EditAuthority,
+        id: irondocuments::id::NodeId,
+        selected_commands: &[usize],
+        timestamp: u64,
+    ) -> Result<irondocuments::proposal::Acceptance, irondocuments::command::Refusal> {
+        let acceptance = irondocuments::proposal::accept_subset(
+            &mut self.log,
+            self.workbook.as_mut(),
+            reviewer,
+            authority,
+            id,
+            selected_commands,
+            timestamp,
+        )?;
+        self.dirty = true;
+        if acceptance.transaction.is_some() {
+            self.calc_graph.invalidate_all();
+            self.refresh_content_for(acceptance.changes.invalidated.as_ref());
+            self.invalidate_search(acceptance.changes.invalidated.as_ref());
+        }
+        Ok(acceptance)
+    }
+
+    /// List every anchored comment thread in the document.
+    pub fn comments(&self) -> Vec<irondocuments::comments::CommentThread> {
+        irondocuments::comments::list(&self.log)
+    }
+
+    /// Digest over comment thread operations (independent of document revision).
+    pub fn comments_revision(&self) -> [u8; 32] {
+        irondocuments::comments::comments_revision(&self.log)
+    }
+
+    /// Create a new anchored comment thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_comment(
+        &mut self,
+        actor: irondocuments::adf::oplog::Actor,
+        anchor: irondocuments::comments::CommentAnchor,
+        body: &str,
+        citations: Vec<irondocuments::comments::CitationRef>,
+        linked_proposal: Option<irondocuments::id::NodeId>,
+        untrusted_data: bool,
+        timestamp: u64,
+    ) -> Result<irondocuments::comments::CommentThread, irondocuments::command::Refusal> {
+        let thread = irondocuments::comments::create_thread(
+            &mut self.log,
+            actor,
+            anchor,
+            body,
+            citations,
+            linked_proposal,
+            untrusted_data,
+            timestamp,
+        )?;
+        self.dirty = true;
+        Ok(thread)
+    }
+
+    /// Reply to an existing anchored comment thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reply_comment(
+        &mut self,
+        actor: irondocuments::adf::oplog::Actor,
+        thread: irondocuments::id::NodeId,
+        body: &str,
+        citations: Vec<irondocuments::comments::CitationRef>,
+        linked_proposal: Option<irondocuments::id::NodeId>,
+        untrusted_data: bool,
+        timestamp: u64,
+    ) -> Result<irondocuments::comments::CommentThread, irondocuments::command::Refusal> {
+        let updated = irondocuments::comments::reply(
+            &mut self.log,
+            actor,
+            thread,
+            body,
+            citations,
+            linked_proposal,
+            untrusted_data,
+            timestamp,
+        )?;
+        self.dirty = true;
+        Ok(updated)
+    }
+
+    /// Resolve or reopen an anchored comment thread.
+    pub fn set_comment_resolved(
+        &mut self,
+        actor: irondocuments::adf::oplog::Actor,
+        thread: irondocuments::id::NodeId,
+        resolved: bool,
+        timestamp: u64,
+    ) -> Result<irondocuments::comments::CommentThread, irondocuments::command::Refusal> {
+        let updated = irondocuments::comments::set_resolved(
+            &mut self.log,
+            actor,
+            thread,
+            resolved,
+            timestamp,
+        )?;
+        self.dirty = true;
+        Ok(updated)
+    }
+
     /// Reject a pending proposal, keeping its reason.
     pub fn reject_proposal(
         &mut self,

@@ -71,6 +71,11 @@ pub const ACTIONS: &[&str] = &[
     "accept_proposal",
     "reject_proposal",
     "withdraw_proposal",
+    "list_comments",
+    "add_comment",
+    "reply_comment",
+    "resolve_comment",
+    "reopen_comment",
     "history_conflicts",
     "capabilities",
     "list_tabs",
@@ -719,9 +724,35 @@ pub(crate) fn execute_as(
             };
             let timestamp = crate::now_millis();
             let outcome = match action {
-                "accept_proposal" => session
-                    .accept_proposal(actor, authority, id, timestamp)
-                    .map(|acceptance| json!({"acceptance": acceptance})),
+                "accept_proposal" => {
+                    let subset = match params.get("selected_commands") {
+                        None | Some(Value::Null) => None,
+                        Some(Value::Array(items)) => {
+                            let mut indices = Vec::with_capacity(items.len());
+                            for item in items {
+                                let Some(idx) = item.as_u64().and_then(|n| usize::try_from(n).ok())
+                                else {
+                                    return error(
+                                        "selected_commands must contain nonnegative integers",
+                                    );
+                                };
+                                indices.push(idx);
+                            }
+                            Some(indices)
+                        }
+                        Some(_) => {
+                            return error("selected_commands must be an array of command indices");
+                        }
+                    };
+                    match subset {
+                        Some(indices) => session
+                            .accept_proposal_subset(actor, authority, id, &indices, timestamp)
+                            .map(|acceptance| json!({"acceptance": acceptance})),
+                        None => session
+                            .accept_proposal(actor, authority, id, timestamp)
+                            .map(|acceptance| json!({"acceptance": acceptance})),
+                    }
+                }
                 "reject_proposal" => {
                     let reason = params.get("reason").and_then(Value::as_str).unwrap_or("");
                     session
@@ -734,6 +765,147 @@ pub(crate) fn execute_as(
             };
             match outcome {
                 Ok(value) => value,
+                Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
+            }
+        }
+        "list_comments" => {
+            let status_filter = params.get("status").and_then(Value::as_str);
+            let mut threads = session.comments();
+            if let Some(status) = status_filter {
+                threads.retain(|t| {
+                    matches!(
+                        (status, t.status),
+                        ("open", irondocuments::comments::ThreadStatus::Open)
+                            | ("resolved", irondocuments::comments::ThreadStatus::Resolved)
+                            | ("orphaned", irondocuments::comments::ThreadStatus::Orphaned)
+                            | ("all", _)
+                    )
+                });
+            }
+            json!({
+                "comments": threads,
+                "comments_revision": session.comments_revision(),
+            })
+        }
+        "add_comment" => {
+            let Some(body) = params.get("body").and_then(Value::as_str) else {
+                return error("add_comment requires a non-empty 'body' string");
+            };
+            let anchor = match params.get("anchor") {
+                None | Some(Value::Null) => irondocuments::comments::CommentAnchor::Document,
+                Some(value) => match serde_json::from_value(value.clone()) {
+                    Ok(anchor) => anchor,
+                    Err(why) => return error(&format!("invalid comment anchor: {why}")),
+                },
+            };
+            let citations = match params.get("citations") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(value) => match serde_json::from_value(value.clone()) {
+                    Ok(list) => list,
+                    Err(why) => return error(&format!("invalid citations: {why}")),
+                },
+            };
+            let linked_proposal = match params.get("linked_proposal") {
+                None | Some(Value::Null) => None,
+                Some(value) => match op_id_from_json(value)
+                    .or_else(|| value.as_str().and_then(irondocuments::comments::parse_id))
+                {
+                    Some(id) => Some(id),
+                    None => {
+                        return error(
+                            "linked_proposal must be {counter, actor} or 'counter:actor'",
+                        );
+                    }
+                },
+            };
+            let actor = actor_for(session, actor_id);
+            let untrusted_data = params
+                .get("untrusted_data")
+                .and_then(Value::as_bool)
+                .unwrap_or(actor.is_agent);
+            match session.add_comment(
+                actor,
+                anchor,
+                body,
+                citations,
+                linked_proposal,
+                untrusted_data,
+                crate::now_millis(),
+            ) {
+                Ok(thread) => json!({
+                    "thread": thread,
+                    "comments_revision": session.comments_revision(),
+                }),
+                Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
+            }
+        }
+        "reply_comment" => {
+            let Some(thread_id) = comment_thread_param(params) else {
+                return error(
+                    "reply_comment requires 'thread' as {counter, actor} or 'counter:actor'",
+                );
+            };
+            let Some(body) = params.get("body").and_then(Value::as_str) else {
+                return error("reply_comment requires a non-empty 'body' string");
+            };
+            let citations = match params.get("citations") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(value) => match serde_json::from_value(value.clone()) {
+                    Ok(list) => list,
+                    Err(why) => return error(&format!("invalid citations: {why}")),
+                },
+            };
+            let linked_proposal = match params.get("linked_proposal") {
+                None | Some(Value::Null) => None,
+                Some(value) => match op_id_from_json(value)
+                    .or_else(|| value.as_str().and_then(irondocuments::comments::parse_id))
+                {
+                    Some(id) => Some(id),
+                    None => {
+                        return error(
+                            "linked_proposal must be {counter, actor} or 'counter:actor'",
+                        );
+                    }
+                },
+            };
+            let actor = actor_for(session, actor_id);
+            let untrusted_data = params
+                .get("untrusted_data")
+                .and_then(Value::as_bool)
+                .unwrap_or(actor.is_agent);
+            match session.reply_comment(
+                actor,
+                thread_id,
+                body,
+                citations,
+                linked_proposal,
+                untrusted_data,
+                crate::now_millis(),
+            ) {
+                Ok(thread) => json!({
+                    "thread": thread,
+                    "comments_revision": session.comments_revision(),
+                }),
+                Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
+            }
+        }
+        "resolve_comment" | "reopen_comment" => {
+            let Some(thread_id) = comment_thread_param(params) else {
+                return error(
+                    "this action requires 'thread' as {counter, actor} or 'counter:actor'",
+                );
+            };
+            let actor = actor_for(session, actor_id);
+            match session.set_comment_resolved(
+                actor,
+                thread_id,
+                action == "resolve_comment",
+                crate::now_millis(),
+            ) {
+                Ok(thread) => json!({
+                    "thread": thread,
+                    "comments_revision": session.comments_revision(),
+                }),
                 Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
             }
         }
@@ -977,6 +1149,9 @@ pub(crate) fn execute_as(
             if session.log().has_proposals() {
                 revision["queue_revision"] =
                     json!(irondocuments::proposal::queue_revision(session.log()));
+            }
+            if session.log().has_comments() {
+                revision["comments_revision"] = json!(session.comments_revision());
             }
             revision
         }
@@ -1485,6 +1660,13 @@ fn proposal_id_param(params: &Value) -> Result<OpId, &'static str> {
         .get("proposal")
         .and_then(op_id_from_json)
         .ok_or("this action requires a 'proposal' id, as {counter, actor}")
+}
+
+fn comment_thread_param(params: &Value) -> Option<OpId> {
+    params.get("thread").and_then(|value| {
+        op_id_from_json(value)
+            .or_else(|| value.as_str().and_then(irondocuments::comments::parse_id))
+    })
 }
 
 /// The identity a session action acts as. A recorded actor keeps its name; an

@@ -712,7 +712,13 @@ Stage 0 ─► Stage 1 ─► Stage 2 (M1) ─┬─► Stage 3 sheets ─┐
 
 ## Mobile & Agentic Collaboration Blueprint (2026-12-10)
 
-The cross-platform mobile architecture using **Expo Go** (Tier 1 zero-eject local WASM `EngineBridge` + Tier 2 seamless EAS Rust TurboModule upgrade path) and the **agentic-first collaboration** design (ADF 1.20 anchored comment threads, selective-hunk proposal inbox, ephemeral presence + live `CancelToken` agent controls, `adf-sync/v1` frontier delta sync, and NS-ONTO-001 multi-agent scoped governance) are specified in [EXPO_MOBILE_AND_AGENTIC_COLLAB_PLAN.md](EXPO_MOBILE_AND_AGENTIC_COLLAB_PLAN.md).
+The cross-platform mobile architecture using **Expo Go** (Tier 1 zero-eject local WASM `EngineBridge` + Tier 2 seamless EAS Rust TurboModule upgrade path) and the **agentic-first collaboration** design (ADF 1.21 anchored comment threads, selective-hunk proposal inbox, ephemeral presence + live `CancelToken` agent controls, `adf-sync/v1` frontier delta sync, and NS-ONTO-001 multi-agent scoped governance) are specified in [EXPO_MOBILE_AND_AGENTIC_COLLAB_PLAN.md](EXPO_MOBILE_AND_AGENTIC_COLLAB_PLAN.md).
+
+**Phase 0 + Phase 1 + Mobile M0/M1 shipped (2026-12-10):**
+- [x] Deterministic multi-replica ADF merge (`src/sync.rs`, `adf-sync/v1` frontier/delta wire types, `merge_adf`, conflict surfacing, `doc_id` lineage enforcement, CLI `irondoc merge`, MCP `merge_documents`, NS-ONTO-001).
+- [x] Anchored agentic comment threads (ADF 1.21 tag 24, `src/comments.rs`, block/cell-range/PDF/document anchors, `@mention` extraction, citations, taint flags, orphan detection on block delete, compaction & merge survival, CLI `irondoc comments`, MCP `list_comments`/`add_comment`/`reply_comment`/`resolve_comment`, Reader/Desktop/Web UI).
+- [x] Selective hunk proposal acceptance (`proposal::accept_subset`, Reader `accept_proposal.selected_commands`, Web Reader & Mobile hunk checkboxes, atomic undo).
+- [x] Expo Go cross-platform mobile application (`apps/mobile/`, Expo SDK 52, Expo Router v4, Tier 1 `WasmWebViewTransport`, Tier 1B `CompanionBridgeTransport`, Tier 2 `RustNativeTurboTransport`, schema-1 `MobileRecoveryStore`, Office Light/Dark WCAG AA palette parity with `theme.rs`, Home/Gallery/Review/Threads/Settings/Studio/Template/Export screens, automated Playwright WASM bridge verification).
 
 ## Competitive pointer (2026-11-06)
 

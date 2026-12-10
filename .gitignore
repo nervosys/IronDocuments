@@ -233,3 +233,5 @@ irondocuments-rs/apps/reader/android/.gradle/
 irondocuments-rs/apps/reader/android/build/
 irondocuments-rs/apps/reader/android/app/build/
 irondocuments-rs/apps/reader/ios/libs/
+apps/mobile/assets/wasm/
+apps/mobile/.expo/

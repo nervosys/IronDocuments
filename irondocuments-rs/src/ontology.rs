@@ -120,6 +120,49 @@ fn capabilities() -> Vec<Capability> {
             because: "silently ignoring invalid parameters or clobbering an existing file would corrupt user data.",
         })
         .reachable(Invocation::machine("create_from_template")),
+        Capability::cli_read(
+            "document.merge",
+            "merge",
+            "Deterministically merge two native ADF replicas sharing the same doc_id lineage into a new create-only ADF file, reporting added operations and any concurrent Lamport conflicts.",
+        )
+        .mutating(local(), true)
+        .agent_safe_because("Creates a new verified merged ADF file create-only; never mutates either input replica.")
+        .refusing(Refusal {
+            when: "either input is not native ADF, the two files have different doc_id lineages or profiles, or the output path already exists",
+            response: "exit 1 with the reason; nothing is written",
+            because: "merging unrelated documents or clobbering an existing archive would corrupt provenance and lineage.",
+        })
+        .reachable(Invocation::machine("merge_documents")),
+        read(
+            "document.comments_list",
+            "comments",
+            "List anchored agentic comment threads (open, resolved, or orphaned) with mentions, citations, and linked proposals.",
+        )
+        .reachable(Invocation::machine("list_comments")),
+        Capability::cli_read(
+            "document.comments_add",
+            "comments",
+            "Create a new anchored comment thread on a document, block node, cell range, or PDF region without changing content revision, writing native ADF to an explicit output path.",
+        )
+        .mutating(local(), true)
+        .agent_safe_because("Comments are append-only discussion metadata outside the document revision and never mutate document content.")
+        .reachable(Invocation::machine("add_comment")),
+        Capability::cli_read(
+            "document.comments_reply",
+            "comments",
+            "Append a reply to an existing anchored comment thread without changing content revision, writing native ADF to an explicit output path.",
+        )
+        .mutating(local(), true)
+        .agent_safe_because("Replies are append-only discussion metadata outside the document revision and never mutate document content.")
+        .reachable(Invocation::machine("reply_comment")),
+        Capability::cli_read(
+            "document.comments_resolve",
+            "comments",
+            "Resolve or reopen an existing anchored comment thread, writing native ADF to an explicit output path.",
+        )
+        .mutating(local(), true)
+        .agent_safe_because("Thread resolution updates discussion metadata outside the document revision and is reversible via reopen.")
+        .reachable(Invocation::machine("resolve_comment")),
         Capability::cli_read("notebook.create", "create_notebook", "Create a blank notebook in a new ADF file.")
             .mutating(local(), false).reachable(Invocation::machine("create_notebook")),
         read("notebook.hierarchy", "get_notebook", "Read note sections and pages with stable identities.")

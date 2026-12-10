@@ -1381,7 +1381,8 @@ fn record_invalidation(
         | Change::Proposal { .. }
         | Change::ProposalResolution { .. }
         | Change::Compaction { .. }
-        | Change::StyleBase { .. } => {}
+        | Change::StyleBase { .. }
+        | Change::Comment { .. } => {}
     }
 }
 

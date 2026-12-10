@@ -26,6 +26,8 @@ use irondocuments::doc::Block;
 /// disagree about what exists — a test asserts they match.
 pub const ACTIONS: &[&str] = &[
     "create",
+    "list_templates",
+    "create_from_template",
     "open",
     "open_bytes",
     "search",
@@ -59,6 +61,7 @@ pub const ACTIONS: &[&str] = &[
     "restore_recovery",
     "recover_file",
     "compact",
+    "preview_export",
     "export",
     "preview_source",
     "list_proposals",
@@ -335,7 +338,7 @@ pub(crate) fn execute_as(
 ) -> Value {
     if matches!(
         action,
-        "create" | "open" | "open_bytes" | "restore_recovery"
+        "create" | "create_from_template" | "open" | "open_bytes" | "restore_recovery"
     ) && session.as_ref().is_some_and(Session::is_dirty)
     {
         return error("save the current changes before opening or creating another document");
@@ -356,6 +359,46 @@ pub(crate) fn execute_as(
     }
     if action == "find_replace" {
         return find_replace(session, params, actor_id);
+    }
+    if action == "list_templates" {
+        return json!({ "templates": irondocuments::templates::list_templates() });
+    }
+    if action == "create_from_template" {
+        let Some(template_id) = params.get("template_id").and_then(Value::as_str) else {
+            return error("create_from_template requires a 'template_id' string");
+        };
+        let mut template_params = std::collections::BTreeMap::new();
+        if let Some(obj) = params.get("params") {
+            let Some(map) = obj.as_object() else {
+                return error("create_from_template 'params' must be an object");
+            };
+            for (k, v) in map {
+                let text = match v {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => b.to_string(),
+                    _ => {
+                        return error(&format!(
+                            "template parameter '{k}' must be a string, number, or boolean"
+                        ));
+                    }
+                };
+                template_params.insert(k.clone(), text);
+            }
+        }
+        return match Session::create_from_template(template_id, &template_params) {
+            Ok((created, instantiated)) => {
+                let mut summary = describe(&created);
+                summary["template_id"] = json!(instantiated.template_id);
+                summary["kind"] = json!(instantiated.kind);
+                summary["doc_id"] = json!(instantiated.doc_id);
+                summary["revision"] = json!(instantiated.revision);
+                summary["slots"] = json!(instantiated.slots);
+                *session = Some(created);
+                summary
+            }
+            Err(why) => error(&why.to_string()),
+        };
     }
     if action == "create" {
         let Some(kind) = params.get("kind").and_then(Value::as_str) else {
@@ -988,6 +1031,26 @@ pub(crate) fn execute_as(
             }
         }
 
+        "preview_export" => {
+            let Some(to) = params.get("to").and_then(Value::as_str) else {
+                return error("preview_export requires a 'to' format");
+            };
+            let sheet = match params.get("sheet") {
+                None | Some(Value::Null) => None,
+                Some(value) => match value.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    Some(index) => Some(index),
+                    None => return error("sheet must be a nonnegative integer"),
+                },
+            };
+            let preview = session.preview_export(to, sheet);
+            json!({
+                "format": preview.format,
+                "deliverable": preview.deliverable,
+                "losses": preview.losses,
+                "warnings": preview.warnings,
+                "revision": irondocuments::command::revision(session.log()),
+            })
+        }
         "export" => {
             let to = params
                 .get("to")
@@ -1016,9 +1079,15 @@ pub(crate) fn execute_as(
                     return error("this document has no typed workbook");
                 };
                 return match irondocuments::writer::csv(workbook, sheet) {
-                    Ok(content) => json!({"format":"csv","sheet":sheet,"content":content,
-                        "revision":irondocuments::command::revision(session.log()),
-                        "warnings":["CSV contains one visible worksheet, excludes hidden rows and columns, and uses cached formula values. Types, formatting, links, workbook structure and edit history are not preserved."]}),
+                    Ok(content) => {
+                        let preview = session.preview_export("csv", Some(sheet));
+                        let mut warnings = vec!["CSV contains one visible worksheet, excludes hidden rows and columns, and uses cached formula values. Types, formatting, links, workbook structure and edit history are not preserved.".to_string()];
+                        warnings.extend(preview.warnings);
+                        json!({"format":"csv","sheet":sheet,"content":content,
+                            "revision":irondocuments::command::revision(session.log()),
+                            "losses": preview.losses,
+                            "warnings": warnings})
+                    }
                     Err(why) => error(&why.to_string()),
                 };
             }
@@ -1037,15 +1106,30 @@ pub(crate) fn execute_as(
                     session.export_docx()
                 };
                 return match result {
-                    Ok(bytes) => json!({ "format": to, "bytes": bytes,
-                        "revision":irondocuments::command::revision(session.log()),
-                        "warnings": if to.eq_ignore_ascii_case("ods") { vec!["ODS exports typed cells, formulas, links, visibility, column widths, row heights, validated merge ranges, frozen panes, workbook-scoped names and number formats built from digit places, grouping, percent signs, literal text, currency symbols and date or time fields; other number formats (conditions, colours, fractions, scientific notation, elapsed time, text formats), built-in xlsx format ids, error cells and sheet-scoped names are refused. Supported literal ODS reopens as a typed editable workbook; unsupported features retain document reading only. Native history and unsupported source package objects are not preserved."] } else { vec!["Exports modeled content only; original package parts and unsupported features are not preserved."] } }),
+                    Ok(bytes) => {
+                        let preview = session.preview_export(to, None);
+                        let mut warnings = if to.eq_ignore_ascii_case("ods") {
+                            vec!["ODS exports typed cells, formulas, links, visibility, column widths, row heights, validated merge ranges, frozen panes, workbook-scoped names and number formats built from digit places, grouping, percent signs, literal text, currency symbols and date or time fields; other number formats (conditions, colours, fractions, scientific notation, elapsed time, text formats), built-in xlsx format ids, error cells and sheet-scoped names are refused. Supported literal ODS reopens as a typed editable workbook; unsupported features retain document reading only. Native history and unsupported source package objects are not preserved.".to_string()]
+                        } else {
+                            vec!["Exports modeled content only; original package parts and unsupported features are not preserved.".to_string()]
+                        };
+                        warnings.extend(preview.warnings);
+                        json!({ "format": to, "bytes": bytes,
+                            "revision": irondocuments::command::revision(session.log()),
+                            "losses": preview.losses,
+                            "warnings": warnings })
+                    }
                     Err(why) => error(&why.to_string()),
                 };
             }
             match session.export(to) {
-                Ok(text) => json!({ "format": to, "content": text,
-                    "revision":irondocuments::command::revision(session.log()) }),
+                Ok(text) => {
+                    let preview = session.preview_export(to, None);
+                    json!({ "format": to, "content": text,
+                        "revision": irondocuments::command::revision(session.log()),
+                        "losses": preview.losses,
+                        "warnings": preview.warnings })
+                }
                 Err(why) => error(&why.to_string()),
             }
         }

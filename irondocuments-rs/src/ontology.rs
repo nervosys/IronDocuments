@@ -101,6 +101,25 @@ fn read(name: &'static str, subcommand: &'static str, purpose: &'static str) -> 
 
 fn capabilities() -> Vec<Capability> {
     vec![
+        read(
+            "engine.templates",
+            "templates",
+            "List built-in agentic document, spreadsheet, presentation, and notebook templates with typed parameter schemas and slot guidance.",
+        )
+        .reachable(Invocation::machine("list_templates")),
+        Capability::cli_read(
+            "document.create_from_template",
+            "new",
+            "Instantiate a built-in template into a new native ADF file (create-only) and return its live doc_id, schema-3 revision, and addressable template slots.",
+        )
+        .mutating(local(), true)
+        .agent_safe_because("Creates a new native ADF file create-only; never overwrites an existing document.")
+        .refusing(Refusal {
+            when: "the template id is unknown, a parameter fails validation, or the output path already exists",
+            response: "exit 1 with the reason; nothing is written",
+            because: "silently ignoring invalid parameters or clobbering an existing file would corrupt user data.",
+        })
+        .reachable(Invocation::machine("create_from_template")),
         Capability::cli_read("notebook.create", "create_notebook", "Create a blank notebook in a new ADF file.")
             .mutating(local(), false).reachable(Invocation::machine("create_notebook")),
         read("notebook.hierarchy", "get_notebook", "Read note sections and pages with stable identities.")
@@ -598,8 +617,8 @@ fn unmapped() -> Vec<Unmapped> {
         },
         Unmapped {
             area: "spreadsheet writing",
-            why: "XLSX and CSV write modeled workbook fields. ODS export and preservation of \
-                  unmodeled charts, macros, pivots, drawings and original package parts are \
+            why: "XLSX, ODS and CSV write modeled workbook fields. Preservation of \
+                  unmodeled charts, macros, pivots, drawings and original package parts is \
                   not implemented.",
         },
         Unmapped {

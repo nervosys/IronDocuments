@@ -584,7 +584,8 @@ formats, and ODS in-cell drawings remain deferred.
       comments, tracked changes (release subset).
 - [ ] Edits spanning nested structures without flattening.
 - [ ] Hidden content preserved, excluded from ordinary queries, inspectable explicitly.
-- [ ] Templates and new-document creation.
+- [x] Templates and new-document creation.
+      *Met (2026-12-10):* `src/templates.rs` provides 7 curated built-in agentic templates across all four document families (`exec_brief`, `tech_spec`, `meeting_notes`, `budget_model`, `kpi_tracker`, `pitch_deck`, `research_notebook`) with typed parameter validation (`text`/`number`/`date`/`enum`), pre-recalculated live spreadsheet formulas, speaker notes, notebook hierarchy validation, and live `doc_id`, schema-3 `revision`, and addressable `TemplateSlot` handles. Exposed across CLI (`irondoc templates`, `irondoc new --template --output --param`, create-only), MCP (`list_templates`, `create_from_template`), NS-ONTO-001 (`engine.templates`, `document.create_from_template`), Reader (`list_templates`, `create_from_template`), and the Web Reader Agentic Template Gallery (`tests/stage4_templates_export.rs`).
 
 ### 4b. Presentations (ORI phase 5)
 - [ ] `Profile::Presentation`, or a recorded decision to reuse `SectionKind::Slide`.
@@ -601,8 +602,9 @@ formats, and ODS in-cell drawings remain deferred.
 - [ ] Finish and validate: DOCX (started), XLSX, ODS, PPTX, ODT, ODP, HTML, Markdown, CSV, text.
 - [ ] PDF output from the shared display list: embedded fonts, images, links,
       searchable text. Tagged-PDF/accessibility stated as unsupported unless built.
-- [ ] Loss preview before export; never overwrite an original with a lossy result;
+- [x] Loss preview before export; never overwrite an original with a lossy result;
       "save back" distinct from "convert".
+      *Met (2026-12-10):* `writer::preview_export` (`ExportSeverity::{Info, Warning, Blocking}`, `ExportLoss`, `ExportPreview`) inspects the live document/workbook before exporting across CSV, XLSX, ODS, DOCX, PPTX, Markdown, HTML, Text, Typst, and LaTeX (surfacing workbook `import_notes`, flattened formulas, omitted hidden sheets/rows/columns, PDF overlay drop warnings, and blocking DOCX/ODS/PPTX constructs). Wired into Reader `preview_export` / `export` actions and the Web Reader glassmorphic Export Dialog (`tests/stage4_templates_export.rs`).
 - [ ] Per-format round-trip read → edit → write → reopen, **plus** validation in
       an independent producer (Office COM, LibreOffice, openpyxl, PDF.js).
 - [ ] Publish per-format fidelity results and CI fixtures.
@@ -640,6 +642,7 @@ Reader already has: desktop, web grid, recovery, save delivery, block review.
 - [ ] Adaptive views for document, grid, slide, PDF sharing one session.
 - [ ] Selection, keyboard editing, clipboard, drag/drop, IME, multi-cell selection, page movement.
 - [ ] Dirty, autosave, export-loss, unsupported-feature, pending-agent-change indicators.
+      *Partial (2026-12-10):* Web Reader and Desktop Reader now display live dirty indicators, structured pre-flight export loss cards (`preview_export`), pending-proposal badge counters (toolbar badge in Web Reader, status bar pill in Desktop Reader), workbook `import_notes` fidelity badges, and color-coded Accept/Reject review cards. Remaining: mobile shell indicators (see [Expo Go Mobile & Agentic Collaboration Plan](EXPO_MOBILE_AND_AGENTIC_COLLAB_PLAN.md)).
 - [ ] Shared review surface: rationale, semantic diff, comments, accept/reject.
 - [ ] Print and print preview.
 - [ ] Desktop, web, Android, iOS call one versioned runtime interface; diff the
@@ -706,6 +709,10 @@ Stage 0 ─► Stage 1 ─► Stage 2 (M1) ─┬─► Stage 3 sheets ─┐
   to avoid breaking their builds.
 
 ---
+
+## Mobile & Agentic Collaboration Blueprint (2026-12-10)
+
+The cross-platform mobile architecture using **Expo Go** (Tier 1 zero-eject local WASM `EngineBridge` + Tier 2 seamless EAS Rust TurboModule upgrade path) and the **agentic-first collaboration** design (ADF 1.20 anchored comment threads, selective-hunk proposal inbox, ephemeral presence + live `CancelToken` agent controls, `adf-sync/v1` frontier delta sync, and NS-ONTO-001 multi-agent scoped governance) are specified in [EXPO_MOBILE_AND_AGENTIC_COLLAB_PLAN.md](EXPO_MOBILE_AND_AGENTIC_COLLAB_PLAN.md).
 
 ## Competitive pointer (2026-11-06)
 

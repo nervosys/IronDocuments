@@ -198,6 +198,18 @@ impl Session {
         Session::open(bytes)
     }
 
+    /// Instantiate a built-in agentic template and open it in a new session,
+    /// returning both the live session and the instantiated template metadata
+    /// (including `doc_id`, `revision`, and addressable `slots`).
+    pub fn create_from_template(
+        template_id: &str,
+        params: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(Session, irondocuments::templates::InstantiatedTemplate), PdfError> {
+        let instantiated = irondocuments::templates::instantiate(template_id, params)?;
+        let session = Session::open(instantiated.bytes.clone())?;
+        Ok((session, instantiated))
+    }
+
     /// Open a document from bytes.
     pub fn open(bytes: Vec<u8>) -> Result<Session, PdfError> {
         Self::open_with_hint(bytes, None)
@@ -1604,6 +1616,28 @@ impl Session {
         self.source_path = Some(path.clone());
         self.autosave_target = true;
         Ok((path, length))
+    }
+
+    /// Run a read-only pre-flight export loss analysis against the live session
+    /// (including unsaved edits, workbook formulas/notes, and PDF overlay annotations).
+    pub fn preview_export(
+        &self,
+        format: &str,
+        sheet: Option<usize>,
+    ) -> irondocuments::writer::ExportPreview {
+        let semantic = if self.workbook.is_some() {
+            None
+        } else {
+            Some(self.materialized())
+        };
+        let has_pdf_annotations = !self.log.pdf_annotations().is_empty();
+        irondocuments::writer::preview_export(
+            semantic.as_ref(),
+            self.workbook.as_ref(),
+            has_pdf_annotations,
+            format,
+            sheet,
+        )
     }
 
     /// The document as the edit log currently describes it.

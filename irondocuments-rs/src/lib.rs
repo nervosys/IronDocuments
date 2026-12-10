@@ -47,6 +47,7 @@ pub mod sheet;
 pub mod sheet_edit;
 pub mod slides;
 pub mod tables;
+pub mod templates;
 pub mod testing;
 pub mod text_norm;
 pub mod typeset;
@@ -638,6 +639,8 @@ fn build_ontology_inner() -> serde_json::Value {
             "version": "irondoc --version"
         },
         "commands": [
+            {"name":"templates","description":"List built-in agentic document, spreadsheet, presentation, and notebook templates with their typed parameter schemas and agent slot guidance.","usage":"irondoc templates [--format text|json]","parameters":[{"name":"--format","type":"enum","values":["text","json"],"default":"text","description":"Output format"}]},
+            {"name":"new","description":"Instantiate a built-in template into a new native ADF file (create-only; never overwrites an existing file) and emit live doc_id, revision, and addressable slot coordinates.","usage":"irondoc new --template <ID> --output <PATH> [--param KEY=VALUE ...]","parameters":[{"name":"--template","type":"string","required":true,"description":"Template id from `irondoc templates`"},{"name":"--output","type":"string","required":true,"description":"New native ADF output path (must not already exist)"},{"name":"--param","type":"string","required":false,"description":"Repeatable KEY=VALUE parameter assignment"}]},
             {"name":"create_notebook","description":"Create a blank notebook in a new ADF file (ADF 1.19).","usage":"irondoc create_notebook --output path [--title text]","parameters":[{"name":"--output","type":"string","required":true},{"name":"--title","type":"string","required":false,"default":"Untitled"}]},
             {"name":"get_notebook","description":"Read notebook sections and pages with their stable identities and revision.","usage":"irondoc get_notebook <FILE>","parameters":[{"name":"file","type":"string","required":true}]},
             {"name":"search_notebook","description":"Search titles, tags and blocks across all pages of a notebook.","usage":"irondoc search_notebook <FILE> <QUERY>","parameters":[{"name":"file","type":"string","required":true},{"name":"query","type":"string","required":true}]},
@@ -645,13 +648,13 @@ fn build_ontology_inner() -> serde_json::Value {
             {"name":"transaction","description":"Preview or apply a typed transaction through the shared runtime. Applying writes native ADF to an explicit output path; previews write nothing.","usage":"irondoc transaction <FILE> --request request.json (--preview | --propose | --output result.adf) [--rationale text]","parameters":[{"name":"file","type":"string","required":true},{"name":"--request","type":"string","required":true},{"name":"--preview","type":"boolean","required":false},{"name":"--propose","type":"boolean","required":false},{"name":"--rationale","type":"string","required":false},{"name":"--output","type":"string","required":false}]},
             {
                 "name": "convert",
-                "description": "Convert a document to ADF or a text target, export typed workbooks to XLSX/CSV, or export a supported prose subset to DOCX. Writers preserve modeled content only; DOCX refuses unsupported modeled objects. ODF writers are not implemented.",
-                "usage": "irondoc convert <FILE> --to adf|markdown|html|text|json|csv|xlsx|docx [--sanitize] [--output path]",
+                "description": "Convert a document to ADF or a text target, export typed workbooks to XLSX/ODS/CSV, export slide decks to PPTX, or export a supported prose subset to DOCX. Writers preserve modeled content only; DOCX/ODS/PPTX refuse unsupported modeled objects.",
+                "usage": "irondoc convert <FILE> --to adf|markdown|html|text|json|csv|xlsx|ods|docx|pptx|typst|latex [--sanitize] [--output path]",
                 "parameters": [
                     { "name": "file", "type": "string", "required": true, "description": "Path to the document" },
-                    { "name": "--to", "type": "enum", "values": ["adf", "markdown", "html", "text", "json", "csv", "xlsx", "docx"], "default": "markdown", "description": "Target format" },
+                    { "name": "--to", "type": "enum", "values": ["adf", "markdown", "html", "text", "json", "csv", "xlsx", "ods", "docx", "pptx", "typst", "latex"], "default": "markdown", "description": "Target format" },
                     { "name": "--sanitize", "type": "boolean", "required": false, "description": "Drop hidden text (prompt-injection defense)" },
-                    { "name": "--output", "type": "string", "required": false, "description": "Write to a file. Required for 'adf', which is binary." }
+                    { "name": "--output", "type": "string", "required": false, "description": "Write to a file. Required for binary formats (adf, xlsx, ods, docx, pptx)." }
                 ]
             },
             {

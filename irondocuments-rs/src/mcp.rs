@@ -109,6 +109,8 @@ fn path_schema(extra: Value, required_extra: &[&str]) -> Value {
 
 pub fn tool_defs() -> Vec<Value> {
     vec![
+        json!({"name":"list_templates","description":"List built-in agentic document, spreadsheet, presentation, and notebook templates with typed parameter schemas and slot editing guidance. Takes no arguments.","inputSchema":{"type":"object","properties":{},"required":[]}}),
+        json!({"name":"create_from_template","description":"Instantiate a built-in template into a new native ADF file at a confined create-only output path, returning live doc_id, schema-3 revision, and addressable slot coordinates for immediate follow-up transactions.","inputSchema":{"type":"object","properties":{"template_id":{"type":"string","description":"Template id returned by list_templates (e.g. exec_brief, tech_spec, meeting_notes, budget_model, kpi_tracker, pitch_deck, research_notebook)"},"output":{"type":"string","description":"New native ADF output path within served roots; must not already exist"},"params":{"type":"object","description":"Optional map of template parameter names to string values","additionalProperties":{"type":"string"}}},"required":["template_id","output"]}}),
         json!({"name":"create_notebook","description":"Create a blank notebook in a new confined ADF output file.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"output":{"type":"string"}},"required":["output"]}}),
         json!({"name":"get_notebook","description":"Read notebook sections and pages with stable IDs. Propose hierarchy changes using edit_notebook and page content using block commands.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"search_notebook","description":"Search note titles and blocks on every page.","inputSchema":path_schema(json!({"query":{"type":"string"}}),&["query"])}),
@@ -283,10 +285,63 @@ fn run_tool_in(
     args: &Value,
     sandbox: &crate::sandbox::Sandbox,
 ) -> Result<String, String> {
-    // `formats` is the one tool that describes the engine rather than a file,
-    // so it is answered before the path argument is required.
+    // `formats` and `list_templates` describe the engine rather than a file,
+    // so they are answered before the path argument is required.
     if name == "formats" {
         return to_json(&crate::describe_formats());
+    }
+    if name == "list_templates" {
+        return to_json(&json!({ "templates": crate::templates::list_templates() }));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    if name == "create_from_template" {
+        return Err("filesystem output is unavailable in the browser".into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if name == "create_from_template" {
+        let template_id = args
+            .get("template_id")
+            .and_then(Value::as_str)
+            .ok_or("missing required argument: template_id")?;
+        let output = args
+            .get("output")
+            .and_then(Value::as_str)
+            .ok_or("missing required argument: output")?;
+        let target = sandbox.resolve_write(output)?;
+        let mut params = std::collections::BTreeMap::new();
+        if let Some(obj) = args.get("params") {
+            let map = obj
+                .as_object()
+                .ok_or("params must be an object mapping parameter names to values")?;
+            for (k, v) in map {
+                let text = match v {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Bool(b) => b.to_string(),
+                    _ => return Err(format!("template parameter '{k}' must be a scalar value")),
+                };
+                params.insert(k.clone(), text);
+            }
+        }
+        let instantiated =
+            crate::templates::instantiate(template_id, &params).map_err(|e| e.to_string())?;
+        crate::file_io::create_atomic_checked(
+            &target,
+            &instantiated.bytes,
+            &crate::file_io::verify_adf,
+        )
+        .map_err(|error| error.to_string())?;
+        return to_json(&json!({
+            "output": output,
+            "bytes": instantiated.bytes.len(),
+            "template_id": instantiated.template_id,
+            "kind": instantiated.kind,
+            "title": instantiated.title,
+            "doc_id": instantiated.doc_id,
+            "revision": instantiated.revision,
+            "slots": instantiated.slots,
+        }));
     }
 
     // Recovery is answered before the document is opened: a damaged file is

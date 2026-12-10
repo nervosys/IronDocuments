@@ -11,7 +11,579 @@ use crate::sheet::{Value, Workbook};
 pub use crate::writer_docx::docx;
 pub use crate::writer_ods::ods;
 pub use crate::writer_pptx::pptx;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// Severity level of an export fidelity loss or refusal reported before writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportSeverity {
+    /// Informational fidelity boundary (e.g., native ADF edit history is not part of exchange formats).
+    Info,
+    /// Export succeeds, but specific document features are simplified, flattened, or omitted.
+    Warning,
+    /// Export will be refused by the writer until unsupported content is removed or another target is chosen.
+    Blocking,
+}
+
+/// One structured, document-specific fidelity loss or refusal for an exchange export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportLoss {
+    pub code: String,
+    pub severity: ExportSeverity,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+}
+
+/// Read-only pre-flight loss analysis for exporting a document or workbook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportPreview {
+    pub format: String,
+    pub deliverable: bool,
+    pub losses: Vec<ExportLoss>,
+    pub warnings: Vec<String>,
+}
+
+fn push_loss(
+    losses: &mut Vec<ExportLoss>,
+    code: &str,
+    severity: ExportSeverity,
+    message: impl Into<String>,
+    location: Option<String>,
+    count: Option<usize>,
+) {
+    losses.push(ExportLoss {
+        code: code.into(),
+        severity,
+        message: message.into(),
+        location,
+        count,
+    });
+}
+
+fn inspect_docx_blocks(
+    blocks: &[crate::doc::Block],
+    unsupported: &mut usize,
+    task_lists: &mut usize,
+    vertical_merges: &mut usize,
+    frames: &mut usize,
+) {
+    use crate::doc::Block;
+    for block in blocks {
+        match block {
+            Block::Quote { .. } | Block::Figure { .. } | Block::Divider => {
+                *unsupported += 1;
+            }
+            Block::Frame(frame) => {
+                *frames += 1;
+                inspect_docx_blocks(
+                    &frame.blocks,
+                    unsupported,
+                    task_lists,
+                    vertical_merges,
+                    frames,
+                );
+            }
+            Block::List(list) => {
+                for item in &list.items {
+                    if item.checked.is_some() || item.blocks.len() != 1 {
+                        *task_lists += 1;
+                    }
+                }
+            }
+            Block::Table(table) => {
+                for row in &table.rows {
+                    for cell in &row.cells {
+                        if cell.row_span != 1 {
+                            *vertical_merges += 1;
+                        }
+                        inspect_docx_blocks(
+                            &cell.blocks,
+                            unsupported,
+                            task_lists,
+                            vertical_merges,
+                            frames,
+                        );
+                    }
+                }
+            }
+            Block::Heading { .. }
+            | Block::Paragraph { .. }
+            | Block::Code { .. }
+            | Block::PageBreak => {}
+        }
+    }
+}
+
+/// Inspect a live document/workbook and report document-specific export losses
+/// and blocking refusals before committing bytes to an exchange format.
+pub fn preview_export(
+    semantic: Option<&crate::doc::SemanticDoc>,
+    workbook: Option<&Workbook>,
+    has_pdf_annotations: bool,
+    format: &str,
+    sheet_index: Option<usize>,
+) -> ExportPreview {
+    let normalized = match format.trim().to_ascii_lowercase().as_str() {
+        "md" | "gfm" => "markdown".to_string(),
+        "txt" => "text".to_string(),
+        "typ" => "typst".to_string(),
+        "tex" => "latex".to_string(),
+        other => other.to_string(),
+    };
+
+    let mut losses = Vec::new();
+    if normalized != "adf" {
+        push_loss(
+            &mut losses,
+            "adf_history_not_preserved",
+            ExportSeverity::Info,
+            "Native ADF edit history, provenance hashes, and staged proposals are not stored in exchange formats.",
+            None,
+            None,
+        );
+        if has_pdf_annotations {
+            push_loss(
+                &mut losses,
+                "pdf_overlay_dropped",
+                ExportSeverity::Warning,
+                "PDF overlay highlights and margin notes live in native ADF and will not be included in this export.",
+                None,
+                None,
+            );
+        }
+    }
+
+    match normalized.as_str() {
+        "adf" => {}
+        "csv" => match workbook {
+            None => push_loss(
+                &mut losses,
+                "no_workbook",
+                ExportSeverity::Blocking,
+                "This document has no typed workbook; CSV requires a spreadsheet.",
+                None,
+                None,
+            ),
+            Some(wb) => {
+                let idx = sheet_index.unwrap_or(0);
+                if wb.sheets.len() > 1 {
+                    let omitted = wb.sheets.len() - 1;
+                    push_loss(
+                        &mut losses,
+                        "csv_single_sheet",
+                        ExportSeverity::Warning,
+                        format!(
+                            "CSV exports only one worksheet; {omitted} other sheet(s) in this workbook will not be included."
+                        ),
+                        None,
+                        Some(omitted),
+                    );
+                }
+                match wb.sheets.get(idx) {
+                    None => push_loss(
+                        &mut losses,
+                        "missing_sheet",
+                        ExportSeverity::Blocking,
+                        format!("Worksheet index {idx} does not exist."),
+                        None,
+                        None,
+                    ),
+                    Some(sheet) if sheet.hidden => push_loss(
+                        &mut losses,
+                        "hidden_sheet",
+                        ExportSeverity::Blocking,
+                        format!(
+                            "Worksheet '{}' is hidden and cannot be exported as visible CSV.",
+                            sheet.name
+                        ),
+                        Some(sheet.name.clone()),
+                        None,
+                    ),
+                    Some(sheet) => {
+                        let formulas = sheet.formulas().count();
+                        if formulas > 0 {
+                            push_loss(
+                                &mut losses,
+                                "csv_formulas_flattened",
+                                ExportSeverity::Warning,
+                                format!(
+                                    "{formulas} formula cell(s) on '{}' will be exported as cached values rather than formulas.",
+                                    sheet.name
+                                ),
+                                Some(sheet.name.clone()),
+                                Some(formulas),
+                            );
+                        }
+                        let hidden_rc = sheet.hidden_rows.len() + sheet.hidden_columns.len();
+                        if hidden_rc > 0 {
+                            push_loss(
+                                &mut losses,
+                                "csv_hidden_omitted",
+                                ExportSeverity::Warning,
+                                format!(
+                                    "{hidden_rc} hidden row(s)/column(s) on '{}' will be excluded from CSV output.",
+                                    sheet.name
+                                ),
+                                Some(sheet.name.clone()),
+                                Some(hidden_rc),
+                            );
+                        }
+                        if !sheet.merges.is_empty() {
+                            push_loss(
+                                &mut losses,
+                                "csv_merges_flattened",
+                                ExportSeverity::Warning,
+                                format!(
+                                    "{} merged range(s) on '{}' are flattened in CSV.",
+                                    sheet.merges.len(),
+                                    sheet.name
+                                ),
+                                Some(sheet.name.clone()),
+                                Some(sheet.merges.len()),
+                            );
+                        }
+                        push_loss(
+                            &mut losses,
+                            "csv_formatting_dropped",
+                            ExportSeverity::Info,
+                            "Cell styles, number formats, hyperlinks, and defined names are not represented in CSV.",
+                            Some(sheet.name.clone()),
+                            None,
+                        );
+                    }
+                }
+                if !wb.import_notes.is_empty() {
+                    push_loss(
+                        &mut losses,
+                        "import_fidelity_notes",
+                        ExportSeverity::Warning,
+                        format!(
+                            "Workbook carries {} import fidelity note(s) (e.g. {}) from original import.",
+                            wb.import_notes.len(),
+                            wb.import_notes[0]
+                        ),
+                        None,
+                        Some(wb.import_notes.len()),
+                    );
+                }
+            }
+        },
+        "xlsx" => match workbook {
+            None => push_loss(
+                &mut losses,
+                "no_workbook",
+                ExportSeverity::Blocking,
+                "This document has no typed workbook; XLSX requires a spreadsheet.",
+                None,
+                None,
+            ),
+            Some(wb) => {
+                if wb.sheets.is_empty() || wb.sheets.iter().all(|s| s.hidden) {
+                    push_loss(
+                        &mut losses,
+                        "no_visible_sheets",
+                        ExportSeverity::Blocking,
+                        "XLSX requires at least one visible worksheet.",
+                        None,
+                        None,
+                    );
+                }
+                if !wb.import_notes.is_empty() {
+                    push_loss(
+                        &mut losses,
+                        "import_fidelity_notes",
+                        ExportSeverity::Warning,
+                        format!(
+                            "Workbook carries {} import note(s) for unmodeled features ({}); charts, macros, pivots and drawings are not exported.",
+                            wb.import_notes.len(),
+                            wb.import_notes[0]
+                        ),
+                        None,
+                        Some(wb.import_notes.len()),
+                    );
+                }
+                push_loss(
+                    &mut losses,
+                    "modeled_content_only",
+                    ExportSeverity::Info,
+                    "Exports modeled typed cells, formulas, styles, merges, frozen panes, and defined names; unmodeled package parts are omitted.",
+                    None,
+                    None,
+                );
+            }
+        },
+        "ods" => match workbook {
+            None => push_loss(
+                &mut losses,
+                "no_workbook",
+                ExportSeverity::Blocking,
+                "This document has no typed workbook; ODS requires a spreadsheet.",
+                None,
+                None,
+            ),
+            Some(wb) => {
+                if let Err(why) = crate::writer_ods::ods(wb) {
+                    push_loss(
+                        &mut losses,
+                        "ods_unsupported_feature",
+                        ExportSeverity::Blocking,
+                        why.to_string(),
+                        None,
+                        None,
+                    );
+                }
+                if !wb.import_notes.is_empty() {
+                    push_loss(
+                        &mut losses,
+                        "import_fidelity_notes",
+                        ExportSeverity::Warning,
+                        format!(
+                            "Workbook carries {} import fidelity note(s) from original import ({}).",
+                            wb.import_notes.len(),
+                            wb.import_notes[0]
+                        ),
+                        None,
+                        Some(wb.import_notes.len()),
+                    );
+                }
+                push_loss(
+                    &mut losses,
+                    "ods_modeled_scope",
+                    ExportSeverity::Info,
+                    "ODS exports typed cells, formulas, styles, links, visibility, merges, frozen panes, and supported number formats; unmodeled package parts are omitted.",
+                    None,
+                    None,
+                );
+            }
+        },
+        "docx" => match semantic {
+            None => push_loss(
+                &mut losses,
+                "no_document",
+                ExportSeverity::Blocking,
+                "No prose semantic document is available for DOCX export.",
+                None,
+                None,
+            ),
+            Some(doc) => {
+                if !doc.footnotes.is_empty() {
+                    push_loss(
+                        &mut losses,
+                        "docx_footnotes_unsupported",
+                        ExportSeverity::Blocking,
+                        format!(
+                            "DOCX footnotes are not implemented ({} footnote(s) present); export will be refused.",
+                            doc.footnotes.len()
+                        ),
+                        None,
+                        Some(doc.footnotes.len()),
+                    );
+                }
+                let mut non_flow = 0usize;
+                let mut page_geom = 0usize;
+                let mut unsupported = 0usize;
+                let mut task_lists = 0usize;
+                let mut vertical_merges = 0usize;
+                let mut frames = 0usize;
+                for section in &doc.sections {
+                    if section.kind != crate::doc::SectionKind::Flow
+                        || !section.notes.is_empty()
+                        || section.title.is_some()
+                    {
+                        non_flow += 1;
+                    }
+                    if section.page_size.is_some() {
+                        page_geom += 1;
+                    }
+                    inspect_docx_blocks(
+                        &section.blocks,
+                        &mut unsupported,
+                        &mut task_lists,
+                        &mut vertical_merges,
+                        &mut frames,
+                    );
+                }
+                if non_flow > 0 {
+                    push_loss(
+                        &mut losses,
+                        "docx_non_flow_section",
+                        ExportSeverity::Blocking,
+                        format!(
+                            "DOCX requires prose flow sections without slide notes or section titles ({non_flow} incompatible section(s))."
+                        ),
+                        None,
+                        Some(non_flow),
+                    );
+                }
+                if page_geom > 0 {
+                    push_loss(
+                        &mut losses,
+                        "docx_page_geometry_unsupported",
+                        ExportSeverity::Blocking,
+                        "DOCX authored page geometry is not implemented; export will be refused.",
+                        None,
+                        Some(page_geom),
+                    );
+                }
+                if unsupported > 0 {
+                    push_loss(
+                        &mut losses,
+                        "docx_unsupported_block",
+                        ExportSeverity::Blocking,
+                        format!(
+                            "{unsupported} quote, figure, or divider block(s) are not supported by the DOCX writer; export will be refused."
+                        ),
+                        None,
+                        Some(unsupported),
+                    );
+                }
+                if task_lists > 0 {
+                    push_loss(
+                        &mut losses,
+                        "docx_task_list_unsupported",
+                        ExportSeverity::Blocking,
+                        format!(
+                            "{task_lists} task-checkbox or multi-block list item(s) are not supported by the DOCX writer; export will be refused."
+                        ),
+                        None,
+                        Some(task_lists),
+                    );
+                }
+                if vertical_merges > 0 {
+                    push_loss(
+                        &mut losses,
+                        "docx_vertical_merge_unsupported",
+                        ExportSeverity::Blocking,
+                        format!(
+                            "{vertical_merges} vertical table cell merge(s) are not supported by the DOCX writer; export will be refused."
+                        ),
+                        None,
+                        Some(vertical_merges),
+                    );
+                }
+                if frames > 0 {
+                    push_loss(
+                        &mut losses,
+                        "docx_frame_flowed",
+                        ExportSeverity::Warning,
+                        format!(
+                            "{frames} positioned frame(s) will be flowed linearly as body prose in DOCX."
+                        ),
+                        None,
+                        Some(frames),
+                    );
+                }
+                push_loss(
+                    &mut losses,
+                    "modeled_content_only",
+                    ExportSeverity::Info,
+                    "Exports modeled prose runs, headings, lists, and tables; original source package parts are omitted.",
+                    None,
+                    None,
+                );
+            }
+        },
+        "pptx" => match semantic {
+            None => push_loss(
+                &mut losses,
+                "no_document",
+                ExportSeverity::Blocking,
+                "No presentation document is available for PPTX export.",
+                None,
+                None,
+            ),
+            Some(doc) => {
+                if doc.sections.is_empty()
+                    || !doc
+                        .sections
+                        .iter()
+                        .all(|s| s.kind == crate::doc::SectionKind::Slide)
+                {
+                    push_loss(
+                        &mut losses,
+                        "pptx_non_slide_section",
+                        ExportSeverity::Blocking,
+                        "PPTX export requires a presentation composed of slide sections.",
+                        None,
+                        None,
+                    );
+                } else if let Err(why) = crate::writer_pptx::pptx(doc) {
+                    push_loss(
+                        &mut losses,
+                        "pptx_unsupported_feature",
+                        ExportSeverity::Blocking,
+                        why.to_string(),
+                        None,
+                        None,
+                    );
+                }
+                push_loss(
+                    &mut losses,
+                    "modeled_content_only",
+                    ExportSeverity::Info,
+                    "PPTX exports slide titles, text, pictures, positioned frames, and speaker notes; unmodeled animations/masters are omitted.",
+                    None,
+                    None,
+                );
+            }
+        },
+        "markdown" | "html" | "text" | "typst" | "latex" => {
+            if workbook.is_some() {
+                push_loss(
+                    &mut losses,
+                    "workbook_flattened_to_text",
+                    ExportSeverity::Warning,
+                    format!(
+                        "Spreadsheet formulas, number formats, and cell styles are flattened to display values in {}.",
+                        normalized.to_uppercase()
+                    ),
+                    None,
+                    None,
+                );
+            }
+            if normalized == "text" {
+                push_loss(
+                    &mut losses,
+                    "formatting_dropped",
+                    ExportSeverity::Info,
+                    "Plain text omits headings, inline formatting, links, and table structure.",
+                    None,
+                    None,
+                );
+            }
+        }
+        other => {
+            push_loss(
+                &mut losses,
+                "unsupported_format",
+                ExportSeverity::Blocking,
+                format!("Unsupported export format '{other}'."),
+                None,
+                None,
+            );
+        }
+    }
+
+    let deliverable = !losses
+        .iter()
+        .any(|loss| loss.severity == ExportSeverity::Blocking);
+    let warnings = losses
+        .iter()
+        .filter(|loss| loss.severity != ExportSeverity::Info)
+        .map(|loss| loss.message.clone())
+        .collect();
+
+    ExportPreview {
+        format: normalized,
+        deliverable,
+        losses,
+        warnings,
+    }
+}
 
 fn xml(text: &str) -> String {
     text.replace('&', "&amp;")

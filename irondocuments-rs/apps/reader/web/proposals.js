@@ -14,16 +14,18 @@ const STATE_TEXT = {
 };
 
 export class ProposalQueue {
-  constructor({ act, render, status, onChange = () => {} }) {
-    this.act = act; this.render = render; this.status = status; this.onChange = onChange;
+  constructor({ act, render, status, onChange = () => {}, onCountChange = () => {} }) {
+    this.act = act; this.render = render; this.status = status; this.onChange = onChange; this.onCountChange = onCountChange;
     this.list = document.getElementById("proposalList");
     this.empty = document.getElementById("proposalEmpty");
   }
 
   refresh() {
     const result = this.act("list_proposals");
-    if (result.error) { this.status.textContent = result.error; return; }
+    if (result.error) { this.status.textContent = result.error; this.onCountChange(0); return; }
     const proposals = result.proposals || [];
+    const pending = proposals.filter((p) => p.state === "pending").length;
+    this.onCountChange(pending);
     this.empty.hidden = proposals.length > 0;
     this.list.replaceChildren(...proposals.map((proposal) => this.item(proposal)));
   }
@@ -31,16 +33,22 @@ export class ProposalQueue {
   item(proposal) {
     const label = `${proposal.id.counter}:${proposal.id.actor}`;
     const li = document.createElement("li");
+    li.className = `proposalCard state-${proposal.state}`;
+    const header = document.createElement("div");
+    header.className = "proposalHeader";
     const heading = document.createElement("h4");
     heading.textContent = `${proposal.proposer_name}${proposal.proposer_is_agent ? " (agent)" : ""}, proposal ${label}`;
     const state = document.createElement("p");
-    state.className = "proposalState";
+    state.className = `proposalState state-${proposal.state}`;
     state.textContent = STATE_TEXT[proposal.state] || proposal.state;
+    header.append(heading, state);
     const rationale = document.createElement("p");
+    rationale.className = "proposalRationale";
     rationale.textContent = proposal.rationale ? `Rationale: ${proposal.rationale}` : "No rationale given.";
-    li.append(heading, state, rationale);
+    li.append(header, rationale);
     if (proposal.state === "rejected" && proposal.reason) {
       const reason = document.createElement("p");
+      reason.className = "proposalRejection";
       reason.textContent = `Rejected because: ${proposal.reason}`;
       li.append(reason);
     }
@@ -54,17 +62,20 @@ export class ProposalQueue {
   // The changes the stored commands make to the current document.
   changes(proposal) {
     const section = document.createElement("div");
+    section.className = "proposalChanges";
     const result = this.act("preview_proposal", { proposal: proposal.id });
     if (result.error) {
       const note = document.createElement("p"); note.textContent = result.error; section.append(note);
       return section;
     }
     const note = document.createElement("p");
+    note.className = "proposalChangesNote";
     note.textContent = proposal.state === "stale"
       ? "Changes this would make to the current document. They were not previewed against it, so they are not applied."
       : "Changes this would make to the document:";
     section.append(note);
     const review = document.createElement("div");
+    review.className = "diffList";
     appendDiff(review, result.preview.diff);
     section.append(review);
     return section;
@@ -72,21 +83,25 @@ export class ProposalQueue {
 
   controls(proposal, label) {
     const group = document.createElement("div");
-    group.className = "editActions";
+    group.className = "editActions proposalControls";
     const accept = document.createElement("button");
     accept.type = "button";
+    accept.className = "btn-accept";
     accept.textContent = `Accept proposal ${label}`;
     accept.disabled = proposal.state !== "pending";
     accept.onclick = () => this.resolve("accept_proposal", proposal);
 
     const reasonLabel = document.createElement("label");
+    reasonLabel.className = "rejectReasonLabel";
     reasonLabel.textContent = "Reason for rejecting ";
     const reason = document.createElement("input");
     reason.type = "text";
+    reason.placeholder = "Explain why…";
     reason.setAttribute("aria-label", `Reason for rejecting proposal ${label}`);
     reasonLabel.append(reason);
     const reject = document.createElement("button");
     reject.type = "button";
+    reject.className = "btn-reject";
     reject.textContent = `Reject proposal ${label}`;
     reject.onclick = () => this.resolve("reject_proposal", proposal, reason.value);
 

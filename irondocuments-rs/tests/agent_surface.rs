@@ -138,6 +138,8 @@ fn every_command_either_reads_any_document_or_says_it_is_pdf_only() {
         if matches!(
             name.as_str(),
             "formats"
+                | "templates"
+                | "new"
                 | "describe"
                 | "info"
                 | "mcp"

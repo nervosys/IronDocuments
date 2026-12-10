@@ -82,6 +82,13 @@ impl App {
                 palette.text,
                 frame,
             );
+            if *panel == self.side_panel {
+                frame.painter().fill_rect(
+                    Rect::new(rect.x + 2.0, rect.bottom() - 2.0, rect.width - 4.0, 2.0),
+                    palette.accent,
+                    1.0,
+                );
+            }
         }
     }
 
@@ -128,21 +135,45 @@ impl App {
             } else {
                 "Person"
             };
+            let accent_bar = match proposal.state {
+                State::Pending => palette.warn,
+                State::Accepted => palette.success,
+                State::Rejected => palette.danger,
+                State::Stale | State::Withdrawn => palette.disabled,
+            };
+            let card_rect = Rect::new(area.x, y, area.width, (height - 6.0).max(40.0));
+            frame.painter().fill_rect(card_rect, palette.surface, 6.0);
+            frame
+                .painter()
+                .stroke_rect(card_rect, palette.border, 1.0, 6.0);
+            frame.painter().fill_rect(
+                Rect::new(
+                    card_rect.x,
+                    card_rect.y + 3.0,
+                    3.0,
+                    (card_rect.height - 6.0).max(4.0),
+                ),
+                accent_bar,
+                1.5,
+            );
             // The heading is the control that opens and closes the preview.
-            let head = Rect::new(area.x, y, area.width, 36.0);
+            let head = Rect::new(area.x + 6.0, y + 2.0, (area.width - 10.0).max(0.0), 36.0);
             self.chip(
                 "",
                 "proposal_row",
                 Msg::SelectProposal(proposal.id),
                 head,
-                palette.panel,
+                palette.surface,
                 palette.text,
                 frame,
             );
             Label::new(format!("{who} {}: {state}", proposal.proposer_name))
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
-                .render(Rect::new(area.x, y, area.width, 18.0), frame);
+                .render(
+                    Rect::new(area.x + 8.0, y + 2.0, (area.width - 12.0).max(0.0), 18.0),
+                    frame,
+                );
             let note = if proposal.rationale.is_empty() {
                 format!("{} command(s)", proposal.commands.len())
             } else {
@@ -152,43 +183,54 @@ impl App {
                     proposal.commands.len()
                 )
             };
-            let note = super::fit_title(frame.painter(), &note, area.width);
+            let note = super::fit_title(frame.painter(), &note, (area.width - 14.0).max(0.0));
             Label::new(note)
                 .fg(palette.text_muted)
                 .text_size(12.0)
-                .render(Rect::new(area.x, y + 20.0, area.width, 16.0), frame);
+                .render(
+                    Rect::new(area.x + 8.0, y + 21.0, (area.width - 12.0).max(0.0), 16.0),
+                    frame,
+                );
             let mut line_y = y + 40.0;
             for line in &lines {
-                let line = super::fit_title(frame.painter(), line, area.width);
+                let line = super::fit_title(frame.painter(), line, (area.width - 14.0).max(0.0));
                 Label::new(line).fg(palette.text).text_size(12.0).render(
-                    Rect::new(area.x + 6.0, line_y, area.width - 6.0, 16.0),
+                    Rect::new(area.x + 10.0, line_y, (area.width - 14.0).max(0.0), 16.0),
                     frame,
                 );
                 line_y += 16.0;
             }
             // A stale proposal cannot be applied, but it can be cleared away.
             if matches!(proposal.state, State::Pending | State::Stale) {
-                let half = (area.width - 8.0) / 2.0;
+                let half = ((area.width - 20.0) / 2.0).max(0.0);
                 if proposal.state == State::Pending {
+                    let accept_rect = Rect::new(area.x + 6.0, line_y, half, 24.0);
                     self.chip(
                         "Accept",
                         "proposal_accept",
                         Msg::Decide(proposal.id, true),
-                        Rect::new(area.x, line_y, half, 26.0),
-                        palette.surface,
-                        palette.text,
+                        accept_rect,
+                        palette.raised,
+                        palette.success,
                         frame,
                     );
+                    frame
+                        .painter()
+                        .stroke_rect(accept_rect, palette.success, 1.0, 6.0);
                 }
+                let reject_rect = Rect::new(area.x + 14.0 + half, line_y, half, 24.0);
                 self.chip(
                     "Reject",
                     "proposal_reject",
                     Msg::Decide(proposal.id, false),
-                    Rect::new(area.x + half + 8.0, line_y, half, 26.0),
-                    palette.surface,
-                    palette.text,
+                    reject_rect,
+                    palette.raised,
+                    palette.danger,
                     frame,
                 );
+                frame
+                    .painter()
+                    .stroke_rect(reject_rect, palette.danger, 1.0, 6.0);
             }
             y += height;
         }
@@ -384,9 +426,19 @@ impl App {
             };
             let state = super::fit_title(frame.painter(), &state, area.width);
             Label::new(state)
-                .fg(palette.text_muted)
+                .fg(if blockers > 0 {
+                    palette.warn
+                } else {
+                    palette.text_muted
+                })
                 .text_size(12.0)
                 .render(Rect::new(area.x, y + 18.0, area.width, 16.0), frame);
+            frame.painter().line(
+                Position::new(area.x, y + 38.0),
+                Position::new(area.right(), y + 38.0),
+                palette.border,
+                0.5,
+            );
             y += 40.0;
         }
         self.view_panel_scroll(

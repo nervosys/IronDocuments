@@ -335,7 +335,48 @@ impl App {
             (header.width - 172.0 - tools_width).max(0.0),
             27.0,
         );
-        self.sheet_label(&input, input_area, palette.raised, palette.text, frame);
+        frame.painter().fill_rect(input_area, palette.raised, 5.0);
+        frame
+            .painter()
+            .stroke_rect(input_area, palette.border, 1.0, 5.0);
+        if input_area.width >= 36.0 {
+            let mut fx_style = Style::new()
+                .fg(palette.text_muted)
+                .text_size(12.0)
+                .resolved_text();
+            fx_style.italic = true;
+            frame.painter().text(
+                Position::new(input_area.x + 8.0, input_area.y + 6.0),
+                "fx",
+                &fx_style,
+            );
+            frame.painter().line(
+                Position::new(input_area.x + 28.0, input_area.y + 4.0),
+                Position::new(input_area.x + 28.0, input_area.bottom() - 4.0),
+                palette.border,
+                1.0,
+            );
+            let value_area = Rect::new(
+                input_area.x + 30.0,
+                input_area.y,
+                (input_area.width - 32.0).max(0.0),
+                input_area.height,
+            );
+            frame.painter().push_clip(value_area);
+            Label::new(&input)
+                .fg(palette.text)
+                .text_size(BODY_TEXT)
+                .render(
+                    Rect::new(
+                        value_area.x + 4.0,
+                        value_area.y + 4.0,
+                        (value_area.width - 8.0).max(0.0),
+                        (value_area.height - 6.0).max(0.0),
+                    ),
+                    frame,
+                );
+            frame.painter().pop_clip();
+        }
         // The formula bar edits the cell it shows.
         self.buttons
             .borrow_mut()
@@ -381,11 +422,19 @@ impl App {
         );
         let mut x = grid.x + ROW_HEADER;
         for &(column, column_width) in &columns {
-            self.sheet_label(
+            let col_active = column == selected_column
+                || range.is_some_and(|r| (r.first_column..=r.last_column).contains(&column));
+            let (bg, fg) = if col_active {
+                (palette.selection, palette.accent_ink)
+            } else {
+                (palette.panel, palette.text_muted)
+            };
+            self.sheet_header(
                 &sheet::column_name(column),
                 Rect::new(x, grid.y, column_width, ROW_HEIGHT),
-                palette.panel,
-                palette.text_muted,
+                bg,
+                fg,
+                HAlign::Center,
                 frame,
             );
             x += column_width;
@@ -395,12 +444,21 @@ impl App {
         // would otherwise cover the right and bottom edges of its neighbour.
         let mut borders = Vec::new();
         let mut cursor = None;
+        let mut selection_bounds: Option<Rect> = None;
         for &(row, row_height) in &rows {
-            self.sheet_label(
+            let row_active = row == selected_row
+                || range.is_some_and(|r| (r.first_row..=r.last_row).contains(&row));
+            let (row_bg, row_fg) = if row_active {
+                (palette.selection, palette.accent_ink)
+            } else {
+                (palette.panel, palette.text_muted)
+            };
+            self.sheet_header(
                 &(row + 1).to_string(),
                 Rect::new(grid.x, y, ROW_HEADER, row_height),
-                palette.panel,
-                palette.text_muted,
+                row_bg,
+                row_fg,
+                HAlign::Right,
                 frame,
             );
             let mut x = grid.x + ROW_HEADER;
@@ -439,6 +497,18 @@ impl App {
                 let text_colour =
                     rgb_of(&look.font.color).map_or(palette.text, |[r, g, b]| rgb(r, g, b));
                 self.sheet_cell(&label, rect, background, text_colour, &look, natural, frame);
+                if selected {
+                    selection_bounds = Some(match selection_bounds {
+                        None => rect,
+                        Some(acc) => {
+                            let left = acc.x.min(rect.x);
+                            let top = acc.y.min(rect.y);
+                            let right = acc.right().max(rect.right());
+                            let bottom = acc.bottom().max(rect.bottom());
+                            Rect::new(left, top, right - left, bottom - top)
+                        }
+                    });
+                }
                 if selected && cell_anchor == (row, column) {
                     cursor = Some(rect);
                 }
@@ -454,8 +524,15 @@ impl App {
         for (look, rect) in &borders {
             draw_borders(look, *rect, frame);
         }
-        if let Some(rect) = cursor {
-            frame.painter().stroke_rect(rect, palette.accent, 1.5, 0.0);
+        if let Some(outline) = selection_bounds.or(cursor) {
+            frame
+                .painter()
+                .stroke_rect(outline, palette.accent, 2.0, 0.0);
+            frame.painter().fill_circle(
+                Position::new(outline.right() - 1.0, outline.bottom() - 1.0),
+                3.0,
+                palette.accent,
+            );
         }
         frame.painter().pop_clip();
 
@@ -498,13 +575,13 @@ impl App {
             if room >= 120.0 {
                 let badge = super::fit_title(frame.painter(), &note_text, room - 12.0);
                 let style = Style::new()
-                    .fg(palette.text_muted)
+                    .fg(palette.warn)
                     .text_size(11.5)
                     .resolved_text();
                 let w = (frame.painter().measure_text(&badge, &style).width + 14.0).min(room);
                 let rect = Rect::new(area.right() - w, y, w, 26.0);
-                frame.painter().fill_rect(rect, palette.surface, 3.0);
-                frame.painter().stroke_rect(rect, palette.border, 0.5, 3.0);
+                frame.painter().fill_rect(rect, palette.surface, 4.0);
+                frame.painter().stroke_rect(rect, palette.warn, 1.0, 4.0);
                 frame
                     .painter()
                     .text(Position::new(rect.x + 7.0, rect.y + 6.0), &badge, &style);
@@ -609,6 +686,35 @@ impl App {
             }
             top += line_height;
         }
+        frame.painter().pop_clip();
+    }
+
+    fn sheet_header(
+        &self,
+        text: &str,
+        rect: Rect,
+        bg: Color,
+        fg: Color,
+        align: HAlign,
+        frame: &mut Frame<'_>,
+    ) {
+        frame.painter().fill_rect(rect, bg, 0.0);
+        frame
+            .painter()
+            .stroke_rect(rect, self.palette().border, 0.5, 0.0);
+        if text.is_empty() {
+            return;
+        }
+        frame.painter().push_clip(rect);
+        let style = Style::new().fg(fg).text_size(12.0).resolved_text();
+        let width = frame.painter().measure_text(text, &style).width;
+        let x = match align {
+            HAlign::Center => rect.x + ((rect.width - width) / 2.0).max(4.0),
+            HAlign::Right => (rect.right() - 8.0 - width).max(rect.x + 4.0),
+            _ => rect.x + 6.0,
+        };
+        let y = rect.y + ((rect.height - 14.0) / 2.0).max(2.0);
+        frame.painter().text(Position::new(x, y), text, &style);
         frame.painter().pop_clip();
     }
 

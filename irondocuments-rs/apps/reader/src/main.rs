@@ -2249,6 +2249,7 @@ impl App {
             palette.text,
             frame,
         );
+        frame.painter().stroke_rect(area, palette.border, 1.0, 6.0);
     }
 
     /// A control with explicit colours. Every clickable region goes through
@@ -2415,6 +2416,7 @@ impl App {
                 palette.text,
                 frame,
             );
+            frame.painter().stroke_rect(bar, palette.border, 1.0, 6.0);
             self.tips
                 .borrow_mut()
                 .push((bar, "Find a command (Ctrl+K)".into()));
@@ -2529,7 +2531,15 @@ impl App {
             self.ribbon_scroll,
         );
         frame.painter().push_clip(layout.viewport);
-        for (name, group) in &layout.groups {
+        for (index, (name, group)) in layout.groups.iter().enumerate() {
+            if index > 0 {
+                frame.painter().line(
+                    Position::new(group.x - 1.0, band.y + 8.0),
+                    Position::new(group.x - 1.0, band.bottom() - 8.0),
+                    palette.border,
+                    1.0,
+                );
+            }
             Label::new(*name)
                 .fg(palette.text_muted)
                 .text_size(11.0)
@@ -3362,8 +3372,24 @@ impl App {
                 .with_label("Command palette")
                 .with_bounds(panel.into()),
         );
-        frame.painter().fill_rect(panel, palette.raised, 8.0);
-        frame.painter().stroke_rect(panel, palette.border, 1.0, 8.0);
+        frame
+            .painter()
+            .fill_rect(window, Color::rgba(0.0, 0.0, 0.0, 0.24), 0.0);
+        frame.painter().fill_rect(
+            Rect::new(panel.x + 2.0, panel.y + 6.0, panel.width, panel.height),
+            Color::rgba(0.0, 0.0, 0.0, 0.16),
+            10.0,
+        );
+        frame.painter().fill_rect(panel, palette.raised, 10.0);
+        frame
+            .painter()
+            .stroke_rect(panel, palette.border, 1.0, 10.0);
+        frame.painter().line(
+            Position::new(panel.x + 8.0, panel.y + 34.0),
+            Position::new(panel.right() - 8.0, panel.y + 34.0),
+            palette.border,
+            1.0,
+        );
 
         let query_text = if state.query.is_empty() {
             "Type a command".to_string()
@@ -3445,8 +3471,18 @@ impl App {
             420.0,
             140.0,
         );
-        frame.painter().fill_rect(panel, palette.raised, 8.0);
-        frame.painter().stroke_rect(panel, palette.border, 1.0, 8.0);
+        frame
+            .painter()
+            .fill_rect(window, Color::rgba(0.0, 0.0, 0.0, 0.28), 0.0);
+        frame.painter().fill_rect(
+            Rect::new(panel.x + 2.0, panel.y + 6.0, panel.width, panel.height),
+            Color::rgba(0.0, 0.0, 0.0, 0.18),
+            10.0,
+        );
+        frame.painter().fill_rect(panel, palette.raised, 10.0);
+        frame
+            .painter()
+            .stroke_rect(panel, palette.border, 1.0, 10.0);
         let question = format!("Save changes to {}?", truncate(&title, 40));
         frame.register_widget(
             UiNode::new("ClosePrompt", SemanticRole::Modal)
@@ -3481,7 +3517,34 @@ impl App {
                 116.0,
                 32.0,
             );
-            self.button(label, id, Msg::ConfirmClose(choice), rect, frame);
+            match choice {
+                CloseChoice::Save => {
+                    self.chip(
+                        label,
+                        id,
+                        Msg::ConfirmClose(choice),
+                        rect,
+                        palette.accent,
+                        palette.accent_text,
+                        frame,
+                    );
+                }
+                CloseChoice::Discard => {
+                    self.chip(
+                        label,
+                        id,
+                        Msg::ConfirmClose(choice),
+                        rect,
+                        palette.raised,
+                        palette.danger,
+                        frame,
+                    );
+                    frame.painter().stroke_rect(rect, palette.danger, 1.0, 6.0);
+                }
+                CloseChoice::Cancel => {
+                    self.button(label, id, Msg::ConfirmClose(choice), rect, frame);
+                }
+            }
         }
     }
 
@@ -3940,8 +4003,17 @@ impl App {
                 .fg(palette.text_muted)
                 .text_size(12.0)
                 .render(Rect::new(inner.x, y, inner.width, 16.0), frame);
+            let value_color = if name == "State" {
+                if session.is_dirty() {
+                    palette.warn
+                } else {
+                    palette.success
+                }
+            } else {
+                palette.text
+            };
             Label::new(value)
-                .fg(palette.text)
+                .fg(value_color)
                 .text_size(BODY_TEXT)
                 .render(Rect::new(inner.x, y + 18.0, inner.width, 20.0), frame);
             y += row_height;
@@ -3959,23 +4031,36 @@ impl App {
             palette.border,
             1.0,
         );
+        let pending_proposals = self.session().map_or(0, |session| {
+            session
+                .proposals()
+                .iter()
+                .filter(|p| p.state == irondocuments::proposal::State::Pending)
+                .count()
+        });
+        let proposal_suffix = match pending_proposals {
+            0 => String::new(),
+            1 => "  ·  1 proposal".to_string(),
+            n => format!("  ·  {n} proposals"),
+        };
         let position = match self.session() {
             Some(session) if self.active_cell().is_some() => {
                 let (sheet, row, column) = self.active_cell().unwrap();
                 let name = &session.workbook().unwrap().sheets[sheet].name;
                 format!(
-                    "{}   {}   {}",
+                    "{}   {}   {}{}",
                     name,
                     irondocuments::sheet::a1(row, column),
                     if session.is_dirty() {
                         "Edited"
                     } else {
                         "Saved"
-                    }
+                    },
+                    proposal_suffix
                 )
             }
             Some(session) if area.width < 580.0 => format!(
-                "{}/{} · {:.0}% · {}",
+                "{}/{} · {:.0}% · {}{}",
                 session.page(),
                 session.page_count(),
                 session.zoom() * 100.0,
@@ -3983,10 +4068,11 @@ impl App {
                     "Edited"
                 } else {
                     "Saved"
-                }
+                },
+                proposal_suffix
             ),
             Some(session) => format!(
-                "Page {} of {}   {:.0}%   {}",
+                "Page {} of {}   {:.0}%   {}{}",
                 session.page(),
                 session.page_count(),
                 session.zoom() * 100.0,
@@ -3994,19 +4080,20 @@ impl App {
                     "Edited"
                 } else {
                     "Saved"
-                }
+                },
+                proposal_suffix
             ),
             None => String::new(),
         };
         let right_width = if position.is_empty() {
             0.0
         } else {
-            (area.width * 0.48).min(348.0)
+            (area.width * 0.50).min(380.0)
         };
         let status = Rect::new(
             area.x + 12.0,
             area.y,
-            (area.width - right_width - 32.0).max(0.0),
+            (area.width - right_width - 36.0).max(0.0),
             area.height,
         );
         let text = fit_title(frame.painter(), &self.status, (status.width - 8.0).max(0.0));
@@ -4016,6 +4103,21 @@ impl App {
             .text_size(12.0)
             .render(status, frame);
         if right_width > 0.0 {
+            if let Some(session) = self.session() {
+                let dot_color = if session.is_dirty() {
+                    palette.warn
+                } else {
+                    palette.success
+                };
+                frame.painter().fill_circle(
+                    Position::new(
+                        area.right() - 18.0 - right_width,
+                        area.y + area.height / 2.0,
+                    ),
+                    3.0,
+                    dot_color,
+                );
+            }
             let information = Rect::new(
                 area.right() - 12.0 - right_width,
                 area.y,
@@ -4045,7 +4147,9 @@ impl App {
         } else {
             button_height * 2.0 + 8.0
         };
-        let height = padding_y * 2.0 + icon_height + heading_height + controls_height;
+        let subtitle_height = if compact { 0.0 } else { 24.0 };
+        let height =
+            padding_y * 2.0 + icon_height + heading_height + subtitle_height + controls_height;
         let card = Rect::new(
             area.x + (area.width - width) / 2.0,
             area.y + ((area.height - height) * 0.42).max(0.0),
@@ -4053,7 +4157,12 @@ impl App {
             height,
         );
         frame.painter().push_clip(area);
-        frame.painter().fill_rect(card, palette.panel, 12.0);
+        frame.painter().fill_rect(
+            Rect::new(card.x + 2.0, card.y + 5.0, card.width, card.height),
+            Color::rgba(0.0, 0.0, 0.0, 0.12),
+            12.0,
+        );
+        frame.painter().fill_rect(card, palette.surface, 12.0);
         frame.painter().stroke_rect(card, palette.border, 1.0, 12.0);
         let padding = if width >= 280.0 { 24.0 } else { 12.0 };
         let left = card.x + padding;
@@ -4075,6 +4184,25 @@ impl App {
             .text_size(if compact { 18.0 } else { 22.0 })
             .bold()
             .render(title, frame);
+        if !compact {
+            let hint = fit_title(
+                frame.painter(),
+                "Ctrl+O open  ·  Ctrl+K commands  ·  Ctrl+N new",
+                (width - padding * 2.0).max(0.0),
+            );
+            Label::new(hint)
+                .fg(palette.text_muted)
+                .text_size(12.0)
+                .render(
+                    Rect::new(
+                        left,
+                        top + icon_height + 34.0,
+                        (width - padding * 2.0).max(0.0),
+                        18.0,
+                    ),
+                    frame,
+                );
+        }
         let (kind, new_label) = match self.workspace {
             Workspace::Spreadsheets => ("spreadsheet", "New spreadsheet"),
             Workspace::Slides => ("presentation", "New presentation"),
@@ -4084,7 +4212,7 @@ impl App {
         let room = (card.right() - padding - left).max(0.0);
         let open = Rect::new(
             left,
-            top + icon_height + heading_height,
+            top + icon_height + heading_height + subtitle_height,
             if horizontal { 130.0 } else { room },
             button_height,
         );

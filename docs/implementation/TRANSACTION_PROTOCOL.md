@@ -160,6 +160,11 @@ Staging uses one disposable log/workbook copy for either path. Previews return t
 
 Targeted prose commands (`edit_table_cell`, `insert_table_row`, `delete_table_row`, `edit_list_item`, `insert_list_item`, `delete_list_item`, `edit_nested_block` on `Quote`/`Frame`, `edit_inline_run`, and `set_block_style`) mutate live top-level blocks in place as `Change::Replace` operations without an ADF minor version bump. They preserve table cell spans, sibling list/quote/frame children, frame coordinates, undo/redo, conflict checks, and proposals.
 
+### Agentic templates and pre-flight export loss preview
+
+- **Parameterized template creation (`list_templates` / `create_from_template`, CLI `irondoc templates` / `irondoc new`):** Built-in templates (`exec_brief`, `tech_spec`, `meeting_notes`, `budget_model`, `kpi_tracker`, `pitch_deck`, `research_notebook`) validate typed parameters (`text`, `number`, `date`, `enum`; max 4096 bytes, no control characters), write native ADF create-only on file surfaces, and return `doc_id`, schema-3 `revision`, and live addressable `slots` (block `NodeId`s, cell ranges, slide IDs, or notebook page IDs) so agents can immediately issue follow-up transactions or proposals without guessing coordinates.
+- **Structured export loss preview (`writer::preview_export`, Reader `preview_export`):** Inspects the live document/workbook before generating exchange bytes and returns `{ format, deliverable, losses: [{ code, severity: "info"|"warning"|"blocking", message, location?, count? }], warnings, revision }`. `export` also attaches `losses` alongside `warnings` without mutating native state or revision.
+
 ### Prose sections
 
 Every prose section's blocks are edited through the same log. Section 0 is seeded under the log root, as it always was. Section `n` (n ≥ 1) is seeded under the parent node `{ counter: 0, actor: n }`, which no operation can take, so a log that edits only section 0 is byte-for-byte what earlier versions wrote. Node ids are assigned in document order when the log is created and do not change when other blocks are inserted, deleted or restored.

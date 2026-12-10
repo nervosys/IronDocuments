@@ -808,7 +808,7 @@ pub fn convert(document: &Document, source: &str, to: &str) -> Result<Vec<u8>, P
         },
         other => {
             return Err(PdfError::Unsupported(format!(
-                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods, docx, typst or latex)"
+                "target format '{other}' (expected adf, markdown, html, text, json, csv, xlsx, ods, docx, pptx, typst or latex)"
             )));
         }
     })

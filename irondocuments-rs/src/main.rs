@@ -635,6 +635,24 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// List built-in agentic templates with typed parameters and slot guidance
+    Templates {
+        /// Output format: text or json
+        #[arg(short, long, default_value = "text")]
+        format: String,
+    },
+    /// Instantiate a built-in template into a new native ADF file (create-only)
+    New {
+        /// Template id from `irondoc templates`
+        #[arg(short, long)]
+        template: String,
+        /// New native ADF output path (must not already exist)
+        #[arg(short, long)]
+        output: String,
+        /// Parameter assignment as KEY=VALUE (may be repeated)
+        #[arg(short = 'p', long = "param")]
+        param: Vec<String>,
+    },
     /// List every document format this build can read
     Formats {
         /// Output format: text or json
@@ -853,6 +871,12 @@ fn run_cli() {
                 discard_backup,
                 dry_run,
             ),
+            Commands::Templates { format } => cmd_templates(&format),
+            Commands::New {
+                template,
+                output,
+                param,
+            } => cmd_new(&template, &output, &param),
             Commands::Formats { format } => cmd_formats(&format),
             Commands::Mcp => irondocuments::mcp::serve().map_err(PdfError::from),
             Commands::Describe => cmd_describe(),
@@ -2734,6 +2758,77 @@ fn cmd_formats(format: &str) -> Result<(), PdfError> {
             println!("Format is detected from content; the file extension is only a hint.");
         }
     }
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_templates(format: &str) -> Result<(), PdfError> {
+    let templates = irondocuments::templates::list_templates();
+    match format {
+        "json" => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({ "templates": templates }))
+                    .map_err(|e| PdfError::ExportError(e.to_string()))?
+            );
+        }
+        _ => {
+            println!("{:<20} {:<14} {:<24} SUMMARY", "ID", "KIND", "TITLE");
+            println!("{}", "-".repeat(92));
+            for spec in &templates {
+                println!(
+                    "{:<20} {:<14} {:<24} {}",
+                    spec.id,
+                    spec.kind.as_str(),
+                    spec.title,
+                    spec.summary
+                );
+            }
+            println!(
+                "\nRun `irondoc templates --format json` for typed parameter schemas and agent slot guidance."
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_new(template: &str, output: &str, raw_params: &[String]) -> Result<(), PdfError> {
+    let mut params = std::collections::BTreeMap::new();
+    for entry in raw_params {
+        let Some((key, value)) = entry.split_once('=') else {
+            return Err(PdfError::Unsupported(format!(
+                "invalid --param '{entry}'; expected KEY=VALUE"
+            )));
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(PdfError::Unsupported(
+                "template parameter key must not be empty".into(),
+            ));
+        }
+        params.insert(key.to_string(), value.to_string());
+    }
+    let instantiated = irondocuments::templates::instantiate(template, &params)?;
+    irondocuments::file_io::create_atomic_checked(
+        std::path::Path::new(output),
+        &instantiated.bytes,
+        &irondocuments::file_io::verify_adf,
+    )?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "output": output,
+            "bytes": instantiated.bytes.len(),
+            "template_id": instantiated.template_id,
+            "kind": instantiated.kind,
+            "title": instantiated.title,
+            "doc_id": instantiated.doc_id,
+            "revision": instantiated.revision,
+            "slots": instantiated.slots,
+        }))
+        .map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
     Ok(())
 }
 

@@ -4863,6 +4863,7 @@ fn export_bytes(session: &Session, to: &str) -> std::result::Result<Vec<u8>, Str
         "ods" => session.export_ods(),
         "docx" => session.export_docx(),
         "pptx" => session.export_pptx(),
+        "pdf" => session.export_pdf(),
         _ => session.export(to).map(String::into_bytes),
     }
     .map_err(|why| format!("Could not export: {why}"))

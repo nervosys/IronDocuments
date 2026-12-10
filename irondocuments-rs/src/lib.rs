@@ -59,6 +59,7 @@ pub mod typeset;
 pub mod writer;
 mod writer_docx;
 mod writer_ods;
+mod writer_pdf;
 mod writer_pptx;
 pub mod xml;
 
@@ -657,13 +658,13 @@ fn build_ontology_inner() -> serde_json::Value {
             {"name":"transaction","description":"Preview or apply a typed transaction through the shared runtime. Applying writes native ADF to an explicit output path; previews write nothing.","usage":"irondoc transaction <FILE> --request request.json (--preview | --propose | --output result.adf) [--rationale text]","parameters":[{"name":"file","type":"string","required":true},{"name":"--request","type":"string","required":true},{"name":"--preview","type":"boolean","required":false},{"name":"--propose","type":"boolean","required":false},{"name":"--rationale","type":"string","required":false},{"name":"--output","type":"string","required":false}]},
             {
                 "name": "convert",
-                "description": "Convert a document to ADF or a text target, export typed workbooks to XLSX/ODS/CSV, export slide decks to PPTX, or export a supported prose subset to DOCX. Writers preserve modeled content only; DOCX/ODS/PPTX refuse unsupported modeled objects.",
-                "usage": "irondoc convert <FILE> --to adf|markdown|html|text|json|csv|xlsx|ods|docx|pptx|typst|latex [--sanitize] [--output path]",
+                "description": "Convert a document to ADF, PDF, or a text target, export typed workbooks to XLSX/ODS/CSV, export slide decks to PPTX, or export a supported prose subset to DOCX. Writers preserve modeled content only; PDF renders from the shared display list (untagged; PDF/UA not emitted); DOCX/ODS/PPTX refuse unsupported modeled objects.",
+                "usage": "irondoc convert <FILE> --to adf|pdf|markdown|html|text|json|csv|xlsx|ods|docx|pptx|typst|latex [--sanitize] [--output path]",
                 "parameters": [
                     { "name": "file", "type": "string", "required": true, "description": "Path to the document" },
-                    { "name": "--to", "type": "enum", "values": ["adf", "markdown", "html", "text", "json", "csv", "xlsx", "ods", "docx", "pptx", "typst", "latex"], "default": "markdown", "description": "Target format" },
+                    { "name": "--to", "type": "enum", "values": ["adf", "pdf", "markdown", "html", "text", "json", "csv", "xlsx", "ods", "docx", "pptx", "typst", "latex"], "default": "markdown", "description": "Target format" },
                     { "name": "--sanitize", "type": "boolean", "required": false, "description": "Drop hidden text (prompt-injection defense)" },
-                    { "name": "--output", "type": "string", "required": false, "description": "Write to a file. Required for binary formats (adf, xlsx, ods, docx, pptx)." }
+                    { "name": "--output", "type": "string", "required": false, "description": "Write to a file. Required for binary formats (adf, pdf, xlsx, ods, docx, pptx)." }
                 ]
             },
             {

@@ -10,6 +10,7 @@ use crate::cell_style::{
 use crate::sheet::{Value, Workbook};
 pub use crate::writer_docx::docx;
 pub use crate::writer_ods::ods;
+pub use crate::writer_pdf::{PdfDocInfo, pdf, pdf_from_typeset};
 pub use crate::writer_pptx::pptx;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -531,6 +532,37 @@ pub fn preview_export(
                 );
             }
         },
+        "pdf" => {
+            if semantic.is_none() {
+                push_loss(
+                    &mut losses,
+                    "no_document",
+                    ExportSeverity::Blocking,
+                    "No document is available for PDF export.",
+                    None,
+                    None,
+                );
+            } else {
+                if workbook.is_some() {
+                    push_loss(
+                        &mut losses,
+                        "workbook_flattened_to_text",
+                        ExportSeverity::Warning,
+                        "Spreadsheet formulas and cell styles are typeset as static PDF tables.",
+                        None,
+                        None,
+                    );
+                }
+                push_loss(
+                    &mut losses,
+                    "pdf_untagged_accessibility",
+                    ExportSeverity::Info,
+                    "PDF export renders searchable text, vector graphics, images, and URI links from the shared display list; Tagged PDF / PDF/UA structure trees are not emitted.",
+                    None,
+                    None,
+                );
+            }
+        }
         "markdown" | "html" | "text" | "typst" | "latex" => {
             if workbook.is_some() {
                 push_loss(

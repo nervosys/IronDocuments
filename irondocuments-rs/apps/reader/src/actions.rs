@@ -1357,6 +1357,7 @@ pub(crate) fn execute_as(
                 || to.eq_ignore_ascii_case("docx")
                 || to.eq_ignore_ascii_case("ods")
                 || to.eq_ignore_ascii_case("pptx")
+                || to.eq_ignore_ascii_case("pdf")
             {
                 let result = if to.eq_ignore_ascii_case("xlsx") {
                     session.export_xlsx()
@@ -1364,6 +1365,8 @@ pub(crate) fn execute_as(
                     session.export_ods()
                 } else if to.eq_ignore_ascii_case("pptx") {
                     session.export_pptx()
+                } else if to.eq_ignore_ascii_case("pdf") {
+                    session.export_pdf()
                 } else {
                     session.export_docx()
                 };

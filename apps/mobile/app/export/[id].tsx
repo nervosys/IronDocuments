@@ -10,6 +10,7 @@ import { RADII, SPACING } from "@/theme/palettes";
 import { useTheme } from "@/theme/ThemeProvider";
 
 const FORMATS = [
+  { id: "pdf", label: "PDF" },
   { id: "docx", label: "DOCX" },
   { id: "xlsx", label: "XLSX" },
   { id: "pptx", label: "PPTX" },

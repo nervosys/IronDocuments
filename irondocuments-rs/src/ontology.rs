@@ -444,13 +444,13 @@ fn capabilities() -> Vec<Capability> {
         Capability::cli_read(
             "document.convert",
             "convert",
-            "Convert a document to ADF, Markdown, HTML, text, JSON or a DOCX prose subset, and typed workbooks to XLSX or single-sheet CSV. Markdown and HTML take a stable note page or section ID from get_notebook. Typst conversion reads supported markup and names unsupported constructs. Typst export writes the markup subset or preserves exact source. LaTeX export preserves its source block. DOCX refuses unsupported modeled content. XLSX exports typed model fields; charts, macros, pivots and drawings are not preserved. ADF records provenance per \
+            "Convert a document to ADF, PDF (untagged display-list PDF 1.7 with searchable text, images, and URI links), Markdown, HTML, text, JSON, PPTX or a DOCX prose subset, and typed workbooks to XLSX, ODS or single-sheet CSV. Markdown and HTML take a stable note page or section ID from get_notebook. Typst conversion reads supported markup and names unsupported constructs. Typst export writes the markup subset or preserves exact source. LaTeX export preserves its source block. DOCX refuses unsupported modeled content. XLSX exports typed model fields; charts, macros, pivots and drawings are not preserved. ADF records provenance per \
              block as it imports, and is the only target that can later be searched by index or \
              verified.",
         )
         .mutating(local(), false)
         .refusing(Refusal {
-            when: "the target is binary (ADF, XLSX or DOCX) and no --output path is given",
+            when: "the target is binary (ADF, PDF, XLSX, ODS, PPTX or DOCX) and no --output path is given",
             response: "exit 1, `ADF is binary; use --output to write it to a file`",
             because: "binary on a terminal corrupts it, and a caller who wanted bytes wanted a \
                       file.",

@@ -576,10 +576,25 @@ pub(crate) fn format_date_serial(serial: f64) -> Option<String> {
     ))
 }
 
+/// Offset in days between the 1899-12-30 epoch and 1904-01-01.
+pub(crate) const DAYS_1904_EPOCH: i64 = 1462;
+
 /// The civil date (year, month, day) of a serial number in the 1900 system, or
 /// `None` outside the range a spreadsheet holds. The same convention as
 /// [`format_date_serial`], which is built on this.
 pub(crate) fn civil_from_serial(serial: f64) -> Option<(i64, u32, u32)> {
+    civil_from_serial_in(serial, false)
+}
+
+/// The civil date `(year, month, day)` of a serial number in either the 1900
+/// (`date_1904 = false`) or 1904 (`date_1904 = true`) spreadsheet date system.
+pub(crate) fn civil_from_serial_in(serial: f64, date_1904: bool) -> Option<(i64, u32, u32)> {
+    if date_1904 {
+        if !serial.is_finite() || !(0.0..2_957_004.0).contains(&serial) {
+            return None;
+        }
+        return Some(civil_from_days(serial.trunc() as i64 + DAYS_1904_EPOCH));
+    }
     if !serial.is_finite() || !(0.0..2_958_466.0).contains(&serial) {
         return None;
     }
@@ -596,10 +611,18 @@ pub(crate) fn civil_from_serial(serial: f64) -> Option<(i64, u32, u32)> {
     Some(civil_from_days(days))
 }
 
-/// The serial number of a civil date in the 1900 system, the inverse of
-/// [`civil_from_serial`]. The month and day may overflow (`DATE(2024, 14, 0)`),
-/// as they do in a spreadsheet. `None` for a date before serial 0.
+#[cfg(test)]
 pub(crate) fn serial_from_civil(year: i64, month: i64, day: i64) -> Option<f64> {
+    serial_from_civil_in(year, month, day, false)
+}
+
+/// The serial number of a civil date in either the 1900 or 1904 date system.
+pub(crate) fn serial_from_civil_in(
+    year: i64,
+    month: i64,
+    day: i64,
+    date_1904: bool,
+) -> Option<f64> {
     let year = match (0..1900).contains(&year) {
         true => year + 1900,
         false => year,
@@ -607,6 +630,10 @@ pub(crate) fn serial_from_civil(year: i64, month: i64, day: i64) -> Option<f64> 
     let month0 = month - 1;
     let year = year + month0.div_euclid(12);
     let month = month0.rem_euclid(12) + 1;
+    if date_1904 {
+        let serial = days_from_civil(year, month, 1) + (day - 1) - DAYS_1904_EPOCH;
+        return (0..2_957_004).contains(&serial).then_some(serial as f64);
+    }
     // Serial 60 is the day that never happened; a day counted past February 28
     // in 1900 is that day, and every later one is the real calendar's.
     if (year, month, day) == (1900, 2, 29) {

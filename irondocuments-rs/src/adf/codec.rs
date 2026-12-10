@@ -398,7 +398,7 @@ pub fn decode_block_standalone(bytes: &[u8]) -> Result<Block, AdfError> {
 pub fn encode_cell_standalone(cell: &SheetCell) -> Vec<u8> {
     let mut table = StringTable::new();
     let sheet = Sheet {
-        cells: vec![cell.clone()],
+        cells: vec![cell.clone()].into(),
         ..Sheet::default()
     };
     let body = encode_sheet(&sheet, &mut table);
@@ -437,7 +437,7 @@ pub fn decode_cell_look(
     if reader.remaining() > 0 {
         return Err(AdfError::Malformed("trailing bytes after a cell look"));
     }
-    Ok((sheet.cells.remove(0), look))
+    Ok((sheet.cells.pop_first().expect("checked len == 1"), look))
 }
 
 pub fn decode_cell_standalone(bytes: &[u8]) -> Result<SheetCell, AdfError> {
@@ -447,7 +447,7 @@ pub fn decode_cell_standalone(bytes: &[u8]) -> Result<SheetCell, AdfError> {
     if sheet.cells.len() != 1 {
         return Err(AdfError::Malformed("cell operation must contain one cell"));
     }
-    Ok(sheet.cells.remove(0))
+    Ok(sheet.cells.pop_first().expect("checked len == 1"))
 }
 
 // ---------------------------------------------------------------------------
@@ -920,6 +920,12 @@ pub fn encode_workbook(workbook: &Workbook, table: &mut StringTable) -> Vec<u8> 
         out.option(name.sheet, |w, index| w.u32(index));
     }
 
+    // Trailing flags byte written only when non-default so 1900 workbooks stay
+    // byte-identical to earlier ADF files. Bit 0 = 1904 date system.
+    if workbook.date_1904 {
+        out.u8(1);
+    }
+
     out.bytes
 }
 
@@ -928,6 +934,15 @@ pub fn decode_workbook(
     bytes: &[u8],
     heap: &StringHeap<'_>,
 ) -> Result<(Vec<String>, Vec<DefinedName>), AdfError> {
+    let (names, defined, _) = decode_workbook_with_flags(bytes, heap)?;
+    Ok((names, defined))
+}
+
+/// The workbook directory, as `(sheet names, defined names, date_1904)`.
+pub(crate) fn decode_workbook_with_flags(
+    bytes: &[u8],
+    heap: &StringHeap<'_>,
+) -> Result<(Vec<String>, Vec<DefinedName>, bool), AdfError> {
     let mut reader = Reader::new(bytes);
 
     let sheet_count = reader.count()?;
@@ -946,7 +961,13 @@ pub fn decode_workbook(
         });
     }
 
-    Ok((names, defined))
+    let date_1904 = if reader.remaining() > 0 {
+        reader.u8()? & 1 != 0
+    } else {
+        false
+    };
+
+    Ok((names, defined, date_1904))
 }
 
 /// Encode one worksheet.
@@ -1153,7 +1174,7 @@ pub fn decode_sheet(bytes: &[u8], heap: &StringHeap<'_>) -> Result<Sheet, AdfErr
         row_styles: Vec::new(),
         column_styles: Vec::new(),
         name,
-        cells,
+        cells: crate::sheet::CellStore::from_sorted(cells),
         merges,
         column_widths,
         row_heights,

@@ -372,11 +372,15 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       Column widths now round-trip on ODS (fixed 0.1905 cm per char unit; unstated width reads back as 0). Row heights round-trip too (`Sheet::row_heights`, points; ODS stores only heights other than LibreOffice's 0.178 in default; xlsx `ht`), and LibreOffice's plain row, column and cell styles, boolean styles and inherited number formats are read. Frozen panes round-trip through `settings.xml` (fixed splits, written and read as LibreOffice writes them; checked against LibreOffice's own re-saved file), and LibreOffice's default calculation settings and empty form containers are accepted. Number formats round-trip for digit, grouping, percent, literal, currency and date/time codes, and LibreOffice's date, time, percentage and currency cells are read with the format their kind requires (see TRANSACTION_PROTOCOL.md, "ODS number formats"). KNOWN LOSS (ODS import): cell presentation formatting is read and ignored, exactly as the xlsx reader ignores fonts, fills and borders: font, text colour, fill, borders, alignment, padding, wrapping, vertical alignment, rotation, protection, shrink-to-fit, text outline and the optimal-width flag on columns. Nothing is reported, because no loss-report channel exists yet; that channel is still future work. Still refused, because each changes data or is not modelled: conditional cell styles (`style:map`) other than the number-format conditions now read, unrecognised cell style properties (refused by name), number formats the reader cannot express, error cells (LibreOffice `Err:510`), cell comments, LibreOffice iterative calculation (`table:iteration`), calculation settings other than LibreOffice's defaults. Sheet-scoped names are read and written (see the Stage 3 bullet on dangling references below).
 - [x] Typed XLS import (BIFF8 `.xls` read as a typed workbook: `formats/legacy/xls_cells.rs`, formula decoding in `biff_formula.rs`). Read: typed numbers, text (shared strings), booleans, errors, formulas with their cached values, number formats, merges, column widths, row heights, hidden rows and columns, hyperlinks, sheet names and visibility, defined names and built-in names (as `_xlnm.` names), and the 1904 date system. A 1904 workbook keeps its date serials as written, as the xlsx reader does, and an import note states the date system. Formulas: the common tokens and the functions in `FUNCTIONS`; a shared formula resolves against its own cell. Validated against LibreOffice 26.8 (`tests/xls_import.rs`, fixtures under `tests/fixtures/lo/xls/`): formulas, number formats, merges, hidden rows and columns, links and defined names agree; widths agree to 0.02, because LibreOffice rounds to two decimals; recalculated values agree with LibreOffice's cached values. Refused, with the reason: encrypted files, BIFF versions other than BIFF8, and array (matrix) formulas. A formula that cannot be decoded keeps its cached value and gets an import note. A defined name that cannot be decoded is noted and skipped; a formula that uses it keeps its cached value. Function placeholders (`_xlfn.NAME`) are not carried as names; the calls they stand for are decoded. KNOWN LOSSES: frozen panes are not read (the LibreOffice files tested write no pane record for them); `Workbook::import_notes` is not persisted in ADF, so an `.xls` imported into ADF loses its notes (decided, not changed); cell presentation formatting (fonts, fills, borders) is ignored, as for xlsx. Column widths keep the widths the file states; LibreOffice omits columns at the default width, which read as the default 8.68 characters.
 - [x] Number format sections, conditions and colours (`formats/odf/numbers.rs`, `calc.rs`): up to four sections, conditions (`[>100]`, `[<0]`) and colour names, read from xlsx, xls and ODS; written to ODS in LibreOffice's shape; shown by `TEXT()` as LibreOffice shows them (238-case display table, two documented exclusions). ECMA built-ins 1-4, 9, 10, 37-40 and 49 read as their codes on xls and xlsx. LibreOffice's trailing column runs are kept as ranges, not expanded per column. Checked against LibreOffice 26.8 (`tests/number_sections_ods.rs`). Refused by name: a single conditional section and any shape the reader cannot state. Open: date built-ins (14-22, 27-36, 45-47) are kept as `builtin:N`, which the ODS writer refuses; other built-ins read as General. Open decision: spreadsheet chunks join adjacent number cells that fill their column (`tests/chunk_coverage.rs`), a typesetter change that touches the pixel-matched render. SOLVSAMP.xls exports to ODS and reopens; six of seven sheets match LibreOffice's display, and the seventh differs only in the boolean display of formula results (see `REAL_WORKBOOKS.md`).
-- [ ] Structural edits: insert/delete rows and columns (engine API done in
-      `sheet_edit.rs`; `structural_edit` Command, durable in the op log as ADF 1.5,
-      undoable, replayed on open; CLI/MCP flags still to do); formula references
-      rewritten; merges, names and panes follow. Sheet add/remove/rename is split out
-      below and is done.
+- [x] Structural edits: insert/delete rows and columns across library, CLI, MCP, and Reader.
+      Engine API in `sheet_edit.rs`, `Command::StructuralEdit` durable in the op log as ADF 1.5,
+      undoable, replayed on open, rewriting formula references, merges, defined names, frozen panes,
+      widths, heights, hidden flags, and style runs.
+      *Met (2026-12-09):* dedicated CLI `irondoc structural_edit` (`--sheet`, `--axis row|column`,
+      `--insert|--delete`, `--at`, `--count`, `--preview`, `--propose`, `--rationale`, `--output`)
+      and agent-safe MCP proposal tool `structural_edit`, both declared in `src/ontology.rs` and
+      `src/lib.rs` (`tests/stage3_spreadsheets.rs`, `tests/structural_edit.rs`, `tests/ontology.rs`,
+      `tests/agent_surface.rs`). Sheet add/remove/rename is split out below and is done.
 - [x] Worksheet add, remove and rename as commands (`add_sheet`, `remove_sheet`,
       `rename_sheet`). Durable in the op log as ADF 1.14 (tag 17, `Change::SheetStructure`,
       deflated JSON; a file without a sheet edit keeps its minor). Undoable and redoable
@@ -423,11 +427,34 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       use `format_number_exact`, the shortest round-trip text, which is unchanged.
       Excel's threshold for large integers is 1E+15 in text and it is not checked
       here; the exponent has at least two digits, as Excel's does.
-- [ ] Replace the sorted `Vec<Cell>` in `src/sheet.rs` after measuring; chunked
+- [x] Replace the sorted `Vec<Cell>` in `src/sheet.rs` after measuring; chunked
       or columnar store.
-- [ ] Persistent dependency graph and incremental recalculation.
-- [ ] Define and test cross-sheet refs, cycles, error values, date system,
+      *Met (2026-12-09):* replaced `Sheet::cells: Vec<Cell>` with a row-aligned chunked B-tree leaf
+      store (`sheet::CellStore`, 512-cell target chunks splitting on row boundaries, cached per-chunk
+      formula count and non-style-only extent headers, O(log chunks) `row_slice` and double-ended
+      `range_rows`, sparse `apply_batch`). 10k scattered upserts on 1M cells dropped from `57.01 s`
+      to `62.4 ms` (~914× speedup), sequential build from `384.1 ms` to `123.8 ms`, 100k lookups
+      from `228.2 ms` to `161.8 ms`, and single-cell transaction worst-case tail latency from
+      `89.47 ms` to `0.504 ms`, with zero ADF or JSON wire changes (`tests/stage3_spreadsheets.rs`,
+      `tests/sheet_bench.rs`, [benchmarks](BENCHMARKS.md#chunked-cellstore-and-incremental-calcgraph-measured-2026-12-09)).
+- [x] Persistent dependency graph and incremental recalculation.
+      *Met (2026-12-09):* added `calc::CalcGraph` (cached parsed formula ASTs, reverse direct cell
+      edges, 64-row-bucketed range dependency index, defined-name dependency expansion, cached
+      workbook-wide cycle/unparsed/unsupported diagnostics, cooperative cancellation atomicity)
+      and zero-clone delta recording in `Command::Recalculate`, wired into `command`, `Editor`, and
+      Reader `Session`. 100 single-cell edits + incremental recalc on 1M cells (10k formulas) runs
+      in `1.5 ms` total (`0.015 ms`/edit vs `175.7 ms` full recalc) while remaining bit-for-bit
+      equivalent to full `calc::recalculate` (`tests/stage3_spreadsheets.rs`, `tests/sheet_bench.rs`).
+- [x] Define and test cross-sheet refs, cycles, error values, date system,
       unsupported functions (`#NAME?`, sheet still computes).
+      *Met (2026-12-09):* added `ERROR.TYPE` (all 7 error codes + `#N/A` for non-errors),
+      `LEGACY.NORMSDIST`, `NORMSDIST`, and `NORM.S.DIST` (plus BIFF8 function table IDs 261/294);
+      modeled `Workbook::date_1904` across XLSX (`<workbookPr date1904="1"/>`), XLS (`DATEMODE`),
+      ODS (`<table:null-date table:date-value="1904-01-01"/>`), ADF (zero-cost trailing workbook
+      flag), `calc` (`DATE`, `YEAR`, `MONTH`, `DAY`, `WEEKDAY`, `EDATE`, `EOMONTH`, `TEXT`), and
+      `display_text_in`; and pinned systematic matrix tests for self/multi-hop/cross-sheet cycles,
+      untaken `IF` cycle branches, error codes, 1900 vs 1904 dates, and unsupported functions
+      (`tests/stage3_spreadsheets.rs`).
       Note: preserve-on-unsupported is done. A formula that calls an unimplemented
       function keeps its cached value (dependents read it), is not counted as a
       disagreement, and is reported (`RecalcReport::unsupported`, a Recalculate
@@ -496,13 +523,29 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       reference desktop. [Spreadsheet scaling results](BENCHMARKS.md#spreadsheet-scaling-through-ten-million-cells)
       include native ADF lifecycle, sheet-model operations, XLSX export, and
       peak process working set. The v1 spreadsheet size decision remains open.
-- [ ] Formatted presentation: full number formats, rich cell style, source widths/heights.
+- [x] Formatted presentation: full number formats, rich cell style, source widths/heights.
+      *Met for workbook model, office formats, and Reader grid (2026-12-09):* `StyleTable` /
+      `CellStyle` (fonts, fills, borders, alignments, row/column runs) round-trip across XLSX,
+      XLS, ODS, and ADF 1.15 (`tests/xlsx_cell_styles.rs`, `tests/xls_cell_styles.rs`,
+      `tests/ods_cell_styles.rs`, `tests/cell_style_export.rs`, `tests/set_style_surfaces.rs`).
+      `calc::display_text_in` now resolves `builtin:N` date/number codes and honors `date_1904`;
+      Reader `desktop_sheet.rs` renders source widths/heights, font size scaling, indent, vertical
+      alignment, ECMA-376 indexed colors, solid fills, borders, wrap, and an import-notes fidelity
+      badge (`tests/stage3_spreadsheets.rs`). Remaining limits: pinned Dewey egui painter does not
+      draw bold/italic glyphs, and typesetter `Sheet::to_section` still flattens to unstyled table
+      cells.
 - [x] Number formats `@` (text) and scientific (`0.00E+00`, `0.0E+0`, `##0.0E+0`) on
       ODS import, ODS export and `TEXT`, with a bare `#` (`TEXT(0.5,"#")` is "1"). Checked
       against LibreOffice on 51 number-format cases: 48 agree, and the 3 that differ follow Excel
       (`TEXT(TRUE,"@")` is "TRUE", not 1; `TEXT("3.0","@")` keeps the text "3.0"; the
       `Err:502` of an invalid format is `#VALUE!`).
-- [ ] Number format padding on ODS export: `_c` (Excel's width padding, as in `"$"#,##0_)`) is exported and read as LibreOffice writes it (a space with `loext:blank-width-char`), and TEXT shows it as a space. Checked against LibreOffice 26.8 by `tests/number_blanks_ods.rs` (the shown text of the export equals that of the xlsx source). Still refused, each with its reason: `;` sections (the next blocker for SOLVSAMP.xls), colours, conditions, `*` repeat-fill and `?` digits. KNOWN LIMIT: the ODS writer's 1024-column bound refuses LibreOffice-saved ODS whose trailing columns carry a width, because the reader expands them per column; see REAL_WORKBOOKS.md, "Number format padding".
+- [x] Number format padding, sections, fractions, `?`/`*`, built-ins 1–22 & 37–49, and trailing
+      ODS column runs: `_c` width padding (`tests/number_blanks_ods.rs`), up to 4 `;` sections with
+      conditions and colours (`tests/number_sections_ods.rs`), fractions / `?` / `*` repeat-fill
+      (`tests/fraction_fill_ods.rs`), built-in format codes 1–22 & 37–49 (`tests/builtin_formats_ods.rs`),
+      and trailing repeated ODS columns (`tests/ods_column_runs.rs`) are implemented and verified
+      against LibreOffice 26.8. Still refused by name: CJK locale-specific built-ins 27–36 & 50–58,
+      single conditional sections, and non-`[h]` bracketed time durations.
 - [x] Trigonometric and hyperbolic functions (SIN to CSCH, ATAN2, ACOT, ACOTH, DEGREES,
       RADIANS), the complex-number family (COMPLEX, IM* including IMSQRT and IMPOWER), and
       FORMULA, with Excel's domain errors. Checked against LibreOffice on 125 cases: 102
@@ -519,14 +562,18 @@ Can run in parallel with Stage 4 once Stage 2a/2b are stable.
       development build, which reports `1/0` as `#NUM!`), 0 round-trip differences
       where the export succeeds. Triage, fixes and open items are in
       `docs/implementation/REAL_WORKBOOKS.md`.
-- [ ] Real-workbook gaps: BIFF `.xls` import; array formulas; pivot tables; conditional
-      formats and drawing frames inside cells; ERROR.TYPE and LEGACY.NORMSDIST; a
-      loss-report channel for presentation formatting dropped on ODS import.
+- [ ] Real-workbook gaps (deferred past v1 spreadsheet core): multi-cell array formula evaluation,
+      pivot tables, conditional formats, and drawing frames inside cells. *(Resolved: BIFF `.xls`
+      typed import, `ERROR.TYPE`, `LEGACY.NORMSDIST`/`NORMSDIST`/`NORM.S.DIST`, and the
+      `Workbook::import_notes` loss-report channel across XLSX, XLS, ODS, CLI, MCP, and Reader.)*
 
 **Exit gate:** benchmark table meets Stage 1 budgets; a real Excel/LibreOffice
-workbook round-trips with fidelity losses reported. Not met yet: the fidelity
-check now runs on real files (above), but 7 of 22 are refused and the benchmark
-bullet is open.
+workbook round-trips with fidelity losses reported. *Partially met (2026-12-09):* chunked
+`CellStore` and incremental `CalcGraph` meet proposed single-cell edit and recalc latency budgets
+through 1M cells (`0.046 ms` median single-cell transaction, `0.015 ms`/edit incremental recalc,
+`62.4 ms` for 10k scattered upserts), and real workbooks round-trip with structured `import_notes`
+losses reported across CLI, MCP, and Reader; multi-cell array evaluation, pivot tables, conditional
+formats, and ODS in-cell drawings remain deferred.
 
 ---
 

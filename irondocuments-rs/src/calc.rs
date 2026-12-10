@@ -39,14 +39,16 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::formats::odf::numbers::{
     Denominator, Field as FormatField, Piece as FormatPiece, Section as FormatSection,
     Sign as SectionSign, parse_sections, select as select_section,
 };
-use crate::formats::{civil_from_serial, format_number, serial_from_civil};
-use crate::sheet::{Cell, CellError, DefinedName, Sheet, Value, Workbook, parse_a1};
+use crate::formats::{
+    DAYS_1904_EPOCH, builtin_format_code, civil_from_serial_in, format_number, serial_from_civil_in,
+};
+use crate::sheet::{Cell, CellError, DefinedName, Range, Sheet, Value, Workbook, parse_a1};
 
 /// How a formula failed to parse. Distinct from [`CellError`]: this is the
 /// expression being malformed, not the computation producing an error value.
@@ -921,6 +923,745 @@ fn survey_cancellable(
     Some((report, writes))
 }
 
+/// One formula cell whose cached value changed during recalculation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellDelta {
+    pub sheet: usize,
+    pub previous: Cell,
+    pub updated: Cell,
+}
+
+const RANGE_BUCKET_SHIFT: u32 = 6; // 64 rows per bucket
+const RANGE_WIDE_THRESHOLD: u32 = 1024;
+
+#[derive(Debug, Clone)]
+struct FormulaNode {
+    source: String,
+    expr: Result<Expr, CalcError>,
+    unsupported: Option<String>,
+    cell_deps: Vec<Address>,
+    range_deps: Vec<(usize, Range)>,
+    unresolved_sheets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SheetRanges {
+    /// Narrow range dependencies (spanning <= `RANGE_WIDE_THRESHOLD` rows),
+    /// indexed by `row >> RANGE_BUCKET_SHIFT`.
+    buckets: HashMap<u32, Vec<(Range, Address)>>,
+    /// Wide range dependencies (spanning > `RANGE_WIDE_THRESHOLD` rows).
+    wide: Vec<(Range, Address)>,
+}
+
+impl SheetRanges {
+    fn insert(&mut self, range: Range, dependent: Address) {
+        if range.last_row.saturating_sub(range.first_row) <= RANGE_WIDE_THRESHOLD {
+            let first_bucket = range.first_row >> RANGE_BUCKET_SHIFT;
+            let last_bucket = range.last_row >> RANGE_BUCKET_SHIFT;
+            for bucket in first_bucket..=last_bucket {
+                self.buckets
+                    .entry(bucket)
+                    .or_default()
+                    .push((range, dependent));
+            }
+        } else {
+            self.wide.push((range, dependent));
+        }
+    }
+
+    fn remove(&mut self, range: Range, dependent: Address) {
+        if range.last_row.saturating_sub(range.first_row) <= RANGE_WIDE_THRESHOLD {
+            let first_bucket = range.first_row >> RANGE_BUCKET_SHIFT;
+            let last_bucket = range.last_row >> RANGE_BUCKET_SHIFT;
+            for bucket in first_bucket..=last_bucket {
+                if let Some(entries) = self.buckets.get_mut(&bucket) {
+                    entries.retain(|&(r, dep)| !(r == range && dep == dependent));
+                    if entries.is_empty() {
+                        self.buckets.remove(&bucket);
+                    }
+                }
+            }
+        } else {
+            self.wide
+                .retain(|&(r, dep)| !(r == range && dep == dependent));
+        }
+    }
+
+    fn dependents_of(&self, row: u32, column: u32, out: &mut Vec<Address>) {
+        if let Some(entries) = self.buckets.get(&(row >> RANGE_BUCKET_SHIFT)) {
+            for &(range, dep) in entries {
+                if range.contains(row, column) {
+                    out.push(dep);
+                }
+            }
+        }
+        for &(range, dep) in &self.wide {
+            if range.contains(row, column) {
+                out.push(dep);
+            }
+        }
+    }
+}
+
+/// Persistent dependency graph and dirty tracker for incremental recalculation.
+///
+/// Holds parsed formula ASTs, reverse cell/range edges, and the set of cells
+/// modified since the last recalculation. On a warm graph, recalculating after
+/// editing a few cells evaluates only the transitive dependents of the dirty
+/// cells instead of re-parsing and scanning every formula in the workbook.
+#[derive(Debug, Clone, Default)]
+pub struct CalcGraph {
+    built: bool,
+    needs_initial_eval: bool,
+    sheet_names: Vec<String>,
+    by_name: HashMap<String, usize>,
+    formulas: HashMap<Address, FormulaNode>,
+    cell_dependents: HashMap<Address, Vec<Address>>,
+    range_dependents: Vec<SheetRanges>,
+    unresolved_sheet_dependents: HashMap<String, Vec<Address>>,
+    volatile_cells: HashSet<Address>,
+    dirty: HashSet<Address>,
+    cycles: HashSet<Address>,
+    unparsed: HashMap<Address, CalcError>,
+    unsupported: HashMap<Address, String>,
+}
+
+impl CalcGraph {
+    pub fn new() -> CalcGraph {
+        CalcGraph::default()
+    }
+
+    /// Whether the dependency graph is currently built and synchronized.
+    pub fn is_built(&self) -> bool {
+        self.built
+    }
+
+    /// Number of formula cells indexed in the graph.
+    pub fn formula_count(&self) -> usize {
+        self.formulas.len()
+    }
+
+    /// Number of explicitly dirtied cells awaiting incremental recalculation.
+    pub fn dirty_count(&self) -> usize {
+        self.dirty.len()
+    }
+
+    /// Discard cached dependencies so the next recalculation rebuilds from
+    /// scratch (used after structural, sheet, or defined-name mutations).
+    pub fn invalidate_all(&mut self) {
+        self.built = false;
+        self.needs_initial_eval = false;
+        self.sheet_names.clear();
+        self.by_name.clear();
+        self.formulas.clear();
+        self.cell_dependents.clear();
+        self.range_dependents.clear();
+        self.unresolved_sheet_dependents.clear();
+        self.volatile_cells.clear();
+        self.dirty.clear();
+        self.cycles.clear();
+        self.unparsed.clear();
+        self.unsupported.clear();
+    }
+
+    fn matches_workbook_sheets(&self, workbook: &Workbook) -> bool {
+        self.sheet_names.len() == workbook.sheets.len()
+            && self
+                .sheet_names
+                .iter()
+                .zip(&workbook.sheets)
+                .all(|(name, sheet)| *name == sheet.name)
+    }
+
+    /// Rebuild the dependency graph from `workbook` without evaluating formulas.
+    pub fn rebuild(&mut self, workbook: &Workbook) {
+        self.invalidate_all();
+        self.sheet_names = workbook.sheets.iter().map(|s| s.name.clone()).collect();
+        self.by_name = workbook
+            .sheets
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| (s.name.to_ascii_lowercase(), idx))
+            .collect();
+        self.range_dependents = vec![SheetRanges::default(); workbook.sheets.len()];
+
+        for (sheet_idx, sheet) in workbook.sheets.iter().enumerate() {
+            for cell in sheet.formulas() {
+                let addr = (sheet_idx, cell.row, cell.column);
+                if let Some(source) = &cell.formula {
+                    self.register_formula(workbook, addr, source);
+                }
+            }
+        }
+        self.built = true;
+        self.needs_initial_eval = true;
+    }
+
+    /// Record that the cell at `address` was written, updated, or cleared in
+    /// `workbook`. Updates formula edges incrementally if the formula changed,
+    /// and marks `address` dirty for the next incremental recalculation.
+    pub fn mark_cell_changed(&mut self, workbook: &Workbook, address: Address) {
+        if !self.built {
+            return;
+        }
+        if !self.matches_workbook_sheets(workbook) {
+            self.invalidate_all();
+            return;
+        }
+        let new_formula = workbook
+            .sheets
+            .get(address.0)
+            .and_then(|s| s.cell(address.1, address.2))
+            .and_then(|c| c.formula.as_deref());
+
+        let formula_changed = match (self.formulas.get(&address), new_formula) {
+            (Some(existing), Some(source)) => existing.source != source,
+            (None, None) => false,
+            _ => true,
+        };
+        if formula_changed {
+            self.unregister_formula(address);
+            if let Some(source) = new_formula {
+                self.register_formula(workbook, address, source);
+            }
+        }
+        self.dirty.insert(address);
+    }
+
+    fn unregister_formula(&mut self, address: Address) {
+        let Some(old) = self.formulas.remove(&address) else {
+            return;
+        };
+        for dep in old.cell_deps {
+            if let Some(list) = self.cell_dependents.get_mut(&dep) {
+                list.retain(|&a| a != address);
+                if list.is_empty() {
+                    self.cell_dependents.remove(&dep);
+                }
+            }
+        }
+        for (sheet_idx, range) in old.range_deps {
+            if let Some(sr) = self.range_dependents.get_mut(sheet_idx) {
+                sr.remove(range, address);
+            }
+        }
+        for missing in old.unresolved_sheets {
+            if let Some(list) = self.unresolved_sheet_dependents.get_mut(&missing) {
+                list.retain(|&a| a != address);
+                if list.is_empty() {
+                    self.unresolved_sheet_dependents.remove(&missing);
+                }
+            }
+        }
+        self.volatile_cells.remove(&address);
+        self.cycles.remove(&address);
+        self.unparsed.remove(&address);
+        self.unsupported.remove(&address);
+    }
+
+    fn register_formula(&mut self, workbook: &Workbook, address: Address, source: &str) {
+        let expr = parse(source);
+        let mut cell_deps = Vec::new();
+        let mut range_deps = Vec::new();
+        let mut unresolved_sheets = Vec::new();
+        let unsupported = match &expr {
+            Ok(parsed) => {
+                let mut seen_names = Vec::new();
+                extract_expr_deps(
+                    parsed,
+                    address.0,
+                    workbook,
+                    &self.by_name,
+                    &mut seen_names,
+                    &mut cell_deps,
+                    &mut range_deps,
+                    &mut unresolved_sheets,
+                );
+                cell_deps.sort_unstable();
+                cell_deps.dedup();
+                range_deps.sort_unstable_by_key(|(s, r)| {
+                    (*s, r.first_row, r.first_column, r.last_row, r.last_column)
+                });
+                range_deps.dedup();
+                unresolved_sheets.sort();
+                unresolved_sheets.dedup();
+                find_unsupported_call(parsed, address.0, workbook, &mut Vec::new())
+            }
+            Err(_) => None,
+        };
+
+        for &dep in &cell_deps {
+            self.cell_dependents.entry(dep).or_default().push(address);
+        }
+        for &(sheet_idx, range) in &range_deps {
+            if let Some(sr) = self.range_dependents.get_mut(sheet_idx) {
+                sr.insert(range, address);
+            }
+        }
+        for missing in &unresolved_sheets {
+            self.unresolved_sheet_dependents
+                .entry(missing.clone())
+                .or_default()
+                .push(address);
+        }
+
+        self.formulas.insert(
+            address,
+            FormulaNode {
+                source: source.to_string(),
+                expr,
+                unsupported,
+                cell_deps,
+                range_deps,
+                unresolved_sheets,
+            },
+        );
+    }
+
+    /// Compute the sorted list of formula cells transitively affected by the
+    /// currently dirty cells and any volatile cells.
+    fn collect_dirty_formulas(&self) -> Vec<Address> {
+        let mut visited: HashSet<Address> = HashSet::new();
+        let mut queue: VecDeque<Address> = VecDeque::new();
+        for &addr in self.dirty.iter().chain(self.volatile_cells.iter()) {
+            if visited.insert(addr) {
+                queue.push_back(addr);
+            }
+        }
+        let mut range_hits = Vec::new();
+        while let Some(addr) = queue.pop_front() {
+            if let Some(deps) = self.cell_dependents.get(&addr) {
+                for &dep in deps {
+                    if visited.insert(dep) {
+                        queue.push_back(dep);
+                    }
+                }
+            }
+            if let Some(sr) = self.range_dependents.get(addr.0) {
+                range_hits.clear();
+                sr.dependents_of(addr.1, addr.2, &mut range_hits);
+                for &dep in &range_hits {
+                    if visited.insert(dep) {
+                        queue.push_back(dep);
+                    }
+                }
+            }
+        }
+        let mut formulas: Vec<Address> = visited
+            .into_iter()
+            .filter(|addr| self.formulas.contains_key(addr))
+            .collect();
+        formulas.sort_unstable();
+        formulas
+    }
+}
+
+fn lookup_defined_name<'a>(
+    workbook: &'a Workbook,
+    name: &str,
+    sheet: usize,
+) -> Option<&'a DefinedName> {
+    let mut wb = None;
+    let mut elsewhere = None;
+    for defined in &workbook.defined_names {
+        if !defined.name.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        match defined.sheet {
+            Some(scope) if scope as usize == sheet => return Some(defined),
+            None if wb.is_none() => wb = Some(defined),
+            Some(_) if elsewhere.is_none() => elsewhere = Some(defined),
+            _ => {}
+        }
+    }
+    wb.or(elsewhere)
+}
+
+fn find_unsupported_call(
+    expr: &Expr,
+    sheet: usize,
+    workbook: &Workbook,
+    looked_up: &mut Vec<String>,
+) -> Option<String> {
+    match expr {
+        Expr::Call { name, args } => {
+            if !implements(name) {
+                return Some(name.clone());
+            }
+            args.iter()
+                .find_map(|arg| find_unsupported_call(arg, sheet, workbook, looked_up))
+        }
+        Expr::Name(name) => {
+            let key = name.to_ascii_lowercase();
+            if looked_up.contains(&key) {
+                return None;
+            }
+            let defined = lookup_defined_name(workbook, name, sheet)?;
+            looked_up.push(key);
+            let parsed = parse(&defined.refers_to).ok()?;
+            find_unsupported_call(&parsed, sheet, workbook, looked_up)
+        }
+        Expr::Unary { operand, .. } => find_unsupported_call(operand, sheet, workbook, looked_up),
+        Expr::Binary { left, right, .. } => find_unsupported_call(left, sheet, workbook, looked_up)
+            .or_else(|| find_unsupported_call(right, sheet, workbook, looked_up)),
+        Expr::Number(_)
+        | Expr::Text(_)
+        | Expr::Bool(_)
+        | Expr::Error(_)
+        | Expr::Missing
+        | Expr::Ref { .. }
+        | Expr::Range { .. } => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_expr_deps(
+    expr: &Expr,
+    sheet: usize,
+    workbook: &Workbook,
+    by_name: &HashMap<String, usize>,
+    seen_names: &mut Vec<String>,
+    cell_deps: &mut Vec<Address>,
+    range_deps: &mut Vec<(usize, Range)>,
+    unresolved_sheets: &mut Vec<String>,
+) {
+    match expr {
+        Expr::Ref {
+            sheet: target,
+            row,
+            column,
+        } => match target {
+            None => cell_deps.push((sheet, *row, *column)),
+            Some(name) => {
+                let lower = name.to_ascii_lowercase();
+                if let Some(&idx) = by_name.get(&lower) {
+                    cell_deps.push((idx, *row, *column));
+                } else {
+                    unresolved_sheets.push(lower);
+                }
+            }
+        },
+        Expr::Range {
+            sheet: target,
+            first_row,
+            first_column,
+            last_row,
+            last_column,
+        } => {
+            let range = Range {
+                first_row: (*first_row).min(*last_row),
+                first_column: (*first_column).min(*last_column),
+                last_row: (*first_row).max(*last_row),
+                last_column: (*first_column).max(*last_column),
+            };
+            match target {
+                None => range_deps.push((sheet, range)),
+                Some(name) => {
+                    let lower = name.to_ascii_lowercase();
+                    if let Some(&idx) = by_name.get(&lower) {
+                        range_deps.push((idx, range));
+                    } else {
+                        unresolved_sheets.push(lower);
+                    }
+                }
+            }
+        }
+        Expr::Name(name) => {
+            let key = name.to_ascii_lowercase();
+            if seen_names.contains(&key) {
+                return;
+            }
+            if let Some(defined) = lookup_defined_name(workbook, name, sheet) {
+                seen_names.push(key);
+                if let Ok(parsed) = parse(&defined.refers_to) {
+                    extract_expr_deps(
+                        &parsed,
+                        sheet,
+                        workbook,
+                        by_name,
+                        seen_names,
+                        cell_deps,
+                        range_deps,
+                        unresolved_sheets,
+                    );
+                }
+                seen_names.pop();
+            }
+        }
+        Expr::Unary { operand, .. } => extract_expr_deps(
+            operand,
+            sheet,
+            workbook,
+            by_name,
+            seen_names,
+            cell_deps,
+            range_deps,
+            unresolved_sheets,
+        ),
+        Expr::Binary { left, right, .. } => {
+            extract_expr_deps(
+                left,
+                sheet,
+                workbook,
+                by_name,
+                seen_names,
+                cell_deps,
+                range_deps,
+                unresolved_sheets,
+            );
+            extract_expr_deps(
+                right,
+                sheet,
+                workbook,
+                by_name,
+                seen_names,
+                cell_deps,
+                range_deps,
+                unresolved_sheets,
+            );
+        }
+        Expr::Call { args, .. } => {
+            for arg in args {
+                extract_expr_deps(
+                    arg,
+                    sheet,
+                    workbook,
+                    by_name,
+                    seen_names,
+                    cell_deps,
+                    range_deps,
+                    unresolved_sheets,
+                );
+            }
+        }
+        Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
+    }
+}
+
+/// Incrementally recalculate formulas in `workbook` using `graph`.
+pub fn recalculate_incremental(workbook: &mut Workbook, graph: &mut CalcGraph) -> RecalcReport {
+    recalculate_incremental_cancellable(workbook, graph, None)
+        .expect("uncancellable incremental recalculate always completes")
+}
+
+/// Cooperative-cancellation incremental recalculation using `graph`.
+/// Returns `None` if cancelled before completion, leaving `workbook` and
+/// `graph`'s dirty set intact.
+pub fn recalculate_incremental_cancellable(
+    workbook: &mut Workbook,
+    graph: &mut CalcGraph,
+    cancel: Option<&crate::command::CancelToken>,
+) -> Option<RecalcReport> {
+    let (report, _deltas, _unstored) =
+        recalculate_with_deltas_cancellable(workbook, Some(graph), cancel)?;
+    Some(report)
+}
+
+pub(crate) type RecalcDeltas = (RecalcReport, Vec<CellDelta>, HashSet<(String, String)>);
+
+/// Recalculate formulas (incrementally when a warm [`CalcGraph`] is provided,
+/// or across the whole workbook when `None`) and return the report, exact
+/// changed-cell deltas, and the set of `(sheet_name, reference)` unsupported
+/// formulas whose value before recalculation was `Value::Empty`.
+pub(crate) fn recalculate_with_deltas_cancellable(
+    workbook: &mut Workbook,
+    graph: Option<&mut CalcGraph>,
+    cancel: Option<&crate::command::CancelToken>,
+) -> Option<RecalcDeltas> {
+    match graph {
+        None => {
+            let (report, writes) = survey_cancellable(workbook, cancel)?;
+            if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+                return None;
+            }
+            let unstored = collect_unstored_unsupported(workbook, &report.unsupported);
+            let deltas = apply_writes_with_deltas(workbook, writes);
+            Some((report, deltas, unstored))
+        }
+        Some(graph) => {
+            let full_pass = !graph.built
+                || graph.needs_initial_eval
+                || !graph.matches_workbook_sheets(workbook);
+            if !graph.built || !graph.matches_workbook_sheets(workbook) {
+                if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+                    return None;
+                }
+                graph.rebuild(workbook);
+            }
+
+            let targets: Vec<Address> = if full_pass {
+                let mut all: Vec<Address> = graph.formulas.keys().copied().collect();
+                all.sort_unstable();
+                all
+            } else {
+                graph.collect_dirty_formulas()
+            };
+
+            let dirty_scope: Option<HashSet<Address>> = if full_pass {
+                None
+            } else {
+                Some(targets.iter().copied().collect())
+            };
+
+            let mut engine = Engine::with_graph(workbook, &graph.formulas, dirty_scope.as_ref());
+            let mut writes: Vec<Write> = Vec::new();
+            let mut disagreements: Vec<Disagreement> = Vec::new();
+            let mut target_outcomes: Vec<(Address, Outcome)> = Vec::with_capacity(targets.len());
+
+            for &address in &targets {
+                if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+                    return None;
+                }
+                let sheet = &workbook.sheets[address.0];
+                let Some(cell) = sheet.cell(address.1, address.2) else {
+                    continue;
+                };
+                let computed = engine.value_of(address);
+                let outcome = engine.outcome(address);
+                match &outcome {
+                    Outcome::Cycle | Outcome::Unparsed(_) => {}
+                    Outcome::Unsupported(_) => {
+                        if matches!(cell.value, Value::Empty) {
+                            writes.push((address.0, address.1, address.2, computed));
+                        }
+                    }
+                    Outcome::Value => {
+                        let same = same_value(&computed, &cell.value);
+                        if !same {
+                            disagreements.push(Disagreement {
+                                sheet: sheet.name.clone(),
+                                reference: cell.reference(),
+                                cached: cell.value.clone(),
+                                computed: computed.clone(),
+                            });
+                        }
+                        if !same || matches!(cell.value, Value::Empty) {
+                            writes.push((address.0, address.1, address.2, computed));
+                        }
+                    }
+                }
+                target_outcomes.push((address, outcome));
+            }
+
+            if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+                return None;
+            }
+
+            // Commit diagnostic updates to graph only after cancellation check passes.
+            if full_pass {
+                graph.cycles.clear();
+                graph.unparsed.clear();
+                graph.unsupported.clear();
+            }
+            for (address, outcome) in target_outcomes {
+                graph.cycles.remove(&address);
+                graph.unparsed.remove(&address);
+                graph.unsupported.remove(&address);
+                match outcome {
+                    Outcome::Cycle => {
+                        graph.cycles.insert(address);
+                    }
+                    Outcome::Unparsed(why) => {
+                        graph.unparsed.insert(address, why);
+                    }
+                    Outcome::Unsupported(function) => {
+                        graph.unsupported.insert(address, function);
+                    }
+                    Outcome::Value => {}
+                }
+            }
+
+            let mut report = RecalcReport {
+                evaluated: targets.len(),
+                disagreements,
+                unparsed: Vec::new(),
+                cycles: Vec::new(),
+                unsupported: Vec::new(),
+            };
+
+            let mut cycle_addrs: Vec<Address> = graph.cycles.iter().copied().collect();
+            cycle_addrs.sort_unstable();
+            for addr in cycle_addrs {
+                if let Some(sheet) = workbook.sheets.get(addr.0) {
+                    report
+                        .cycles
+                        .push((sheet.name.clone(), crate::sheet::a1(addr.1, addr.2)));
+                }
+            }
+            let mut unparsed_addrs: Vec<Address> = graph.unparsed.keys().copied().collect();
+            unparsed_addrs.sort_unstable();
+            for addr in unparsed_addrs {
+                if let (Some(sheet), Some(why)) =
+                    (workbook.sheets.get(addr.0), graph.unparsed.get(&addr))
+                {
+                    report.unparsed.push((
+                        sheet.name.clone(),
+                        crate::sheet::a1(addr.1, addr.2),
+                        why.clone(),
+                    ));
+                }
+            }
+            let mut unsupported_addrs: Vec<Address> = graph.unsupported.keys().copied().collect();
+            unsupported_addrs.sort_unstable();
+            for addr in unsupported_addrs {
+                if let (Some(sheet), Some(func)) =
+                    (workbook.sheets.get(addr.0), graph.unsupported.get(&addr))
+                {
+                    report.unsupported.push((
+                        sheet.name.clone(),
+                        crate::sheet::a1(addr.1, addr.2),
+                        func.clone(),
+                    ));
+                }
+            }
+
+            let unstored = collect_unstored_unsupported(workbook, &report.unsupported);
+            let deltas = apply_writes_with_deltas(workbook, writes);
+            graph.dirty.clear();
+            graph.needs_initial_eval = false;
+            Some((report, deltas, unstored))
+        }
+    }
+}
+
+fn collect_unstored_unsupported(
+    workbook: &Workbook,
+    unsupported: &[(String, String, String)],
+) -> HashSet<(String, String)> {
+    let mut unstored = HashSet::new();
+    for (sheet_name, reference, _) in unsupported {
+        if let Some((row, column)) = parse_a1(reference)
+            && let Some(sheet) = workbook.sheet_by_name(sheet_name)
+            && sheet
+                .cell(row, column)
+                .is_some_and(|cell| matches!(cell.value, Value::Empty))
+        {
+            unstored.insert((sheet_name.clone(), reference.clone()));
+        }
+    }
+    unstored
+}
+
+fn apply_writes_with_deltas(workbook: &mut Workbook, writes: Vec<Write>) -> Vec<CellDelta> {
+    let mut deltas = Vec::with_capacity(writes.len());
+    for (index, row, column, value) in writes {
+        if let Some(sheet) = workbook.sheets.get_mut(index)
+            && let Some(previous) = sheet.cell(row, column).cloned()
+            && previous.value != value
+        {
+            sheet.cells.set_value_at(row, column, value);
+            if let Some(updated) = sheet.cell(row, column).cloned() {
+                deltas.push(CellDelta {
+                    sheet: index,
+                    previous,
+                    updated,
+                });
+            }
+        }
+    }
+    deltas
+}
+
 /// Recompute every formula and write the results into the workbook.
 ///
 /// Cells in a cycle, formulas that will not parse, and cells that call an
@@ -941,19 +1682,9 @@ pub fn recalculate_cancellable(
     if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
         return None;
     }
-    let updates: HashMap<Address, Value> = writes
-        .into_iter()
-        .map(|(index, row, column, value)| ((index, row, column), value))
-        .collect();
-
-    for (index, sheet) in workbook.sheets.iter_mut().enumerate() {
-        for cell in &mut sheet.cells {
-            if cell.formula.is_none() {
-                continue;
-            }
-            if let Some(value) = updates.get(&(index, cell.row, cell.column)) {
-                cell.value = value.clone();
-            }
+    for (index, row, column, value) in writes {
+        if let Some(sheet) = workbook.sheets.get_mut(index) {
+            sheet.cells.set_value_at(row, column, value);
         }
     }
     Some(report)
@@ -1044,6 +1775,10 @@ const IMPLEMENTED: &[&str] = &[
     "ISLOGICAL",
     "ISERROR",
     "ISNA",
+    "ERROR.TYPE",
+    "LEGACY.NORMSDIST",
+    "NORMSDIST",
+    "NORM.S.DIST",
     "T",
     "EXACT",
     "REPT",
@@ -1191,6 +1926,11 @@ struct Engine<'a> {
     /// The cell whose formula is being evaluated, which ROW() and COLUMN() with
     /// no argument refer to.
     here: Option<Address>,
+    /// Optional pre-parsed formulas from a [`CalcGraph`].
+    parsed: Option<&'a HashMap<Address, FormulaNode>>,
+    /// When set, only formula cells in this set are evaluated; clean formulas
+    /// outside the set immediately return their current cached value.
+    dirty_scope: Option<&'a HashSet<Address>>,
 }
 
 impl<'a> Engine<'a> {
@@ -1206,6 +1946,29 @@ impl<'a> Engine<'a> {
             state: HashMap::new(),
             unsupported: HashMap::new(),
             here: None,
+            parsed: None,
+            dirty_scope: None,
+        }
+    }
+
+    fn with_graph(
+        workbook: &'a Workbook,
+        parsed: &'a HashMap<Address, FormulaNode>,
+        dirty_scope: Option<&'a HashSet<Address>>,
+    ) -> Engine<'a> {
+        Engine {
+            workbook,
+            by_name: workbook
+                .sheets
+                .iter()
+                .enumerate()
+                .map(|(index, sheet)| (sheet.name.to_ascii_lowercase(), index))
+                .collect(),
+            state: HashMap::new(),
+            unsupported: HashMap::new(),
+            here: None,
+            parsed: Some(parsed),
+            dirty_scope,
         }
     }
 
@@ -1313,35 +2076,67 @@ impl<'a> Engine<'a> {
         let Some(cell) = self.cell(address) else {
             return Value::Empty;
         };
-        let Some(formula) = cell.formula.clone() else {
+        let Some(formula) = cell.formula.as_deref() else {
             let value = cell.value.clone();
             self.state.insert(address, State::Done(value.clone()));
             return value;
         };
 
+        if let Some(scope) = self.dirty_scope
+            && !scope.contains(&address)
+        {
+            let value = cell.value.clone();
+            self.state.insert(address, State::Done(value.clone()));
+            return value;
+        }
+
         self.state.insert(address, State::InProgress);
-        let value = match parse(&formula) {
-            Ok(expr) => match self.unsupported_call(&expr, address.0, &mut Vec::new()) {
-                // Nothing can be computed, so nothing is written over the stored
-                // result. Dependents read that result, as they would any other.
-                // With no stored result there is nothing to keep: #NAME?.
-                Some(function) => {
-                    self.unsupported.insert(address, function);
-                    match cell.value {
-                        Value::Empty => Value::Error(CellError::Name),
-                        _ => cell.value.clone(),
+        let value = if let Some(node) = self.parsed.and_then(|map| map.get(&address)) {
+            match &node.expr {
+                Ok(expr) => match &node.unsupported {
+                    Some(function) => {
+                        self.unsupported.insert(address, function.clone());
+                        match cell.value {
+                            Value::Empty => Value::Error(CellError::Name),
+                            _ => cell.value.clone(),
+                        }
                     }
+                    None => {
+                        let outer = self.here.replace(address);
+                        let value = self.eval(expr, address.0);
+                        self.here = outer;
+                        value
+                    }
+                },
+                Err(why) => {
+                    self.state.insert(address, State::Unparsed(why.clone()));
+                    return self.cached(address);
                 }
-                None => {
-                    let outer = self.here.replace(address);
-                    let value = self.eval(&expr, address.0);
-                    self.here = outer;
-                    value
+            }
+        } else {
+            match parse(formula) {
+                Ok(expr) => match self.unsupported_call(&expr, address.0, &mut Vec::new()) {
+                    // Nothing can be computed, so nothing is written over the stored
+                    // result. Dependents read that result, as they would any other.
+                    // With no stored result there is nothing to keep: #NAME?.
+                    Some(function) => {
+                        self.unsupported.insert(address, function);
+                        match cell.value {
+                            Value::Empty => Value::Error(CellError::Name),
+                            _ => cell.value.clone(),
+                        }
+                    }
+                    None => {
+                        let outer = self.here.replace(address);
+                        let value = self.eval(&expr, address.0);
+                        self.here = outer;
+                        value
+                    }
+                },
+                Err(why) => {
+                    self.state.insert(address, State::Unparsed(why));
+                    return self.cached(address);
                 }
-            },
-            Err(why) => {
-                self.state.insert(address, State::Unparsed(why));
-                return self.cached(address);
             }
         };
 
@@ -1603,7 +2398,7 @@ impl<'a> Engine<'a> {
                 _ => values.extend(self.spread(arg, sheet)),
             }
         }
-        apply(name, &values)
+        apply_in(name, &values, self.workbook.date_1904)
     }
 }
 
@@ -1926,7 +2721,12 @@ fn compare(op: BinaryOp, left: &Value, right: &Value) -> Value {
 /// a formula that calls it is never recomputed: its stored result is kept and
 /// it is reported as unsupported (see [`IMPLEMENTED`]). The list there must
 /// match the arms below; a test holds them together.
+#[cfg(test)]
 fn apply(name: &str, args: &[Value]) -> Value {
+    apply_in(name, args, false)
+}
+
+fn apply_in(name: &str, args: &[Value], date_1904: bool) -> Value {
     /// Only the arguments that are already numbers, which is what the
     /// aggregates use: text in a range is skipped rather than fatal.
     fn numeric(args: &[Value]) -> Result<Vec<f64>, CellError> {
@@ -2297,6 +3097,29 @@ fn apply(name: &str, args: &[Value]) -> Value {
             "ISLOGICAL" => Value::Bool(matches!(one(args)?, Value::Bool(_))),
             "ISERROR" => Value::Bool(matches!(one(args)?, Value::Error(_))),
             "ISNA" => Value::Bool(matches!(one(args)?, Value::Error(CellError::NotAvailable))),
+            "ERROR.TYPE" => match one(args)? {
+                Value::Error(CellError::Null) => Value::Number(1.0),
+                Value::Error(CellError::Div0) => Value::Number(2.0),
+                Value::Error(CellError::Value) => Value::Number(3.0),
+                Value::Error(CellError::Ref) => Value::Number(4.0),
+                Value::Error(CellError::Name) => Value::Number(5.0),
+                Value::Error(CellError::Num) => Value::Number(6.0),
+                Value::Error(CellError::NotAvailable) => Value::Number(7.0),
+                _ => return Err(CellError::NotAvailable),
+            },
+            "LEGACY.NORMSDIST" | "NORMSDIST" => {
+                let z = to_number(one(args)?)?;
+                Value::Number(std_normal_cdf(z))
+            }
+            "NORM.S.DIST" => {
+                let z = to_number(one(args)?)?;
+                let cumulative = to_bool(args.get(1).ok_or(CellError::Value)?)?;
+                Value::Number(if cumulative {
+                    std_normal_cdf(z)
+                } else {
+                    std_normal_pdf(z)
+                })
+            }
             "T" => match one(args)? {
                 Value::Text(text) => Value::Text(text.clone()),
                 Value::Error(error) => Value::Error(*error),
@@ -2383,7 +3206,7 @@ fn apply(name: &str, args: &[Value]) -> Value {
                 Value::Bool(_) => return Err(CellError::Value),
                 Value::Error(error) => return Err(*error),
             },
-            "TEXT" => Value::Text(format_text(one(args)?, &text_at(args, 1))?),
+            "TEXT" => Value::Text(format_text_in(one(args)?, &text_at(args, 1), date_1904)?),
             "DATE" => {
                 // The fields are clamped before they are combined, so that no
                 // absurd argument overflows; the range check follows.
@@ -2395,11 +3218,12 @@ fn apply(name: &str, args: &[Value]) -> Value {
                 if !(0..=9999).contains(&year) {
                     return Err(CellError::Num);
                 }
-                let serial = serial_from_civil(year, month, day).ok_or(CellError::Num)?;
+                let serial =
+                    serial_from_civil_in(year, month, day, date_1904).ok_or(CellError::Num)?;
                 Value::Number(serial)
             }
             "YEAR" | "MONTH" | "DAY" => {
-                let (year, month, day) = date_parts(to_number(one(args)?)?)?;
+                let (year, month, day) = date_parts_in(to_number(one(args)?)?, date_1904)?;
                 Value::Number(match name {
                     "YEAR" => year as f64,
                     "MONTH" => f64::from(month),
@@ -2407,7 +3231,7 @@ fn apply(name: &str, args: &[Value]) -> Value {
                 })
             }
             "WEEKDAY" => {
-                let sunday_first = sunday_first(to_number(one(args)?)?)?;
+                let sunday_first = sunday_first_in(to_number(one(args)?)?, date_1904)?;
                 let kind = number_at(args, 1, 1.0)?.trunc() as i64;
                 let answer = match kind {
                     1 => sunday_first,
@@ -2418,16 +3242,17 @@ fn apply(name: &str, args: &[Value]) -> Value {
                 Value::Number(answer as f64)
             }
             "EDATE" | "EOMONTH" => {
-                let (year, month, day) = date_parts(to_number(one(args)?)?)?;
+                let (year, month, day) = date_parts_in(to_number(one(args)?)?, date_1904)?;
                 let months = to_number(args.get(1).ok_or(CellError::Value)?)?.trunc();
                 let target = month as i64 + months.clamp(-1.0e6, 1.0e6) as i64;
                 // Day 0 of the month after the target is the target's last day.
-                let last = serial_from_civil(year, target + 1, 0).ok_or(CellError::Num)?;
+                let last =
+                    serial_from_civil_in(year, target + 1, 0, date_1904).ok_or(CellError::Num)?;
                 let serial = match name {
                     "EOMONTH" => last,
                     _ => {
-                        let (_, _, last_day) = date_parts(last)?;
-                        serial_from_civil(year, target, i64::from(day.min(last_day)))
+                        let (_, _, last_day) = date_parts_in(last, date_1904)?;
+                        serial_from_civil_in(year, target, i64::from(day.min(last_day)), date_1904)
                             .ok_or(CellError::Num)?
                     }
                 };
@@ -2847,20 +3672,96 @@ fn round_digits(number: f64, digits: f64, rounding: Rounding) -> f64 {
     }
 }
 
-/// The civil date of a serial, in the 1900 system as Excel has it. Serial 0 is
-/// 1900-01-00, and serial 60 is the day that never happened, 1900-02-29.
-fn date_parts(serial: f64) -> Result<(i64, u32, u32), CellError> {
-    match serial.trunc() {
-        0.0 if serial >= 0.0 => Ok((1900, 1, 0)),
-        60.0 => Ok((1900, 2, 29)),
-        _ => civil_from_serial(serial).ok_or(CellError::Num),
+/// Standard normal PDF: `1 / sqrt(2 * pi) * exp(-z^2 / 2)`.
+fn std_normal_pdf(z: f64) -> f64 {
+    const INV_SQRT_2PI: f64 = 0.398_942_280_401_432_7;
+    INV_SQRT_2PI * (-0.5 * z * z).exp()
+}
+
+/// Complementary error function `erfc(x)` for `x >= 0` to ~15 significant digits:
+/// uses the all-positive Kummer series for `x < 1.5` (no cancellation) and
+/// Laplace's continued fraction via modified Lentz's method for `x >= 1.5`.
+fn erfc_nonneg(x: f64) -> f64 {
+    if x == 0.0 {
+        return 1.0;
+    }
+    if x > 27.5 {
+        return 0.0;
+    }
+    const INV_SQRT_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI * 0.5;
+    if x < 1.5 {
+        let two_x2 = 2.0 * x * x;
+        let mut term = x;
+        let mut sum = x;
+        for k in 1..100u32 {
+            term *= two_x2 / f64::from(2 * k + 1);
+            sum += term;
+            if term <= sum * 1e-16 {
+                break;
+            }
+        }
+        let erf = std::f64::consts::FRAC_2_SQRT_PI * (-x * x).exp() * sum;
+        (1.0 - erf).clamp(0.0, 1.0)
+    } else {
+        // erfc(x) = exp(-x^2) / sqrt(pi) * 1 / (x + (1/2) / (x + (2/2) / (x + ...)))
+        const TINY: f64 = 1e-30;
+        let mut f = x;
+        let mut c = f;
+        let mut d = 0.0;
+        for k in 1..200u32 {
+            let a = 0.5 * f64::from(k);
+            d = x + a * d;
+            if d.abs() < TINY {
+                d = TINY;
+            }
+            c = x + a / c;
+            if c.abs() < TINY {
+                c = TINY;
+            }
+            d = 1.0 / d;
+            let delta = c * d;
+            f *= delta;
+            if (delta - 1.0).abs() <= 1e-15 {
+                break;
+            }
+        }
+        (INV_SQRT_PI * (-x * x).exp() / f).clamp(0.0, 1.0)
     }
 }
 
-/// The day of the week of a serial, Sunday as 1, counted as Excel counts it:
-/// serial 1 is a Sunday, so the count runs from the serial alone, which keeps
-/// the day that never happened in its place.
-fn sunday_first(serial: f64) -> Result<i64, CellError> {
+/// Standard normal CDF: `0.5 * erfc(-z / sqrt(2))`.
+fn std_normal_cdf(z: f64) -> f64 {
+    if !z.is_finite() {
+        return if z.is_sign_positive() { 1.0 } else { 0.0 };
+    }
+    let x = z.abs() * std::f64::consts::FRAC_1_SQRT_2;
+    let tail = 0.5 * erfc_nonneg(x);
+    if z >= 0.0 { 1.0 - tail } else { tail }
+}
+
+/// The civil date of a serial, in either the 1900 (with Excel's serial 0 and
+/// 1900-02-29 bug) or 1904 date system.
+fn date_parts_in(serial: f64, date_1904: bool) -> Result<(i64, u32, u32), CellError> {
+    if date_1904 {
+        return civil_from_serial_in(serial, true).ok_or(CellError::Num);
+    }
+    match serial.trunc() {
+        0.0 if serial >= 0.0 => Ok((1900, 1, 0)),
+        60.0 => Ok((1900, 2, 29)),
+        _ => civil_from_serial_in(serial, false).ok_or(CellError::Num),
+    }
+}
+
+/// The day of the week of a serial, Sunday as 1, in either the 1900 or 1904
+/// spreadsheet date system.
+fn sunday_first_in(serial: f64, date_1904: bool) -> Result<i64, CellError> {
+    if date_1904 {
+        if !serial.is_finite() || !(0.0..2_957_004.0).contains(&serial) {
+            return Err(CellError::Num);
+        }
+        // Serial 0 in the 1904 system is 1904-01-01 (day 1462 from 1899-12-30), a Friday (6).
+        return Ok((serial.trunc() as i64 + DAYS_1904_EPOCH - 1).rem_euclid(7) + 1);
+    }
     if !serial.is_finite() || !(0.0..2_958_466.0).contains(&serial) {
         return Err(CellError::Num);
     }
@@ -2962,28 +3863,52 @@ fn parse_value_text(text: &str) -> Option<f64> {
 /// colours do not change the text. Text that is not a number comes back unchanged, as
 /// Excel has it, unless the format has a `@` placeholder, which shows the text in the
 /// format.
+#[cfg(test)]
 fn format_text(value: &Value, format: &str) -> Result<String, CellError> {
-    let sections = parse_sections(format).map_err(|_| CellError::Value)?;
+    format_text_in(value, format, false)
+}
+
+fn format_text_in(value: &Value, format: &str, date_1904: bool) -> Result<String, CellError> {
+    let resolved = match format.strip_prefix("builtin:") {
+        Some(id) => id
+            .parse::<u32>()
+            .ok()
+            .and_then(builtin_format_code)
+            .ok_or(CellError::Value)?,
+        None => format,
+    };
+    let sections = parse_sections(resolved).map_err(|_| CellError::Value)?;
     match sections.as_slice() {
-        [section] if section.condition.is_none() => format_pieces(value, &section.pieces),
+        [section] if section.condition.is_none() => {
+            format_pieces_in(value, &section.pieces, date_1904)
+        }
         _ => format_sections(value, &sections),
     }
 }
 
 /// A cell's value as a grid shows it: a number in its number format, read as
-/// `TEXT` reads one. Anything else, `General`, and a format this build cannot
-/// read show the value as it is.
+/// `TEXT` reads one (including `builtin:N` codes). Anything else, `General`,
+/// and a format this build cannot read show the value as it is.
 pub fn display_text(value: &Value, number_format: Option<&str>) -> String {
+    display_text_in(value, number_format, false)
+}
+
+/// Date-system-aware counterpart to [`display_text`].
+pub fn display_text_in(value: &Value, number_format: Option<&str>, date_1904: bool) -> String {
     match (value, number_format) {
         (Value::Number(_), Some(code)) if !code.eq_ignore_ascii_case("general") => {
-            format_text(value, code).unwrap_or_else(|_| value.to_text())
+            format_text_in(value, code, date_1904).unwrap_or_else(|_| value.to_text())
         }
         _ => value.to_text(),
     }
 }
 
 /// TEXT for a format of one section: the value shown in its pieces.
-fn format_pieces(value: &Value, pieces: &[FormatPiece]) -> Result<String, CellError> {
+fn format_pieces_in(
+    value: &Value,
+    pieces: &[FormatPiece],
+    date_1904: bool,
+) -> Result<String, CellError> {
     // A text placeholder shows the cell's text as written. A number in such a
     // format shows as General, the way a text-formatted cell does.
     let placeholder = pieces
@@ -3013,7 +3938,7 @@ fn format_pieces(value: &Value, pieces: &[FormatPiece]) -> Result<String, CellEr
         .iter()
         .any(|piece| matches!(piece, FormatPiece::Field(_)))
     {
-        true => render_date(pieces, number),
+        true => render_date_in(pieces, number, date_1904),
         false => Ok(render_number(pieces, number)),
     }
 }
@@ -3438,12 +4363,16 @@ fn digits_text(number: u64, min_int: u32) -> String {
 
 /// A date or time in a format with date or time fields. The serial's whole days
 /// give the date and its fraction the time of day. A negative date is `#VALUE!`.
-fn render_date(pieces: &[FormatPiece], serial: f64) -> Result<String, CellError> {
+fn render_date_in(
+    pieces: &[FormatPiece],
+    serial: f64,
+    date_1904: bool,
+) -> Result<String, CellError> {
     if serial < 0.0 {
         return Err(CellError::Value);
     }
-    let (year, month, day) = date_parts(serial)?;
-    let weekday = sunday_first(serial)?;
+    let (year, month, day) = date_parts_in(serial, date_1904)?;
+    let weekday = sunday_first_in(serial, date_1904)?;
     // The time of day in units of the finest fraction of a second the format shows, so
     // that `ss.0` rounds to tenths and carries into the minutes.
     let places = pieces
@@ -3632,8 +4561,8 @@ impl Area {
 /// stream borrows the sheet's own cells and walks them once.
 struct Stream<'a> {
     sheet: usize,
-    cells: &'a [Cell],
-    at: usize,
+    iter: crate::sheet::RowRangeIter<'a>,
+    peeked: Option<&'a Cell>,
     area: Area,
 }
 
@@ -3641,29 +4570,29 @@ impl<'a> Stream<'a> {
     fn new(sheet: &'a Sheet, index: usize, area: Area) -> Stream<'a> {
         Stream {
             sheet: index,
-            cells: &sheet.cells,
-            // Cells are sorted by row, so the first candidate is found by bisection.
-            at: sheet
-                .cells
-                .partition_point(|cell| cell.row < area.first_row),
+            iter: sheet.cells.range_rows(area.first_row, area.last_row),
+            peeked: None,
             area,
         }
     }
 
     /// The next existing cell inside the area, without taking it.
     fn peek(&mut self) -> Option<&'a Cell> {
-        let cells = self.cells;
-        while let Some(cell) = cells.get(self.at) {
-            if cell.row > self.area.last_row {
-                self.at = cells.len();
-                return None;
-            }
+        if self.peeked.is_some() {
+            return self.peeked;
+        }
+        for cell in &mut self.iter {
             if (self.area.first_column..=self.area.last_column).contains(&cell.column) {
-                return Some(cell);
+                self.peeked = Some(cell);
+                return self.peeked;
             }
-            self.at += 1;
         }
         None
+    }
+
+    /// Consume the currently peeked cell.
+    fn advance(&mut self) {
+        self.peeked = None;
     }
 
     /// The cell's place in the area, counted from the area's top-left corner.
@@ -4191,7 +5120,7 @@ impl<'a> Engine<'a> {
             for ((slot, head), stream) in slots.iter_mut().zip(&heads).zip(streams.iter_mut()) {
                 *slot = match *head {
                     Some((at, cell)) if at == place => {
-                        stream.at += 1;
+                        stream.advance();
                         Some(cell)
                     }
                     _ => None,
@@ -4263,7 +5192,7 @@ impl<'a> Engine<'a> {
         let mut stream = self.stream(area)?;
         let mut filled: u64 = 0;
         while let Some(cell) = stream.peek() {
-            stream.at += 1;
+            stream.advance();
             if !is_blank(&self.value_at(area.sheet, cell)) {
                 filled += 1;
             }
@@ -4487,20 +5416,14 @@ impl<'a> Engine<'a> {
         reverse: bool,
     ) -> Result<Box<dyn Iterator<Item = (u32, &'a Cell)> + 'a>, CellError> {
         let sheet = self.sheet(area.sheet).ok_or(CellError::Ref)?;
-        let low = sheet
-            .cells
-            .partition_point(|cell| cell.row < area.first_row);
-        let high = sheet
-            .cells
-            .partition_point(|cell| cell.row <= area.last_row);
-        let span = &sheet.cells[low..high];
+        let span = sheet.cells.range_rows(area.first_row, area.last_row);
         let inside =
             move |cell: &&Cell| (area.first_column..=area.last_column).contains(&cell.column);
         let indexed = move |cell: &'a Cell| (area.index_of(cell), cell);
         if reverse {
-            Ok(Box::new(span.iter().rev().filter(inside).map(indexed)))
+            Ok(Box::new(span.rev().filter(inside).map(indexed)))
         } else {
-            Ok(Box::new(span.iter().filter(inside).map(indexed)))
+            Ok(Box::new(span.filter(inside).map(indexed)))
         }
     }
 
@@ -4972,7 +5895,7 @@ impl<'a> Engine<'a> {
             for (k, (head, stream)) in heads.iter().zip(streams.iter_mut()).enumerate() {
                 let value = match *head {
                     Some((at, cell)) if at == place => {
-                        stream.at += 1;
+                        stream.advance();
                         self.value_at(areas[k].sheet, cell)
                     }
                     _ => Cow::Owned(Value::Empty),
@@ -5187,6 +6110,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
+            date_1904: false,
         }
     }
 
@@ -5383,6 +6307,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
+            date_1904: false,
         };
         let report = recalculate(&mut workbook);
 
@@ -5437,6 +6362,7 @@ mod tests {
                 sheet: None,
             }],
             import_notes: Vec::new(),
+            date_1904: false,
         };
         let report = recalculate(&mut workbook);
 
@@ -5469,6 +6395,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
+            date_1904: false,
         };
         let report = recalculate(&mut workbook);
 
@@ -5633,6 +6560,7 @@ mod tests {
             sheets: vec![main, rates],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
+            date_1904: false,
         };
         recalculate(&mut workbook);
 
@@ -5669,6 +6597,7 @@ mod tests {
                 sheet: None,
             }],
             import_notes: Vec::new(),
+            date_1904: false,
         };
         recalculate(&mut workbook);
 
@@ -5780,6 +6709,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
+            date_1904: false,
         };
         let report = recalculate(&mut workbook);
         assert!(report.unsupported.is_empty(), "{formula}");
@@ -6064,6 +6994,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
+            date_1904: false,
         };
         let report = recalculate(&mut workbook);
         assert!(report.unsupported.is_empty() && report.unparsed.is_empty());
@@ -6120,6 +7051,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: Vec::new(),
             import_notes: Vec::new(),
+            date_1904: false,
         };
         let started = std::time::Instant::now();
         let report = recalculate(&mut workbook);
@@ -6968,6 +7900,7 @@ mod tests {
                 sheets: vec![sheet],
                 defined_names: Vec::new(),
                 import_notes: Vec::new(),
+                date_1904: false,
             };
             let started = std::time::Instant::now();
             let report = recalculate(&mut workbook);

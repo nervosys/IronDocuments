@@ -267,10 +267,17 @@ impl<'a> AdfDoc<'a> {
     /// Empty for a file that holds no workbook directory, which is every file
     /// written under the document profile.
     pub fn workbook_directory(&self) -> Result<(Vec<String>, Vec<DefinedName>), AdfError> {
+        let (names, defined, _) = self.workbook_directory_with_flags()?;
+        Ok((names, defined))
+    }
+
+    fn workbook_directory_with_flags(
+        &self,
+    ) -> Result<(Vec<String>, Vec<DefinedName>, bool), AdfError> {
         let Some(bytes) = self.chunk(ChunkKind::Workbook, 0) else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok((Vec::new(), Vec::new(), false));
         };
-        codec::decode_workbook(bytes, &self.strings()?)
+        codec::decode_workbook_with_flags(bytes, &self.strings()?)
     }
 
     /// One worksheet with the log replayed onto it. The spreadsheet counterpart
@@ -335,7 +342,7 @@ impl<'a> AdfDoc<'a> {
     /// merges another log into an open workbook starts from the same place, so
     /// the two cannot disagree about the base.
     pub fn base_workbook(&self) -> Result<Workbook, AdfError> {
-        let (_, defined_names) = self.workbook_directory()?;
+        let (_, defined_names, date_1904) = self.workbook_directory_with_flags()?;
         let heap = self.strings()?;
         let stored = self.count_of(ChunkKind::Sheet);
         let mut sheets = Vec::with_capacity(stored);
@@ -349,6 +356,7 @@ impl<'a> AdfDoc<'a> {
             // The ADF workbook directory does not carry import notes; see the
             // note on `Workbook::import_notes`.
             import_notes: Vec::new(),
+            date_1904,
         };
         // The styles are part of the base, as the cells are: a file without
         // styles leaves the workbook as it was built above.
@@ -846,6 +854,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
         sheets: bases,
         mut defined_names,
         mut styles,
+        date_1904,
         ..
     } = base;
     for operation in log.ops() {
@@ -885,6 +894,7 @@ fn replay_sheets(base: Workbook, log: &OpLog) -> Result<Workbook, AdfError> {
         sheets,
         defined_names,
         import_notes: Vec::new(),
+        date_1904,
     })
 }
 

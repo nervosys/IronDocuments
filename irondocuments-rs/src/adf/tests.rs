@@ -1123,6 +1123,7 @@ fn rich_workbook() -> Workbook {
             sheet: None,
         }],
         import_notes: Vec::new(),
+        ..Workbook::default()
     }
 }
 
@@ -1382,10 +1383,10 @@ fn a_sheet_chunk_written_before_row_heights_existed_still_decodes() {
 fn cells_out_of_order_are_rejected_rather_than_silently_sorted() {
     let mut table = crate::adf::codec::StringTable::new();
     let mut sheet = Sheet::new("Jumbled");
-    sheet.cells = vec![
+    sheet.cells = crate::sheet::CellStore::from_sorted(vec![
         SheetCell::new(5, 0, Value::Number(1.0)),
         SheetCell::new(1, 0, Value::Number(2.0)),
-    ];
+    ]);
     let payload = crate::adf::codec::encode_sheet(&sheet, &mut table);
 
     let heap_bytes = table.encode();

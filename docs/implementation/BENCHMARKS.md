@@ -339,3 +339,25 @@ One run, release build (`cargo build --release --bin irondoc`), `irondoc sheet -
 | Wall time | 0.38 s |
 | Peak working set | 85.8 MB |
 
+# Chunked `CellStore` and incremental `CalcGraph` (measured 2026-12-09)
+
+Release build (`--release --test sheet_bench`, Windows 11 desktop, Rust 1.100.0) after replacing the flat sorted `Vec<Cell>` in `src/sheet.rs` with the row-aligned chunked `CellStore` (512-cell target chunks, row-boundary splits, per-chunk formula and extent headers) and adding the persistent `CalcGraph` dependency graph + zero-clone `Command::Recalculate` delta path.
+
+| Measure | 100k numeric (101k cells, 1k formulas) | 1M numeric (1.01M cells, 10k formulas) | Prior 1M baseline (`Vec<Cell>`, full recalc) |
+|---|---:|---:|---:|
+| Sequential `Sheet::set` build | 6.8 ms | 123.8 ms | 384.1 ms |
+| 10,000 scattered `Sheet::set` upserts | 13.9 ms | **62.4 ms** | 57,010 ms (57.01 s) |
+| 100,000 random `Sheet::cell` lookups | 34.2 ms | 161.8 ms | 228.2 ms |
+| Full `calc::recalculate` | 9.4 ms | 175.7 ms | 224.5 ms |
+| `CalcGraph` build + initial eval | 9.9 ms | 219.2 ms | n/a |
+| 100 single-cell edits + incremental recalc (total / per edit) | 1.0 ms (0.010 ms/edit) | **1.5 ms (0.015 ms/edit)** | 224.5 ms/edit |
+| Insert a row at top | 28.9 ms | 402.2 ms | 454.1 ms |
+| Delete a row at top | 24.4 ms | 409.3 ms | 272.9 ms |
+| XLSX export | 106.6 ms (4.54 MB) | 1.84 s (44.74 MB) | 1.20 s (44.74 MB) |
+| Single `SetCell` transaction (`single_cell_transaction`, 5 samples) | — | **median 0.046 ms (0.041–0.504 ms)** | median 0.138–0.174 ms (max 89.47 ms) |
+
+Key takeaways:
+- 10,000 scattered `Sheet::set` upserts on 1M cells fell from **57.01 s** to **62.4 ms** (~914× faster), and single-cell transaction worst-case tail latency dropped from **89.47 ms** to **0.504 ms**.
+- Warm incremental recalculation evaluated an average of **1.0 formula per edit** (100 formulas across 100 single-cell edits) in **1.5 ms total** (~15 µs/edit vs 175.7 ms full recalc on 1M cells).
+- No ADF wire bytes or JSON shapes changed (`tests/history_golden.rs` and `tests/cross_surface.rs` stay identical).
+

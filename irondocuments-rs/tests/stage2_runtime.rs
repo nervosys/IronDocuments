@@ -296,6 +296,7 @@ fn cooperative_cancellation_aborts_atomically_for_prose_and_recalc() {
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: vec![],
+        date_1904: false,
     };
     let cancel_recalc = CancelToken::new();
     cancel_recalc.cancel();
@@ -670,6 +671,7 @@ fn adf_search_detects_sheet_structure_and_slide_structure_edits() {
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: vec![],
+        date_1904: false,
     };
     let xlsx = irondocuments::writer::xlsx(&book).unwrap();
     let mut editor = Editor::open(&xlsx, Some("budget.xlsx")).unwrap();

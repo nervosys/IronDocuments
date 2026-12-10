@@ -8,7 +8,7 @@
 //! columns, N/10 rows, and a formula in column K on every tenth row (N/100
 //! formulas). Each step prints one `name: ms` line.
 
-use irondocuments::calc::recalculate;
+use irondocuments::calc::{CalcGraph, recalculate, recalculate_incremental};
 use irondocuments::sheet::{Cell, Sheet, Value, Workbook};
 use irondocuments::writer::xlsx;
 use std::mem::size_of;
@@ -114,9 +114,10 @@ fn sheet_scaling() {
         sheets: vec![sheet],
         defined_names: Vec::new(),
         import_notes: Vec::new(),
+        date_1904: false,
     };
 
-    // (4) Recalculation of every formula.
+    // (4) Recalculation of every formula (cold full pass).
     let start = Instant::now();
     let report = recalculate(&mut wb);
     step("(4) recalculate", start);
@@ -127,6 +128,32 @@ fn sheet_scaling() {
         report.unparsed.len(),
         report.cycles.len(),
         report.unsupported.len()
+    );
+
+    // (4b) Persistent dependency graph: build once, then 100 single-cell edits
+    // each followed by incremental recalculation.
+    let start = Instant::now();
+    let mut graph = CalcGraph::new();
+    let warm = recalculate_incremental(&mut wb, &mut graph);
+    step("(4b) calc graph build + initial eval", start);
+    println!(
+        "    indexed_formulas={} evaluated={}",
+        graph.formula_count(),
+        warm.evaluated
+    );
+
+    let start = Instant::now();
+    let mut inc_evaluated = 0usize;
+    for step_i in 0..100u32 {
+        let r = (step_i * 10) % rows;
+        wb.sheets[0].set(Cell::new(r, 0, Value::Number(f64::from(step_i) + 1.25)));
+        graph.mark_cell_changed(&wb, (0, r, 0));
+        inc_evaluated += recalculate_incremental(&mut wb, &mut graph).evaluated;
+    }
+    step("(4c) incremental recalc x100 single-cell edits", start);
+    println!(
+        "    total_evaluated={inc_evaluated} (avg {:.1}/edit)",
+        inc_evaluated as f64 / 100.0
     );
 
     // (5) Worst-case shift: insert one row at the top.

@@ -522,12 +522,7 @@ fn apply_sheet_styles(sheet: &mut Sheet, styles: SheetStyles) -> Result<(), AdfE
             ));
         }
     }
-    for (first, length, xf) in styles.cells {
-        let range = first as usize..first as usize + length as usize;
-        for cell in &mut sheet.cells[range] {
-            cell.style = xf;
-        }
-    }
+    sheet.cells.apply_style_runs(&styles.cells);
     sheet.row_styles = styles.rows;
     sheet.column_styles = styles.columns;
     Ok(())
@@ -871,13 +866,11 @@ mod tests {
             crate::sheet::Value::Number(2.0),
         ));
         plain.set_cell_style(4, 4, 2).unwrap();
-        plain.cells[0].style = 3;
-        plain.cells[1].style = 3;
+        plain.cells.set_style_at(0, 0, 3);
+        plain.cells.set_style_at(0, 1, 3);
         // Applying the decoded runs to a sheet with the same cells reproduces the styles.
         let mut target = plain.clone();
-        for cell in &mut target.cells {
-            cell.style = 0;
-        }
+        target.cells.for_each_mut(|cell| cell.style = 0);
         apply_sheet_styles(&mut target, back.clone()).unwrap();
         assert_eq!(target.row_styles, sheet.row_styles);
         assert_eq!(target.column_styles, sheet.column_styles);

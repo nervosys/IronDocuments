@@ -597,8 +597,7 @@ fn edit_sheet(sheet: &mut Sheet, axis: Axis, edit: Edit) {
             kept.push(cell);
         }
     }
-    kept.sort_by_key(|c| (c.row, c.column));
-    sheet.cells = kept;
+    sheet.cells = crate::sheet::CellStore::from_sorted(kept);
 
     sheet.merges = std::mem::take(&mut sheet.merges)
         .into_iter()
@@ -706,14 +705,14 @@ impl Sheet {
     /// Every sheet's formulas are rewritten; `target_name` qualifies refs.
     pub fn apply_structure(&mut self, is_target: bool, target_name: &str, s: Structure) {
         let edit = s.edit();
-        for cell in &mut self.cells {
+        self.cells.for_each_formula_mut(|cell| {
             if let Some(f) = &cell.formula {
                 let new = rewrite(f, is_target, target_name, s.axis, edit);
                 if &new != f {
                     cell.formula = Some(new);
                 }
             }
-        }
+        });
         if is_target {
             edit_sheet(self, s.axis, edit);
         }
@@ -949,14 +948,14 @@ impl Workbook {
         }
         let name = self.sheets[sheet].name.clone();
         for (index, s) in self.sheets.iter_mut().enumerate() {
-            for cell in &mut s.cells {
+            s.cells.for_each_formula_mut(|cell| {
                 if let Some(f) = &cell.formula {
                     let new = rewrite(f, index == sheet, &name, axis, edit);
                     if &new != f {
                         cell.formula = Some(new);
                     }
                 }
-            }
+            });
         }
         for dn in &mut self.defined_names {
             let own = dn.sheet == Some(sheet as u32);
@@ -993,7 +992,7 @@ impl Sheet {
     pub fn covered_cells(&self, range: Range) -> Vec<Cell> {
         let anchor = (range.first_row, range.first_column);
         self.cells
-            .iter()
+            .range_rows(range.first_row, range.last_row)
             .filter(|cell| {
                 range.contains(cell.row, cell.column) && (cell.row, cell.column) != anchor
             })
@@ -1005,10 +1004,9 @@ impl Sheet {
     /// The caller has checked the range with [`check_new_merge`].
     pub fn add_merge(&mut self, range: Range) -> Vec<Cell> {
         let covered = self.covered_cells(range);
-        let positions: std::collections::HashSet<(u32, u32)> =
-            covered.iter().map(|cell| (cell.row, cell.column)).collect();
-        self.cells
-            .retain(|cell| !positions.contains(&(cell.row, cell.column)));
+        for cell in &covered {
+            self.cells.remove_at_key(cell.row, cell.column);
+        }
         self.merges.push(range);
         covered
     }
@@ -1391,14 +1389,14 @@ impl Workbook {
         let name = self.sheets[index].name.clone();
         let removed = self.sheets.remove(index);
         for sheet in &mut self.sheets {
-            for cell in &mut sheet.cells {
+            sheet.cells.for_each_formula_mut(|cell| {
                 if let Some(formula) = &cell.formula {
                     let new = retarget(formula, &name, &mut |_| "#REF!".to_string());
                     if &new != formula {
                         cell.formula = Some(new);
                     }
                 }
-            }
+            });
         }
         self.defined_names
             .retain(|dn| dn.sheet != Some(index as u32));
@@ -1441,14 +1439,14 @@ impl Workbook {
         let qualifier = sheet_qualifier(name);
         let mut to_new = |reference: &str| format!("{qualifier}!{reference}");
         for sheet in &mut self.sheets {
-            for cell in &mut sheet.cells {
+            sheet.cells.for_each_formula_mut(|cell| {
                 if let Some(formula) = &cell.formula {
                     let new = retarget(formula, &old, &mut to_new);
                     if &new != formula {
                         cell.formula = Some(new);
                     }
                 }
-            }
+            });
         }
         for dn in &mut self.defined_names {
             dn.refers_to = retarget(&dn.refers_to, &old, &mut to_new);
@@ -1568,17 +1566,17 @@ impl Workbook {
     /// only where a formula mentions `name`.
     fn dangling_to_ref(&mut self, name: &str) {
         for sheet in &mut self.sheets {
-            for cell in &mut sheet.cells {
+            sheet.cells.for_each_formula_mut(|cell| {
                 if let Some(formula) = &cell.formula {
                     if !mentions(formula, name) {
-                        continue;
+                        return;
                     }
                     let new = retarget(formula, name, &mut |_| "#REF!".to_string());
                     if &new != formula {
                         cell.formula = Some(new);
                     }
                 }
-            }
+            });
         }
         for dn in &mut self.defined_names {
             if mentions(&dn.refers_to, name) {
@@ -1823,6 +1821,7 @@ mod tests {
                 sheet: None,
             }],
             import_notes: Vec::new(),
+            date_1904: false,
         }
     }
 
@@ -1841,11 +1840,7 @@ mod tests {
             Some("S!A5")
         );
         assert_eq!(wb.defined_names[0].refers_to, "S!$A$5");
-        assert!(
-            s.cells
-                .windows(2)
-                .all(|w| (w[0].row, w[0].column) < (w[1].row, w[1].column))
-        );
+        assert!(s.cells.is_strictly_sorted());
     }
 
     #[test]

@@ -1204,6 +1204,7 @@ fn error_cells_write_to_ods_and_read_back_as_their_excel_names() {
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),
+        date_1904: false,
     };
     let written = crate::writer_ods::ods(&workbook).unwrap();
     let (again, _) = super::workbook::parse(&written).unwrap();

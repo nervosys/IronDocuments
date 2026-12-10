@@ -38,6 +38,7 @@ fn book() -> Workbook {
             },
         ],
         import_notes: Vec::new(),
+        date_1904: false,
     };
     irondocuments::calc::recalculate(&mut wb);
     wb

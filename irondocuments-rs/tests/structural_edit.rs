@@ -23,6 +23,7 @@ fn book() -> Workbook {
         sheets: vec![data, other],
         defined_names: vec![],
         import_notes: Vec::new(),
+        date_1904: false,
     }
 }
 

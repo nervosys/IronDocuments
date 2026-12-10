@@ -56,12 +56,11 @@ pub fn query(session: &Session, params: &Value) -> Result<Value, String> {
         .collect();
     let mut cells = Vec::new();
     for &wanted_row in &row_indices {
-        let start = sheet
-            .cells
-            .partition_point(|cell| (cell.row, cell.column) < (wanted_row, column));
-        for cell in sheet.cells[start..]
+        let row_cells = sheet.row_slice(wanted_row);
+        let start = row_cells.partition_point(|cell| cell.column < column);
+        for cell in row_cells[start..]
             .iter()
-            .take_while(|cell| cell.row == wanted_row && cell.column < end_column)
+            .take_while(|cell| cell.column < end_column)
         {
             if column_indices.contains(&cell.column) {
                 cells.push(cell);

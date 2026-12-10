@@ -153,6 +153,8 @@ pub struct Session {
     textures: Mutex<HashMap<TextureKey, Arc<Vec<crate::canvas::Texture>>>>,
     /// Cached per-section live search index, patched incrementally on edits.
     search_index: Mutex<LiveSearchIndex>,
+    /// Persistent dependency graph for incremental spreadsheet recalculation.
+    calc_graph: irondocuments::calc::CalcGraph,
 }
 
 impl Session {
@@ -254,6 +256,7 @@ impl Session {
             autosave_target: false,
             textures: Mutex::new(HashMap::new()),
             search_index: Mutex::new(LiveSearchIndex::default()),
+            calc_graph: irondocuments::calc::CalcGraph::new(),
         })
     }
 
@@ -1032,12 +1035,14 @@ impl Session {
                 });
             }
         }
-        let changes = irondocuments::command::execute_with_workbook(
+        let changes = irondocuments::command::execute_with_workbook_and_calc_cancellable(
             &mut self.log,
             self.workbook.as_mut(),
+            Some(&mut self.calc_graph),
             actor,
             authority,
             transaction,
+            None,
         )?;
         if !changes.replayed && !changes.operations.is_empty() {
             self.dirty = true;
@@ -1100,6 +1105,7 @@ impl Session {
         self.dirty = true;
         // The acceptance changes content only when its commands changed something.
         if acceptance.transaction.is_some() {
+            self.calc_graph.invalidate_all();
             self.refresh_content_for(acceptance.changes.invalidated.as_ref());
             self.invalidate_search(acceptance.changes.invalidated.as_ref());
         }

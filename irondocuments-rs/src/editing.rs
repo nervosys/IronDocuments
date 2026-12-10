@@ -155,6 +155,7 @@ pub struct Editor {
     document: Document,
     log: OpLog,
     workbook: Option<Workbook>,
+    calc_graph: crate::calc::CalcGraph,
 }
 impl Editor {
     pub fn open(bytes: &[u8], hint: Option<&str>) -> Result<Self, PdfError> {
@@ -168,6 +169,7 @@ impl Editor {
             document,
             log,
             workbook,
+            calc_graph: crate::calc::CalcGraph::new(),
         })
     }
     /// The slides in their current order, empty for anything but a presentation.
@@ -338,9 +340,10 @@ impl Editor {
                 });
             }
         }
-        command::execute_with_workbook_cancellable(
+        command::execute_with_workbook_and_calc_cancellable(
             &mut self.log,
             self.workbook.as_mut(),
+            Some(&mut self.calc_graph),
             actor,
             authority,
             transaction,
@@ -385,14 +388,16 @@ impl Editor {
         id: NodeId,
         timestamp: u64,
     ) -> Result<Acceptance, Refusal> {
-        proposal::accept(
+        let acceptance = proposal::accept(
             &mut self.log,
             self.workbook.as_mut(),
             reviewer,
             authority,
             id,
             timestamp,
-        )
+        )?;
+        self.calc_graph.invalidate_all();
+        Ok(acceptance)
     }
     /// Reject a pending proposal, keeping `reason` in the queue.
     pub fn reject_proposal(

@@ -399,6 +399,7 @@ fn small_workbook() -> Workbook {
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),
+        date_1904: false,
     }
 }
 
@@ -418,6 +419,7 @@ fn large_workbook() -> Workbook {
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),
+        date_1904: false,
     }
 }
 

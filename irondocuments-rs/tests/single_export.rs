@@ -29,6 +29,7 @@ fn workbook(single: &str) -> Workbook {
         sheets: vec![sheet],
         defined_names: Vec::new(),
         import_notes: Vec::new(),
+        date_1904: false,
     }
 }
 

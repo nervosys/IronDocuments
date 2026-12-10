@@ -665,6 +665,7 @@ pub fn sheet(data: &[u8], document: &Document, wanted: Option<&str>) -> Result<V
                 sheets: vec![sheet.clone()],
                 defined_names: workbook.defined_names.clone(),
                 import_notes: workbook.import_notes.clone(),
+                date_1904: workbook.date_1904,
             }
         }
     };

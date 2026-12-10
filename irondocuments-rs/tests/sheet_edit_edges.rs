@@ -21,6 +21,7 @@ fn book(sheets: Vec<Sheet>) -> Workbook {
         sheets,
         defined_names: Vec::new(),
         import_notes: Vec::new(),
+        date_1904: false,
     }
 }
 
@@ -173,6 +174,7 @@ fn defined_names_resembling_refs_are_left_alone_and_scope_is_respected() {
             },
         ],
         import_notes: Vec::new(),
+        date_1904: false,
     };
 
     wb.insert_rows(0, 0, 1).unwrap();
@@ -403,12 +405,7 @@ fn cells_stay_sorted_and_findable_through_mixed_edits() {
     wb.insert_rows(0, 30, 2).unwrap();
 
     let cells = &wb.sheets[0].cells;
-    assert!(
-        cells
-            .windows(2)
-            .all(|w| (w[0].row, w[0].column) < (w[1].row, w[1].column)),
-        "sorted and unique"
-    );
+    assert!(cells.is_strictly_sorted(), "sorted and unique");
     for c in cells {
         let found = wb.sheets[0]
             .cell(c.row, c.column)

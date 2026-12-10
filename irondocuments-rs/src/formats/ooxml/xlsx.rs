@@ -1365,8 +1365,12 @@ pub fn parse_workbook(archive: &ZipArchive, package: &Package) -> Result<Workboo
     let mut styles = CellStyles::read(archive, &base);
     let mut notes = ImportNotes::new();
 
+    let date_1904 = attribute_of_each(&workbook_xml, "workbookPr", "date1904")
+        .iter()
+        .any(|value| value == "1" || value == "true");
     let mut workbook = Workbook {
         defined_names: read_defined_names(&workbook_xml),
+        date_1904,
         ..Workbook::default()
     };
     // LibreOffice writes an empty `workbookProtection` when nothing is locked, so

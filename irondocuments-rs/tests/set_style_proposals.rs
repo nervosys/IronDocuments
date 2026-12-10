@@ -63,6 +63,7 @@ fn styled_book() -> Workbook {
         sheets: vec![data],
         defined_names: vec![],
         import_notes: Vec::new(),
+        date_1904: false,
     };
     wb.set_cell_style(0, 0, 0, &bold()).unwrap();
     wb.set_row_style(0, 2, 2, &bold()).unwrap();

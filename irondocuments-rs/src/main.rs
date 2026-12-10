@@ -175,6 +175,30 @@ struct StyleArgs {
     clear: bool,
 }
 
+/// Flags of `irondoc structural_edit` for inserting or deleting rows or columns.
+#[cfg(feature = "cli")]
+#[derive(clap::Args)]
+struct StructuralEditArgs {
+    /// Sheet, by name or zero-based index
+    #[arg(long, default_value = "0")]
+    sheet: String,
+    /// Axis to edit: row or column
+    #[arg(long)]
+    axis: Option<String>,
+    /// Insert rows or columns at --at
+    #[arg(long, conflicts_with = "delete")]
+    insert: bool,
+    /// Delete rows or columns starting at --at
+    #[arg(long, conflicts_with = "insert")]
+    delete: bool,
+    /// Position: 1-based row number (e.g. 2) for rows, or column letter / 1-based number (e.g. B or 2) for columns
+    #[arg(long)]
+    at: Option<String>,
+    /// Number of rows or columns to insert or delete
+    #[arg(long, default_value_t = 1)]
+    count: u32,
+}
+
 // Parsed once at startup, so the size of the largest variant costs nothing.
 #[cfg(feature = "cli")]
 #[allow(clippy::large_enum_variant)]
@@ -221,6 +245,26 @@ enum Commands {
         file: String,
         #[command(flatten)]
         look: StyleArgs,
+        /// Explicit ADF destination, required unless --preview is set
+        #[arg(short, long)]
+        output: Option<String>,
+        /// Validate and calculate without writing any file
+        #[arg(long, conflicts_with = "output")]
+        preview: bool,
+        /// Record the change as a proposal for review instead of applying it.
+        /// Nothing changes in the document; the proposal is written to --output.
+        #[arg(long, conflicts_with = "preview")]
+        propose: bool,
+        /// Why the transaction or proposal is made, recorded in history/review
+        #[arg(long)]
+        rationale: Option<String>,
+    },
+    /// Insert or delete spreadsheet rows or columns (spreadsheets only); written as ADF
+    #[command(name = "structural_edit")]
+    StructuralEdit {
+        file: String,
+        #[command(flatten)]
+        edit: StructuralEditArgs,
         /// Explicit ADF destination, required unless --preview is set
         #[arg(short, long)]
         output: Option<String>,
@@ -660,6 +704,21 @@ fn run_cli() {
             } => cmd_style(
                 &file,
                 &look,
+                preview,
+                output.as_deref(),
+                propose,
+                rationale.as_deref(),
+            ),
+            Commands::StructuralEdit {
+                file,
+                edit,
+                output,
+                preview,
+                propose,
+                rationale,
+            } => cmd_structural_edit(
+                &file,
+                &edit,
                 preview,
                 output.as_deref(),
                 propose,
@@ -2139,6 +2198,112 @@ fn cmd_style(
     run_transaction(file, &value, preview, output, propose, rationale)
 }
 
+/// `irondoc structural_edit`: build one `structural_edit` command from flags,
+/// against the revision the file has now, and run it through the transaction
+/// path. Formulas, merges, defined names, panes, and layout follow the edit.
+#[cfg(feature = "cli")]
+fn cmd_structural_edit(
+    file: &str,
+    args: &StructuralEditArgs,
+    preview: bool,
+    output: Option<&str>,
+    propose: bool,
+    rationale: Option<&str>,
+) -> Result<(), PdfError> {
+    let book = load_workbook(file)?;
+    let sheet = book
+        .sheets
+        .iter()
+        .position(|other| other.name == args.sheet)
+        .or_else(|| {
+            args.sheet
+                .parse::<usize>()
+                .ok()
+                .filter(|i| *i < book.sheets.len())
+        })
+        .ok_or_else(|| {
+            PdfError::MissingPart(format!("no sheet named or numbered '{}'", args.sheet))
+        })?;
+
+    let axis_raw = args
+        .axis
+        .as_deref()
+        .ok_or_else(|| PdfError::Unsupported("give --axis row or --axis column".into()))?;
+    let axis = match axis_raw.trim().to_ascii_lowercase().as_str() {
+        "row" | "rows" => irondocuments::sheet_edit::Axis::Row,
+        "col" | "column" | "columns" => irondocuments::sheet_edit::Axis::Column,
+        other => {
+            return Err(PdfError::Unsupported(format!(
+                "--axis {other:?} must be row or column"
+            )));
+        }
+    };
+    if args.insert == args.delete {
+        return Err(PdfError::Unsupported(
+            "give exactly one of --insert or --delete".into(),
+        ));
+    }
+    let at_raw = args.at.as_deref().ok_or_else(|| {
+        PdfError::Unsupported(
+            "give --at (1-based row number for rows, or column letter / 1-based number for columns)"
+                .into(),
+        )
+    })?;
+    let at_trimmed = at_raw.trim();
+    let at = match axis {
+        irondocuments::sheet_edit::Axis::Row => at_trimmed
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n >= 1)
+            .map(|n| n - 1)
+            .ok_or_else(|| {
+                PdfError::Unsupported(format!(
+                    "--at {at_raw:?} needs a 1-based row number such as 1 or 5"
+                ))
+            })?,
+        irondocuments::sheet_edit::Axis::Column => {
+            if !at_trimmed.is_empty() && at_trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+                irondocuments::sheet::parse_a1(&format!("{at_trimmed}1"))
+                    .map(|(_, column)| column)
+                    .ok_or_else(|| {
+                        PdfError::Unsupported(format!("--at {at_raw:?} is not a valid column"))
+                    })?
+            } else {
+                at_trimmed
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                    .map(|n| n - 1)
+                    .ok_or_else(|| {
+                        PdfError::Unsupported(format!(
+                            "--at {at_raw:?} needs a column letter (such as B) or 1-based column number"
+                        ))
+                    })?
+            }
+        }
+    };
+    if args.count == 0 {
+        return Err(PdfError::Unsupported("--count must be at least 1".into()));
+    }
+
+    let edit = irondocuments::sheet_edit::Structure {
+        axis,
+        delete: args.delete,
+        at,
+        count: args.count,
+    };
+    let command = serde_json::json!({
+        "command": "structural_edit",
+        "sheet": sheet,
+        "edit": edit,
+    });
+    let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let revision = serde_json::to_value(editor.revision())
+        .map_err(|e| PdfError::ExportError(e.to_string()))?;
+    let value = serde_json::json!({"base_revision": revision, "commands": [command]});
+    run_transaction(file, &value, preview, output, propose, rationale)
+}
+
 /// The one scope the flags name: `--range`, `--rows` or `--columns`.
 #[cfg(feature = "cli")]
 fn style_scope(args: &StyleArgs) -> Result<irondocuments::cell_style::StyleScope, PdfError> {
@@ -2368,6 +2533,7 @@ fn cmd_sheet(
                 sheets: sheets.into_iter().cloned().collect(),
                 defined_names: workbook.defined_names.clone(),
                 import_notes: workbook.import_notes.clone(),
+                date_1904: workbook.date_1904,
             };
             let json = if irondocuments::cell_style::has_looks(&selected) {
                 serde_json::to_string_pretty(&irondocuments::cell_style::workbook_json(&selected))

@@ -184,6 +184,7 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
 
     let mut workbook = Workbook {
         defined_names,
+        date_1904: globals.date_1904,
         ..Workbook::default()
     };
 
@@ -217,8 +218,9 @@ pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
         built.merges = read.merges;
         built.row_styles = read.row_styles;
         built.column_styles = read.column_styles;
-        built.cells = read.cells;
-        apply_links(&mut built.cells, &read.links);
+        let mut cells = read.cells;
+        apply_links(&mut cells, &read.links);
+        built.cells = crate::sheet::CellStore::from_sorted(cells);
         workbook.sheets.push(built);
     }
 

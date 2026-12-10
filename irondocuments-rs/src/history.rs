@@ -925,6 +925,9 @@ fn canonical_workbook_json(workbook: Option<&crate::sheet::Workbook>) -> Vec<u8>
         return out;
     };
     let mut object = SortedObject::open(&mut out);
+    if book.date_1904 {
+        object.field("date_1904", &true);
+    }
     if !book.defined_names.is_empty() {
         object.field("defined_names", &book.defined_names);
     }
@@ -1213,7 +1216,8 @@ mod digest_tests {
                 href: Some("https://example.test/x?y=1&z=2".into()),
                 ..Cell::computed(3, 3, "A1", CellValue::Number(0.1 + 0.2))
             },
-        ];
+        ]
+        .into();
         busy.merges = vec![
             Range {
                 first_row: 5,
@@ -1242,7 +1246,7 @@ mod digest_tests {
         busy.hidden_columns = vec![2];
         let plain = Sheet::new("");
         let mut second = Sheet::new("Plain");
-        second.cells = vec![Cell::new(0, 0, CellValue::Number(2.0))];
+        second.cells = vec![Cell::new(0, 0, CellValue::Number(2.0))].into();
         Workbook {
             styles: Default::default(),
             sheets: vec![busy, plain, second],
@@ -1259,6 +1263,7 @@ mod digest_tests {
                 },
             ],
             import_notes: Vec::new(),
+            date_1904: false,
         }
     }
 

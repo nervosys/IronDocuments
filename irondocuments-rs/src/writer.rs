@@ -97,11 +97,7 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
         {
             return Err(fail("invalid or duplicate XLSX worksheet name"));
         }
-        if sheet
-            .cells
-            .windows(2)
-            .any(|pair| (pair[0].row, pair[0].column) >= (pair[1].row, pair[1].column))
-        {
+        if !sheet.cells.is_strictly_sorted() {
             return Err(fail("worksheet cells must be unique and sorted"));
         }
         for cell in &sheet.cells {
@@ -143,7 +139,12 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     } else {
         format!("<bookViews><workbookView activeTab=\"{first_shown}\"/></bookViews>")
     };
-    let mut book = format!("<workbook xmlns=\"{MAIN}\" xmlns:r=\"{REL}\">{views}<sheets>");
+    let date_pr = if workbook.date_1904 {
+        "<workbookPr date1904=\"1\"/>"
+    } else {
+        ""
+    };
+    let mut book = format!("<workbook xmlns=\"{MAIN}\" xmlns:r=\"{REL}\">{date_pr}{views}<sheets>");
     let mut relations = String::from(
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
     );
@@ -292,11 +293,7 @@ pub fn xlsx(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                     style => format!(" s=\"{style}\" customFormat=\"1\""),
                 }
             ));
-            let start = sheet.cells.partition_point(|cell| cell.row < row);
-            for cell in sheet.cells[start..]
-                .iter()
-                .take_while(|cell| cell.row == row)
-            {
+            for cell in sheet.row_slice(row) {
                 let format = cell
                     .number_format
                     .as_ref()
@@ -789,6 +786,7 @@ mod tests {
                 sheet: None,
             }],
             import_notes: Vec::new(),
+            date_1904: false,
         }
     }
 

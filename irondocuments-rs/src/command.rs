@@ -830,7 +830,8 @@ pub fn preview_cancellable(
     cancel: Option<&CancelToken>,
 ) -> Result<Preview, Refusal> {
     let base_revision = transaction.base_revision;
-    let mut staged = stage_cancellable(log, workbook, actor, authority, transaction, cancel)?;
+    let mut staged =
+        stage_cancellable_with_calc(log, workbook, actor, authority, transaction, cancel, None)?;
     staged.workbook = staged.workbook.or_else(|| workbook.cloned());
     if let Some(book) = staged.workbook.as_mut() {
         staged.pending_cells.flush(book);
@@ -911,20 +912,57 @@ pub fn execute_with_workbook_cancellable(
     transaction: Transaction,
     cancel: Option<&CancelToken>,
 ) -> Result<ChangeSet, Refusal> {
+    execute_with_workbook_and_calc_cancellable(
+        log,
+        workbook,
+        None,
+        actor,
+        authority,
+        transaction,
+        cancel,
+    )
+}
+
+/// Cooperative-cancellation variant of [`execute_with_workbook`] that also
+/// maintains a persistent [`crate::calc::CalcGraph`] for incremental
+/// recalculation across transactions. On any refusal or cancellation, `log`
+/// and `workbook` are left untouched and `calc_graph` is invalidated so its
+/// cache cannot drift.
+pub fn execute_with_workbook_and_calc_cancellable(
+    log: &mut OpLog,
+    workbook: Option<&mut crate::sheet::Workbook>,
+    mut calc_graph: Option<&mut crate::calc::CalcGraph>,
+    actor: Actor,
+    authority: EditAuthority,
+    transaction: Transaction,
+    cancel: Option<&CancelToken>,
+) -> Result<ChangeSet, Refusal> {
     if actor.is_agent && log.pdf_pages().is_some() {
         return Err(Refusal {
             because: "PDF annotations from an agent require a proposal".into(),
         });
     }
-    let staged = stage_cancellable(
+    let staged = match stage_cancellable_with_calc(
         log,
         workbook.as_deref(),
         actor,
         authority,
         transaction,
         cancel,
-    )?;
+        calc_graph.as_deref_mut(),
+    ) {
+        Ok(staged) => staged,
+        Err(refusal) => {
+            if let Some(graph) = calc_graph {
+                graph.invalidate_all();
+            }
+            return Err(refusal);
+        }
+    };
     if cancel.is_some_and(CancelToken::is_cancelled) {
+        if let Some(graph) = calc_graph {
+            graph.invalidate_all();
+        }
         return Err(Refusal {
             because: CANCELLED_REFUSAL.into(),
         });
@@ -932,7 +970,7 @@ pub fn execute_with_workbook_cancellable(
     if staged.receipt.replayed || staged.receipt.operations.is_empty() {
         return Ok(staged.receipt);
     }
-    Ok(staged.commit(log, workbook))
+    Ok(staged.commit_with_calc(log, workbook, calc_graph))
 }
 
 pub(crate) struct Staged {
@@ -944,16 +982,27 @@ pub(crate) struct Staged {
 
 impl Staged {
     pub(crate) fn commit(
-        mut self,
+        self,
         log: &mut OpLog,
         workbook: Option<&mut crate::sheet::Workbook>,
     ) -> ChangeSet {
+        self.commit_with_calc(log, workbook, None)
+    }
+
+    pub(crate) fn commit_with_calc(
+        mut self,
+        log: &mut OpLog,
+        workbook: Option<&mut crate::sheet::Workbook>,
+        mut calc_graph: Option<&mut crate::calc::CalcGraph>,
+    ) -> ChangeSet {
         *log = self.log;
         if let Some(destination) = workbook {
-            if let Some(updated) = self.workbook {
+            if let Some(mut updated) = self.workbook {
+                self.pending_cells
+                    .flush_with_calc(&mut updated, calc_graph.as_deref_mut());
                 *destination = updated;
             } else {
-                self.pending_cells.flush(destination);
+                self.pending_cells.flush_with_calc(destination, calc_graph);
             }
         }
         self.receipt
@@ -989,8 +1038,20 @@ impl StagedCells {
         }
     }
 
-    /// Apply a single write directly or merge a batch in one pass per sheet.
     fn flush(&mut self, book: &mut crate::sheet::Workbook) {
+        self.flush_with_calc(book, None);
+    }
+
+    /// Apply a single write directly or merge a batch in one pass per sheet,
+    /// marking each written/cleared cell dirty in `calc_graph` if provided.
+    fn flush_with_calc(
+        &mut self,
+        book: &mut crate::sheet::Workbook,
+        calc_graph: Option<&mut crate::calc::CalcGraph>,
+    ) {
+        if self.writes.is_empty() {
+            return;
+        }
         if self.writes.len() == 1
             && let Some(((sheet, row, column), cell)) = self.writes.pop_first()
         {
@@ -1002,11 +1063,22 @@ impl StagedCells {
                     }
                 }
             }
+            if let Some(graph) = calc_graph {
+                graph.mark_cell_changed(book, (sheet as usize, row, column));
+            }
             return;
         }
+        let mut touched: Vec<(usize, u32, u32)> = if calc_graph.is_some() {
+            Vec::with_capacity(self.writes.len())
+        } else {
+            Vec::new()
+        };
         let mut per_sheet: BTreeMap<u32, BTreeMap<(u32, u32), Option<crate::sheet::Cell>>> =
             BTreeMap::new();
         for ((sheet, row, column), cell) in std::mem::take(&mut self.writes) {
+            if calc_graph.is_some() {
+                touched.push((sheet as usize, row, column));
+            }
             per_sheet
                 .entry(sheet)
                 .or_default()
@@ -1015,6 +1087,11 @@ impl StagedCells {
         for (sheet, mut edits) in per_sheet {
             if let Some(worksheet) = book.sheets.get_mut(sheet as usize) {
                 worksheet.apply_batch(&mut edits);
+            }
+        }
+        if let Some(graph) = calc_graph {
+            for addr in touched {
+                graph.mark_cell_changed(book, addr);
             }
         }
     }
@@ -1324,8 +1401,20 @@ pub(crate) fn stage_cancellable(
     workbook: Option<&crate::sheet::Workbook>,
     actor: Actor,
     authority: EditAuthority,
+    transaction: Transaction,
+    cancel: Option<&CancelToken>,
+) -> Result<Staged, Refusal> {
+    stage_cancellable_with_calc(log, workbook, actor, authority, transaction, cancel, None)
+}
+
+pub(crate) fn stage_cancellable_with_calc(
+    log: &OpLog,
+    workbook: Option<&crate::sheet::Workbook>,
+    actor: Actor,
+    authority: EditAuthority,
     mut transaction: Transaction,
     cancel: Option<&CancelToken>,
+    mut calc_graph: Option<&mut crate::calc::CalcGraph>,
 ) -> Result<Staged, Refusal> {
     let refuse = |because: &str| Refusal {
         because: because.into(),
@@ -1553,14 +1642,17 @@ pub(crate) fn stage_cancellable(
         if !command.is_cell_write()
             && let Some(book) = staged_workbook.as_mut()
         {
-            pending.flush(book);
+            pending.flush_with_calc(book, calc_graph.as_deref_mut());
         }
         if matches!(command, Command::Recalculate) {
             let Some(book) = staged_workbook.as_mut() else {
                 return Err(refuse("recalculation requires a typed workbook"));
             };
-            let previous = book.clone();
-            let Some(report) = crate::calc::recalculate_cancellable(book, cancel) else {
+            let Some((report, deltas, unstored)) = crate::calc::recalculate_with_deltas_cancellable(
+                book,
+                calc_graph.as_deref_mut(),
+                cancel,
+            ) else {
                 return Err(refuse(CANCELLED_REFUSAL));
             };
             let effects = result.recalc.get_or_insert_with(RecalcEffects::default);
@@ -1587,16 +1679,6 @@ pub(crate) fn stage_cancellable(
                 }));
             // Only a formula with nothing stored takes #NAME?; the others keep
             // what they had, and the warning says which case applied.
-            let unstored: std::collections::HashSet<(String, String)> = previous
-                .sheets
-                .iter()
-                .flat_map(|sheet| {
-                    sheet
-                        .formulas()
-                        .filter(|cell| matches!(cell.value, crate::sheet::Value::Empty))
-                        .map(|cell| (sheet.name.clone(), cell.reference()))
-                })
-                .collect();
             result
                 .warnings
                 .extend(report.unsupported.iter().map(|(sheet, cell, function)| {
@@ -1606,39 +1688,35 @@ pub(crate) fn stage_cancellable(
                     };
                     format!("formula {sheet}!{cell} uses unsupported function {function}: {stored}")
                 }));
-            for (sheet, (before, after)) in previous.sheets.iter().zip(&book.sheets).enumerate() {
-                for (old, updated) in before.cells.iter().zip(&after.cells) {
-                    if old != updated {
-                        history.undo.push(Command::SetCell {
-                            sheet: sheet as u32,
-                            cell: old.clone(),
-                        });
-                        history.redo.push(Command::SetCell {
-                            sheet: sheet as u32,
-                            cell: updated.clone(),
-                        });
-                        let operation = staged.push(
-                            transaction.actor,
-                            transaction.timestamp,
-                            Change::SetCell {
-                                sheet: sheet as u32,
-                                cell: updated.clone(),
-                                look: crate::cell_style::look_of_index(&book.styles, updated.style),
-                            },
-                        );
-                        result.operations.push(operation);
-                        let address = (sheet as u32, updated.row, updated.column);
-                        if !result.changed_cells.contains(&address) {
-                            result.changed_cells.push(address);
-                        }
-                        if !effects.changed_cells.contains(&address) {
-                            effects.changed_cells.push(address);
-                        }
-                        invalidated.sheets.push(sheet as u32);
-                        invalidated.layout = true;
-                        invalidated.index = true;
-                    }
+            for delta in deltas {
+                let sheet = delta.sheet as u32;
+                let old = delta.previous;
+                let updated = delta.updated;
+                history.undo.push(Command::SetCell { sheet, cell: old });
+                history.redo.push(Command::SetCell {
+                    sheet,
+                    cell: updated.clone(),
+                });
+                let operation = staged.push(
+                    transaction.actor,
+                    transaction.timestamp,
+                    Change::SetCell {
+                        sheet,
+                        cell: updated.clone(),
+                        look: crate::cell_style::look_of_index(&book.styles, updated.style),
+                    },
+                );
+                result.operations.push(operation);
+                let address = (sheet, updated.row, updated.column);
+                if !result.changed_cells.contains(&address) {
+                    result.changed_cells.push(address);
                 }
+                if !effects.changed_cells.contains(&address) {
+                    effects.changed_cells.push(address);
+                }
+                invalidated.sheets.push(sheet);
+                invalidated.layout = true;
+                invalidated.index = true;
             }
             continue;
         }
@@ -1939,6 +2017,9 @@ pub(crate) fn stage_cancellable(
                     crate::sheet::Workbook::inverse_layout(book, sheet as usize, edit);
                 book.apply_structure(sheet as usize, edit, &restore, resolved.as_ref())
                     .map_err(|why| Refusal { because: why })?;
+                if let Some(graph) = calc_graph.as_deref_mut() {
+                    graph.invalidate_all();
+                }
                 let inverse_looks = crate::cell_style::looks_of(
                     &book.styles,
                     restore_cells.iter().map(|(_, cell)| cell),
@@ -1978,6 +2059,9 @@ pub(crate) fn stage_cancellable(
                     .merge_cells(sheet as usize, range, discard)
                     .map_err(|why| Refusal { because: why })?;
                 for (_, cell) in &removed {
+                    if let Some(graph) = calc_graph.as_deref_mut() {
+                        graph.mark_cell_changed(book, (sheet as usize, cell.row, cell.column));
+                    }
                     let address = (sheet, cell.row, cell.column);
                     if !result.changed_cells.contains(&address) {
                         result.changed_cells.push(address);
@@ -2018,6 +2102,9 @@ pub(crate) fn stage_cancellable(
                 book.unmerge_cells(sheet as usize, range, &restore)
                     .map_err(|why| Refusal { because: why })?;
                 for (_, cell) in &restore {
+                    if let Some(graph) = calc_graph.as_deref_mut() {
+                        graph.mark_cell_changed(book, (sheet as usize, cell.row, cell.column));
+                    }
                     let address = (sheet, cell.row, cell.column);
                     if !result.changed_cells.contains(&address) {
                         result.changed_cells.push(address);
@@ -2075,6 +2162,9 @@ pub(crate) fn stage_cancellable(
                     sheet: Box::new(sheet),
                 };
                 let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &change_restore)?;
+                if let Some(graph) = calc_graph.as_deref_mut() {
+                    graph.invalidate_all();
+                }
                 inverse = Some(sheet_undo_command(undo_edit, undo_restore));
                 (
                     Change::SheetStructure {
@@ -2100,6 +2190,9 @@ pub(crate) fn stage_cancellable(
                     return Err(refuse("a workbook keeps at least one visible sheet"));
                 }
                 let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &change_restore)?;
+                if let Some(graph) = calc_graph.as_deref_mut() {
+                    graph.invalidate_all();
+                }
                 inverse = Some(sheet_undo_command(undo_edit, undo_restore));
                 (
                     Change::SheetStructure {
@@ -2120,6 +2213,9 @@ pub(crate) fn stage_cancellable(
                 let (_, change_restore) = split_restore(restore);
                 let edit = SheetEdit::Rename { index: sheet, name };
                 let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &change_restore)?;
+                if let Some(graph) = calc_graph.as_deref_mut() {
+                    graph.invalidate_all();
+                }
                 inverse = Some(sheet_undo_command(undo_edit, undo_restore));
                 (
                     Change::SheetStructure {
@@ -2156,6 +2252,11 @@ pub(crate) fn stage_cancellable(
                 };
                 let restore = SheetRestore::default();
                 let (undo_edit, undo_restore) = stage_sheet_edit(book, &edit, &restore)?;
+                if matches!(edit, SheetEdit::Move { .. })
+                    && let Some(graph) = calc_graph.as_deref_mut()
+                {
+                    graph.invalidate_all();
+                }
                 inverse = Some(sheet_undo_command(undo_edit, undo_restore));
                 (Change::SheetStructure { edit, restore }, None)
             }
@@ -3006,6 +3107,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: vec![],
             import_notes: Vec::new(),
+            date_1904: false,
         };
         let mut log = OpLog::new();
         let request = Transaction {
@@ -3073,6 +3175,7 @@ mod tests {
             sheets: vec![sheet],
             defined_names: vec![],
             import_notes: Vec::new(),
+            date_1904: false,
         };
         let mut log = OpLog::new();
         let request = Transaction {

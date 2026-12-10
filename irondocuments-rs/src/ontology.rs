@@ -322,6 +322,25 @@ fn capabilities() -> Vec<Capability> {
         .mutating(local(), true)
         .agent_safe_because("A proposal changes no content and no revision, and takes effect only if a reviewer with editing authority accepts it.")
         .reachable(Invocation::machine("set_style")),
+        Capability::cli_read(
+            "document.structure_apply",
+            "structural_edit",
+            "Insert or delete rows or columns of a spreadsheet worksheet, rewriting formula references, merges, defined names, frozen panes, widths, heights, hidden flags and style runs, and write native ADF. Undo restores the exact prior layout and deleted cells.",
+        )
+        .mutating(local(), true)
+        .refusing(Refusal {
+            when: "the document is not a spreadsheet, the sheet or position is outside worksheet bounds, or the edit would push cells past the worksheet limit",
+            response: "exit 1 with the reason; nothing is written",
+            because: "silently truncating cells or writing an unrewritten reference would corrupt formulas.",
+        }),
+        Capability::cli_read(
+            "document.structure_proposal",
+            "structural_edit",
+            "Propose a row or column insert or delete for review with `structural_edit --propose`: it is validated and previewed against the current revision and recorded in the review queue as a proposal. Nothing is applied and the revision does not change. Over MCP, `structural_edit` makes the same proposal.",
+        )
+        .mutating(local(), true)
+        .agent_safe_because("A proposal changes no content and no revision, and takes effect only if a reviewer with editing authority accepts it.")
+        .reachable(Invocation::machine("structural_edit")),
         // -- inspection ---------------------------------------------------
         read(
             "document.scan",

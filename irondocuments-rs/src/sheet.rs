@@ -18,16 +18,19 @@
 //!   position in a dense array, so a sheet with one cell at `ZZ10000` costs one
 //!   cell rather than ten million.
 //!
-//! # Sparse, sorted, seekable
+//! # Sparse, sorted, chunked
 //!
-//! `Sheet::cells` is sorted by `(row, column)` and held as a flat vector. That
-//! ordering is the whole data structure: lookup is a binary search, iteration
-//! is in reading order without a sort, and the on-disk form is the in-memory
-//! form, so loading a sheet out of an ADF chunk is a decode rather than an
-//! index rebuild. A `HashMap<(u32, u32), Cell>` would beat it on random writes
-//! and lose on everything else a document format does.
+//! `Sheet::cells` is sorted by `(row, column)` and stored as a row-aligned
+//! chunked B-tree leaf array ([`CellStore`]). Every row stays contiguous inside
+//! one chunk, chunks split on row boundaries around 512 cells, and each chunk
+//! caches its formula count and non-style-only extent. Lookup is a two-level
+//! binary search (O(log chunks + log 512)), scattered writes move at most one
+//! chunk instead of the whole sheet, `formulas()` skips chunks with no formulas,
+//! `extent()` scans chunk headers instead of every cell, and iteration yields
+//! cells in exact `(row, column)` reading order.
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Import notes kept per workbook. A reader drops any further note, so a file
 /// that loses something in every cell cannot grow the notes without limit.
@@ -177,6 +180,11 @@ pub struct Workbook {
     /// otherwise here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub import_notes: Vec<String>,
+    /// True when date serials count from 1904-01-01 (Mac Excel / OOXML
+    /// `date1904="1"` / ODF `null-date="1904-01-01"`) instead of the default
+    /// 1900 date system.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub date_1904: bool,
     /// The interned cell looks. Owned here because a look is a workbook
     /// property: two sheets that format alike share one entry. ADF persists it
     /// in a styled workbook (stage S1, `adf::styles`); the JSON forms skip it.
@@ -235,13 +243,857 @@ pub fn trim_row_heights(heights: &mut Vec<f64>) {
     }
 }
 
+/// Maximum cells per chunk before splitting on a row boundary.
+const CELL_CHUNK_MAX: usize = 512;
+/// Minimum cells before attempting to coalesce with the following chunk.
+const CELL_CHUNK_MIN: usize = 128;
+
+#[derive(Debug, Clone)]
+struct CellChunk {
+    cells: Vec<Cell>,
+    /// `(row, column)` of `cells.last()`. Always valid because chunks are non-empty.
+    max_key: (u32, u32),
+    /// Count of cells with `formula.is_some()`.
+    formulas: u32,
+    /// Count of cells with `!cell.is_style_only()`.
+    content_cells: u32,
+    /// Maximum `row` among content cells (valid iff `content_cells > 0`).
+    max_content_row: u32,
+    /// Maximum `column` among content cells (valid iff `content_cells > 0`).
+    max_content_col: u32,
+}
+
+impl CellChunk {
+    fn from_vec(cells: Vec<Cell>) -> CellChunk {
+        debug_assert!(!cells.is_empty());
+        let mut chunk = CellChunk {
+            max_key: (0, 0),
+            formulas: 0,
+            content_cells: 0,
+            max_content_row: 0,
+            max_content_col: 0,
+            cells,
+        };
+        chunk.refresh();
+        chunk
+    }
+
+    fn refresh(&mut self) {
+        let last = self.cells.last().expect("CellChunk is never empty");
+        self.max_key = (last.row, last.column);
+        let mut formulas = 0u32;
+        let mut content_cells = 0u32;
+        let mut max_content_row = 0u32;
+        let mut max_content_col = 0u32;
+        for cell in &self.cells {
+            if cell.formula.is_some() {
+                formulas += 1;
+            }
+            if !cell.is_style_only() {
+                content_cells += 1;
+                max_content_row = max_content_row.max(cell.row);
+                max_content_col = max_content_col.max(cell.column);
+            }
+        }
+        self.formulas = formulas;
+        self.content_cells = content_cells;
+        self.max_content_row = max_content_row;
+        self.max_content_col = max_content_col;
+    }
+
+    #[inline]
+    fn record_inserted(&mut self, cell: &Cell) {
+        let key = (cell.row, cell.column);
+        if key > self.max_key {
+            self.max_key = key;
+        }
+        if cell.formula.is_some() {
+            self.formulas += 1;
+        }
+        if !cell.is_style_only() {
+            self.content_cells += 1;
+            self.max_content_row = self.max_content_row.max(cell.row);
+            self.max_content_col = self.max_content_col.max(cell.column);
+        }
+    }
+
+    /// Split on the row boundary closest to the midpoint when this chunk holds
+    /// more than [`CELL_CHUNK_MAX`] cells across at least two distinct rows.
+    fn try_split(&mut self) -> Option<CellChunk> {
+        let len = self.cells.len();
+        if len <= CELL_CHUNK_MAX {
+            return None;
+        }
+        let mid = len / 2;
+        let mid_row = self.cells[mid].row;
+        let mut right = mid + 1;
+        while right < len && self.cells[right].row == mid_row {
+            right += 1;
+        }
+        let mut left = mid;
+        while left > 0 && self.cells[left - 1].row == mid_row {
+            left -= 1;
+        }
+        let split_at = match (left > 0, right < len) {
+            (true, true) => {
+                if mid - left <= right - mid {
+                    left
+                } else {
+                    right
+                }
+            }
+            (true, false) => left,
+            (false, true) => right,
+            (false, false) => return None,
+        };
+        let tail = self.cells.split_off(split_at);
+        self.refresh();
+        Some(CellChunk::from_vec(tail))
+    }
+}
+
+/// Sparse, sorted, row-aligned chunked store for a worksheet's cells.
+///
+/// Serializes and deserializes as a flat JSON array of [`Cell`] records in
+/// ascending `(row, column)` order, identical to `Vec<Cell>`.
+#[derive(Debug, Clone, Default)]
+pub struct CellStore {
+    chunks: Vec<CellChunk>,
+    len: usize,
+}
+
+impl CellStore {
+    pub fn new() -> CellStore {
+        CellStore::default()
+    }
+
+    /// Build from an iterator already sorted strictly ascending by `(row, column)`.
+    pub fn from_sorted(iter: impl IntoIterator<Item = Cell>) -> CellStore {
+        let mut store = CellStore::new();
+        let mut current: Vec<Cell> = Vec::new();
+        for cell in iter {
+            if current.len() >= CELL_CHUNK_MAX
+                && current.last().is_some_and(|last| last.row != cell.row)
+            {
+                let chunk = CellChunk::from_vec(std::mem::take(&mut current));
+                store.len += chunk.cells.len();
+                store.chunks.push(chunk);
+            }
+            current.push(cell);
+        }
+        if !current.is_empty() {
+            let chunk = CellChunk::from_vec(current);
+            store.len += chunk.cells.len();
+            store.chunks.push(chunk);
+        }
+        store
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Number of internal chunks (useful for diagnostics and tests).
+    #[inline]
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.chunks.clear();
+        self.len = 0;
+    }
+
+    pub fn first(&self) -> Option<&Cell> {
+        self.chunks.first().and_then(|c| c.cells.first())
+    }
+
+    pub fn last(&self) -> Option<&Cell> {
+        self.chunks.last().and_then(|c| c.cells.last())
+    }
+
+    /// Cell at positional index `index` in `(row, column)` order.
+    pub fn get(&self, mut index: usize) -> Option<&Cell> {
+        if index >= self.len {
+            return None;
+        }
+        for chunk in &self.chunks {
+            if index < chunk.cells.len() {
+                return Some(&chunk.cells[index]);
+            }
+            index -= chunk.cells.len();
+        }
+        None
+    }
+
+    /// Whether cells are in strictly ascending `(row, column)` order with no duplicates.
+    pub fn is_strictly_sorted(&self) -> bool {
+        let mut prev: Option<(u32, u32)> = None;
+        for cell in self.iter() {
+            let key = (cell.row, cell.column);
+            if prev.is_some_and(|p| p >= key) {
+                return false;
+            }
+            prev = Some(key);
+        }
+        true
+    }
+
+    /// Look up the cell at `(row, column)`.
+    pub fn get_at(&self, row: u32, column: u32) -> Option<&Cell> {
+        let idx = self.chunks.partition_point(|c| c.max_key.0 < row);
+        let chunk = self.chunks.get(idx)?;
+        chunk
+            .cells
+            .binary_search_by_key(&(row, column), |cell| (cell.row, cell.column))
+            .ok()
+            .map(|at| &chunk.cells[at])
+    }
+
+    /// Append or insert/replace a cell while keeping `(row, column)` order and
+    /// the row-boundary chunk invariant.
+    pub fn upsert(&mut self, cell: Cell) {
+        let key = (cell.row, cell.column);
+        // Fast path: strictly increasing append (importers, builders).
+        if let Some(last_chunk) = self.chunks.last_mut() {
+            if last_chunk.max_key < key {
+                if last_chunk.cells.len() >= CELL_CHUNK_MAX && last_chunk.max_key.0 != cell.row {
+                    let mut cells = Vec::with_capacity(CELL_CHUNK_MAX);
+                    cells.push(cell);
+                    self.chunks.push(CellChunk::from_vec(cells));
+                } else {
+                    last_chunk.record_inserted(&cell);
+                    last_chunk.cells.push(cell);
+                }
+                self.len += 1;
+                return;
+            }
+        } else {
+            let mut cells = Vec::with_capacity(CELL_CHUNK_MAX.min(64));
+            cells.push(cell);
+            self.chunks.push(CellChunk::from_vec(cells));
+            self.len = 1;
+            return;
+        }
+
+        let idx = self.chunks.partition_point(|c| c.max_key.0 < cell.row);
+        if idx == self.chunks.len() {
+            let last_chunk = self.chunks.last_mut().expect("non-empty chunks");
+            if last_chunk.cells.len() >= CELL_CHUNK_MAX && last_chunk.max_key.0 != cell.row {
+                self.chunks.push(CellChunk::from_vec(vec![cell]));
+            } else {
+                last_chunk.record_inserted(&cell);
+                last_chunk.cells.push(cell);
+            }
+            self.len += 1;
+            return;
+        }
+
+        let chunk = &mut self.chunks[idx];
+        match chunk
+            .cells
+            .binary_search_by_key(&key, |c| (c.row, c.column))
+        {
+            Ok(at) => {
+                let prev = &chunk.cells[at];
+                let meta_changed = prev.formula.is_some() != cell.formula.is_some()
+                    || prev.is_style_only() != cell.is_style_only();
+                chunk.cells[at] = cell;
+                if meta_changed {
+                    chunk.refresh();
+                }
+            }
+            Err(at) => {
+                chunk.record_inserted(&cell);
+                chunk.cells.insert(at, cell);
+                self.len += 1;
+                if let Some(right) = chunk.try_split() {
+                    self.chunks.insert(idx + 1, right);
+                }
+            }
+        }
+    }
+
+    /// Alias for [`CellStore::upsert`] for sorted builders.
+    #[inline]
+    pub fn push(&mut self, cell: Cell) {
+        self.upsert(cell);
+    }
+
+    /// Remove and return the cell at `(row, column)`, if present.
+    pub fn remove_at_key(&mut self, row: u32, column: u32) -> Option<Cell> {
+        let idx = self.chunks.partition_point(|c| c.max_key.0 < row);
+        let chunk = self.chunks.get_mut(idx)?;
+        let at = chunk
+            .cells
+            .binary_search_by_key(&(row, column), |c| (c.row, c.column))
+            .ok()?;
+        let removed = chunk.cells.remove(at);
+        self.len -= 1;
+        if chunk.cells.is_empty() {
+            self.chunks.remove(idx);
+        } else {
+            chunk.refresh();
+            if self.chunks[idx].cells.len() < CELL_CHUNK_MIN
+                && idx + 1 < self.chunks.len()
+                && self.chunks[idx].cells.len() + self.chunks[idx + 1].cells.len() <= CELL_CHUNK_MAX
+            {
+                let next = self.chunks.remove(idx + 1);
+                self.chunks[idx].cells.extend(next.cells);
+                self.chunks[idx].refresh();
+            }
+        }
+        Some(removed)
+    }
+
+    /// Remove and return the first cell in `(row, column)` order.
+    pub fn pop_first(&mut self) -> Option<Cell> {
+        let first = self.chunks.first_mut()?;
+        let cell = first.cells.remove(0);
+        self.len -= 1;
+        if first.cells.is_empty() {
+            self.chunks.remove(0);
+        } else {
+            first.refresh();
+        }
+        Some(cell)
+    }
+
+    /// Update the value of an existing cell at `(row, column)` in place.
+    /// Returns `true` if the cell existed.
+    pub fn set_value_at(&mut self, row: u32, column: u32, value: Value) -> bool {
+        let idx = self.chunks.partition_point(|c| c.max_key.0 < row);
+        let Some(chunk) = self.chunks.get_mut(idx) else {
+            return false;
+        };
+        let Ok(at) = chunk
+            .cells
+            .binary_search_by_key(&(row, column), |c| (c.row, c.column))
+        else {
+            return false;
+        };
+        let was_style_only = chunk.cells[at].is_style_only();
+        chunk.cells[at].value = value;
+        if was_style_only != chunk.cells[at].is_style_only() {
+            chunk.refresh();
+        }
+        true
+    }
+
+    /// Update the style index of an existing cell at `(row, column)` in place.
+    /// Returns `true` if the cell existed.
+    pub fn set_style_at(&mut self, row: u32, column: u32, xf: u32) -> bool {
+        let idx = self.chunks.partition_point(|c| c.max_key.0 < row);
+        let Some(chunk) = self.chunks.get_mut(idx) else {
+            return false;
+        };
+        let Ok(at) = chunk
+            .cells
+            .binary_search_by_key(&(row, column), |c| (c.row, c.column))
+        else {
+            return false;
+        };
+        let was_style_only = chunk.cells[at].is_style_only();
+        chunk.cells[at].style = xf;
+        if was_style_only != chunk.cells[at].is_style_only() {
+            chunk.refresh();
+        }
+        true
+    }
+
+    /// Apply sorted, non-overlapping `(first_cell_index, length, xf)` runs
+    /// decoded from ADF style chunks in a single pass over chunks.
+    pub fn apply_style_runs(&mut self, runs: &[(u32, u32, u32)]) {
+        if runs.is_empty() || self.chunks.is_empty() {
+            return;
+        }
+        let mut run_idx = 0usize;
+        let mut chunk_start = 0usize;
+        for chunk in &mut self.chunks {
+            let chunk_end = chunk_start + chunk.cells.len();
+            let mut touched = false;
+            while run_idx < runs.len() {
+                let (first, length, xf) = runs[run_idx];
+                let run_start = first as usize;
+                let run_end = run_start + length as usize;
+                if run_end <= chunk_start {
+                    run_idx += 1;
+                    continue;
+                }
+                if run_start >= chunk_end {
+                    break;
+                }
+                let lo = run_start.saturating_sub(chunk_start);
+                let hi = run_end.min(chunk_end) - chunk_start;
+                for cell in &mut chunk.cells[lo..hi] {
+                    cell.style = xf;
+                }
+                touched = true;
+                if run_end <= chunk_end {
+                    run_idx += 1;
+                } else {
+                    break;
+                }
+            }
+            if touched {
+                chunk.refresh();
+            }
+            chunk_start = chunk_end;
+            if run_idx >= runs.len() {
+                break;
+            }
+        }
+    }
+
+    /// Mutate every cell that carries a formula, skipping chunks with no formulas.
+    /// The callback must not change `cell.row` or `cell.column`.
+    pub fn for_each_formula_mut(&mut self, mut f: impl FnMut(&mut Cell)) {
+        for chunk in &mut self.chunks {
+            if chunk.formulas == 0 {
+                continue;
+            }
+            for cell in &mut chunk.cells {
+                if cell.formula.is_some() {
+                    f(cell);
+                }
+            }
+            chunk.refresh();
+        }
+    }
+
+    /// Mutate every cell in place without changing `(row, column)` ordering.
+    pub fn for_each_mut(&mut self, mut f: impl FnMut(&mut Cell)) {
+        for chunk in &mut self.chunks {
+            for cell in &mut chunk.cells {
+                f(cell);
+            }
+            chunk.refresh();
+        }
+    }
+
+    /// Retain only cells matching `pred`.
+    pub fn retain(&mut self, mut pred: impl FnMut(&Cell) -> bool) {
+        let mut new_len = 0usize;
+        self.chunks.retain_mut(|chunk| {
+            let before = chunk.cells.len();
+            chunk.cells.retain(&mut pred);
+            if chunk.cells.is_empty() {
+                return false;
+            }
+            if chunk.cells.len() != before {
+                chunk.refresh();
+            }
+            new_len += chunk.cells.len();
+            true
+        });
+        self.len = new_len;
+    }
+
+    /// Contiguous slice of cells in `row`, or empty if `row` has no cells.
+    pub fn row_slice(&self, row: u32) -> &[Cell] {
+        let idx = self.chunks.partition_point(|c| c.max_key.0 < row);
+        let Some(chunk) = self.chunks.get(idx) else {
+            return &[];
+        };
+        let start = chunk.cells.partition_point(|c| c.row < row);
+        if start >= chunk.cells.len() || chunk.cells[start].row != row {
+            return &[];
+        }
+        let end = start + chunk.cells[start..].partition_point(|c| c.row == row);
+        &chunk.cells[start..end]
+    }
+
+    /// Cells whose row lies in `first_row..=last_row`, in ascending `(row, column)`
+    /// order. Supports reverse iteration via [`DoubleEndedIterator`].
+    pub fn range_rows(&self, first_row: u32, last_row: u32) -> RowRangeIter<'_> {
+        if first_row > last_row || self.chunks.is_empty() {
+            return RowRangeIter::empty();
+        }
+        let first_chunk = self.chunks.partition_point(|c| c.max_key.0 < first_row);
+        if first_chunk >= self.chunks.len() {
+            return RowRangeIter::empty();
+        }
+        let last_chunk_excl = self.chunks.partition_point(|c| c.cells[0].row <= last_row);
+        if first_chunk >= last_chunk_excl {
+            return RowRangeIter::empty();
+        }
+        if first_chunk + 1 == last_chunk_excl {
+            let cells = &self.chunks[first_chunk].cells;
+            let lo = cells.partition_point(|c| c.row < first_row);
+            let hi = cells.partition_point(|c| c.row <= last_row);
+            RowRangeIter {
+                front: &cells[lo..hi],
+                middle: &[],
+                back: &[],
+            }
+        } else {
+            let first = &self.chunks[first_chunk].cells;
+            let lo = first.partition_point(|c| c.row < first_row);
+            let last = &self.chunks[last_chunk_excl - 1].cells;
+            let hi = last.partition_point(|c| c.row <= last_row);
+            RowRangeIter {
+                front: &first[lo..],
+                middle: &self.chunks[first_chunk + 1..last_chunk_excl - 1],
+                back: &last[..hi],
+            }
+        }
+    }
+
+    /// Iterate over all cells in ascending `(row, column)` order.
+    pub fn iter(&self) -> CellIter<'_> {
+        match self.chunks.as_slice() {
+            [] => CellIter {
+                front: &[],
+                middle: &[],
+                back: &[],
+                remaining: 0,
+            },
+            [only] => CellIter {
+                front: &only.cells,
+                middle: &[],
+                back: &[],
+                remaining: self.len,
+            },
+            [first, rest @ .., last] => CellIter {
+                front: &first.cells,
+                middle: rest,
+                back: &last.cells,
+                remaining: self.len,
+            },
+        }
+    }
+
+    /// Cells carrying a formula, skipping chunks with no formulas.
+    pub fn formulas(&self) -> impl Iterator<Item = &Cell> {
+        self.chunks
+            .iter()
+            .filter(|chunk| chunk.formulas > 0)
+            .flat_map(|chunk| chunk.cells.iter().filter(|cell| cell.formula.is_some()))
+    }
+
+    /// Content extent `(rows, columns)` computed from chunk headers in O(chunks).
+    pub fn extent(&self) -> (u32, u32) {
+        let mut rows = 0u32;
+        let mut columns = 0u32;
+        for chunk in &self.chunks {
+            if chunk.content_cells > 0 {
+                rows = rows.max(chunk.max_content_row + 1);
+                columns = columns.max(chunk.max_content_col + 1);
+            }
+        }
+        (rows, columns)
+    }
+
+    /// Apply many set (`Some`) and clear (`None`) edits. Uses sparse chunk
+    /// updates when `edits` is small relative to `self.len()`, and a single
+    /// linear merge pass for dense batches.
+    pub fn apply_batch(
+        &mut self,
+        edits: &mut std::collections::BTreeMap<(u32, u32), Option<Cell>>,
+    ) {
+        if edits.is_empty() {
+            return;
+        }
+        if edits.len().saturating_mul(8) < self.len {
+            for ((row, column), edit) in std::mem::take(edits) {
+                match edit {
+                    Some(cell) => self.upsert(cell),
+                    None => {
+                        self.remove_at_key(row, column);
+                    }
+                }
+            }
+            return;
+        }
+        let old = std::mem::take(self);
+        let mut pending = std::mem::take(edits).into_iter().peekable();
+        let mut merged = Vec::with_capacity(old.len() + pending.len());
+        for cell in old {
+            let key = (cell.row, cell.column);
+            while let Some((_, edit)) = pending.next_if(|(k, _)| *k < key) {
+                if let Some(new) = edit {
+                    merged.push(new);
+                }
+            }
+            match pending.next_if(|(k, _)| *k == key) {
+                Some((_, Some(new))) => merged.push(new),
+                Some((_, None)) => {}
+                None => merged.push(cell),
+            }
+        }
+        merged.extend(pending.filter_map(|(_, edit)| edit));
+        *self = CellStore::from_sorted(merged);
+    }
+}
+
+impl PartialEq for CellStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.iter().eq(other.iter())
+    }
+}
+
+impl std::ops::Index<usize> for CellStore {
+    type Output = Cell;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        self.get(index).expect("cell index out of bounds")
+    }
+}
+
+impl From<Vec<Cell>> for CellStore {
+    fn from(cells: Vec<Cell>) -> CellStore {
+        CellStore::from_sorted(cells)
+    }
+}
+
+impl FromIterator<Cell> for CellStore {
+    fn from_iter<T: IntoIterator<Item = Cell>>(iter: T) -> CellStore {
+        let mut store = CellStore::new();
+        for cell in iter {
+            store.upsert(cell);
+        }
+        store
+    }
+}
+
+impl Serialize for CellStore {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.len))?;
+        for cell in self.iter() {
+            seq.serialize_element(cell)?;
+        }
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for CellStore {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CellStoreVisitor;
+        impl<'de> serde::de::Visitor<'de> for CellStoreVisitor {
+            type Value = CellStore;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of worksheet cells")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<CellStore, A::Error> {
+                let mut store = CellStore::new();
+                while let Some(cell) = seq.next_element::<Cell>()? {
+                    store.upsert(cell);
+                }
+                Ok(store)
+            }
+        }
+        deserializer.deserialize_seq(CellStoreVisitor)
+    }
+}
+
+/// Forward/backward iterator over all cells in a [`CellStore`].
+pub struct CellIter<'a> {
+    front: &'a [Cell],
+    middle: &'a [CellChunk],
+    back: &'a [Cell],
+    remaining: usize,
+}
+
+impl<'a> Iterator for CellIter<'a> {
+    type Item = &'a Cell;
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a Cell> {
+        loop {
+            if let Some((cell, rest)) = self.front.split_first() {
+                self.front = rest;
+                self.remaining -= 1;
+                return Some(cell);
+            }
+            if let Some((chunk, rest)) = self.middle.split_first() {
+                self.middle = rest;
+                self.front = &chunk.cells;
+                continue;
+            }
+            if let Some((cell, rest)) = self.back.split_first() {
+                self.back = rest;
+                self.remaining -= 1;
+                return Some(cell);
+            }
+            return None;
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl<'a> DoubleEndedIterator for CellIter<'a> {
+    #[inline]
+    fn next_back(&mut self) -> Option<&'a Cell> {
+        loop {
+            if let Some((cell, rest)) = self.back.split_last() {
+                self.back = rest;
+                self.remaining -= 1;
+                return Some(cell);
+            }
+            if let Some((chunk, rest)) = self.middle.split_last() {
+                self.middle = rest;
+                self.back = &chunk.cells;
+                continue;
+            }
+            if let Some((cell, rest)) = self.front.split_last() {
+                self.front = rest;
+                self.remaining -= 1;
+                return Some(cell);
+            }
+            return None;
+        }
+    }
+}
+
+impl ExactSizeIterator for CellIter<'_> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.remaining
+    }
+}
+
+/// Forward/backward iterator over cells inside a row range in a [`CellStore`].
+pub struct RowRangeIter<'a> {
+    front: &'a [Cell],
+    middle: &'a [CellChunk],
+    back: &'a [Cell],
+}
+
+impl<'a> RowRangeIter<'a> {
+    fn empty() -> RowRangeIter<'a> {
+        RowRangeIter {
+            front: &[],
+            middle: &[],
+            back: &[],
+        }
+    }
+}
+
+impl<'a> Iterator for RowRangeIter<'a> {
+    type Item = &'a Cell;
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a Cell> {
+        loop {
+            if let Some((cell, rest)) = self.front.split_first() {
+                self.front = rest;
+                return Some(cell);
+            }
+            if let Some((chunk, rest)) = self.middle.split_first() {
+                self.middle = rest;
+                self.front = &chunk.cells;
+                continue;
+            }
+            if let Some((cell, rest)) = self.back.split_first() {
+                self.back = rest;
+                return Some(cell);
+            }
+            return None;
+        }
+    }
+}
+
+impl<'a> DoubleEndedIterator for RowRangeIter<'a> {
+    #[inline]
+    fn next_back(&mut self) -> Option<&'a Cell> {
+        loop {
+            if let Some((cell, rest)) = self.back.split_last() {
+                self.back = rest;
+                return Some(cell);
+            }
+            if let Some((chunk, rest)) = self.middle.split_last() {
+                self.middle = rest;
+                self.back = &chunk.cells;
+                continue;
+            }
+            if let Some((cell, rest)) = self.front.split_last() {
+                self.front = rest;
+                return Some(cell);
+            }
+            return None;
+        }
+    }
+}
+
+/// Owning iterator over a [`CellStore`].
+pub struct CellIntoIter {
+    chunks: std::vec::IntoIter<CellChunk>,
+    current: std::vec::IntoIter<Cell>,
+    remaining: usize,
+}
+
+impl Iterator for CellIntoIter {
+    type Item = Cell;
+
+    #[inline]
+    fn next(&mut self) -> Option<Cell> {
+        loop {
+            if let Some(cell) = self.current.next() {
+                self.remaining -= 1;
+                return Some(cell);
+            }
+            let chunk = self.chunks.next()?;
+            self.current = chunk.cells.into_iter();
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl ExactSizeIterator for CellIntoIter {
+    #[inline]
+    fn len(&self) -> usize {
+        self.remaining
+    }
+}
+
+impl IntoIterator for CellStore {
+    type Item = Cell;
+    type IntoIter = CellIntoIter;
+
+    fn into_iter(self) -> CellIntoIter {
+        CellIntoIter {
+            chunks: self.chunks.into_iter(),
+            current: Vec::new().into_iter(),
+            remaining: self.len,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a CellStore {
+    type Item = &'a Cell;
+    type IntoIter = CellIter<'a>;
+
+    fn into_iter(self) -> CellIter<'a> {
+        self.iter()
+    }
+}
+
 /// One worksheet.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
     pub name: String,
-    /// Non-empty cells, sorted by `(row, column)`. See the module docs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cells: Vec<Cell>,
+    /// Non-empty cells, sorted by `(row, column)` in a chunked store. See the module docs.
+    #[serde(default, skip_serializing_if = "CellStore::is_empty")]
+    pub cells: CellStore,
     /// Merged regions. A merge is a property of the sheet rather than of its
     /// anchor cell, because the cells it covers still exist and still hold
     /// values that a reader must not attribute to the anchor.
@@ -294,68 +1146,29 @@ impl Sheet {
 
     /// The cell at `(row, column)`, if it holds anything.
     pub fn cell(&self, row: u32, column: u32) -> Option<&Cell> {
-        self.cells
-            .binary_search_by_key(&(row, column), |cell| (cell.row, cell.column))
-            .ok()
-            .map(|at| &self.cells[at])
+        self.cells.get_at(row, column)
     }
 
     /// Insert or replace a cell, keeping `cells` sorted.
     ///
-    /// Importers append in reading order, which is already sorted, so the
-    /// common path is a push after a single comparison.
+    /// Importers append in reading order, which is O(1) amortized; scattered
+    /// writes touch only a single row-aligned chunk instead of moving the whole
+    /// sheet.
     pub fn set(&mut self, cell: Cell) {
-        let key = (cell.row, cell.column);
-        match self.cells.last() {
-            Some(last) if (last.row, last.column) < key => self.cells.push(cell),
-            _ => match self
-                .cells
-                .binary_search_by_key(&key, |cell| (cell.row, cell.column))
-            {
-                Ok(at) => self.cells[at] = cell,
-                Err(at) => self.cells.insert(at, cell),
-            },
-        }
+        self.cells.upsert(cell);
     }
 
-    /// Apply many set (`Some`) and clear (`None`) edits in one merge pass.
-    ///
-    /// `set` into the sorted vector costs a memmove per out-of-order cell, which
-    /// is quadratic for a replayed edit log (10k scattered edits on a 1M-cell
-    /// sheet took 30 s). Collecting edits and merging once is O(cells + edits).
+    /// Apply many set (`Some`) and clear (`None`) edits.
     pub fn apply_batch(
         &mut self,
         edits: &mut std::collections::BTreeMap<(u32, u32), Option<Cell>>,
     ) {
-        if edits.is_empty() {
-            return;
-        }
-        let old = std::mem::take(&mut self.cells);
-        let mut merged = Vec::with_capacity(old.len() + edits.len());
-        let mut pending = std::mem::take(edits).into_iter().peekable();
-        for cell in old {
-            let key = (cell.row, cell.column);
-            while let Some((_, edit)) = pending.next_if(|(k, _)| *k < key) {
-                if let Some(new) = edit {
-                    merged.push(new);
-                }
-            }
-            match pending.next_if(|(k, _)| *k == key) {
-                Some((_, Some(new))) => merged.push(new),
-                Some((_, None)) => {}
-                None => merged.push(cell),
-            }
-        }
-        merged.extend(pending.filter_map(|(_, edit)| edit));
-        self.cells = merged;
+        self.cells.apply_batch(edits);
     }
 
     /// Remove a cell completely, including its formula and formatting.
     pub fn clear(&mut self, row: u32, column: u32) -> Option<Cell> {
-        self.cells
-            .binary_search_by_key(&(row, column), |cell| (cell.row, cell.column))
-            .ok()
-            .map(|at| self.cells.remove(at))
+        self.cells.remove_at_key(row, column)
     }
 
     /// The extent of the used range, as `(rows, columns)`. Both are exclusive
@@ -364,29 +1177,34 @@ impl Sheet {
     /// A style-only cell (see `cell_style.rs`) does not count: formatting an
     /// empty cell does not make the sheet longer.
     pub fn extent(&self) -> (u32, u32) {
-        let mut rows = 0;
-        let mut columns = 0;
-        for cell in self.cells.iter().filter(|cell| !cell.is_style_only()) {
-            rows = rows.max(cell.row + 1);
-            columns = columns.max(cell.column + 1);
-        }
-        (rows, columns)
+        self.cells.extent()
+    }
+
+    /// Contiguous slice of cells stored in `row` (including style-only cells).
+    pub fn row_slice(&self, row: u32) -> &[Cell] {
+        self.cells.row_slice(row)
     }
 
     /// The used rows, each as the slice of cells it holds. Rows with no cells
     /// are not yielded — a sheet is sparse in rows as well as in columns. A row
     /// holding only style-only cells is not used, so it is not yielded either.
     pub fn rows(&self) -> impl Iterator<Item = (u32, &[Cell])> {
+        let mut chunk_idx = 0usize;
         let mut at = 0usize;
         std::iter::from_fn(move || {
             loop {
-                let first = self.cells.get(at)?;
-                let row = first.row;
+                let chunk = self.cells.chunks.get(chunk_idx)?;
+                if at >= chunk.cells.len() {
+                    chunk_idx += 1;
+                    at = 0;
+                    continue;
+                }
+                let row = chunk.cells[at].row;
                 let start = at;
-                while self.cells.get(at).is_some_and(|cell| cell.row == row) {
+                while chunk.cells.get(at).is_some_and(|cell| cell.row == row) {
                     at += 1;
                 }
-                let cells = &self.cells[start..at];
+                let cells = &chunk.cells[start..at];
                 if cells.iter().all(Cell::is_style_only) {
                     continue;
                 }
@@ -397,7 +1215,7 @@ impl Sheet {
 
     /// Cells holding a formula, in reading order.
     pub fn formulas(&self) -> impl Iterator<Item = &Cell> {
-        self.cells.iter().filter(|cell| cell.formula.is_some())
+        self.cells.formulas()
     }
 }
 

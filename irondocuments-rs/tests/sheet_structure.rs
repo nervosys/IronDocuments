@@ -35,6 +35,7 @@ fn book() -> Workbook {
             sheet: None,
         }],
         import_notes: Vec::new(),
+        date_1904: false,
     }
 }
 
@@ -517,6 +518,7 @@ fn timing_on_a_million_cells() {
         sheets: vec![big, small],
         defined_names: vec![],
         import_notes: Vec::new(),
+        date_1904: false,
     };
     let mut log = OpLog::new();
     let actor = Actor {

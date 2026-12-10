@@ -713,6 +713,24 @@ fn build_ontology_inner() -> serde_json::Value {
                 ]
             },
             {
+                "name": "structural_edit",
+                "description": "Insert or delete spreadsheet rows or columns (spreadsheets only), and write native ADF. Rewrites formula references, merges, defined names, frozen panes, widths, heights, hidden flags and style runs. --preview checks without writing; --propose records a proposal for review instead of applying it.",
+                "usage": "irondoc structural_edit <FILE> --axis row|column (--insert | --delete) --at POS [--count N] [--sheet NAME|N] (--output path | --preview | --propose --output path [--rationale text])",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to the spreadsheet" },
+                    { "name": "--axis", "type": "enum", "values": ["row", "column"], "required": true, "description": "Whether to edit rows or columns" },
+                    { "name": "--insert", "type": "boolean", "required": false, "description": "Insert rows or columns at --at" },
+                    { "name": "--delete", "type": "boolean", "required": false, "description": "Delete rows or columns starting at --at" },
+                    { "name": "--at", "type": "string", "required": true, "description": "1-based row number or column letter/number" },
+                    { "name": "--count", "type": "integer", "required": false, "default": 1, "description": "Number of rows or columns" },
+                    { "name": "--sheet", "type": "string", "required": false, "default": "0", "description": "Sheet name or zero-based index" },
+                    { "name": "--output", "type": "string", "required": false, "description": "Native ADF destination" },
+                    { "name": "--preview", "type": "boolean", "required": false, "description": "Validate and calculate without writing" },
+                    { "name": "--propose", "type": "boolean", "required": false, "description": "Record a proposal instead of applying" },
+                    { "name": "--rationale", "type": "string", "required": false, "description": "Why the edit is made or proposed" }
+                ]
+            },
+            {
                 "name": "displaylist",
                 "description": "Emit one page's device-space display list (fills, strokes, text runs, images) as JSON, for GPU rendering. Available for every format: PDF geometry is read from the file, and everything else is laid out by the typesetter.",
                 "usage": "irondoc displaylist <FILE> [--page N]",

@@ -445,11 +445,7 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
                 column_styles.push(length);
             }
         }
-        if sheet
-            .cells
-            .windows(2)
-            .any(|p| (p[0].row, p[0].column) >= (p[1].row, p[1].column))
-        {
+        if !sheet.cells.is_strictly_sorted() {
             return Err(fail("ODS cells must be unique and sorted"));
         }
         if sheet
@@ -558,8 +554,13 @@ pub fn ods(workbook: &Workbook) -> Result<Vec<u8>, PdfError> {
     // expressions. A file that omits them is read by LibreOffice with its own
     // defaults (case-sensitive, regular expressions), where the same formulas
     // give different answers.
-    let mut body = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet><table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\" table:search-criteria-must-apply-to-whole-cell=\"true\" table:null-year=\"1950\"/>",
+    let calc_settings = if workbook.date_1904 {
+        "<table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\" table:search-criteria-must-apply-to-whole-cell=\"true\" table:null-year=\"1950\"><table:null-date table:date-value=\"1904-01-01\"/></table:calculation-settings>"
+    } else {
+        "<table:calculation-settings table:case-sensitive=\"false\" table:automatic-find-labels=\"false\" table:use-regular-expressions=\"false\" table:use-wildcards=\"true\" table:search-criteria-must-apply-to-whole-cell=\"true\" table:null-year=\"1950\"/>"
+    };
+    let mut body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" xmlns:number=\"urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\" office:version=\"1.3\"><office:automatic-styles><style:style style:name=\"HiddenSheet\" style:family=\"table\"><style:table-properties table:display=\"false\"/></style:style></office:automatic-styles><office:body><office:spreadsheet>{calc_settings}"
     );
     let mut number_styles = String::new();
     for (index, sections) in formats.iter().enumerate() {

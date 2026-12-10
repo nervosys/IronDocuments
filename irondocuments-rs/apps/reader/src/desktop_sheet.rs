@@ -2,7 +2,7 @@
 //! A bounded viewport over the workbook's sparse cells.
 use super::{App, BODY_TEXT, Msg};
 use dewey::prelude::*;
-use irondocuments::cell_style::{self, BorderStyle, HAlign, Underline};
+use irondocuments::cell_style::{self, BorderStyle, HAlign, Underline, VAlign};
 use irondocuments::sheet::{self, Sheet, Value};
 
 const ROW_LIMIT: u32 = 1_048_576;
@@ -412,7 +412,11 @@ impl App {
                     || range.is_some_and(|range| range.contains(row, column));
                 let held = sheet.cell(row, column);
                 let label = held.map_or_else(String::new, |cell| {
-                    irondocuments::calc::display_text(&cell.value, cell.number_format.as_deref())
+                    irondocuments::calc::display_text_in(
+                        &cell.value,
+                        cell.number_format.as_deref(),
+                        book.date_1904,
+                    )
                 });
                 // With no stated alignment, numbers sit right, truths and errors
                 // centred, and text left, as a spreadsheet has it.
@@ -482,6 +486,30 @@ impl App {
             self.buttons.borrow_mut().push((rect, Msg::SelectSheet(i)));
             x += width + 3.0;
         }
+        // Surface workbook import fidelity notes when present and space allows.
+        if !book.import_notes.is_empty() {
+            let count = book.import_notes.len();
+            let note_text = if count == 1 {
+                format!("1 import note: {}", book.import_notes[0])
+            } else {
+                format!("{count} import notes: {}", book.import_notes[0])
+            };
+            let room = area.right() - x - 8.0;
+            if room >= 120.0 {
+                let badge = super::fit_title(frame.painter(), &note_text, room - 12.0);
+                let style = Style::new()
+                    .fg(palette.text_muted)
+                    .text_size(11.5)
+                    .resolved_text();
+                let w = (frame.painter().measure_text(&badge, &style).width + 14.0).min(room);
+                let rect = Rect::new(area.right() - w, y, w, 26.0);
+                frame.painter().fill_rect(rect, palette.surface, 3.0);
+                frame.painter().stroke_rect(rect, palette.border, 0.5, 3.0);
+                frame
+                    .painter()
+                    .text(Position::new(rect.x + 7.0, rect.y + 6.0), &badge, &style);
+            }
+        }
     }
 
     /// A cell: its fill, then its text in the cell's own weight, decoration,
@@ -507,13 +535,20 @@ impl App {
             return;
         }
         frame.painter().push_clip(rect);
-        let mut style = Style::new().fg(fg).text_size(BODY_TEXT);
+        let text_size = if look.font.size > 0 {
+            (BODY_TEXT * (look.font.size as f32 / 1100.0)).clamp(9.0, 32.0)
+        } else {
+            BODY_TEXT
+        };
+        let line_height = text_size * 1.3;
+        let mut style = Style::new().fg(fg).text_size(text_size);
         if look.font.bold {
             style = style.bold();
         }
         let mut style = style.resolved_text();
         style.italic = look.font.italic;
-        let room = (rect.width - 12.0).max(0.0);
+        let indent_px = f32::from(look.align.indent) * 10.0;
+        let room = (rect.width - 12.0 - indent_px).max(0.0);
         let mut measure = |line: &str| frame.painter().measure_text(line, &style).width;
         let lines = if look.align.wrap {
             wrap_lines(text, room, &mut measure)
@@ -529,35 +564,50 @@ impl App {
             .map(|line| {
                 let width = measure(&line);
                 let x = match horizontal {
-                    HAlign::Right => rect.right() - 6.0 - width,
+                    HAlign::Right => rect.right() - 6.0 - indent_px - width,
                     HAlign::Center | HAlign::CenterContinuous => {
                         rect.x + (rect.width - width) / 2.0
                     }
-                    _ => rect.x + 6.0,
+                    _ => rect.x + 6.0 + indent_px,
                 };
                 // Text too wide for its cell starts at the left edge.
-                (x.max(rect.x + 6.0), width.min(room), line)
+                (
+                    x.max(rect.x + 6.0),
+                    width.min(rect.width - 12.0).max(0.0),
+                    line,
+                )
             })
             .collect();
-        let mut top = rect.y + 5.0;
+        let total_height = (placed.len() as f32) * line_height;
+        let mut top = match look.align.vertical {
+            VAlign::Top | VAlign::Justify | VAlign::Distributed => rect.y + 4.0,
+            VAlign::Center => rect.y + ((rect.height - total_height) / 2.0).max(2.0),
+            VAlign::Bottom => {
+                if rect.height <= ROW_HEIGHT + 1.0 && placed.len() == 1 {
+                    rect.y + 5.0
+                } else {
+                    (rect.bottom() - total_height - 3.0).max(rect.y + 2.0)
+                }
+            }
+        };
         for (x, width, line) in placed {
             if top >= rect.bottom() {
                 break;
             }
             frame.painter().text(Position::new(x, top), &line, &style);
             if look.font.underline != Underline::None {
-                let y = top + ROW_HEIGHT - 10.0;
+                let y = top + text_size + 2.0;
                 frame
                     .painter()
                     .line(Position::new(x, y), Position::new(x + width, y), fg, 1.0);
             }
             if look.font.strike {
-                let y = top + ROW_HEIGHT / 2.0 - 5.0;
+                let y = top + text_size * 0.55;
                 frame
                     .painter()
                     .line(Position::new(x, y), Position::new(x + width, y), fg, 1.0);
             }
-            top += BODY_TEXT * 1.3;
+            top += line_height;
         }
         frame.painter().pop_clip();
     }
@@ -587,13 +637,83 @@ fn rgb(r: u8, g: u8, b: u8) -> Color {
     )
 }
 
+/// Standard ECMA-376 §18.8.27 indexed color palette (indices 0..64).
+/// Indices 64 and 65 represent system foreground/background (`None`).
+const INDEXED_PALETTE: [[u8; 3]; 64] = [
+    [0x00, 0x00, 0x00],
+    [0xFF, 0xFF, 0xFF],
+    [0xFF, 0x00, 0x00],
+    [0x00, 0xFF, 0x00],
+    [0x00, 0x00, 0xFF],
+    [0xFF, 0xFF, 0x00],
+    [0xFF, 0x00, 0xFF],
+    [0x00, 0xFF, 0xFF],
+    [0x00, 0x00, 0x00],
+    [0xFF, 0xFF, 0xFF],
+    [0xFF, 0x00, 0x00],
+    [0x00, 0xFF, 0x00],
+    [0x00, 0x00, 0xFF],
+    [0xFF, 0xFF, 0x00],
+    [0xFF, 0x00, 0xFF],
+    [0x00, 0xFF, 0xFF],
+    [0x80, 0x00, 0x00],
+    [0x00, 0x80, 0x00],
+    [0x00, 0x00, 0x80],
+    [0x80, 0x80, 0x00],
+    [0x80, 0x00, 0x80],
+    [0x00, 0x80, 0x80],
+    [0xC0, 0xC0, 0xC0],
+    [0x80, 0x80, 0x80],
+    [0x99, 0x99, 0xFF],
+    [0x99, 0x33, 0x66],
+    [0xFF, 0xFF, 0xCC],
+    [0xCC, 0xFF, 0xFF],
+    [0x66, 0x00, 0x66],
+    [0xFF, 0x80, 0x80],
+    [0x00, 0x66, 0xCC],
+    [0xCC, 0xCC, 0xFF],
+    [0x00, 0x00, 0x80],
+    [0xFF, 0x00, 0xFF],
+    [0xFF, 0xFF, 0x00],
+    [0x00, 0xFF, 0xFF],
+    [0x80, 0x00, 0x80],
+    [0x80, 0x00, 0x00],
+    [0x00, 0x80, 0x80],
+    [0x00, 0x00, 0xFF],
+    [0x00, 0xCC, 0xFF],
+    [0xCC, 0xFF, 0xFF],
+    [0xCC, 0xFF, 0xCC],
+    [0xFF, 0xFF, 0x99],
+    [0x99, 0xCC, 0xFF],
+    [0xFF, 0x99, 0xCC],
+    [0xCC, 0x99, 0xFF],
+    [0xFF, 0xCC, 0x99],
+    [0x33, 0x66, 0xFF],
+    [0x33, 0xCC, 0xCC],
+    [0x99, 0xCC, 0x00],
+    [0xFF, 0xCC, 0x00],
+    [0xFF, 0x99, 0x00],
+    [0xFF, 0x66, 0x00],
+    [0x66, 0x66, 0x99],
+    [0x96, 0x96, 0x96],
+    [0x00, 0x33, 0x66],
+    [0x33, 0x99, 0x66],
+    [0x00, 0x33, 0x00],
+    [0x33, 0x33, 0x00],
+    [0x99, 0x33, 0x00],
+    [0x99, 0x33, 0x66],
+    [0x33, 0x33, 0x99],
+    [0x33, 0x33, 0x33],
+];
+
 /// The RGB a spreadsheet colour resolves to, or `None` for the automatic
-/// colour and for a palette index this build cannot resolve.
+/// colour and system palette indices (>= 64).
 pub(crate) fn rgb_of(colour: &cell_style::Color) -> Option<[u8; 3]> {
     match colour {
         cell_style::Color::Rgb(rgb) => Some(*rgb),
         cell_style::Color::Theme { rgb, .. } => Some(*rgb),
-        cell_style::Color::Auto | cell_style::Color::Indexed(_) => None,
+        cell_style::Color::Indexed(index) => INDEXED_PALETTE.get(*index as usize).copied(),
+        cell_style::Color::Auto => None,
     }
 }
 
@@ -759,7 +879,11 @@ mod look_tests {
     fn colours_resolve_and_only_a_solid_fill_paints() {
         assert_eq!(rgb_of(&cell_style::Color::Rgb([1, 2, 3])), Some([1, 2, 3]));
         assert_eq!(rgb_of(&cell_style::Color::Auto), None);
-        assert_eq!(rgb_of(&cell_style::Color::Indexed(5)), None);
+        assert_eq!(
+            rgb_of(&cell_style::Color::Indexed(5)),
+            Some([0xFF, 0xFF, 0x00])
+        );
+        assert_eq!(rgb_of(&cell_style::Color::Indexed(64)), None);
         let mut look = cell_style::Style::default();
         assert_eq!(solid_fill(&look), None);
         look.fill = cell_style::Fill {

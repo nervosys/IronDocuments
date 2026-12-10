@@ -364,6 +364,7 @@ fn workbook_undo_removes_new_cells_and_restores_formula_caches_after_reopen() {
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),
+        date_1904: false,
     })
     .unwrap();
     let mut editor = Editor::open(&bytes, Some("budget.xlsx")).unwrap();
@@ -413,6 +414,7 @@ fn native_undo_restores_exact_floating_point_cell_values() {
                 sheets: vec![sheet],
                 defined_names: vec![],
                 import_notes: Vec::new(),
+                date_1904: false,
             },
             &SemanticDoc::default(),
             "adf",
@@ -519,6 +521,7 @@ fn headless_workbook_commands_preserve_formulas_and_calculated_values() {
         sheets: vec![sheet],
         defined_names: vec![],
         import_notes: Vec::new(),
+        date_1904: false,
     };
     let source = irondocuments::writer::xlsx(&book).unwrap();
     let mut editor = Editor::open(&source, Some("budget.xlsx")).unwrap();

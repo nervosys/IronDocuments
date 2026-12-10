@@ -113,16 +113,17 @@ pub fn tool_defs() -> Vec<Value> {
         json!({"name":"get_notebook","description":"Read notebook sections and pages with stable IDs. Propose hierarchy changes using edit_notebook and page content using block commands.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"search_notebook","description":"Search note titles and blocks on every page.","inputSchema":path_schema(json!({"query":{"type":"string"}}),&["query"])}),
         json!({"name":"edit_state","description":"Read editable block IDs, typed workbook cells, or PDF annotation IDs and overlay coordinates, with a clock-free schema-3 revision token.","inputSchema":path_schema(json!({}),&[])}),
-        json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries and optional rationale"}}),&["transaction"])}),
+        json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state (including structural_edit, merge_cells, unmerge_cells, add_sheet, remove_sheet, rename_sheet, move_sheet, set_sheet_hidden, resize); optional idempotency_key for durable retries and optional rationale"}}),&["transaction"])}),
         json!({"name":"get_cell_author","description":"Report who last wrote one cell. known is false when the cell is as imported, or when rows, columns, merges or sheets changed after the last write. Read-only.","inputSchema":path_schema(json!({"sheet":{"type":"integer","description":"Zero-based sheet index"},"row":{"type":"integer","description":"Zero-based row"},"column":{"type":"integer","description":"Zero-based column"}}),&["sheet","row","column"])}),
         json!({"name":"history_conflicts","description":"Report whether one recorded edit can be undone now, and the later edits still in effect that touch the same blocks or cells (each with its transaction id and overlapping targets). An undo of an edit in a typing unit reverts the whole unit, and names the unit's latest transaction. Read-only.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"Transaction id of the edit, {counter, actor}, as given by edit_state history","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]}}),&["transaction"])}),
         json!({"name":"list_proposals","description":"List the staged-change review queue: every proposed transaction with its state (pending, stale, accepted, rejected or withdrawn), its proposer, rationale, commands and the revision it was previewed against. Read-only.","inputSchema":path_schema(json!({}),&[])}),
-        json!({"name":"propose_transaction","description":"Propose a typed transaction for human review. The batch is validated and previewed against the current revision and recorded in the file's review queue, but nothing is applied and the document content and revision do not change. Written to an explicit confined output path. A reviewer accepts or rejects it; this agent may only withdraw its own proposals.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; idempotency keys are not used for proposals"},"rationale":{"type":"string","description":"Why the change is proposed, shown to the reviewer"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
+        json!({"name":"propose_transaction","description":"Propose a typed transaction for human review. The batch is validated and previewed against the current revision and recorded in the file's review queue, but nothing is applied and the document content and revision do not change. Written to an explicit confined output path. A reviewer accepts or rejects it; this agent may only withdraw its own proposals.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state (including structural_edit, merge_cells, unmerge_cells, add_sheet, remove_sheet, rename_sheet, move_sheet, set_sheet_hidden, resize); idempotency keys are not used for proposals"},"rationale":{"type":"string","description":"Why the change is proposed, shown to the reviewer"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
         json!({"name":"set_style","description":"Propose a change of look (font, fill, borders, alignment) to a spreadsheet's cells, rows or columns, for human review. The change is validated and previewed and recorded in the file's review queue; nothing is applied and the content does not change. A reviewer accepts or rejects it. The look given replaces the scope's whole look, and omitting look clears the scope to the default. Colours are \"#RRGGBB\" or \"auto\". Written to an explicit confined output path.","inputSchema":path_schema(json!({"sheet":{"type":"integer","minimum":0,"description":"Zero-based sheet index; default 0"},"scope":{"type":"object","description":"{\"scope\":\"cells\",\"range\":\"A1:B2\"}, or {\"scope\":\"rows\",\"first\":0,\"last\":9}, or {\"scope\":\"columns\",\"first\":0,\"last\":2}; rows and columns are zero-based and inclusive"},"look":{"type":"object","description":"The whole look: {font:{name, size (hundredths of a point, 1100 is 11 pt), bold, italic, underline: none|single|double, strike, color, script: baseline|superscript|subscript}, fill:{pattern (0 none, 1 solid), fg, bg}, border:{left, right, top, bottom: {style, color}}, align:{horizontal: general|left|center|right|fill|justify|center_continuous|distributed, vertical: top|center|bottom|justify|distributed, wrap, indent, rotation}}. A border style is none, thin, medium, thick, double, hair, dotted, dashed, dash_dot, dash_dot_dot, medium_dashed, medium_dash_dot, medium_dash_dot_dot or slant_dash_dot. A colour is \"#RRGGBB\" or \"auto\". Omit for the default look."},"rationale":{"type":"string","description":"Why the change is proposed, shown to the reviewer"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["scope","output"])}),
+        json!({"name":"structural_edit","description":"Propose inserting or deleting rows or columns on a spreadsheet for human review. Formulas, merges, defined names, frozen panes, widths, heights, hidden flags and style runs follow the edit. Validated and previewed against the current revision and recorded in the review queue; nothing is applied until a reviewer accepts it. Written to an explicit confined output path.","inputSchema":path_schema(json!({"sheet":{"type":"integer","minimum":0,"description":"Zero-based sheet index; default 0"},"axis":{"type":"string","enum":["row","column"],"description":"Whether to edit rows or columns"},"delete":{"type":"boolean","description":"Delete when true, insert when false (default false)"},"at":{"type":"integer","minimum":0,"description":"Zero-based row or column index where the insert or delete starts"},"count":{"type":"integer","minimum":1,"description":"Number of rows or columns to insert or delete (default 1)"},"rationale":{"type":"string","description":"Why the change is proposed, shown to the reviewer"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["axis","at","output"])}),
         json!({"name":"resolve_proposal","description":"Withdraw one of this agent's own pending proposals. Accepting or rejecting needs a human reviewer, so this tool refuses those actions; use the reader or `irondoc proposals`. Writes native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"proposal":{"type":"object","description":"Proposal id as given by list_proposals","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]},"action":{"type":"string","enum":["withdraw","accept","reject"]},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["proposal","action","output"])}),
         json!({"name":"compact","description":"Compact a native ADF document's history into a new file at an explicit confined output path, which must not already exist (create-only). Keeps the newest keep_last transactions (default 50) and folds older history into the snapshot, keeping node ids, the review queue and the import lineage. Before anything is written the result is reopened and compared with the source (content, ids, workbook layout, search, verify --node, editor state, undo then redo of the newest kept edit); a failed check writes nothing. dry_run reports what would change without writing. In-place replacement is CLI only.","inputSchema":path_schema(json!({"keep_last":{"type":"integer","minimum":0,"description":"Transactions to keep, undo and redo entries included; default 50"},"output":{"type":"string","description":"New native ADF path within served roots; must not already exist. Required unless dry_run."},"dry_run":{"type":"boolean","description":"Report only; write nothing"}}),&[])}),
         json!({"name":"recover","description":"Salvage a truncated native ADF document into a new file at an explicit confined output path, which must not already exist. Keeps the snapshot and every operation that decodes whole, and reports which operations were kept and which were lost. Refuses a damaged snapshot or an op log altered in place. Never changes the input.","inputSchema":path_schema(json!({"output":{"type":"string","description":"New native ADF path within served roots; must not already exist"}}),&["output"])}),
-        json!({"name":"execute_transaction","description":"Apply a typed transaction and atomically write native ADF to an explicit confined output path. Preserves original import provenance and history; optional idempotency_key recognizes committed retries and optional rationale is recorded in history; stale new or invalid batches are refused.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state; optional idempotency_key for durable retries and optional rationale"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
+        json!({"name":"execute_transaction","description":"Apply a typed transaction and atomically write native ADF to an explicit confined output path. Preserves original import provenance and history; optional idempotency_key recognizes committed retries and optional rationale is recorded in history; stale new or invalid batches are refused.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state (including structural_edit, merge_cells, unmerge_cells, add_sheet, remove_sheet, rename_sheet, move_sheet, set_sheet_hidden, resize); optional idempotency_key for durable retries and optional rationale"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["transaction","output"])}),
         json!({
             "name": "formats",
             "description": "List every document format this engine can read, with each one's capabilities. Takes no arguments. Call this first if unsure whether a file is supported.",
@@ -331,7 +332,11 @@ fn run_tool_in(
     #[cfg(not(target_arch = "wasm32"))]
     let mut output_guard = if matches!(
         name,
-        "execute_transaction" | "propose_transaction" | "resolve_proposal" | "set_style"
+        "execute_transaction"
+            | "propose_transaction"
+            | "resolve_proposal"
+            | "set_style"
+            | "structural_edit"
     ) {
         let output = args
             .get("output")
@@ -361,6 +366,7 @@ fn run_tool_in(
             | "history_conflicts"
             | "get_cell_author"
             | "set_style"
+            | "structural_edit"
     ) {
         let editor = crate::editing::Editor::from_document(document).map_err(|e| e.to_string())?;
         if name == "edit_state" {
@@ -455,11 +461,14 @@ fn run_tool_in(
                 );
             }
         }
-        // A style change is built from its own arguments against the current
-        // revision, then takes the proposal path below like any batch.
+        // A style or structural edit is built from its own arguments against the
+        // current revision, then takes the proposal path below like any batch.
         let built;
         let value = if name == "set_style" {
             built = style_request(args, &editor)?;
+            &built
+        } else if name == "structural_edit" {
+            built = structural_edit_request(args, &editor)?;
             &built
         } else {
             args.get("transaction")
@@ -480,7 +489,7 @@ fn run_tool_in(
                 &serde_json::json!({"preview":editor.preview(actor,authority,request).map_err(|r|r.because)?}),
             );
         }
-        if name == "propose_transaction" || name == "set_style" {
+        if name == "propose_transaction" || name == "set_style" || name == "structural_edit" {
             // The proposer is not given editing authority. Its batch is checked
             // with the same executor and recorded; nothing is applied.
             let rationale = args.get("rationale").and_then(Value::as_str).unwrap_or("");
@@ -825,6 +834,44 @@ fn style_request(args: &Value, editor: &crate::editing::Editor) -> Result<Value,
         command["look"] = look.clone();
     }
     Ok(json!({ "base_revision": editor.state()["revision"].clone(), "commands": [command] }))
+}
+
+/// The transaction request a `structural_edit` call stands for: one
+/// `structural_edit` command, at the revision the file has now.
+fn structural_edit_request(args: &Value, editor: &crate::editing::Editor) -> Result<Value, String> {
+    let axis = args
+        .get("axis")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing required argument: axis".to_string())?;
+    let axis = match axis.trim().to_ascii_lowercase().as_str() {
+        "row" | "rows" => "row",
+        "col" | "column" | "columns" => "column",
+        other => return Err(format!("axis {other:?} must be \"row\" or \"column\"")),
+    };
+    let delete = args.get("delete").and_then(Value::as_bool).unwrap_or(false);
+    let at = args
+        .get("at")
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| "missing required argument: at".to_string())?;
+    let count = args.get("count").and_then(Value::as_u64).unwrap_or(1);
+    let count = u32::try_from(count)
+        .ok()
+        .filter(|n| *n >= 1)
+        .ok_or_else(|| "count must be an integer >= 1".to_string())?;
+    let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0);
+    let command = json!({
+        "command": "structural_edit",
+        "sheet": sheet,
+        "edit": {
+            "axis": axis,
+            "delete": delete,
+            "at": at,
+            "count": count,
+        }
+    });
+    let revision = serde_json::to_value(editor.revision()).map_err(|e| e.to_string())?;
+    Ok(json!({ "base_revision": revision, "commands": [command] }))
 }
 
 fn to_json<T: serde::Serialize + ?Sized>(v: &T) -> Result<String, String> {

@@ -26,6 +26,7 @@ fn book() -> Workbook {
             sheet: Some(1),
         }],
         import_notes: Vec::new(),
+        date_1904: false,
     }
 }
 

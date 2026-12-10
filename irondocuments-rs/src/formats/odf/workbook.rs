@@ -383,11 +383,10 @@ fn require_family(
     }
 }
 
-/// The serial number Excel and OpenDocument share, counted from 1899-12-30, for an
-/// ISO date with an optional time. Dates before 1900-03-01 are refused: Excel's
-/// serials for them follow its 1900 leap-year error, which this serial does not
-/// reproduce.
-fn date_serial(value: Option<&str>) -> Result<f64, PdfError> {
+/// The serial number Excel and OpenDocument share for an ISO date with an
+/// optional time, counted from 1899-12-30 (1900 date system) or 1904-01-01
+/// (when `date_1904` is true).
+fn date_serial(value: Option<&str>, date_1904: bool) -> Result<f64, PdfError> {
     let invalid = || refuse("invalid date value");
     let value = value.ok_or_else(invalid)?;
     let (date, time) = match value.split_once('T') {
@@ -407,13 +406,24 @@ fn date_serial(value: Option<&str>) -> Result<f64, PdfError> {
     {
         return Err(invalid());
     }
-    let days = days_from_civil(year, month, day) - days_from_civil(1899, 12, 30);
+    let epoch = if date_1904 {
+        days_from_civil(1904, 1, 1)
+    } else {
+        days_from_civil(1899, 12, 30)
+    };
+    let days = days_from_civil(year, month, day) - epoch;
     let fraction = match time {
         Some(time) => time_of_day(time)?,
         None => 0.0,
     };
     let serial = days as f64 + fraction;
-    if serial < 61.0 {
+    if date_1904 {
+        if serial < 0.0 {
+            return Err(refuse(
+                "dates before 1904-01-01 are not valid in the 1904 date system",
+            ));
+        }
+    } else if serial < 61.0 {
         return Err(refuse("dates before 1900-03-01 are not implemented"));
     }
     Ok(serial)
@@ -520,11 +530,13 @@ struct Styling {
     rich: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cell(
     reader: &mut Reader<'_>,
     e: &Element,
     formats: &super::numbers::Catalog,
     fallback: Option<&str>,
+    date_1904: bool,
     matrix: &mut Option<MatrixKept>,
     assumed: &mut Option<String>,
     styling: &mut Styling,
@@ -735,7 +747,7 @@ fn cell(
             }
             Some("date") => {
                 require_family(family, "date", &[Family::Date, Family::Time])?;
-                Value::Number(date_serial(e.attr_local("date-value"))?)
+                Value::Number(date_serial(e.attr_local("date-value"), date_1904)?)
             }
             Some("time") => {
                 require_family(family, "time", &[Family::Time, Family::Date])?;
@@ -891,6 +903,7 @@ fn worksheet(
     text_budget: &mut usize,
     height_slots: &mut usize,
     formats: &super::numbers::Catalog,
+    date_1904: bool,
     scoped: &mut Vec<crate::sheet::DefinedName>,
     notes: &mut Vec<String>,
     assumed_styles: &mut HashSet<String>,
@@ -1101,6 +1114,7 @@ fn worksheet(
                                 &start_cell,
                                 formats,
                                 fallback,
+                                date_1904,
                                 &mut matrix,
                                 &mut assumed,
                                 &mut styling,
@@ -1601,6 +1615,18 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                 calculation_settings(&e)?;
                 continue;
             }
+            if in_spreadsheet && e.is(ns::ODF_TABLE, "null-date") {
+                match e.attr_local("date-value") {
+                    Some("1899-12-30") => book.date_1904 = false,
+                    Some("1904-01-01") => book.date_1904 = true,
+                    _ => {
+                        return Err(refuse(
+                            "unsupported table:null-date value (only 1899-12-30 and 1904-01-01 are supported)",
+                        ));
+                    }
+                }
+                continue;
+            }
             if in_spreadsheet
                 && (e.is(ns::ODF_TABLE, "named-expression") || e.is(ns::ODF_TABLE, "named-range"))
             {
@@ -1623,6 +1649,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
                     &mut text_budget,
                     &mut height_slots,
                     &formats,
+                    book.date_1904,
                     &mut scoped,
                     &mut notes,
                     &mut assumed_styles,

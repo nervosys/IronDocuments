@@ -477,12 +477,13 @@ fn workbook_scenario() -> (Vec<u8>, Value) {
     sheet.row_heights = vec![20.0, 0.0, 18.0];
     sheet.frozen = Some((1, 1));
     let mut notes = Sheet::new("Notes");
-    notes.cells = vec![Cell::new(0, 0, CellValue::Text("kept".into()))];
+    notes.cells = vec![Cell::new(0, 0, CellValue::Text("kept".into()))].into();
     let workbook = Workbook {
         styles: Default::default(),
         sheets: vec![sheet, notes],
         defined_names: Vec::new(),
         import_notes: Vec::new(),
+        date_1904: false,
     };
     let ods = irondocuments::writer::ods(&workbook).unwrap();
     let mut editor = Editor::open(&ods, Some("plan.ods")).unwrap();

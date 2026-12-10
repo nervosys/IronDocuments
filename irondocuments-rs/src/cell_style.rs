@@ -743,23 +743,20 @@ impl Sheet {
     /// `xf` is not checked against any table; [`Workbook::set_cell_style`] does
     /// that, and interns the look first.
     pub fn set_cell_style(&mut self, row: u32, column: u32, xf: u32) -> Result<(), StyleError> {
-        match self
-            .cells
-            .binary_search_by_key(&(row, column), |cell| (cell.row, cell.column))
-        {
-            Ok(at) => {
-                if xf == 0 && self.cells[at].is_style_only() {
+        match self.cells.get_at(row, column) {
+            Some(existing) => {
+                if xf == 0 && existing.is_style_only() {
                     if self.covering_style(row, column) != 0 {
                         return Err(StyleError::DefaultNeedsCell {
                             reference: a1(row, column),
                         });
                     }
-                    self.cells.remove(at);
+                    self.cells.remove_at_key(row, column);
                 } else {
-                    self.cells[at].style = xf;
+                    self.cells.set_style_at(row, column, xf);
                 }
             }
-            Err(at) => {
+            None => {
                 if xf == 0 {
                     if self.covering_style(row, column) != 0 {
                         return Err(StyleError::DefaultNeedsCell {
@@ -767,15 +764,12 @@ impl Sheet {
                         });
                     }
                 } else {
-                    self.cells.insert(
-                        at,
-                        Cell {
-                            row,
-                            column,
-                            style: xf,
-                            ..Cell::default()
-                        },
-                    );
+                    self.cells.upsert(Cell {
+                        row,
+                        column,
+                        style: xf,
+                        ..Cell::default()
+                    });
                 }
             }
         }
@@ -967,7 +961,7 @@ impl Sheet {
         match scope {
             StyleScope::Cells { range } => self
                 .cells
-                .iter()
+                .range_rows(range.first_row, range.last_row)
                 .filter(|cell| cell.style != 0 && range.contains(cell.row, cell.column))
                 .filter_map(|cell| Some((cell.row, cell.column, table.style(cell.style)?)))
                 .collect(),
@@ -1071,7 +1065,7 @@ impl Sheet {
                     }
                 }
                 merged.extend(old);
-                self.cells = merged;
+                self.cells = crate::sheet::CellStore::from_sorted(merged);
             }
             StyleScope::Rows { first, last } => {
                 check_lines(*first, *last, MAX_ROWS, "rows")?;

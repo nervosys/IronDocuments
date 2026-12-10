@@ -1077,6 +1077,46 @@ impl Session {
         irondocuments::proposal::preview_stored(&self.log, self.workbook.as_ref(), id)
     }
 
+    /// Re-preview an open (typically stale) proposal against the current revision,
+    /// reporting disjointness and any conflicting intervening transactions.
+    pub fn repreview_stale_proposal(
+        &self,
+        id: irondocuments::id::NodeId,
+    ) -> Result<irondocuments::proposal::RebaseCheck, irondocuments::command::Refusal> {
+        irondocuments::proposal::repreview_stale(&self.log, self.workbook.as_ref(), id)
+    }
+
+    /// Accept a stale proposal AFTER explicit human re-preview against
+    /// `expected_current_revision`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept_repreviewed_proposal(
+        &mut self,
+        reviewer: irondocuments::adf::oplog::Actor,
+        authority: irondocuments::command::EditAuthority,
+        id: irondocuments::id::NodeId,
+        expected_current_revision: Option<irondocuments::command::Revision>,
+        selected_commands: Option<&[usize]>,
+        timestamp: u64,
+    ) -> Result<irondocuments::proposal::Acceptance, irondocuments::command::Refusal> {
+        let acceptance = irondocuments::proposal::accept_repreviewed(
+            &mut self.log,
+            self.workbook.as_mut(),
+            reviewer,
+            authority,
+            id,
+            expected_current_revision,
+            selected_commands,
+            timestamp,
+        )?;
+        self.dirty = true;
+        if acceptance.transaction.is_some() {
+            self.calc_graph.invalidate_all();
+            self.refresh_content_for(acceptance.changes.invalidated.as_ref());
+            self.invalidate_search(acceptance.changes.invalidated.as_ref());
+        }
+        Ok(acceptance)
+    }
+
     /// Record a proposal. The document's content is unchanged, but the queue is
     /// part of the saved file, so the session becomes dirty.
     pub fn propose_transaction(

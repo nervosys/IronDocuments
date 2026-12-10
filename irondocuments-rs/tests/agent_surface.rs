@@ -142,6 +142,8 @@ fn every_command_either_reads_any_document_or_says_it_is_pdf_only() {
                 | "new"
                 | "merge"
                 | "comments"
+                | "policy"
+                | "serve"
                 | "describe"
                 | "info"
                 | "mcp"

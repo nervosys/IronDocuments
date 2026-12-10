@@ -66,6 +66,7 @@ pub const ACTIONS: &[&str] = &[
     "preview_source",
     "list_proposals",
     "preview_proposal",
+    "repreview_stale_proposal",
     "propose_transaction",
     "set_style",
     "accept_proposal",
@@ -76,6 +77,7 @@ pub const ACTIONS: &[&str] = &[
     "reply_comment",
     "resolve_comment",
     "reopen_comment",
+    "evaluate_policy",
     "history_conflicts",
     "capabilities",
     "list_tabs",
@@ -674,6 +676,13 @@ pub(crate) fn execute_as(
             },
             Err(message) => error(message),
         },
+        "repreview_stale_proposal" => match proposal_id_param(params) {
+            Ok(id) => match session.repreview_stale_proposal(id) {
+                Ok(check) => json!({"rebase": check}),
+                Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
+            },
+            Err(message) => error(message),
+        },
         // A proposal is made by the agent, which may not edit: the batch is
         // checked and recorded, and nothing is applied.
         // A style change is a proposal too: the same request, built from the
@@ -744,13 +753,36 @@ pub(crate) fn execute_as(
                             return error("selected_commands must be an array of command indices");
                         }
                     };
-                    match subset {
-                        Some(indices) => session
-                            .accept_proposal_subset(actor, authority, id, &indices, timestamp)
-                            .map(|acceptance| json!({"acceptance": acceptance})),
-                        None => session
-                            .accept_proposal(actor, authority, id, timestamp)
-                            .map(|acceptance| json!({"acceptance": acceptance})),
+                    match params.get("rebased_revision") {
+                        Some(rebased) => {
+                            let expected: Option<irondocuments::command::Revision> =
+                                match serde_json::from_value(rebased.clone()) {
+                                    Ok(rev) => rev,
+                                    Err(_) => {
+                                        return error(
+                                            "rebased_revision must be a complete revision token or null",
+                                        );
+                                    }
+                                };
+                            session
+                                .accept_repreviewed_proposal(
+                                    actor,
+                                    authority,
+                                    id,
+                                    expected,
+                                    subset.as_deref(),
+                                    timestamp,
+                                )
+                                .map(|acceptance| json!({"acceptance": acceptance}))
+                        }
+                        None => match subset {
+                            Some(indices) => session
+                                .accept_proposal_subset(actor, authority, id, &indices, timestamp)
+                                .map(|acceptance| json!({"acceptance": acceptance})),
+                            None => session
+                                .accept_proposal(actor, authority, id, timestamp)
+                                .map(|acceptance| json!({"acceptance": acceptance})),
+                        },
                     }
                 }
                 "reject_proposal" => {
@@ -908,6 +940,61 @@ pub(crate) fn execute_as(
                 }),
                 Err(refusal) => json!({"error": refusal.because, "because": refusal.because}),
             }
+        }
+        "evaluate_policy" => {
+            let Some(target_action) = params.get("action").and_then(Value::as_str) else {
+                return error("evaluate_policy requires an 'action' string");
+            };
+            let target_actor_id = params
+                .get("actor_id")
+                .and_then(Value::as_u64)
+                .unwrap_or(actor_id);
+            let role_name = params
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("drafting_agent");
+            let role = match role_name.to_ascii_lowercase().as_str() {
+                "viewer" => irondocuments::policy::Role::Viewer,
+                "reviewer" => irondocuments::policy::Role::Reviewer,
+                "research_agent" => irondocuments::policy::Role::ResearchAgent,
+                "drafting_agent" => irondocuments::policy::Role::DraftingAgent,
+                "formatting_agent" => irondocuments::policy::Role::FormattingAgent,
+                other => {
+                    return error(&format!(
+                        "unknown role '{other}'; expected viewer, reviewer, research_agent, drafting_agent, or formatting_agent"
+                    ));
+                }
+            };
+            let is_agent = params
+                .get("is_agent")
+                .and_then(Value::as_bool)
+                .unwrap_or(matches!(
+                    role,
+                    irondocuments::policy::Role::ResearchAgent
+                        | irondocuments::policy::Role::DraftingAgent
+                        | irondocuments::policy::Role::FormattingAgent
+                ));
+            let policy = match params.get("policy") {
+                Some(v) if !v.is_null() => {
+                    match serde_json::from_value::<irondocuments::policy::WorkspacePolicy>(
+                        v.clone(),
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => return error(&format!("invalid policy JSON: {e}")),
+                    }
+                }
+                _ => {
+                    let mut p = irondocuments::policy::WorkspacePolicy::standard();
+                    p.set_actor(target_actor_id, role, role.default_scope(), role_name);
+                    p
+                }
+            };
+            let subject = irondocuments::adf::oplog::Actor {
+                id: target_actor_id,
+                name: format!("actor-{target_actor_id}"),
+                is_agent,
+            };
+            json!({ "decision": policy.evaluate_action(&subject, target_action) })
         }
         "search" => match params.get("query").and_then(Value::as_str) {
             Some(query) => json!({ "hits": hits_to_json(&session.search(query)) }),

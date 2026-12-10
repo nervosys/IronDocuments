@@ -730,6 +730,32 @@ enum Commands {
         #[arg(short = 'p', long = "param")]
         param: Vec<String>,
     },
+    /// Evaluate a multi-agent WorkspacePolicy role/scope verdict for an actor and action
+    Policy {
+        /// Governance role: viewer | reviewer | research_agent | drafting_agent | formatting_agent
+        #[arg(long, default_value = "drafting_agent")]
+        role: String,
+        /// Action name to evaluate (e.g. propose_transaction, execute_transaction, accept_proposal, add_comment)
+        #[arg(long)]
+        action: String,
+        /// Actor ID (default 2)
+        #[arg(long, default_value_t = 2)]
+        actor_id: u64,
+        /// Treat actor as an autonomous agent (default true for *_agent roles)
+        #[arg(long)]
+        agent: bool,
+    },
+    /// Serve a native ADF file over an adf-sync/v1 WebSocket + HTTP LAN relay with ephemeral presence
+    Serve {
+        /// Path to a native ADF file
+        file: String,
+        /// Bind address (default 127.0.0.1:4180)
+        #[arg(long, default_value = "127.0.0.1:4180")]
+        bind: String,
+        /// Optional LAN pairing token required via ?token=... or Authorization: Bearer
+        #[arg(long, default_value = "")]
+        token: String,
+    },
     /// List every document format this build can read
     Formats {
         /// Output format: text or json
@@ -960,6 +986,13 @@ fn run_cli() {
                 output,
                 param,
             } => cmd_new(&template, &output, &param),
+            Commands::Policy {
+                role,
+                action,
+                actor_id,
+                agent,
+            } => cmd_policy(&role, &action, actor_id, agent),
+            Commands::Serve { file, bind, token } => cmd_serve(&file, &bind, &token),
             Commands::Formats { format } => cmd_formats(&format),
             Commands::Mcp => irondocuments::mcp::serve().map_err(PdfError::from),
             Commands::Describe => cmd_describe(),
@@ -3027,6 +3060,54 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
             }))
         }
     }
+}
+
+#[cfg(feature = "cli")]
+fn cmd_policy(role_name: &str, action: &str, actor_id: u64, agent: bool) -> Result<(), PdfError> {
+    use irondocuments::adf::oplog::Actor;
+    use irondocuments::policy::{Role, WorkspacePolicy};
+
+    let role = match role_name.to_ascii_lowercase().as_str() {
+        "viewer" => Role::Viewer,
+        "reviewer" => Role::Reviewer,
+        "research_agent" => Role::ResearchAgent,
+        "drafting_agent" => Role::DraftingAgent,
+        "formatting_agent" => Role::FormattingAgent,
+        other => {
+            return Err(PdfError::Unsupported(format!(
+                "unknown role '{other}'; expected viewer, reviewer, research_agent, drafting_agent, or formatting_agent"
+            )));
+        }
+    };
+    let is_agent = agent
+        || matches!(
+            role,
+            Role::ResearchAgent | Role::DraftingAgent | Role::FormattingAgent
+        );
+    let mut policy = WorkspacePolicy::standard();
+    policy.set_actor(actor_id, role, role.default_scope(), role_name);
+    let actor = Actor {
+        id: actor_id,
+        name: format!("actor-{actor_id}"),
+        is_agent,
+    };
+    let decision = policy.evaluate_action(&actor, action);
+    print_json(&serde_json::json!(decision))
+}
+
+#[cfg(feature = "cli")]
+fn cmd_serve(file: &str, bind: &str, token: &str) -> Result<(), PdfError> {
+    let bytes = fs::read(file)?;
+    let hub = irondocuments::relay::SyncHub::new(bytes)?;
+    let server = irondocuments::relay::RelayServer::start(bind, hub, token)
+        .map_err(|e| PdfError::ExportError(format!("could not bind {bind}: {e}")))?;
+    let info = server.pairing_info();
+    print_json(&serde_json::json!(info))?;
+    // Block until stdin closes or the process is interrupted.
+    let mut buf = [0u8; 64];
+    let _ = std::io::Read::read(&mut std::io::stdin(), &mut buf);
+    server.shutdown();
+    Ok(())
 }
 
 #[cfg(feature = "cli")]

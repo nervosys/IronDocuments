@@ -441,6 +441,70 @@ impl Editor {
         )
     }
 
+    /// Read-only re-preview of a stale proposal against the current revision,
+    /// reporting whether intervening edits are disjoint and returning a fresh diff.
+    pub fn repreview_stale_proposal(&self, id: NodeId) -> Result<proposal::RebaseCheck, Refusal> {
+        proposal::repreview_stale(&self.log, self.workbook.as_ref(), id)
+    }
+
+    /// Accept a stale proposal AFTER explicit human re-preview against
+    /// `expected_current_revision` (never rebases silently).
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept_repreviewed_proposal(
+        &mut self,
+        reviewer: Actor,
+        authority: EditAuthority,
+        id: NodeId,
+        expected_current_revision: Option<crate::command::Revision>,
+        selected_commands: Option<&[usize]>,
+        timestamp: u64,
+    ) -> Result<Acceptance, Refusal> {
+        let acceptance = proposal::accept_repreviewed(
+            &mut self.log,
+            self.workbook.as_mut(),
+            reviewer,
+            authority,
+            id,
+            expected_current_revision,
+            selected_commands,
+            timestamp,
+        )?;
+        self.calc_graph.invalidate_all();
+        Ok(acceptance)
+    }
+
+    /// Execute a transaction while enforcing a [`crate::policy::WorkspacePolicy`].
+    pub fn execute_with_policy(
+        &mut self,
+        actor: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+        policy: &crate::policy::WorkspacePolicy,
+    ) -> Result<ChangeSet, Refusal> {
+        policy.evaluate_transaction(&actor, &transaction.commands, false, &self.log)?;
+        self.execute(actor, authority, transaction)
+    }
+
+    /// Propose a transaction while enforcing a [`crate::policy::WorkspacePolicy`].
+    pub fn propose_with_policy(
+        &mut self,
+        proposer: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+        rationale: &str,
+        policy: &crate::policy::WorkspacePolicy,
+    ) -> Result<ProposalReceipt, Refusal> {
+        proposal::propose_with_policy(
+            &mut self.log,
+            self.workbook.as_ref(),
+            proposer,
+            authority,
+            transaction,
+            rationale,
+            policy,
+        )
+    }
+
     /// List all anchored comment threads in the document.
     pub fn comments(&self) -> Vec<crate::comments::CommentThread> {
         crate::comments::list(&self.log)

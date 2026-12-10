@@ -136,7 +136,71 @@ try {
   await page.selectOption("#commentFilter", "all");
   await page.waitForSelector(".commentCard.status-open");
 
-  console.log("PASS test-collab.mjs (selective hunks + anchored comments + light/dark UI)");
+  // --- Stale proposal explicit re-preview & human-assisted rebase flow ---
+  const staleProposal = await page.evaluate(() => {
+    const blocks = window.apdf.act("get_blocks");
+    const last = blocks.blocks[blocks.blocks.length - 1];
+    return window.apdf.act("propose_transaction", {
+      base_revision: blocks.revision,
+      rationale: "Polish final paragraph before publication",
+      commands: [
+        {
+          command: "replace_block",
+          target: last.id,
+          block: { block: "paragraph", content: [{ inline: "run", text: "REBASED_FINAL_PARAGRAPH" }] },
+        },
+      ],
+    });
+  });
+  assert.ok(staleProposal.proposal?.id, "Failed to create stale-rebase proposal");
+
+  // Make a disjoint human edit to block 0 so the proposal turns stale
+  await page.evaluate(() => {
+    const blocks = window.apdf.act("get_blocks");
+    const first = blocks.blocks[0];
+    return window.apdf.act("execute_transaction", {
+      base_revision: blocks.revision,
+      commands: [
+        {
+          command: "replace_block",
+          target: first.id,
+          block: { block: "heading", level: 1, content: [{ inline: "run", text: "Updated Title Before Rebase" }] },
+        },
+      ],
+    });
+  });
+
+  await page.click("#refreshDraft");
+  const staleLabel = `${staleProposal.proposal.id.counter}:${staleProposal.proposal.id.actor}`;
+  // Default Accept button must remain disabled on stale proposals!
+  assert.equal(
+    await page.getByRole("button", { name: `Accept proposal ${staleLabel}` }).isDisabled(),
+    true,
+    "Default Accept must stay disabled for stale proposals",
+  );
+  // Click explicit Re-preview button, check disjoint badge, then Accept re-previewed
+  await page.getByRole("button", { name: `Re-preview ${staleLabel} against current revision` }).click();
+  await page.waitForSelector(".rebaseBadge.disjoint");
+  await page.getByRole("button", { name: `Accept re-previewed ${staleLabel}` }).click();
+
+  const rebasedTexts = await page.evaluate(() =>
+    window.apdf.act("get_blocks").blocks.map((b) => b.text).join("\n"),
+  );
+  assert.ok(rebasedTexts.includes("Updated Title Before Rebase"), "Disjoint human edit preserved");
+  assert.ok(rebasedTexts.includes("REBASED_FINAL_PARAGRAPH"), "Explicitly re-previewed proposal applied");
+
+  // --- Governance Policy check inside Live Sync & Governance drawer ---
+  await page.click("#liveSyncSection summary");
+  await page.selectOption("#policyRoleSelect", "research_agent");
+  await page.selectOption("#policyActionSelect", "propose_transaction");
+  await page.click("#policyCheckBtn");
+  assert.equal(await page.locator("#policyVerdict").getAttribute("data-allowed"), "false");
+
+  await page.selectOption("#policyRoleSelect", "drafting_agent");
+  await page.click("#policyCheckBtn");
+  assert.equal(await page.locator("#policyVerdict").getAttribute("data-allowed"), "true");
+
+  console.log("PASS test-collab.mjs (selective hunks + stale rebase + anchored comments + policy + light/dark UI)");
 } finally {
   await browser?.close();
   server.close();

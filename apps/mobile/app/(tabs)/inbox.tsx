@@ -11,13 +11,20 @@ export default function InboxScreen() {
   const { palette } = useTheme();
   const { client, proposals, activeDoc, refreshState } = useEngine();
 
-  const handleAccept = async (proposal: ProposalView, selectedCommands?: number[]) => {
-    const res = await client.acceptProposal(proposal.id, selectedCommands);
+  const handleAccept = async (
+    proposal: ProposalView,
+    selectedCommands?: number[],
+    rebasedRevision?: unknown,
+  ) => {
+    const res = await client.acceptProposal(proposal.id, selectedCommands, rebasedRevision);
     if (typeof res.error === "string") {
       Alert.alert("Could not accept proposal", res.error);
     }
     await refreshState();
   };
+
+  const handleRepreviewStale = (proposal: ProposalView) =>
+    client.repreviewStaleProposal(proposal.id);
 
   const handleReject = async (proposal: ProposalView, reason: string) => {
     const res = await client.rejectProposal(proposal.id, reason);
@@ -58,6 +65,7 @@ export default function InboxScreen() {
             proposal={proposal}
             onAccept={handleAccept}
             onReject={handleReject}
+            onRepreviewStale={handleRepreviewStale}
           />
         ))
       )}

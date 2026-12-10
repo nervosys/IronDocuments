@@ -720,6 +720,11 @@ The cross-platform mobile architecture using **Expo Go** (Tier 1 zero-eject loca
 - [x] Selective hunk proposal acceptance (`proposal::accept_subset`, Reader `accept_proposal.selected_commands`, Web Reader & Mobile hunk checkboxes, atomic undo).
 - [x] Expo Go cross-platform mobile application (`apps/mobile/`, Expo SDK 52, Expo Router v4, Tier 1 `WasmWebViewTransport`, Tier 1B `CompanionBridgeTransport`, Tier 2 `RustNativeTurboTransport`, schema-1 `MobileRecoveryStore`, Office Light/Dark WCAG AA palette parity with `theme.rs`, Home/Gallery/Review/Threads/Settings/Studio/Template/Export screens, automated Playwright WASM bridge verification).
 
+**Phase 2 + Phase 3 + Phase 4 Governance shipped (2026-12-10):**
+- [x] Explicit human-assisted stale proposal re-preview & rebase (`proposal::repreview_stale`, `proposal::accept_repreviewed`, Reader `repreview_stale_proposal` & `accept_proposal.rebased_revision`, MCP `repreview_stale_proposal`, Web Reader & Expo Go stale re-preview UI — never silently rebasing).
+- [x] Multi-agent scoped governance (`src/policy.rs`, `WorkspacePolicy`, roles `viewer`/`reviewer`/`research_agent`/`drafting_agent`/`formatting_agent`, section/sheet/command scoping enforced in `Editor::execute_with_policy` / `propose_with_policy`, CLI `irondoc policy`, MCP & Reader `evaluate_policy`, NS-ONTO-001).
+- [x] Live `adf-sync/v1` RFC 6455 WebSocket + HTTP LAN relay (`src/relay.rs`, `SyncHub`, `RelayServer`, CLI `irondoc serve`, token-gated LAN pairing, ephemeral TTL `PresenceFrame` broadcast isolated from durable `.adf`, and remote `CancelToken` agent kill-switch + Web Reader `collab-sync.js` & Mobile `PresencePill.tsx`).
+
 ## Competitive pointer (2026-11-06)
 
 The Craft apps comparison and the "beat them" gates (P0 to P11, each tied to a stage above) are in

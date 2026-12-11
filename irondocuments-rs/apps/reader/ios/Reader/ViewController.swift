@@ -33,6 +33,13 @@ final class ViewController: UIViewController {
     private let status = UILabel()
     private let search = UITextField()
 
+    /// The page on screen, 1-based. The runtime has no read-only "current page"
+    /// query, and asking `goto_page` for page 1 to learn it *moves* there, which
+    /// pinned every turn to page 2 or 1 (found and fixed on Android first). So
+    /// the page is tracked here and resynced from what `goto_page` answers,
+    /// since it clamps to the document.
+    private var currentPage = 1
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = ReaderPalette.window
@@ -120,8 +127,8 @@ final class ViewController: UIViewController {
     @objc private func zoomOut() { page.zoom = max(page.zoom / 1.25, 0.1) }
 
     private func turn(_ delta: Int) {
-        let current = Reader.execute("goto_page", ["page": 1])["page"] as? Int ?? 1
-        Reader.execute("goto_page", ["page": current + delta])
+        let target = max(currentPage + delta, 1)
+        currentPage = Reader.execute("goto_page", ["page": target])["page"] as? Int ?? currentPage
         page.setNeedsDisplay()
     }
 
@@ -210,6 +217,7 @@ extension ViewController: UIDocumentPickerDelegate {
             return
         }
         let info = Reader.open(data)
+        currentPage = 1
         status.text = (info["ok"] as? Bool == true)
             ? "\(info["title"] as? String ?? "Untitled") — \(info["format"] as? String ?? "?"), \(info["pages"] as? Int ?? 0) page(s)"
             : "Could not open: \(info["error"] as? String ?? "unknown error")"

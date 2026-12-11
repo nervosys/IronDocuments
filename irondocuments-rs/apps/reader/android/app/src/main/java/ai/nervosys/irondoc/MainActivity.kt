@@ -137,6 +137,26 @@ class MainActivity : Activity() {
             val count = recovery.optJSONArray("recoveries")?.length() ?: 0
             if (count > 0) status.text = "$count recovery checkpoint(s) available. Tap Recover."
         }
+        // The manifest offers to open PDFs and text shared from other apps, so
+        // the file such a launch carries has to be read; this once ignored it
+        // and opened to an empty reader. Only on a fresh start: a recreated
+        // activity (rotation) still holds its launch intent, and the session
+        // already has that document open.
+        if (savedInstanceState == null) openViewIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openViewIntent(intent)
+    }
+
+    private fun openViewIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (stillOpening()) return
+        if (Reader.isDirty()) { status.text = "Save current changes before opening another document."; return }
+        openUri(uri)
     }
 
     private fun button(label: String, description: String? = null, onClick: () -> Unit) =
@@ -169,7 +189,10 @@ class MainActivity : Activity() {
         super.onActivityResult(request, result, data)
         if (request != openDocument || result != RESULT_OK) return
         val uri: Uri = data?.data ?: return
+        openUri(uri)
+    }
 
+    private fun openUri(uri: Uri) {
         opening = true
         status.text = "Opening…"
         openExecutor.execute {

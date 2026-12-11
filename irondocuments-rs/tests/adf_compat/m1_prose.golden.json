@@ -1,0 +1,3 @@
+{
+ "cli:markdown": "# Compatibility fixture\n\nFirst paragraph.\n\nSecond paragraph, to be replaced.\n\nThird paragraph, to be deleted.\n\n"
+}

@@ -1,0 +1,228 @@
+{
+ "m10_keyed.adf": {
+  "commit": "e090849",
+  "era": "m10_keyed",
+  "keys": [
+   "blocks"
+  ],
+  "minor": 10
+ },
+ "m11_proposal.adf": {
+  "cli": {
+   "proposals": [
+    "proposals",
+    "list"
+   ]
+  },
+  "commit": "b0caef3",
+  "era": "m11_proposal",
+  "keys": [
+   "blocks",
+   "cli:proposals"
+  ],
+  "minor": 11
+ },
+ "m12_undo_unit.adf": {
+  "commit": "79d5afd",
+  "era": "m12_undo_unit",
+  "keys": [
+   "blocks"
+  ],
+  "minor": 12
+ },
+ "m13_compacted.adf": {
+  "commit": "578ba01",
+  "era": "m13_compacted",
+  "keys": [
+   "blocks"
+  ],
+  "minor": 13
+ },
+ "m14_sheets.adf": {
+  "commit": "ddb5d56",
+  "era": "m14_sheets",
+  "keys": [
+   "workbook"
+  ],
+  "minor": 14
+ },
+ "m15_styles.adf": {
+  "commit": "9f379c3",
+  "era": "m15_styles",
+  "keys": [
+   "workbook"
+  ],
+  "minor": 15
+ },
+ "m16_slides.adf": {
+  "commit": "eece165",
+  "era": "m16_slides",
+  "keys": [
+   "sections"
+  ],
+  "minor": 16,
+  "slides": [
+   {
+    "id": 0,
+    "notes": "",
+    "title": "Quarterly Review"
+   },
+   {
+    "id": 2,
+    "notes": "Notes set in minor 16",
+    "title": "Added in minor 16"
+   },
+   {
+    "id": 1,
+    "notes": "Mention the lambda tolerance.",
+    "title": "Retitled in minor 16"
+   }
+  ]
+ },
+ "m17_sheet_layout.adf": {
+  "commit": "9d94ea8",
+  "era": "m17_sheet_layout",
+  "keys": [
+   "workbook"
+  ],
+  "minor": 17
+ },
+ "m18_frames.adf": {
+  "commit": "daf8f4d",
+  "era": "m18_frames",
+  "keys": [
+   "sections"
+  ],
+  "minor": 18
+ },
+ "m19_notebook.adf": {
+  "cli": {
+   "proposals": [
+    "proposals",
+    "list"
+   ]
+  },
+  "commit": "7b3cd1a",
+  "era": "m19_notebook",
+  "keys": [
+   "notebook",
+   "sections",
+   "cli:proposals"
+  ],
+  "minor": 19
+ },
+ "m1_prose.adf": {
+  "cli": {
+   "markdown": [
+    "markdown"
+   ]
+  },
+  "commit": "5ab6c86",
+  "era": "m1_prose",
+  "keys": [
+   "cli:markdown"
+  ],
+  "minor": 1
+ },
+ "m20_pdf_annotations.adf": {
+  "cli": {
+   "proposals": [
+    "proposals",
+    "list"
+   ]
+  },
+  "commit": "7b3cd1a",
+  "era": "m20_pdf_annotations",
+  "keys": [
+   "pdf_annotations",
+   "cli:proposals"
+  ],
+  "minor": 20
+ },
+ "m21_comments.adf": {
+  "cli": {
+   "comments": [
+    "comments",
+    "list"
+   ]
+  },
+  "commit": "4f36bc5",
+  "era": "m21_comments",
+  "keys": [
+   "blocks",
+   "cli:comments"
+  ],
+  "minor": 21
+ },
+ "m2_workbook.adf": {
+  "cli": {
+   "sheet": [
+    "sheet",
+    "--format",
+    "json"
+   ]
+  },
+  "commit": "83b405a",
+  "era": "m2_workbook",
+  "keys": [
+   "cli:sheet"
+  ],
+  "minor": 2
+ },
+ "m4_prose.adf": {
+  "commit": "758871d",
+  "era": "m4_prose",
+  "keys": [
+   "blocks"
+  ],
+  "minor": 4
+ },
+ "m4_workbook.adf": {
+  "commit": "758871d",
+  "era": "m4_workbook",
+  "keys": [
+   "workbook"
+  ],
+  "minor": 4
+ },
+ "m5_structure.adf": {
+  "commit": "7123d5c",
+  "era": "m5_structure",
+  "keys": [
+   "workbook"
+  ],
+  "minor": 5
+ },
+ "m6_delete_undo.adf": {
+  "commit": "10e37f1",
+  "era": "m6_delete_undo",
+  "keys": [
+   "workbook"
+  ],
+  "minor": 6
+ },
+ "m7_frozen_undo.adf": {
+  "commit": "c21066a",
+  "era": "m7_frozen_undo",
+  "keys": [
+   "workbook"
+  ],
+  "minor": 7
+ },
+ "m8_merge.adf": {
+  "commit": "86a30af",
+  "era": "m8_merge",
+  "keys": [
+   "workbook"
+  ],
+  "minor": 8
+ },
+ "m9_sections.adf": {
+  "commit": "17d8e9c",
+  "era": "m9_sections",
+  "keys": [
+   "sections"
+  ],
+  "minor": 9
+ }
+}

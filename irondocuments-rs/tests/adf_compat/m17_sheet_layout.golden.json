@@ -1,0 +1,600 @@
+{
+ "sheet": {
+  "sheets": [
+   {
+    "hidden": true,
+    "name": "Second"
+   },
+   {
+    "cells": [
+     {
+      "column": 0,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "Label"
+      }
+     },
+     {
+      "column": 1,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "Value"
+      }
+     },
+     {
+      "column": 0,
+      "row": 1,
+      "value": {
+       "type": "text",
+       "value": "Formula"
+      }
+     },
+     {
+      "column": 1,
+      "formula": "1+2",
+      "row": 1,
+      "value": {
+       "type": "number",
+       "value": 3.0
+      }
+     },
+     {
+      "column": 0,
+      "row": 2,
+      "value": {
+       "type": "text",
+       "value": "Merged across"
+      }
+     },
+     {
+      "column": 0,
+      "row": 3,
+      "value": {
+       "type": "text",
+       "value": "Date"
+      }
+     },
+     {
+      "column": 1,
+      "number_format": "yyyy\\-mm\\-dd",
+      "row": 3,
+      "value": {
+       "type": "number",
+       "value": 45351.0
+      }
+     },
+     {
+      "column": 0,
+      "row": 4,
+      "value": {
+       "type": "text",
+       "value": "Currency"
+      }
+     },
+     {
+      "column": 1,
+      "number_format": "\"$\"#,##0.00",
+      "row": 4,
+      "value": {
+       "type": "number",
+       "value": 1234.5
+      }
+     },
+     {
+      "column": 0,
+      "row": 5,
+      "value": {
+       "type": "text",
+       "value": "Percent"
+      }
+     },
+     {
+      "column": 1,
+      "number_format": "0.0%",
+      "row": 5,
+      "value": {
+       "type": "number",
+       "value": 0.075
+      }
+     },
+     {
+      "column": 0,
+      "row": 6,
+      "value": {
+       "type": "text",
+       "value": "Scientific"
+      }
+     },
+     {
+      "column": 1,
+      "number_format": "0.00E+00",
+      "row": 6,
+      "value": {
+       "type": "number",
+       "value": 12345678.0
+      }
+     },
+     {
+      "column": 0,
+      "row": 7,
+      "value": {
+       "type": "text",
+       "value": "Two lines"
+      }
+     },
+     {
+      "column": 1,
+      "row": 7,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": true
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "auto",
+        "pattern": 0
+       },
+       "font": {
+        "bold": false,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "first\r\nsecond"
+      }
+     },
+     {
+      "column": 0,
+      "row": 8,
+      "value": {
+       "type": "text",
+       "value": "Error"
+      }
+     },
+     {
+      "column": 1,
+      "formula": "1/0",
+      "row": 8,
+      "value": {
+       "type": "error",
+       "value": "div0"
+      }
+     },
+     {
+      "column": 0,
+      "row": 9,
+      "value": {
+       "type": "text",
+       "value": "Boolean"
+      }
+     },
+     {
+      "column": 1,
+      "formula": "TRUE",
+      "row": 9,
+      "value": {
+       "type": "bool",
+       "value": true
+      }
+     },
+     {
+      "column": 0,
+      "row": 10,
+      "value": {
+       "type": "text",
+       "value": "Link"
+      }
+     },
+     {
+      "column": 1,
+      "href": "https://example.invalid/cell",
+      "row": 10,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "auto",
+        "pattern": 0
+       },
+       "font": {
+        "bold": false,
+        "color": {
+         "rgb": "#0563C1",
+         "theme": 10,
+         "tint": 0
+        },
+        "italic": false,
+        "name": "Calibri",
+        "script": "baseline",
+        "size": 1100,
+        "strike": false,
+        "underline": "single"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "the link"
+      }
+     }
+    ],
+    "column_widths": [
+     24.5,
+     9.0
+    ],
+    "merges": [
+     {
+      "first_column": 0,
+      "first_row": 2,
+      "last_column": 1,
+      "last_row": 2
+     }
+    ],
+    "name": "Cells",
+    "row_heights": [
+     0.0,
+     0.0,
+     30.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     30.0
+    ]
+   }
+  ]
+ },
+ "workbook": {
+  "sheets": [
+   {
+    "hidden": true,
+    "name": "Second"
+   },
+   {
+    "cells": [
+     {
+      "column": 0,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "Label"
+      }
+     },
+     {
+      "column": 1,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "Value"
+      }
+     },
+     {
+      "column": 0,
+      "row": 1,
+      "value": {
+       "type": "text",
+       "value": "Formula"
+      }
+     },
+     {
+      "column": 1,
+      "formula": "1+2",
+      "row": 1,
+      "value": {
+       "type": "number",
+       "value": 3.0
+      }
+     },
+     {
+      "column": 0,
+      "row": 2,
+      "value": {
+       "type": "text",
+       "value": "Merged across"
+      }
+     },
+     {
+      "column": 0,
+      "row": 3,
+      "value": {
+       "type": "text",
+       "value": "Date"
+      }
+     },
+     {
+      "column": 1,
+      "number_format": "yyyy\\-mm\\-dd",
+      "row": 3,
+      "value": {
+       "type": "number",
+       "value": 45351.0
+      }
+     },
+     {
+      "column": 0,
+      "row": 4,
+      "value": {
+       "type": "text",
+       "value": "Currency"
+      }
+     },
+     {
+      "column": 1,
+      "number_format": "\"$\"#,##0.00",
+      "row": 4,
+      "value": {
+       "type": "number",
+       "value": 1234.5
+      }
+     },
+     {
+      "column": 0,
+      "row": 5,
+      "value": {
+       "type": "text",
+       "value": "Percent"
+      }
+     },
+     {
+      "column": 1,
+      "number_format": "0.0%",
+      "row": 5,
+      "value": {
+       "type": "number",
+       "value": 0.075
+      }
+     },
+     {
+      "column": 0,
+      "row": 6,
+      "value": {
+       "type": "text",
+       "value": "Scientific"
+      }
+     },
+     {
+      "column": 1,
+      "number_format": "0.00E+00",
+      "row": 6,
+      "value": {
+       "type": "number",
+       "value": 12345678.0
+      }
+     },
+     {
+      "column": 0,
+      "row": 7,
+      "value": {
+       "type": "text",
+       "value": "Two lines"
+      }
+     },
+     {
+      "column": 1,
+      "row": 7,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": true
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "auto",
+        "pattern": 0
+       },
+       "font": {
+        "bold": false,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "first\r\nsecond"
+      }
+     },
+     {
+      "column": 0,
+      "row": 8,
+      "value": {
+       "type": "text",
+       "value": "Error"
+      }
+     },
+     {
+      "column": 1,
+      "formula": "1/0",
+      "row": 8,
+      "value": {
+       "type": "error",
+       "value": "div0"
+      }
+     },
+     {
+      "column": 0,
+      "row": 9,
+      "value": {
+       "type": "text",
+       "value": "Boolean"
+      }
+     },
+     {
+      "column": 1,
+      "formula": "TRUE",
+      "row": 9,
+      "value": {
+       "type": "bool",
+       "value": true
+      }
+     },
+     {
+      "column": 0,
+      "row": 10,
+      "value": {
+       "type": "text",
+       "value": "Link"
+      }
+     },
+     {
+      "column": 1,
+      "href": "https://example.invalid/cell",
+      "row": 10,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "auto",
+        "pattern": 0
+       },
+       "font": {
+        "bold": false,
+        "color": {
+         "rgb": "#0563C1",
+         "theme": 10,
+         "tint": 0
+        },
+        "italic": false,
+        "name": "Calibri",
+        "script": "baseline",
+        "size": 1100,
+        "strike": false,
+        "underline": "single"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "the link"
+      }
+     }
+    ],
+    "column_widths": [
+     24.5,
+     9.0
+    ],
+    "merges": [
+     {
+      "first_column": 0,
+      "first_row": 2,
+      "last_column": 1,
+      "last_row": 2
+     }
+    ],
+    "name": "Cells",
+    "row_heights": [
+     0.0,
+     0.0,
+     30.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     30.0
+    ]
+   }
+  ]
+ }
+}

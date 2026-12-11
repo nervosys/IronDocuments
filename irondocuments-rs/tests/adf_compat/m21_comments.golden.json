@@ -1,0 +1,146 @@
+{
+ "blocks": [
+  [
+   {
+    "actor": 1,
+    "counter": 1
+   },
+   {
+    "block": "heading",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Compatibility fixture"
+     }
+    ],
+    "level": 1
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 2
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "First paragraph."
+     }
+    ]
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 3
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Second paragraph, to be replaced."
+     }
+    ]
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 4
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Third paragraph, to be deleted."
+     }
+    ]
+   }
+  ]
+ ],
+ "cli:comments": {
+  "comments": [
+   {
+    "anchor": {
+     "anchor_kind": "block",
+     "node": {
+      "actor": 1,
+      "counter": 3
+     }
+    },
+    "id": {
+     "actor": 1,
+     "counter": 5
+    },
+    "messages": [
+     {
+      "author": 1,
+      "author_name": "user",
+      "body": "Is this still true? @reviewer",
+      "id": {
+       "actor": 1,
+       "counter": 5
+      },
+      "is_agent": false,
+      "mentions": [
+       "reviewer"
+      ],
+      "timestamp": 1797013560656
+     },
+     {
+      "author": 1,
+      "author_name": "user",
+      "body": "Yes, checked in minor 21.",
+      "id": {
+       "actor": 1,
+       "counter": 6
+      },
+      "is_agent": false,
+      "timestamp": 1797013561048
+     }
+    ],
+    "resolved_at": 1797013561214,
+    "resolved_by": 1,
+    "status": "resolved"
+   }
+  ],
+  "comments_revision": [
+   171,
+   88,
+   159,
+   197,
+   88,
+   215,
+   23,
+   68,
+   173,
+   68,
+   129,
+   96,
+   209,
+   187,
+   220,
+   82,
+   144,
+   94,
+   92,
+   145,
+   174,
+   125,
+   109,
+   163,
+   0,
+   57,
+   95,
+   199,
+   229,
+   171,
+   135,
+   183
+  ]
+ }
+}

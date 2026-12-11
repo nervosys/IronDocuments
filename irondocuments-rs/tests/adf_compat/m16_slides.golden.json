@@ -1,0 +1,92 @@
+{
+ "sections": [
+  {
+   "blocks": [
+    [
+     {
+      "actor": 1,
+      "counter": 1
+     },
+     {
+      "block": "list",
+      "items": [
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "EMEA grew 8 percent"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "APAC grew 17 percent"
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "R&D margin \u00c2\u00b10.5"
+           }
+          ]
+         }
+        ]
+       }
+      ],
+      "ordered": false,
+      "start": 1
+     }
+    ]
+   ],
+   "section": 0
+  },
+  {
+   "blocks": [
+    [
+     {
+      "actor": 1,
+      "counter": 2
+     },
+     {
+      "block": "list",
+      "items": [
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "Growth expected to continue"
+           }
+          ]
+         }
+        ]
+       }
+      ],
+      "ordered": false,
+      "start": 1
+     }
+    ]
+   ],
+   "section": 1
+  }
+ ]
+}

@@ -1,0 +1,65 @@
+{
+ "blocks": [
+  [
+   {
+    "actor": 1,
+    "counter": 1
+   },
+   {
+    "block": "heading",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Compatibility fixture"
+     }
+    ],
+    "level": 1
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 2
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "First paragraph."
+     }
+    ]
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 3
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "First edit."
+     }
+    ]
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 4
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Second edit."
+     }
+    ]
+   }
+  ]
+ ]
+}

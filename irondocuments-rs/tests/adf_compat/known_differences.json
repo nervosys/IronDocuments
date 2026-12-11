@@ -1,0 +1,18 @@
+{
+ "m16_slides.adf": [
+  {
+   "path": ".sections[0].blocks[0][1].items[2].blocks[0].content[0].text",
+   "then": "R&D margin Â±0.5",
+   "now": "R&D margin ±0.5",
+   "why": "A reader fix, not a format change. The file stores the text once, correctly, as UTF-8 C2 B1 ('±'). The eece165 `state` command misdecoded it as 'Â±', while that same build's `markdown` command printed '±' from the same file. Today's code reads what the file holds."
+  }
+ ],
+ "m18_frames.adf": [
+  {
+   "path": ".sections[0].blocks[0][1].items[2].blocks[0].content[0].text",
+   "then": "R&D margin Â±0.5",
+   "now": "R&D margin ±0.5",
+   "why": "The same reader fix as m16_slides.adf: the file stores '±' correctly and the daf8f4d `state` command misdecoded it."
+  }
+ ]
+}

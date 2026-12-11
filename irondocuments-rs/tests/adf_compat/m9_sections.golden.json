@@ -1,0 +1,154 @@
+{
+ "sections": [
+  {
+   "blocks": [
+    [
+     {
+      "actor": 1,
+      "counter": 1
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Alpha one."
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "actor": 1,
+      "counter": 2
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Beta one."
+       }
+      ]
+     }
+    ]
+   ],
+   "section": 0
+  },
+  {
+   "blocks": [
+    [
+     {
+      "actor": 1,
+      "counter": 3
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Alpha two, revised in minor 9."
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "actor": 1,
+      "counter": 4
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Beta two."
+       }
+      ]
+     }
+    ]
+   ],
+   "section": 1
+  },
+  {
+   "blocks": [
+    [
+     {
+      "actor": 2,
+      "counter": 9
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Intro three."
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "actor": 1,
+      "counter": 5
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Alpha three."
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "actor": 1,
+      "counter": 6
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Beta three."
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "actor": 1,
+      "counter": 7
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Gamma three."
+       }
+      ]
+     }
+    ],
+    [
+     {
+      "actor": 2,
+      "counter": 10
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Delta three."
+       }
+      ]
+     }
+    ]
+   ],
+   "section": 2
+  }
+ ]
+}

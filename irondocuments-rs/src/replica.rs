@@ -136,6 +136,14 @@ pub fn local() -> Result<u64, String> {
     load_or_mint(&dir.join("replica"))
 }
 
+/// A browser has no local state folder or environment: its page keeps the
+/// replica in `localStorage` and hands it to the reader. Anything asking for
+/// it here is refused, never given replica 0.
+#[cfg(target_arch = "wasm32")]
+pub fn local() -> Result<u64, String> {
+    Err("a browser has no local state folder; the page supplies the replica id".into())
+}
+
 /// The folder the replica file lives in: local and per device, never roaming.
 #[cfg(not(target_arch = "wasm32"))]
 fn state_dir() -> Option<std::path::PathBuf> {

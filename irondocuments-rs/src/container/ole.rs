@@ -32,8 +32,19 @@ impl<'a> Ole2<'a> {
         Ok(Ole2 { inner })
     }
 
-    /// Read a named stream in full.
+    /// Read a named stream in full using the default stream cap.
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>, PdfError> {
+        self.read_with_limits(name, &crate::limits::ResourceLimits::default())
+    }
+
+    /// Read a named stream under caller-configured
+    /// [`ResourceLimits`](crate::limits::ResourceLimits).
+    pub fn read_with_limits(
+        &mut self,
+        name: &str,
+        limits: &crate::limits::ResourceLimits,
+    ) -> Result<Vec<u8>, PdfError> {
+        let cap = limits.max_ole_stream_bytes.min(MAX_STREAM_BYTES);
         let stream = self
             .inner
             .open_stream(name)
@@ -41,13 +52,13 @@ impl<'a> Ole2<'a> {
 
         let mut bytes = Vec::new();
         let read = stream
-            .take(MAX_STREAM_BYTES + 1)
+            .take(cap.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|e| PdfError::Malformed(format!("unreadable stream {name}: {e}")))?
             as u64;
-        if read > MAX_STREAM_BYTES {
+        if read > cap {
             return Err(PdfError::ResourceLimit(format!(
-                "{name} stream exceeds {MAX_STREAM_BYTES} bytes"
+                "{name} stream exceeds {cap} bytes"
             )));
         }
         Ok(bytes)

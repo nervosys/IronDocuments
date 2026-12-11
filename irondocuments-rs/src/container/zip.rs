@@ -70,14 +70,28 @@ pub struct ZipArchive<'a> {
 }
 
 impl<'a> ZipArchive<'a> {
-    /// Index an archive's central directory.
+    /// Index an archive's central directory using the default safety limits.
     pub fn open(data: &'a [u8]) -> Result<Self, PdfError> {
+        Self::open_with_limits(data, &crate::limits::ResourceLimits::default())
+    }
+
+    /// Index an archive's central directory while enforcing caller-supplied
+    /// [`ResourceLimits`](crate::limits::ResourceLimits) (`max_zip_entries`,
+    /// `max_zip_entry_bytes`, `max_zip_uncompressed_bytes`).
+    pub fn open_with_limits(
+        data: &'a [u8],
+        limits: &crate::limits::ResourceLimits,
+    ) -> Result<Self, PdfError> {
+        let max_entries = limits.max_zip_entries.min(MAX_ENTRIES);
+        let max_entry_bytes = limits.max_zip_entry_bytes.min(MAX_ENTRY_SIZE);
+        let max_total = limits.max_zip_uncompressed_bytes.min(MAX_TOTAL_SIZE);
+
         let eocd = find_eocd(data)?;
         let (cd_offset, cd_entries) = central_directory_location(data, eocd)?;
 
-        if cd_entries > MAX_ENTRIES {
+        if cd_entries > max_entries {
             return Err(PdfError::ResourceLimit(format!(
-                "zip has {cd_entries} entries (limit {MAX_ENTRIES})"
+                "zip has {cd_entries} entries (limit {max_entries})"
             )));
         }
 
@@ -87,11 +101,17 @@ impl<'a> ZipArchive<'a> {
 
         for _ in 0..cd_entries {
             let (entry, next) = parse_central_record(data, pos)?;
+            if entry.uncompressed_size as usize > max_entry_bytes {
+                return Err(PdfError::ResourceLimit(format!(
+                    "zip member {} is {} bytes (limit {max_entry_bytes})",
+                    entry.name, entry.uncompressed_size
+                )));
+            }
             total_uncompressed = total_uncompressed.saturating_add(entry.uncompressed_size);
-            if total_uncompressed > MAX_TOTAL_SIZE {
-                return Err(PdfError::ResourceLimit(
-                    "zip uncompressed size exceeds limit".into(),
-                ));
+            if total_uncompressed > max_total {
+                return Err(PdfError::ResourceLimit(format!(
+                    "zip uncompressed size {total_uncompressed} bytes exceeds limit {max_total} bytes"
+                )));
             }
             entries.push(entry);
             pos = next;
@@ -143,11 +163,22 @@ impl<'a> ZipArchive<'a> {
         self.find(name).and_then(|e| self.read_entry(e).ok())
     }
 
-    /// Read and decompress a specific member.
+    /// Read and decompress a specific member using the default per-entry cap.
     pub fn read_entry(&self, entry: &ZipEntry) -> Result<Vec<u8>, PdfError> {
-        if entry.uncompressed_size as usize > MAX_ENTRY_SIZE {
+        self.read_entry_with_limits(entry, &crate::limits::ResourceLimits::default())
+    }
+
+    /// Read and decompress a specific member under caller-configured
+    /// [`ResourceLimits`](crate::limits::ResourceLimits).
+    pub fn read_entry_with_limits(
+        &self,
+        entry: &ZipEntry,
+        limits: &crate::limits::ResourceLimits,
+    ) -> Result<Vec<u8>, PdfError> {
+        let max_entry = limits.max_zip_entry_bytes.min(MAX_ENTRY_SIZE);
+        if entry.uncompressed_size as usize > max_entry {
             return Err(PdfError::ResourceLimit(format!(
-                "zip member {} is {} bytes (limit {MAX_ENTRY_SIZE})",
+                "zip member {} is {} bytes (limit {max_entry})",
                 entry.name, entry.uncompressed_size
             )));
         }
@@ -162,15 +193,23 @@ impl<'a> ZipArchive<'a> {
         let raw = &self.data[start..end];
 
         let out = match entry.method {
-            METHOD_STORE => raw.to_vec(),
+            METHOD_STORE => {
+                if raw.len() > max_entry {
+                    return Err(PdfError::ResourceLimit(format!(
+                        "zip member {} exceeds limit {max_entry} bytes",
+                        entry.name
+                    )));
+                }
+                raw.to_vec()
+            }
             METHOD_DEFLATE => {
                 // A ZIP deflate member is a bare DEFLATE stream (no zlib header).
                 // Cap at the declared size when we have one, so a lying header
                 // cannot make us allocate without bound.
                 let limit = if entry.uncompressed_size > 0 {
-                    (entry.uncompressed_size as usize).min(MAX_ENTRY_SIZE)
+                    (entry.uncompressed_size as usize).min(max_entry)
                 } else {
-                    MAX_ENTRY_SIZE
+                    max_entry
                 };
                 miniz_oxide::inflate::decompress_to_vec_with_limit(raw, limit).map_err(|e| {
                     PdfError::DecompressError(format!("zip member {}: {:?}", entry.name, e.status))

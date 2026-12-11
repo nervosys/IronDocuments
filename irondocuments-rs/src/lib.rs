@@ -9,6 +9,7 @@
 
 pub mod adf;
 pub mod agent_ops;
+pub mod automation;
 pub mod calc;
 pub mod cell_style;
 pub mod command;
@@ -31,6 +32,7 @@ pub mod history;
 pub mod id;
 pub mod image;
 pub mod layout;
+pub mod limits;
 #[cfg(feature = "cli")]
 pub mod mcp;
 pub mod notebook;
@@ -1421,6 +1423,18 @@ fn build_ontology_inner() -> serde_json::Value {
                     { "name": "--format", "type": "enum", "values": ["json", "text"], "default": "json", "description": "Output format" }
                 ],
                 "examples": ["irondoc links report.docx", "irondoc links budget.xlsx --format json"]
+            },
+            {
+                "name": "automate",
+                "description": "Run a versioned (1.0) capability-confined plugin/automation request against a document, enforcing NS-ONTO-001 manifest confinement, WorkspacePolicy governance, per-operation ResourceLimits, and bounded audit logging.",
+                "usage": "irondoc automate <FILE> --manifest <JSON> --request <JSON> [--output <ADF>]",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to any supported document" },
+                    { "name": "--manifest", "type": "string", "required": true, "description": "Path to a versioned PluginManifest JSON file" },
+                    { "name": "--request", "type": "string", "required": true, "description": "Path to an AutomationRequest JSON file" },
+                    { "name": "--output", "type": "string", "required": false, "description": "Explicit native ADF output path required when the automation action mutates the document" }
+                ],
+                "examples": ["irondoc automate brief.adf --manifest plugin.json --request req.json --output revised.adf"]
             },
             {
                 "name": "mcp",

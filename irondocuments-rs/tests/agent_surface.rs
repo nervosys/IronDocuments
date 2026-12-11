@@ -143,6 +143,7 @@ fn every_command_either_reads_any_document_or_says_it_is_pdf_only() {
                 | "merge"
                 | "comments"
                 | "policy"
+                | "automate"
                 | "serve"
                 | "describe"
                 | "info"

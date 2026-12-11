@@ -116,6 +116,7 @@ pub fn tool_defs() -> Vec<Value> {
         json!({"name":"resolve_comment","description":"Resolve or reopen an existing anchored comment thread without changing content revision, writing native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"thread":{"type":"object","description":"Thread id {counter, actor} from list_comments","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]},"resolved":{"type":"boolean","description":"True to resolve the thread, false to reopen it (default true)"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["thread","output"])}),
         json!({"name":"repreview_stale_proposal","description":"Re-preview an open (typically stale) proposal against the current revision, reporting whether intervening edits are disjoint and returning a fresh before/after diff without mutating the document.","inputSchema":path_schema(json!({"proposal":{"type":"object","description":"Proposal id {counter, actor} from list_proposals","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]}}),&["proposal"])}),
         json!({"name":"evaluate_policy","description":"Evaluate a multi-agent WorkspacePolicy role and scope verdict for an actor and action (NS-ONTO-001 governance). Read-only.","inputSchema":{"type":"object","properties":{"action":{"type":"string","description":"Action name (e.g. read, add_comment, propose_transaction, accept_proposal, execute_transaction)"},"role":{"type":"string","description":"Role: viewer | reviewer | research_agent | drafting_agent | formatting_agent"},"actor_id":{"type":"integer","description":"Actor ID (default 2)"},"is_agent":{"type":"boolean","description":"Whether the actor is an agent (default true)"},"policy":{"type":"object","description":"Optional full WorkspacePolicy JSON overriding role defaults"}},"required":["action"]}}),
+        json!({"name":"run_automation","description":"Execute a versioned (1.0) capability-confined plugin/automation request against a document, enforcing NS-ONTO-001 manifest confinement, WorkspacePolicy governance, clamped per-operation ResourceLimits, and bounded audit logging. Imported VBA never executes.","inputSchema":path_schema(json!({"manifest":{"type":"object","description":"Versioned PluginManifest JSON (api_version: \"1.0\", id, version, actor_id, actor_name, role, declared_capabilities, limits?)"},"request":{"type":"object","description":"Versioned AutomationRequest JSON (schema: 1, api_version: \"1.0\", plugin_id, action, timestamp?)"},"policy":{"type":"object","description":"Optional WorkspacePolicy JSON overriding WorkspacePolicy::standard()"},"limits":{"type":"object","description":"Optional host ceiling ResourceLimits JSON overriding ResourceLimits::strict()"},"output":{"type":"string","description":"Explicit confined native ADF output path required when the automation mutates the document"}}),&["manifest","request"])}),
         json!({"name":"list_templates","description":"List built-in agentic document, spreadsheet, presentation, and notebook templates with typed parameter schemas and slot editing guidance. Takes no arguments.","inputSchema":{"type":"object","properties":{},"required":[]}}),
         json!({"name":"create_from_template","description":"Instantiate a built-in template into a new native ADF file at a confined create-only output path, returning live doc_id, schema-3 revision, and addressable slot coordinates for immediate follow-up transactions.","inputSchema":{"type":"object","properties":{"template_id":{"type":"string","description":"Template id returned by list_templates (e.g. exec_brief, tech_spec, meeting_notes, budget_model, kpi_tracker, pitch_deck, research_notebook)"},"output":{"type":"string","description":"New native ADF output path within served roots; must not already exist"},"params":{"type":"object","description":"Optional map of template parameter names to string values","additionalProperties":{"type":"string"}}},"required":["template_id","output"]}}),
         json!({"name":"create_notebook","description":"Create a blank notebook in a new confined ADF output file.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"output":{"type":"string"}},"required":["output"]}}),
@@ -360,6 +361,97 @@ fn run_tool_in(
             is_agent,
         };
         return to_json(&policy.evaluate_action(&actor, action));
+    }
+
+    if name == "run_automation" {
+        let path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("missing required argument: path")?;
+        let manifest_val = args
+            .get("manifest")
+            .ok_or("missing required argument: manifest")?;
+        let request_val = args
+            .get("request")
+            .ok_or("missing required argument: request")?;
+        let manifest: crate::automation::PluginManifest =
+            serde_json::from_value(manifest_val.clone())
+                .map_err(|e| format!("invalid manifest JSON: {e}"))?;
+        let request: crate::automation::AutomationRequest =
+            serde_json::from_value(request_val.clone())
+                .map_err(|e| format!("invalid request JSON: {e}"))?;
+        let policy = match args.get("policy") {
+            Some(v) if !v.is_null() => {
+                serde_json::from_value::<crate::policy::WorkspacePolicy>(v.clone())
+                    .map_err(|e| format!("invalid policy JSON: {e}"))?
+            }
+            _ => crate::policy::WorkspacePolicy::standard(),
+        };
+        let host_limits = match args.get("limits") {
+            Some(v) if !v.is_null() => {
+                serde_json::from_value::<crate::limits::ResourceLimits>(v.clone())
+                    .map_err(|e| format!("invalid limits JSON: {e}"))?
+            }
+            _ => crate::limits::ResourceLimits::strict(),
+        };
+
+        let mut host = crate::automation::AutomationHost::new(policy, host_limits);
+        host.register_plugin(manifest)?;
+
+        let source = sandbox.resolve_read(path)?;
+        let output = args.get("output").and_then(Value::as_str);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut guard = match (output, request.action.mutates_document()) {
+            (Some(dest), true) => {
+                let target = sandbox.resolve_write(dest)?;
+                Some(
+                    crate::file_io::WriteGuard::acquire(&target)
+                        .map_err(|e| format!("cannot lock {dest}: {e}"))?,
+                )
+            }
+            (Some(dest), false) => {
+                let _ = sandbox.resolve_write(dest)?;
+                None
+            }
+            (None, _) => None,
+        };
+
+        let bytes = std::fs::read(&source).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let mut editor =
+            crate::editing::Editor::open_with_limits(&bytes, Some(path), host.host_limits(), None)
+                .map_err(|e| e.to_string())?;
+
+        let response = host.invoke(&mut editor, &request, None);
+        let written_bytes: Option<usize> = if response.mutated {
+            let dest = output.ok_or(
+                "mutating run_automation action requires a confined 'output' path; nothing was written",
+            )?;
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = dest;
+                return Err("filesystem output is unavailable in the browser".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let saved = editor.save(path).map_err(|e| e.to_string())?;
+                let len = saved.len();
+                guard
+                    .take()
+                    .expect("guard acquired for mutating output")
+                    .write_adf(&saved)
+                    .map_err(|e| format!("cannot write {dest}: {e}"))?;
+                Some(len)
+            }
+        } else {
+            None
+        };
+        return to_json(&json!({
+            "response": response,
+            "output": output.filter(|_| written_bytes.is_some()),
+            "bytes": written_bytes,
+            "audit": host.audit_log(),
+        }));
     }
 
     #[cfg(target_arch = "wasm32")]

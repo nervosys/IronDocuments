@@ -808,6 +808,20 @@ enum Commands {
         #[arg(long)]
         agent: bool,
     },
+    /// Run a versioned (1.0) capability-confined plugin/automation request
+    Automate {
+        /// Path to the document
+        file: String,
+        /// Path to a versioned PluginManifest JSON file
+        #[arg(long)]
+        manifest: String,
+        /// Path to an AutomationRequest JSON file
+        #[arg(long)]
+        request: String,
+        /// Explicit native ADF output path when the automation mutates the document
+        #[arg(short, long)]
+        output: Option<String>,
+    },
     /// Serve a native ADF file over an adf-sync/v1 WebSocket + HTTP LAN relay with ephemeral presence
     Serve {
         /// Path to a native ADF file
@@ -1114,6 +1128,12 @@ fn run_cli() {
                 actor_id,
                 agent,
             } => cmd_policy(&role, &action, actor_id, agent),
+            Commands::Automate {
+                file,
+                manifest,
+                request,
+                output,
+            } => cmd_automate(&file, &manifest, &request, output.as_deref()),
             Commands::Serve { file, bind, token } => cmd_serve(&file, &bind, &token),
             Commands::Formats { format } => cmd_formats(&format),
             Commands::Mcp => irondocuments::mcp::serve().map_err(PdfError::from),
@@ -3480,6 +3500,72 @@ fn cmd_new(template: &str, output: &str, raw_params: &[String]) -> Result<(), Pd
             "doc_id": instantiated.doc_id,
             "revision": instantiated.revision,
             "slots": instantiated.slots,
+        }))
+        .map_err(|e| PdfError::ExportError(e.to_string()))?
+    );
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_automate(
+    file: &str,
+    manifest_path: &str,
+    request_path: &str,
+    output: Option<&str>,
+) -> Result<(), PdfError> {
+    let manifest_raw = fs::read_to_string(manifest_path)?;
+    let manifest: irondocuments::automation::PluginManifest =
+        serde_json::from_str(&manifest_raw)
+            .map_err(|e| PdfError::Unsupported(format!("invalid plugin manifest JSON: {e}")))?;
+    let request_raw = fs::read_to_string(request_path)?;
+    let request: irondocuments::automation::AutomationRequest = serde_json::from_str(&request_raw)
+        .map_err(|e| PdfError::Unsupported(format!("invalid automation request JSON: {e}")))?;
+
+    let mut host = irondocuments::automation::AutomationHost::standard();
+    host.register_plugin(manifest)
+        .map_err(PdfError::Unsupported)?;
+
+    let mut guard = match (output, request.action.mutates_document()) {
+        (Some(dest), true) => Some(
+            irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(dest))
+                .map_err(|e| PdfError::ExportError(e.to_string()))?,
+        ),
+        _ => None,
+    };
+
+    let bytes = fs::read(file)?;
+    let mut editor = irondocuments::editing::Editor::open_with_limits(
+        &bytes,
+        Some(file),
+        host.host_limits(),
+        None,
+    )?;
+
+    let response = host.invoke(&mut editor, &request, None);
+    let mut written_bytes: Option<usize> = None;
+    if response.mutated {
+        let Some(dest) = output else {
+            return Err(PdfError::Unsupported(
+                "mutating automation action requires --output <ADF path>; nothing was written"
+                    .into(),
+            ));
+        };
+        let saved = editor.save(file)?;
+        written_bytes = Some(saved.len());
+        guard
+            .take()
+            .expect("guard acquired for mutating output")
+            .write_adf(&saved)
+            .map_err(|e| PdfError::ExportError(format!("cannot write {dest}: {e}")))?;
+    }
+
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "response": response,
+            "output": output.filter(|_| written_bytes.is_some()),
+            "bytes": written_bytes,
+            "audit": host.audit_log(),
         }))
         .map_err(|e| PdfError::ExportError(e.to_string()))?
     );

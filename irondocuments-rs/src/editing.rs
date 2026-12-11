@@ -162,6 +162,23 @@ impl Editor {
         let document = Document::open_with_hint(bytes, hint)?;
         Self::from_document(document)
     }
+    /// Open an editor while enforcing caller-configured
+    /// [`crate::limits::ResourceLimits`] and optional cooperative cancellation.
+    pub fn open_with_limits(
+        bytes: &[u8],
+        hint: Option<&str>,
+        limits: &crate::limits::ResourceLimits,
+        cancel: Option<&command::CancelToken>,
+    ) -> Result<Self, PdfError> {
+        let document = Document::open_with_limits(bytes, hint, limits, cancel)?;
+        Self::from_document(document)
+    }
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+    pub fn workbook(&self) -> Option<&Workbook> {
+        self.workbook.as_ref()
+    }
     pub fn from_document(document: Document) -> Result<Self, PdfError> {
         let log = load_log(document.data(), &document)?;
         let workbook = crate::agent_ops::workbook_of(document.data(), &document).ok();
@@ -517,6 +534,57 @@ impl Editor {
     ) -> Result<ChangeSet, Refusal> {
         policy.evaluate_transaction(&actor, &transaction.commands, false, &self.log)?;
         self.execute(actor, authority, transaction)
+    }
+
+    /// Execute a transaction while enforcing [`crate::limits::ResourceLimits`],
+    /// [`crate::policy::WorkspacePolicy`], and optional cooperative [`command::CancelToken`].
+    pub fn execute_with_limits(
+        &mut self,
+        actor: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+        limits: &crate::limits::ResourceLimits,
+        policy: Option<&crate::policy::WorkspacePolicy>,
+        cancel: Option<&command::CancelToken>,
+    ) -> Result<ChangeSet, Refusal> {
+        limits
+            .check_commands(transaction.commands.len())
+            .map_err(|e| Refusal {
+                because: e.to_string(),
+            })?;
+        if let Some(p) = policy {
+            p.evaluate_transaction(&actor, &transaction.commands, false, &self.log)?;
+        }
+        self.execute_cancellable(actor, authority, transaction, cancel)
+    }
+
+    /// Propose a transaction while enforcing [`crate::limits::ResourceLimits`],
+    /// [`crate::policy::WorkspacePolicy`], and optional cooperative [`command::CancelToken`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_with_limits(
+        &mut self,
+        proposer: Actor,
+        authority: EditAuthority,
+        transaction: Transaction,
+        rationale: &str,
+        limits: &crate::limits::ResourceLimits,
+        policy: Option<&crate::policy::WorkspacePolicy>,
+        cancel: Option<&command::CancelToken>,
+    ) -> Result<ProposalReceipt, Refusal> {
+        if cancel.is_some_and(command::CancelToken::is_cancelled) {
+            return Err(Refusal {
+                because: command::CANCELLED_REFUSAL.into(),
+            });
+        }
+        limits
+            .check_commands(transaction.commands.len())
+            .map_err(|e| Refusal {
+                because: e.to_string(),
+            })?;
+        match policy {
+            Some(p) => self.propose_with_policy(proposer, authority, transaction, rationale, p),
+            None => self.propose(proposer, authority, transaction, rationale),
+        }
     }
 
     /// Propose a transaction while enforcing a [`crate::policy::WorkspacePolicy`].

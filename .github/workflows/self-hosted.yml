@@ -45,20 +45,10 @@ jobs:
     name: full check (self-hosted)
     runs-on: [self-hosted, irondocuments]
     # Every run builds from cold: build output goes to the job's temp folder,
-    # which is cleaned after the job (see the env block below).
+    # which is cleaned after the job (see the first steps below).
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
-      # Kept out of the checkout and out of the developer's own target
-      # directory: two cargo processes sharing one target directory block on
-      # its lock, and this machine's disk is nearly full, so build output must
-      # not accumulate between runs.
-      CARGO_TARGET_DIR: ${{ runner.temp }}/irondocuments-target
-      # rustdoc writes an args file to %TEMP%; on this host the runner
-      # account's profile temp has denied rustdoc before (IronCrypto's
-      # doctests failed with "failed to create args file: Access is denied").
-      TMP: ${{ runner.temp }}
-      TEMP: ${{ runner.temp }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -81,6 +71,25 @@ jobs:
           if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "no bash.exe in $bin" }
           Write-Host "using $bin"
           $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # Set from a step because the `runner` context is not available in a
+      # job-level `env` block; GitHub rejects the whole file if it is used
+      # there. Values written to GITHUB_ENV apply to every later step.
+      #
+      # CARGO_TARGET_DIR is kept out of the checkout and out of the
+      # developer's own target directory: two cargo processes sharing one
+      # target directory block on its lock, and this machine's disk is nearly
+      # full, so build output must be cleaned with the job, not accumulate.
+      #
+      # TMP/TEMP: rustdoc writes an args file to %TEMP%, and on this host the
+      # runner account's profile temp has denied it before (IronCrypto's
+      # doctests failed with "failed to create args file: Access is denied").
+      - name: Keep build output and temp files in the job's temp folder
+        shell: pwsh
+        run: |
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP\irondocuments-target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       # A self-hosted runner keeps whatever was installed last, so this reports
       # rather than installs: a toolchain that drifted should show in the log.

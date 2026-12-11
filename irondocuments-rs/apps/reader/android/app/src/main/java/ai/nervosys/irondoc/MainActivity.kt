@@ -110,7 +110,7 @@ class MainActivity : Activity() {
         Button(this).apply {
             text = label
             contentDescription = description
-            setOnClickListener { onClick(); showRecoveryError(); page.invalidate() }
+            setOnClickListener { onClick(); showRecoveryError(); page.invalidateContent() }
         }
 
     /**
@@ -140,14 +140,14 @@ class MainActivity : Activity() {
             "${info.optString("title")} — ${info.optString("format")}, ${info.optInt("pages")} page(s)"
         else
             "Could not open: ${info.optString("error")}"
-        page.invalidate()
+        page.invalidateContent()
     }
 
     private fun turn(delta: Int) {
         val current = Reader.execute("goto_page", JSONObject().put("page", 1))
             .optInt("page", 1)
         Reader.execute("goto_page", JSONObject().put("page", current + delta))
-        page.invalidate()
+        page.invalidateContent()
     }
 
     private fun search() {
@@ -208,7 +208,7 @@ class MainActivity : Activity() {
                     val restored = Reader.execute("restore_checkpoint", JSONObject().put("id", id))
                     status.text = if (restored.has("error")) restored.optString("error") else "Restored as unsaved work."
                     showRecoveryError()
-                    page.invalidate()
+                    page.invalidateContent()
                 }
                 .setNeutralButton("Discard checkpoint") { _, _ ->
                     val discarded = Reader.execute("discard_checkpoint", JSONObject().put("id", id))

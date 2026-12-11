@@ -198,9 +198,9 @@ function buildSemanticNodesFromMarkdown(doc, text) {
 }
 
 export class AccessibilityManager {
-  constructor({ act, reader, status, onToggleView, getPageMeta }) {
+  constructor({ act, reader, getReader, status, onToggleView, getPageMeta }) {
     this.act = act;
-    this.reader = reader;
+    this._getReader = typeof getReader === "function" ? getReader : () => reader;
     this.status = status;
     this.onToggleView = onToggleView;
     this.getPageMeta = getPageMeta;
@@ -244,6 +244,10 @@ export class AccessibilityManager {
 
     this.bindEvents();
     this.applyPreferences({ announce: false });
+  }
+
+  get reader() {
+    return this._getReader();
   }
 
   announce(message, assertive = false) {
@@ -511,6 +515,8 @@ export class AccessibilityManager {
     const editorOpen =
       !document.getElementById("blockEditor").hidden ||
       !document.getElementById("cellEditor").hidden ||
+      (document.getElementById("slideDeckPanel") && !document.getElementById("slideDeckPanel").hidden) ||
+      (document.getElementById("pdfInspectorPanel") && !document.getElementById("pdfInspectorPanel").hidden) ||
       document.getElementById("results").classList.contains("visible");
     const showReadable = Boolean(this.prefs.readableMode) && hasDoc && !editorOpen;
     this.readableView.hidden = !showReadable;

@@ -15,6 +15,9 @@ import android.view.MotionEvent
 import android.view.View
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /** How many decoded masks to hold before starting again. */
@@ -35,8 +38,11 @@ class PageView @JvmOverloads constructor(
 
     var zoom: Float = 1f
         set(value) {
-            field = value.coerceIn(0.1f, 8f)
-            invalidate()
+            val clamped = value.coerceIn(0.1f, 8f)
+            if (field != clamped) {
+                field = clamped
+                invalidateContent()
+            }
         }
 
     /** Called when a horizontal swipe should turn the page. */
@@ -70,28 +76,111 @@ class PageView @JvmOverloads constructor(
     override fun onTouchEvent(event: MotionEvent): Boolean =
         gestures.onTouchEvent(event) || super.onTouchEvent(event)
 
+    private data class DecodedFrame(
+        val width: Int,
+        val height: Int,
+        val zoom: Float,
+        val generation: Long,
+        val ops: JSONArray,
+        val bitmaps: Map<String, Bitmap>,
+    )
+
     /**
-     * Decoded masks, kept so a redraw does not decode the same letter again.
+     * Single-thread background executor that keeps Rust page rendering and
+     * Base64/ARGB large-image Bitmap decoding strictly off the Android UI thread.
      *
-     * The Android recording carries every mask's pixels on every frame — the
-     * native side builds a fresh painter each time and remembers nothing — so
-     * this may be cleared whenever it likes. If that ever changes, and the
-     * sender starts omitting pixels for masks it believes are held here, then
-     * clearing this without telling it will make text silently stop appearing,
-     * exactly as the browser shell's comment warns.
+     * Created on demand and shut down on detach, so a view that is detached
+     * and attached again (a reparent, a pager page coming back) starts a fresh
+     * one instead of finding a dead executor and never drawing again.
+     * Touched only from the UI thread.
+     */
+    private var decodeExecutor: ExecutorService? = null
+
+    private fun executor(): ExecutorService =
+        decodeExecutor ?: Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "irondoc-page-decode").apply { isDaemon = true }
+        }.also { decodeExecutor = it }
+    private val generation = AtomicLong(0)
+    @Volatile
+    private var decodedFrame: DecodedFrame? = null
+
+    /**
+     * Decoded masks and embedded images, filled on the decode thread.
+     * Bounded by `MAX_GLYPH_TILES` so zooming across pages never leaks memory.
+     * Guarded by its own lock: `shutdownNow()` does not stop a task already
+     * decoding, so after a detach and reattach an old executor's last task can
+     * still be running beside the new executor's first.
      */
     private val glyphTiles = HashMap<String, Bitmap>()
 
+    /** Request an asynchronous off-UI-thread render + image decode pass. */
+    fun invalidateContent() {
+        val gen = generation.incrementAndGet()
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) {
+            decodedFrame = null
+            postInvalidate()
+            return
+        }
+        scheduleDecode(w, h, zoom, gen)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0) {
+            scheduleDecode(w, h, zoom, generation.incrementAndGet())
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (width > 0 && height > 0) invalidateContent()
+    }
+
+    override fun onDetachedFromWindow() {
+        generation.incrementAndGet()
+        decodeExecutor?.shutdownNow()
+        decodeExecutor = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun scheduleDecode(w: Int, h: Int, z: Float, gen: Long) {
+        if (!isAttachedToWindow) return
+        executor().execute {
+            if (generation.get() != gen) return@execute
+            val ops: JSONArray = try {
+                Reader.renderPage(w.toFloat(), h.toFloat(), z)
+            } catch (_: Exception) {
+                return@execute
+            }
+            if (generation.get() != gen) return@execute
+
+            val frameBitmaps = HashMap<String, Bitmap>()
+            for (index in 0 until ops.length()) {
+                if (generation.get() != gen) return@execute
+                val op = ops.optJSONObject(index) ?: continue
+                if (op.optString("op") == "image") {
+                    val key = op.optString("key")
+                    if (key.isNotEmpty()) {
+                        decodeGlyphTileOffUi(op)?.let { frameBitmaps[key] = it }
+                    }
+                }
+            }
+            if (generation.get() != gen) return@execute
+            decodedFrame = DecodedFrame(w, h, z, gen, ops, frameBitmaps)
+            postInvalidate()
+        }
+    }
+
     /**
-     * Decode a mask, or return one already decoded.
-     *
-     * Guarded at every step: a recording that does not carry what this needs
-     * falls back to the placeholder frame rather than throwing out of a draw.
+     * Decode a mask or embedded page image off the UI thread, or return one
+     * already cached on the decode thread.
      */
-    private fun glyphTile(op: JSONObject): Bitmap? {
+    private fun decodeGlyphTileOffUi(op: JSONObject): Bitmap? {
         val key = op.optString("key")
         if (key.isEmpty()) return null
-        glyphTiles[key]?.let { return it }
+        synchronized(glyphTiles) { glyphTiles[key] }?.let { return it }
         val encoded = op.optString("pixels")
         if (encoded.isEmpty()) return null
         val w = op.optInt("iw")
@@ -103,8 +192,6 @@ class PageView @JvmOverloads constructor(
             return null
         }
         if (bytes.size < w * h * 4) return null
-        // The recording is one byte each of R, G, B, A; ARGB_8888 wants them
-        // packed into an int the other way round.
         val pixels = IntArray(w * h)
         for (i in 0 until w * h) {
             val r = bytes[i * 4].toInt() and 0xFF
@@ -114,12 +201,12 @@ class PageView @JvmOverloads constructor(
             pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
         }
         val tile = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
-        // Every zoom level makes its own masks, so an afternoon of reading
-        // would otherwise accumulate them without limit.
-        if (glyphTiles.size >= MAX_GLYPH_TILES) {
-            glyphTiles.clear()
+        synchronized(glyphTiles) {
+            if (glyphTiles.size >= MAX_GLYPH_TILES) {
+                glyphTiles.clear()
+            }
+            glyphTiles[key] = tile
         }
-        glyphTiles[key] = tile
         return tile
     }
 
@@ -127,11 +214,12 @@ class PageView @JvmOverloads constructor(
         super.onDraw(canvas)
         if (width == 0 || height == 0) return
 
-        val ops: JSONArray = try {
-            Reader.renderPage(width.toFloat(), height.toFloat(), zoom)
-        } catch (_: Exception) {
+        val frame = decodedFrame
+        if (frame == null) {
+            scheduleDecode(width, height, zoom, generation.incrementAndGet())
             return
         }
+        val ops = frame.ops
 
         // Balance clips explicitly: the recording pushes and pops, and an
         // unbalanced restore here would corrupt the canvas for the whole view
@@ -149,10 +237,8 @@ class PageView @JvmOverloads constructor(
                     )
                 }
                 "image" -> {
-                    // Every glyph on the page arrives here as a mask, so this
-                    // is the text path: without it a page reads as a field of
-                    // empty rectangles, which is what this drew before.
-                    val tile = glyphTile(op)
+                    val key = op.optString("key")
+                    val tile = if (key.isNotEmpty()) frame.bitmaps[key] else null
                     if (tile != null) {
                         canvas.drawBitmap(
                             tile,

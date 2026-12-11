@@ -205,7 +205,7 @@
     line-height: 1.45;
     -webkit-font-smoothing: antialiased;
   }
-  #app { display: flex; flex-direction: column; height: 100%; }
+  #app { display: flex; flex-direction: column; height: 100%; max-width: 100vw; overflow-x: hidden; }
 
   /* --- Top Studio Toolbar -------------------------------------------------- */
   #toolbar {
@@ -229,10 +229,10 @@
     box-shadow: var(--shadow-sm);
   }
   .toolGroup {
-    display: inline-flex; align-items: center; gap: 4px;
+    display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; max-width: 100%;
   }
   .segmented {
-    display: inline-flex; align-items: center;
+    display: inline-flex; align-items: center; flex-wrap: wrap; max-width: 100%;
     background: var(--panel); border: 1px solid var(--border);
     border-radius: 8px; padding: 2px; gap: 1px;
   }
@@ -258,7 +258,8 @@
   }
   @media (max-width: 640px) {
     .brand { display: none; }
-    #toolbar { padding: 6px 8px; padding-top: calc(6px + env(safe-area-inset-top)); gap: 5px; }
+    #toolbar { padding: 6px 8px; padding-top: calc(6px + env(safe-area-inset-top)); gap: 5px; max-width: 100%; }
+    button { max-width: 100%; white-space: normal; text-align: center; }
   }
   @media (hover: hover) {
     button:not(:disabled):hover { background: var(--hover); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
@@ -899,6 +900,234 @@
     border: var(--border-w) solid var(--border); background: var(--surface); color: var(--text);
     font: 700 0.9em var(--mono);
   }
+
+  /* --- Stage 6 Unified Workspace: Tabs, Adaptive Views, Recents, Palette, Print --- */
+  #workspaceTabBar {
+    display: flex; align-items: center; gap: 6px; padding: 5px 10px;
+    background: var(--panel); border-bottom: var(--border-w) solid var(--border);
+    max-width: 100%; overflow-x: auto; flex-shrink: 0;
+  }
+  #tabList {
+    display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 auto;
+    overflow-x: auto; scrollbar-width: thin;
+  }
+  /* position: relative makes the tab the containing block for its absolutely
+     positioned .sr-only "(unsaved)" text; without it that 1px span is placed
+     against the page and escapes the strip's overflow clip, widening the page. */
+  .workspaceTabWrap {
+    position: relative;
+    display: inline-flex; align-items: center; max-width: 240px; flex-shrink: 0;
+    border: var(--border-w) solid var(--border); border-radius: 8px;
+    background: var(--surface); overflow: hidden;
+  }
+  .workspaceTabWrap.active {
+    background: var(--selection); border-color: var(--accent);
+  }
+  .workspaceTabBtn {
+    border: 0; border-radius: 0; box-shadow: none; background: transparent;
+    min-width: 0; min-height: calc(30px * var(--ui-scale)); padding: 0 8px;
+    max-width: 196px; justify-content: flex-start; gap: 6px;
+    color: var(--text); font-weight: 500;
+  }
+  .workspaceTabWrap.active .workspaceTabBtn { font-weight: 700; }
+  .tabTitleText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tabKindTag {
+    font-size: 0.78em; font-weight: 700; padding: 1px 5px; border-radius: 4px;
+    border: var(--border-w) solid var(--border); background: var(--panel); color: var(--text);
+    flex-shrink: 0;
+  }
+  .tabDirtyMark { color: var(--warn); font-weight: 800; flex-shrink: 0; }
+  .workspaceTabClose {
+    border: 0; border-left: var(--border-w) solid var(--border); border-radius: 0;
+    box-shadow: none; background: transparent; color: var(--text);
+    min-width: 28px; min-height: calc(30px * var(--ui-scale)); padding: 0 6px;
+  }
+  #newTabBtn { flex-shrink: 0; min-height: calc(30px * var(--ui-scale)); }
+
+  #adaptiveViewBar {
+    display: flex; align-items: center; gap: 6px; padding: 4px 10px;
+    background: var(--surface); border-bottom: var(--border-w) solid var(--border);
+    max-width: 100%; overflow-x: auto; flex-shrink: 0;
+  }
+  .kindBadge {
+    display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px;
+    border: var(--border-w) solid var(--accent); background: var(--accent); color: var(--accent-text);
+    font-size: calc(11.5px * var(--ui-scale)); font-weight: 700; flex-shrink: 0;
+  }
+  .viewSwitchGroup { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+  .viewSwitchBtn {
+    min-height: calc(28px * var(--ui-scale)); padding: 0 9px;
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .viewSwitchBtn[aria-pressed="true"] {
+    background: var(--selection); border-color: var(--accent); font-weight: 700;
+  }
+  .viewSwitchBtn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  /* Recent documents strip inside Welcome Gallery */
+  #recentsSection {
+    margin: 0 0 18px; padding: 14px 16px; border-radius: var(--radius-md);
+    background: var(--surface); border: var(--border-w) solid var(--border);
+  }
+  .recentsHeader {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 10px;
+  }
+  .recentsHeader h2 { margin: 0; font-size: calc(15px * var(--ui-scale)); }
+  #recentsList {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px;
+  }
+  .recentCardBtn {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+    width: 100%; text-align: left; padding: 10px 12px; min-height: 54px;
+    background: var(--panel); border: var(--border-w) solid var(--border);
+    border-radius: var(--radius-sm); color: var(--text); white-space: normal;
+  }
+  .recentCardTitle { font-weight: 700; word-break: break-word; }
+  .recentCardMeta { font-size: 0.85em; color: var(--text-muted); }
+
+  /* Drag-and-drop overlay */
+  #dropOverlay {
+    position: absolute; inset: 12px; z-index: 30;
+    display: flex; align-items: center; justify-content: center; text-align: center;
+    padding: 24px; border-radius: var(--radius-lg);
+    background: var(--surface); color: var(--text);
+    border: 3px dashed var(--accent); box-shadow: var(--shadow-lg);
+    font-size: calc(18px * var(--ui-scale)); font-weight: 700;
+    pointer-events: none;
+  }
+
+  /* Adaptive Slide Deck & PDF Inspector panels */
+  #slideDeckPanel, #pdfInspectorPanel {
+    position: absolute; inset: 0; z-index: 9; overflow-y: auto;
+    background: var(--window); padding: 16px;
+  }
+  .adaptivePanelShell {
+    max-width: 820px; margin: 0 auto; display: grid; gap: 14px;
+    background: var(--surface); color: var(--text);
+    border: var(--border-w) solid var(--border); border-radius: var(--radius-md);
+    padding: 18px 20px;
+  }
+  .adaptivePanelHeader {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .adaptivePanelHeader h2 { margin: 0; font-size: calc(17px * var(--ui-scale)); }
+  #slideList { display: flex; flex-wrap: wrap; gap: 6px; }
+  .slideItemBtn.active { background: var(--selection); border-color: var(--accent); font-weight: 700; }
+  .adaptivePanelShell label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+  .adaptivePanelShell input[type="text"], .adaptivePanelShell textarea {
+    width: 100%; padding: 8px 10px; border-radius: var(--radius-sm);
+    border: var(--border-w) solid var(--border); background: var(--panel); color: var(--text);
+    font: inherit;
+  }
+  .adaptivePanelShell textarea { min-height: 92px; resize: vertical; }
+  #pdfAnnotList { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+  #pdfSecurityOut {
+    margin: 0; padding: 10px 12px; border-radius: var(--radius-sm);
+    background: var(--panel); border: var(--border-w) solid var(--border);
+    white-space: pre-wrap; font: 12.5px/1.5 var(--mono); color: var(--text);
+  }
+  #pdfSecurityOut:empty { display: none; }
+
+  /* Command Palette Dialog */
+  #paletteDialog { width: min(620px, 94vw); padding: 16px; }
+  .paletteSearchWrap { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  #paletteInput {
+    flex: 1 1 auto; min-width: 0; min-height: calc(38px * var(--ui-scale));
+    padding: 8px 12px; border-radius: var(--radius-sm);
+    border: var(--border-w) solid var(--border); background: var(--panel); color: var(--text);
+    font: inherit;
+  }
+  #paletteCount { font-size: calc(12px * var(--ui-scale)); color: var(--text-muted); margin: 0 0 8px; }
+  #paletteList {
+    list-style: none; margin: 0; padding: 0; max-height: 52dvh; overflow-y: auto;
+    display: grid; gap: 4px;
+  }
+  .paletteItem {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-radius: var(--radius-sm); cursor: pointer;
+    border: var(--border-w) solid transparent; background: var(--panel); color: var(--text);
+  }
+  .paletteItem.active {
+    background: var(--selection); border-color: var(--accent);
+  }
+  .paletteItem[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+  .paletteItemMain { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .paletteLabel { font-weight: 600; }
+  .paletteDetail { font-size: 0.85em; color: var(--text-muted); }
+  .paletteItemMeta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .paletteGroupPill {
+    font-size: 0.78em; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+    border: var(--border-w) solid var(--border); background: var(--surface); color: var(--text);
+  }
+  .paletteItemMeta kbd {
+    padding: 2px 6px; border-radius: 4px;
+    border: var(--border-w) solid var(--border); background: var(--surface); color: var(--text);
+    font: 700 0.82em var(--mono);
+  }
+  .paletteEmpty { padding: 14px; color: var(--text-muted); text-align: center; }
+
+  /* Edit History Timeline Dialog */
+  #historyDialog { width: min(620px, 94vw); }
+  #historyList {
+    list-style: none; margin: 12px 0; padding: 0; max-height: 48dvh; overflow-y: auto;
+    display: grid; gap: 8px;
+  }
+  .historyItem {
+    padding: 10px 12px; border-radius: var(--radius-sm);
+    background: var(--panel); border: var(--border-w) solid var(--border);
+  }
+  .historyHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+  .historyMeta { font-size: 0.88em; color: var(--text-muted); margin-top: 4px; }
+  .historyRowActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+  .historyConflictNote { font-size: 0.88em; color: var(--text); }
+  .pill-agent { background: var(--info-bg); color: var(--info); border: var(--border-w) solid var(--info-border); }
+  .pill-human { background: var(--success-bg); color: var(--success); border: var(--border-w) solid var(--success-border); }
+
+  /* Print Preview Dialog & Printable Output */
+  #printDialog { width: min(860px, 95vw); }
+  .printControls {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px; margin: 12px 0;
+  }
+  .printControls label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; }
+  .printControls input, .printControls select {
+    padding: 6px 8px; border-radius: var(--radius-sm);
+    border: var(--border-w) solid var(--border); background: var(--panel); color: var(--text);
+    font: inherit;
+  }
+  #printPreviewList {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px; max-height: 48dvh; overflow-y: auto;
+    padding: 12px; border-radius: var(--radius-sm);
+    background: var(--canvas); border: var(--border-w) solid var(--border);
+    margin: 10px 0;
+  }
+  .printThumbCard {
+    margin: 0; display: flex; flex-direction: column; align-items: center; gap: 6px;
+  }
+  .printPreviewCanvas {
+    width: 100%; height: auto; background: #ffffff;
+    border: var(--border-w) solid var(--border); box-shadow: var(--shadow-sm);
+  }
+  .printThumbCard figcaption { font-size: 0.85em; font-weight: 600; color: var(--text); }
+  .printLargeTextPreview {
+    grid-column: 1 / -1; background: #ffffff; color: #000000;
+    padding: 18px 20px; border: 2px solid #000000; border-radius: var(--radius-sm);
+  }
+  .printLargeTextBody { white-space: pre-wrap; font-family: inherit; margin: 10px 0 0; }
+  #closeTabDialog { width: min(460px, 94vw); }
+
+  #printSheet { display: none; }
+  @media print {
+    html, body { height: auto !important; overflow: visible !important; background: #ffffff !important; color: #000000 !important; }
+    #app, dialog { display: none !important; }
+    #printSheet { display: block !important; background: #ffffff; color: #000000; }
+    .printPage { page-break-after: always; break-after: page; margin: 0; padding: 0; }
+    .printPage:last-child { page-break-after: auto; break-after: auto; }
+    .printPage img { width: 100%; height: auto; display: block; }
+    .printLargeTextSheet { padding: 12mm; border: 0; }
+  }
 </style>
 </head>
 <body>
@@ -937,6 +1166,8 @@
     <div class="toolGroup">
       <button id="save" type="button">Save</button>
       <button id="exportOpen" type="button">Export</button>
+      <button id="printOpen" type="button" class="btn-subtle" aria-haspopup="dialog" title="Print and print preview (Ctrl+P)">Print</button>
+      <button id="historyOpen" type="button" class="btn-subtle" aria-haspopup="dialog" title="Inspect edit history timeline">History</button>
       <button id="compactHistory" type="button" class="btn-subtle">Compact history…</button>
     </div>
     <button id="confirmSave" class="btn-accept" type="button" hidden>Confirm download saved</button>
@@ -947,12 +1178,31 @@
     <label class="autosave"><input type="checkbox" id="autosaveToggle" disabled /> Autosave</label>
     <button id="autosaveRetry" type="button" hidden>Retry save</button>
     <button id="autosaveRestore" type="button" hidden>Restore file access</button>
+    <button id="paletteOpen" type="button" class="btn-subtle" aria-haspopup="dialog" aria-label="Command palette (Ctrl+K)" title="Open unified command palette (Ctrl+K)">Commands</button>
     <button id="readableToggle" type="button" class="btn-subtle" aria-pressed="false" title="Toggle reflowable readable text view (Alt+R)">Readable text</button>
     <button id="a11yOpen" type="button" class="btn-subtle" aria-haspopup="dialog" aria-label="Accessibility and vision settings" title="Vision, High Contrast AAA, Text Size, and Read Aloud (Alt+A)">Accessibility</button>
     <button id="themeToggle" type="button" class="btn-subtle" aria-label="Toggle light or dark theme" title="Switch light / dark theme">◐</button>
   </header>
 
+  <nav id="workspaceTabBar" aria-label="Open documents" hidden>
+    <div id="tabList" role="tablist" aria-label="Open document tabs"></div>
+    <button id="newTabBtn" type="button" class="btn-subtle" aria-label="Open a new document tab" title="New workspace tab (Alt+N)">+ New tab</button>
+  </nav>
+
+  <div id="adaptiveViewBar" role="region" aria-label="Adaptive document views" hidden>
+    <span id="docKindBadge" class="kindBadge">Document</span>
+    <div class="viewSwitchGroup" role="group" aria-label="Switch workspace view">
+      <button id="viewPageBtn" type="button" class="btn-subtle viewSwitchBtn" aria-pressed="true">Page view</button>
+      <button id="viewReadableBtn" type="button" class="btn-subtle viewSwitchBtn" aria-pressed="false">Readable</button>
+      <button id="viewOutlineBtn" type="button" class="btn-subtle viewSwitchBtn" aria-pressed="false">Outline &amp; Review</button>
+      <button id="viewCellsBtn" type="button" class="btn-subtle viewSwitchBtn" aria-pressed="false">Cells grid</button>
+      <button id="viewSlidesBtn" type="button" class="btn-subtle viewSwitchBtn" aria-pressed="false">Slides</button>
+      <button id="viewPdfBtn" type="button" class="btn-subtle viewSwitchBtn" aria-pressed="false">PDF inspector</button>
+    </div>
+  </div>
+
   <main id="stage" tabindex="-1" aria-label="Document workspace">
+    <div id="dropOverlay" role="status" aria-live="polite" hidden>Drop files to open each document in its own workspace tab</div>
     <canvas id="page" role="img" aria-label="Document page (no document open)"></canvas>
     <div id="pageA11yMirror" class="sr-only" role="region" aria-label="Current page text"></div>
     <section id="readableView" aria-label="Readable text view" hidden>
@@ -978,8 +1228,16 @@
             <button type="button" class="btn-primary" id="heroOpenBtn">Open file…</button>
             <button type="button" id="heroDocBtn">Blank document</button>
             <button type="button" id="heroSheetBtn">Blank workbook</button>
+            <button type="button" id="heroDeckBtn">Blank slides</button>
           </div>
         </div>
+        <section id="recentsSection" aria-label="Recent documents" hidden>
+          <div class="recentsHeader">
+            <h2>Recent documents</h2>
+            <button id="recentsClear" type="button" class="btn-subtle">Clear recents</button>
+          </div>
+          <div id="recentsList"></div>
+        </section>
         <div class="galleryBar">
           <h2>Agentic Template Gallery</h2>
           <div id="templateFilters" class="filterChips" role="group" aria-label="Filter templates by type">
@@ -1108,6 +1366,44 @@
             <p id="policyVerdict" role="status" aria-live="polite"></p>
           </details>
         </div>
+      </div>
+    </section>
+
+    <section id="slideDeckPanel" aria-label="Slide deck navigator" hidden>
+      <div class="adaptivePanelShell">
+        <div class="adaptivePanelHeader">
+          <h2>Presentation Slides &amp; Speaker Notes</h2>
+          <div class="editActions">
+            <button id="slideAddBtn" type="button" class="btn-primary">Add slide</button>
+            <button id="slideDupBtn" type="button">Duplicate slide</button>
+            <button id="slideCloseBtn" type="button" class="btn-subtle">Visual page view</button>
+          </div>
+        </div>
+        <div id="slideList" role="group" aria-label="Slides in presentation"></div>
+        <label>Slide title <input id="slideTitleInput" type="text" placeholder="Slide title" /></label>
+        <label>Speaker notes <textarea id="slideNotesInput" placeholder="One paragraph per line…"></textarea></label>
+        <div class="editActions">
+          <button id="slideSaveBtn" type="button" class="btn-accept">Save slide changes</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="pdfInspectorPanel" aria-label="PDF annotations and security inspector" hidden>
+      <div class="adaptivePanelShell">
+        <div class="adaptivePanelHeader">
+          <h2>PDF Overlay Annotations &amp; Static Security Inspector</h2>
+          <div class="editActions">
+            <button id="pdfInspectSecurityBtn" type="button">Inspect macros &amp; links</button>
+            <button id="pdfCloseBtn" type="button" class="btn-subtle">Visual page view</button>
+          </div>
+        </div>
+        <label>Annotation note text <input id="pdfNoteInput" type="text" placeholder="Enter note for page 1…" /></label>
+        <div class="editActions">
+          <button id="pdfAddNoteBtn" type="button" class="btn-primary">Add page note</button>
+          <button id="pdfAddHighlightBtn" type="button">Add page highlight</button>
+        </div>
+        <ol id="pdfAnnotList" aria-label="PDF overlay annotations"></ol>
+        <pre id="pdfSecurityOut" role="status" aria-live="polite"></pre>
       </div>
     </section>
   </main>
@@ -1246,6 +1542,73 @@
   </div>
 </dialog>
 
+<dialog id="paletteDialog" aria-labelledby="paletteTitle" aria-modal="true">
+  <h2 id="paletteTitle" class="sr-only">Unified Command Palette</h2>
+  <div class="paletteSearchWrap">
+    <input id="paletteInput" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="paletteList" aria-label="Type a command, view, tab, or recent document" placeholder="Type a command, view, open tab, or recent file…" />
+    <button id="paletteClose" type="button" class="btn-subtle">Close</button>
+  </div>
+  <p id="paletteCount" role="status" aria-live="polite"></p>
+  <ul id="paletteList" role="listbox" aria-label="Available commands"></ul>
+</dialog>
+
+<dialog id="historyDialog" aria-labelledby="historyTitle" aria-modal="true">
+  <h2 id="historyTitle">Edit History Timeline</h2>
+  <p id="historySummary" class="dialogSubtitle" role="status" aria-live="polite"></p>
+  <div class="editActions">
+    <button id="historyUndoBtn" type="button">Undo latest</button>
+    <button id="historyRedoBtn" type="button">Redo</button>
+    <button id="historyClose" type="button" class="btn-primary">Close</button>
+  </div>
+  <p id="historyEmpty" class="editorLead" hidden>No edit transactions recorded yet.</p>
+  <ol id="historyList" aria-label="Recorded edit transactions"></ol>
+</dialog>
+
+<dialog id="printDialog" aria-labelledby="printTitle" aria-modal="true">
+  <h2 id="printTitle">Print &amp; Print Preview</h2>
+  <p id="printSummary" class="dialogSubtitle" role="status" aria-live="polite"></p>
+  <div class="printControls">
+    <label>Pages <input id="printPages" type="text" value="1-1" placeholder="e.g. 1-3, 5 or all" /></label>
+    <label>Orientation
+      <select id="printOrientation">
+        <option value="portrait">Portrait</option>
+        <option value="landscape">Landscape</option>
+      </select>
+    </label>
+    <label>Print layout
+      <select id="printMode">
+        <option value="visual">Typeset visual pages</option>
+        <option value="large-print">Large-Print Reflowable Text</option>
+      </select>
+    </label>
+    <label>Scale
+      <select id="printScale">
+        <option value="75">75%</option>
+        <option value="100" selected>100%</option>
+        <option value="125">125%</option>
+        <option value="150">150%</option>
+      </select>
+    </label>
+  </div>
+  <div id="printPreviewList" role="region" aria-label="Print preview pages"></div>
+  <div class="editActions">
+    <button id="printNowBtn" type="button" class="btn-primary">Print…</button>
+    <button id="printPdfBtn" type="button">Download print-ready PDF</button>
+    <button id="printClose" type="button">Close</button>
+  </div>
+</dialog>
+
+<dialog id="closeTabDialog" aria-labelledby="closeTabTitle" aria-modal="true">
+  <h2 id="closeTabTitle">Unsaved changes</h2>
+  <p id="closeTabMessage" class="dialogSubtitle"></p>
+  <div class="editActions">
+    <button id="closeTabDiscard" type="button" class="btn-reject">Discard changes and close</button>
+    <button id="closeTabCancel" type="button" class="btn-primary">Cancel</button>
+  </div>
+</dialog>
+
+<div id="printSheet" aria-hidden="true"></div>
+
 <script type="module">
 import init, { WebReader } from "./pkg/irondoc_reader.js";
 import { RecoveryStore } from "./recovery.js";
@@ -1258,6 +1621,15 @@ import { LiveSyncBar } from "./collab-sync.js";
 import { Autosave } from "./autosave.js";
 import { TemplateGallery } from "./templates.js";
 import { AccessibilityManager } from "./accessibility.js";
+import {
+  DIRTY_CLOSE_REFUSAL,
+  WorkspaceManager,
+  RecentsStore,
+  HistoryDrawer,
+  kindBadgeLabel,
+} from "./workspace.js";
+import { CommandPalette, SlideDeckPanel, PdfInspectorPanel } from "./command-palette.js";
+import { PrintPreview } from "./print-preview.js";
 
 const canvas   = document.getElementById("page");
 const ctx      = canvas.getContext("2d");
@@ -1265,11 +1637,22 @@ const status   = document.getElementById("status");
 const results  = document.getElementById("results");
 const position = document.getElementById("position");
 const proposalBadge = document.getElementById("proposalBadge");
+const workspaceTabBar = document.getElementById("workspaceTabBar");
+const tabListEl = document.getElementById("tabList");
+const adaptiveViewBar = document.getElementById("adaptiveViewBar");
+const docKindBadge = document.getElementById("docKindBadge");
+const recentsSection = document.getElementById("recentsSection");
+const recentsList = document.getElementById("recentsList");
+const dropOverlay = document.getElementById("dropOverlay");
+const saveButton = document.getElementById("save");
+const confirmSave = document.getElementById("confirmSave");
+const cancelSave = document.getElementById("cancelSave");
 
-let reader, zoom = 1;
-let currentDocTitle = "";
+let workspace, recentsStore, historyDrawer, commandPalette, slideDeckPanel, pdfInspectorPanel, printPreview;
 let blockEditor, workbookEditor, exportPanel, proposalQueue, commentPanel, liveSyncBar, templateGallery, a11y;
 const hasDrafts = () => blockEditor?.hasDraft() || workbookEditor?.hasDraft();
+const activeTab = () => workspace.activeTab;
+const activeReader = () => workspace.reader;
 
 // Manual light/dark override without altering OS media-query default behavior.
 const themeToggle = document.getElementById("themeToggle");
@@ -1289,36 +1672,427 @@ if (themeToggle) {
 }
 
 await init();
-reader = new WebReader();
+
+// --- recovery & autosave primitives ----------------------------------------
+
+const recoveryStore = new RecoveryStore();
+const recoveryStatus = document.getElementById("recoveryStatus");
+const recoveryEntries = document.getElementById("recoveryEntries");
+const restoreRecovery = document.getElementById("restoreRecovery");
+const discardRecovery = document.getElementById("discardRecovery");
+const newRecoveryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+const autosaveStatus = document.getElementById("autosaveStatus");
+const autosaveToggle = document.getElementById("autosaveToggle");
+const autosaveRetry = document.getElementById("autosaveRetry");
+const autosaveRestore = document.getElementById("autosaveRestore");
+const AUTOSAVE_SETTING = "irondocuments.autosave";
+const ADF_TYPES = [{ description: "IronDocuments ADF", accept: { "application/vnd.nervosys.adf": [".adf"] } }];
+const isAdfName = (name) => /\.adf$/i.test(name || "");
+const clockTime = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function renderAutosave(st, tabTarget = activeTab().target) {
+  const time = st.savedAt ? clockTime(st.savedAt) : null;
+  const text = {
+    off: tabTarget ? "Autosave is off." : "Autosave needs a file: choose one with Save.",
+    idle: time ? `Saved at ${time}.` : "Nothing to save yet.",
+    pending: "Unsaved changes; autosave will save shortly.",
+    waiting: "Autosave waits until the open draft is applied or discarded.",
+    saving: "Saving…",
+    saved: st.pending ? `Saved at ${time}; newer edits are waiting to be saved.` : `Saved at ${time}.`,
+    failed: `Autosave failed: ${st.reason}. Retrying in ${Math.round(st.retryInMs / 1000)} s.`,
+    paused: `Autosave paused: write access to ${tabTarget?.name ?? "the file"} was removed. Restore access to continue.`,
+  }[st.state];
+  autosaveStatus.textContent = text ?? "";
+  autosaveRetry.hidden = st.state !== "failed";
+  autosaveRestore.hidden = st.state !== "paused";
+}
+
+async function writeTarget(handle, bytes) {
+  const writable = await handle.createWritable();
+  try {
+    await writable.write(bytes);
+    await writable.close();
+  } catch (error) {
+    await writable.abort?.().catch(() => {});
+    throw error;
+  }
+}
+
+function storedAutosaveSetting() {
+  try { return localStorage.getItem(AUTOSAVE_SETTING); } catch { return null; }
+}
+function autosaveWanted(tab = activeTab()) {
+  const stored = storedAutosaveSetting();
+  return stored === null ? tab.target !== null : stored === "on";
+}
+function syncAutosave(tab = activeTab()) {
+  if (!tab) return;
+  const isCurrent = tab === activeTab();
+  const wanted = autosaveWanted(tab);
+  tab.autosave.setEnabled(wanted && tab.target !== null);
+  if (isCurrent) {
+    autosaveToggle.disabled = tab.target === null;
+    autosaveToggle.checked = wanted;
+    renderAutosave(tab.autosave.status, tab.target);
+  }
+}
+function setTarget(next, tab = activeTab()) {
+  tab.target = next;
+  syncAutosave(tab);
+}
+function detachTarget(tab = activeTab()) {
+  tab.autosave.cancel();
+  tab.target = null;
+  syncAutosave(tab);
+}
+
+// --- multi-document workspace manager --------------------------------------
+
+let pendingCloseIndex = null;
+const closeTabDialog = document.getElementById("closeTabDialog");
+const closeTabMessage = document.getElementById("closeTabMessage");
+const closeTabDiscard = document.getElementById("closeTabDiscard");
+const closeTabCancel = document.getElementById("closeTabCancel");
+
+function requestCloseTab(index, trigger = document.activeElement) {
+  const res = actUser("close", { index });
+  if (res.error === DIRTY_CLOSE_REFUSAL && closeTabDialog) {
+    pendingCloseIndex = index;
+    const tabInfo = workspace.listTabs().tabs[index];
+    closeTabMessage.textContent = `“${tabInfo?.title || "Untitled"}” — ${DIRTY_CLOSE_REFUSAL}`;
+    closeTabDialog.dataset.triggerId = trigger?.id || "";
+    if (!closeTabDialog.open) closeTabDialog.showModal();
+    return;
+  }
+  if (res.error) {
+    status.textContent = res.error;
+    return;
+  }
+  status.textContent = "Closed tab.";
+  a11y?.announce("Closed document tab.");
+}
+
+closeTabDiscard?.addEventListener("click", () => {
+  const idx = pendingCloseIndex;
+  pendingCloseIndex = null;
+  closeTabDialog.close();
+  if (typeof idx === "number") {
+    const res = actUser("close", { index: idx, discard: true });
+    status.textContent = res.error || "Discarded unsaved changes and closed tab.";
+    a11y?.announce(status.textContent);
+  }
+});
+closeTabCancel?.addEventListener("click", () => {
+  pendingCloseIndex = null;
+  closeTabDialog.close();
+});
+
+function syncProposalBadgeForActiveTab() {
+  if (!proposalBadge) return;
+  if (!activeReader().page_count()) {
+    proposalBadge.textContent = "0";
+    proposalBadge.hidden = true;
+    const editBtn = document.getElementById("editBlocks");
+    if (editBtn) editBtn.setAttribute("aria-label", "Edit blocks");
+    return;
+  }
+  try {
+    const listed = JSON.parse(activeReader().execute("list_proposals", "{}"));
+    const pending = Array.isArray(listed.proposals)
+      ? listed.proposals.filter((p) => p.state === "pending").length
+      : 0;
+    proposalBadge.textContent = String(pending);
+    proposalBadge.hidden = pending === 0;
+    const editBtn = document.getElementById("editBlocks");
+    if (editBtn) {
+      editBtn.setAttribute(
+        "aria-label",
+        pending > 0 ? `Edit blocks, ${pending} pending agent proposal${pending === 1 ? "" : "s"}` : "Edit blocks",
+      );
+    }
+  } catch {}
+}
+
+function renderTabBar() {
+  if (!workspaceTabBar || !tabListEl || !workspace) return;
+  const show = workspace.shouldShowTabBar();
+  workspaceTabBar.hidden = !show;
+  if (!show) return;
+  const listed = workspace.listTabs();
+  tabListEl.replaceChildren();
+  for (const t of listed.tabs) {
+    const wrap = document.createElement("div");
+    wrap.className = `workspaceTabWrap${t.active ? " active" : ""}`;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "workspaceTabBtn";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", String(t.active));
+    btn.dataset.tabIndex = String(t.index);
+
+    const tag = document.createElement("span");
+    tag.className = "tabKindTag";
+    tag.textContent = kindBadgeLabel(t.kind);
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "tabTitleText";
+    titleSpan.textContent = t.title;
+
+    btn.append(tag, titleSpan);
+    if (t.dirty) {
+      const dot = document.createElement("span");
+      dot.className = "tabDirtyMark";
+      dot.setAttribute("aria-hidden", "true");
+      dot.textContent = "•";
+      const sr = document.createElement("span");
+      sr.className = "sr-only";
+      sr.textContent = " (unsaved)";
+      btn.append(dot, sr);
+    }
+    btn.onclick = () => {
+      const res = actUser("switch_tab", { index: t.index });
+      if (res.error) status.textContent = res.error;
+    };
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "workspaceTabClose";
+    closeBtn.setAttribute("aria-label", `Close tab ${t.title}`);
+    closeBtn.textContent = "×";
+    closeBtn.onclick = (event) => {
+      event.stopPropagation();
+      requestCloseTab(t.index, closeBtn);
+    };
+
+    wrap.append(btn, closeBtn);
+    tabListEl.append(wrap);
+  }
+}
+
+function closeAllOverlayPanels() {
+  document.getElementById("blockEditor").hidden = true;
+  document.getElementById("cellEditor").hidden = true;
+  document.getElementById("slideDeckPanel").hidden = true;
+  document.getElementById("pdfInspectorPanel").hidden = true;
+  results.classList.remove("visible");
+}
+
+function setAdaptiveView(mode) {
+  const tab = activeTab();
+  if (!tab || tab.kind === "empty") return;
+  if (hasDrafts() && mode !== tab.viewMode) {
+    status.textContent = "Apply or discard the active draft before switching views.";
+    return;
+  }
+  closeAllOverlayPanels();
+  if (mode === "readable") {
+    a11y?.setReadableMode(true);
+    tab.viewMode = "readable";
+  } else {
+    if (a11y?.prefs?.readableMode) a11y.setReadableMode(false);
+    tab.viewMode = mode;
+    if (mode === "blocks") {
+      blockEditor.open();
+    } else if (mode === "cells") {
+      workbookEditor.open();
+    } else if (mode === "slides") {
+      slideDeckPanel.open();
+    } else if (mode === "pdf") {
+      pdfInspectorPanel.open();
+    }
+  }
+  syncChromeIndicators();
+}
+
+function syncAdaptiveViewBar() {
+  if (!adaptiveViewBar || !workspace) return;
+  const tab = activeTab();
+  const hasDoc = tab && tab.reader.page_count() > 0;
+  adaptiveViewBar.hidden = !hasDoc;
+  if (!hasDoc) return;
+
+  const kindNames = {
+    document: "Document",
+    spreadsheet: "Spreadsheet",
+    presentation: "Presentation",
+    pdf: "PDF",
+    notebook: "Notebook",
+  };
+  if (docKindBadge) docKindBadge.textContent = kindNames[tab.kind] || "Document";
+
+  const blocksOpen = !document.getElementById("blockEditor").hidden;
+  const cellsOpen = !document.getElementById("cellEditor").hidden;
+  const slidesOpen = !document.getElementById("slideDeckPanel").hidden;
+  const pdfOpen = !document.getElementById("pdfInspectorPanel").hidden;
+  const readableOpen = Boolean(a11y?.prefs?.readableMode) && !blocksOpen && !cellsOpen && !slidesOpen && !pdfOpen;
+  const pageOpen = !blocksOpen && !cellsOpen && !slidesOpen && !pdfOpen && !readableOpen;
+
+  const setBtn = (id, pressed, enabled = true, reason = "") => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.setAttribute("aria-pressed", String(Boolean(pressed)));
+    el.disabled = !enabled;
+    el.title = enabled ? "" : reason;
+  };
+  setBtn("viewPageBtn", pageOpen, true);
+  setBtn("viewReadableBtn", readableOpen, true);
+  setBtn("viewOutlineBtn", blocksOpen, tab.kind !== "spreadsheet", "Use Cells grid for spreadsheets.");
+  setBtn("viewCellsBtn", cellsOpen, tab.kind === "spreadsheet", "Cells grid is available for spreadsheet workbooks.");
+  setBtn("viewSlidesBtn", slidesOpen, tab.kind === "presentation", "Slides view is available for presentations.");
+  setBtn("viewPdfBtn", pdfOpen, tab.kind === "pdf", "PDF inspector is available for PDF documents.");
+}
+
+function renderRecents() {
+  if (!recentsSection || !recentsList || !recentsStore) return;
+  const items = recentsStore.list();
+  recentsSection.hidden = items.length === 0;
+  if (!items.length) return;
+  recentsList.replaceChildren();
+  for (const item of items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "recentCardBtn";
+    const title = document.createElement("span");
+    title.className = "recentCardTitle";
+    title.textContent = item.title;
+    const meta = document.createElement("span");
+    meta.className = "recentCardMeta";
+    const kb = item.sizeBytes ? ` · ${Math.max(1, Math.round(item.sizeBytes / 1024))} KB` : "";
+    const snap = item.bytesBase64 ? "" : " · metadata only";
+    meta.textContent = `${kindBadgeLabel(item.kind)}${item.format ? ` (${item.format.toUpperCase()})` : ""}${kb}${snap}`;
+    btn.append(title, meta);
+    btn.onclick = () => reopenRecent(item.id);
+    recentsList.append(btn);
+  }
+}
+
+function reopenRecent(id) {
+  const payload = recentsStore.getBytes(id);
+  if (!payload) {
+    status.textContent = "This recent entry exceeded local preview storage; use Open to select the file from disk.";
+    return false;
+  }
+  if (activeTab().kind !== "empty") {
+    if (hasDrafts()) {
+      status.textContent = "Apply or discard the active draft before opening a recent document.";
+      return false;
+    }
+    workspace.addTab({ activate: true });
+  }
+  const res = actUser("open_bytes", { bytes: Array.from(payload.bytes), name: payload.entry.fileName || payload.entry.title });
+  if (res.error) {
+    status.textContent = `Could not reopen recent document: ${res.error}`;
+    return false;
+  }
+  status.textContent = `Reopened ${payload.entry.title} from Recent documents.`;
+  render();
+  return true;
+}
+
+function recordCurrentInRecents(explicitBytes = null, fileName = "") {
+  const tab = activeTab();
+  if (!tab || tab.kind === "empty") return;
+  let bytes = explicitBytes;
+  if (!bytes) {
+    try {
+      const snap = JSON.parse(tab.reader.execute("recovery_snapshot", "{}"));
+      if (!snap.error && Array.isArray(snap.bytes)) bytes = new Uint8Array(snap.bytes);
+    } catch {}
+  }
+  recentsStore.record({
+    title: tab.title || fileName || "Untitled",
+    fileName: fileName || tab.fileName || tab.title,
+    format: tab.format,
+    kind: tab.kind,
+    bytes,
+  });
+  renderRecents();
+}
+
+workspace = new WorkspaceManager({
+  createReader: () => new WebReader(),
+  newRecoveryId,
+  createAutosave: (tab) => new Autosave({
+    prepare: () => {
+      const delivery = JSON.parse(tab.reader.execute("prepare_save", "{}"));
+      if (delivery.error) throw new Error(delivery.error);
+      return { token: delivery.token, bytes: new Uint8Array(delivery.bytes) };
+    },
+    write: (bytes) => writeTarget(tab.target.handle, bytes),
+    acknowledge: (token) => {
+      const result = JSON.parse(tab.reader.execute("acknowledge_save", JSON.stringify({ token })));
+      if (result.error) throw new Error(result.error);
+      if (result.acknowledged && !result.dirty) retireRecovery(tab);
+      if (tab === activeTab()) syncChromeIndicators();
+    },
+    cancelDelivery: (token) => JSON.parse(tab.reader.execute("cancel_save", JSON.stringify({ token }))),
+    isDirty: () => tab.reader.is_dirty(),
+    canSave: () => tab.target !== null && (!workspace || tab !== workspace.activeTab || !hasDrafts()),
+    onStatus: (st) => {
+      tab.autosaveStatus = st;
+      if (workspace && tab === workspace.activeTab) renderAutosave(st, tab.target);
+    },
+  }),
+  onChange: ({ reason, tab }) => {
+    blockEditor?.reset();
+    workbookEditor?.reset();
+    exportPanel?.reset();
+    commentPanel?.reset();
+    slideDeckPanel?.reset();
+    pdfInspectorPanel?.reset();
+    results.classList.remove("visible");
+    glyphTiles.clear();
+    tab.reader.forget_images();
+    a11y?.invalidateCache();
+    confirmSave.hidden = cancelSave.hidden = !tab.pendingDelivery;
+    syncAutosave(tab);
+    syncProposalBadgeForActiveTab();
+    render();
+    if (reason === "switch") {
+      const label = tab.title || (tab.kind === "empty" ? "New tab" : "Untitled");
+      status.textContent = tab.kind === "empty"
+        ? "Open a document or pick a template to begin."
+        : `Switched to ${label} (${kindBadgeLabel(tab.kind)}).`;
+      a11y?.announce(`Switched to tab ${label}.`);
+    }
+  },
+});
+
+recentsStore = new RecentsStore();
 status.textContent = "Open a document or pick a template to begin.";
 
 function syncChromeIndicators() {
+  const tab = activeTab();
+  const rdr = activeReader();
   const saveBtn = document.getElementById("save");
-  const dirty = reader.is_dirty();
+  const dirty = rdr.is_dirty();
   if (saveBtn) {
     saveBtn.dataset.dirty = String(dirty);
     saveBtn.setAttribute("aria-label", dirty ? "Save (unsaved changes)" : "Save");
   }
-  const hasDoc = reader.page_count() > 0;
-  const editorOpen = !document.getElementById("blockEditor").hidden || !document.getElementById("cellEditor").hidden;
+  const hasDoc = rdr.page_count() > 0;
+  const editorOpen =
+    !document.getElementById("blockEditor").hidden ||
+    !document.getElementById("cellEditor").hidden ||
+    !document.getElementById("slideDeckPanel").hidden ||
+    !document.getElementById("pdfInspectorPanel").hidden;
   templateGallery?.setWelcomeVisible(!hasDoc && !editorOpen && !results.classList.contains("visible"));
+  renderTabBar();
+  syncAdaptiveViewBar();
   a11y?.syncReadableVisibility();
 }
 
 // --- rendering -------------------------------------------------------------
 
-// The canvas is sized in device pixels but laid out in CSS pixels, so the
-// backing store is scaled by devicePixelRatio. Without this a page is soft on
-// every phone made in the last decade.
 function resize() {
   const ratio = window.devicePixelRatio || 1;
   const { width, height } = canvas.getBoundingClientRect();
   canvas.width  = Math.round(width  * ratio);
   canvas.height = Math.round(height * ratio);
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  // The recording is in CSS pixels; this is how many real ones each becomes,
-  // and glyph masks are rasterised to match rather than being blown up.
-  reader.set_device_pixel_ratio(ratio);
+  activeReader().set_device_pixel_ratio(ratio);
   return { width, height };
 }
 
@@ -1343,11 +2117,14 @@ function glyphTile(op) {
   return tile;
 }
 
+let repairing = false;
 function render() {
   syncChromeIndicators();
+  const rdr = activeReader();
+  const tab = activeTab();
   const { width, height } = resize();
   ctx.clearRect(0, 0, width, height);
-  if (!reader.page_count()) {
+  if (!rdr.page_count()) {
     position.textContent = "—";
     a11y?.updatePageMirror({ ops: [], page: 0, pageCount: 0, title: "" });
     return;
@@ -1355,7 +2132,7 @@ function render() {
 
   if (glyphTiles.size > MAX_GLYPH_TILES) glyphTiles.clear();
 
-  const recording = reader.render_page(width, height, zoom);
+  const recording = rdr.render_page(width, height, tab.zoom);
   window.__lastOps = recording;
   const ops = JSON.parse(recording);
   let missingTiles = 0;
@@ -1420,12 +2197,12 @@ function render() {
         break;
     }
   }
-  position.textContent = `${reader.page()} / ${reader.page_count()}`;
-  a11y?.updatePageMirror({ ops, page: reader.page(), pageCount: reader.page_count(), title: currentDocTitle });
+  position.textContent = `${rdr.page()} / ${rdr.page_count()}`;
+  a11y?.updatePageMirror({ ops, page: rdr.page(), pageCount: rdr.page_count(), title: tab.title });
 
   if (missingTiles > 0 && !repairing) {
     repairing = true;
-    reader.forget_images();
+    rdr.forget_images();
     glyphTiles.clear();
     try {
       render();
@@ -1435,19 +2212,8 @@ function render() {
   }
 }
 
-let repairing = false;
+// --- recovery queue --------------------------------------------------------
 
-// --- actions & recovery ----------------------------------------------------
-
-const recoveryStore = new RecoveryStore();
-const recoveryStatus = document.getElementById("recoveryStatus");
-const recoveryEntries = document.getElementById("recoveryEntries");
-const restoreRecovery = document.getElementById("restoreRecovery");
-const discardRecovery = document.getElementById("discardRecovery");
-const newRecoveryId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-let recoveryId = newRecoveryId();
-let restoredRecoveryId = null;
-let lastCheckpointRevision = null;
 let recoveryTimer;
 let recoveryQueue = Promise.resolve();
 function queueRecovery(work) {
@@ -1470,20 +2236,20 @@ async function refreshRecovery() {
   recoveryEntries.hidden = restoreRecovery.hidden = discardRecovery.hidden = entries.length === 0;
   return entries;
 }
-function flushRecovery() {
+function flushRecovery(tab = activeTab()) {
   clearTimeout(recoveryTimer);
   recoveryTimer = undefined;
   return queueRecovery(async () => {
-    if (!reader.is_dirty()) return { ok: true, checkpointed: false };
-    const current = JSON.parse(reader.execute("get_revision", "{}"));
+    if (!tab || !tab.reader.is_dirty()) return { ok: true, checkpointed: false };
+    const current = JSON.parse(tab.reader.execute("get_revision", "{}"));
     const revision = current.revision;
-    const checkpointId = recoveryId;
+    const checkpointId = tab.recoveryId;
     const key = `${checkpointId}:${JSON.stringify(revision)}:${JSON.stringify(current.queue_revision ?? null)}`;
-    if (key === lastCheckpointRevision) return { ok: true, checkpointed: true, id: checkpointId, revision };
-    const snapshot = JSON.parse(reader.execute("recovery_snapshot", "{}"));
+    if (key === tab.lastCheckpointRevision) return { ok: true, checkpointed: true, id: checkpointId, revision };
+    const snapshot = JSON.parse(tab.reader.execute("recovery_snapshot", "{}"));
     if (snapshot.error) throw new Error(snapshot.error);
     await recoveryStore.put({ ...snapshot, id: checkpointId, bytes: new Uint8Array(snapshot.bytes), updatedAt: Date.now() });
-    lastCheckpointRevision = key;
+    tab.lastCheckpointRevision = key;
     recoveryStatus.textContent = "Unsaved recovery updated on this browser.";
     await refreshRecovery();
     return { ok: true, checkpointed: true, id: checkpointId, revision: snapshot.revision };
@@ -1491,15 +2257,16 @@ function flushRecovery() {
 }
 function scheduleRecovery() {
   if (recoveryTimer !== undefined) return;
-  recoveryTimer = setTimeout(() => { recoveryTimer = undefined; flushRecovery(); }, 500);
+  const tab = activeTab();
+  recoveryTimer = setTimeout(() => { recoveryTimer = undefined; flushRecovery(tab); }, 500);
 }
-function retireRecovery() {
+function retireRecovery(tab = activeTab()) {
   clearTimeout(recoveryTimer);
   recoveryTimer = undefined;
-  const ids = [recoveryId, restoredRecoveryId].filter(Boolean);
-  recoveryId = newRecoveryId();
-  restoredRecoveryId = null;
-  lastCheckpointRevision = null;
+  const ids = [tab.recoveryId, tab.restoredRecoveryId].filter(Boolean);
+  tab.recoveryId = newRecoveryId();
+  tab.restoredRecoveryId = null;
+  tab.lastCheckpointRevision = null;
   queueRecovery(async () => {
     for (const id of ids) await recoveryStore.remove(id);
     recoveryStatus.textContent = "Save confirmed; this document's recovery cleared.";
@@ -1507,90 +2274,17 @@ function retireRecovery() {
   });
 }
 
-// --- autosave --------------------------------------------------------------
-
-const autosaveStatus = document.getElementById("autosaveStatus");
-const autosaveToggle = document.getElementById("autosaveToggle");
-const autosaveRetry = document.getElementById("autosaveRetry");
-const autosaveRestore = document.getElementById("autosaveRestore");
-const AUTOSAVE_SETTING = "irondocuments.autosave";
-const ADF_TYPES = [{ description: "IronDocuments ADF", accept: { "application/vnd.nervosys.adf": [".adf"] } }];
-const isAdfName = (name) => /\.adf$/i.test(name || "");
-let target = null;
-const clockTime = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-function renderAutosave(status) {
-  const time = status.savedAt ? clockTime(status.savedAt) : null;
-  const text = {
-    off: target ? "Autosave is off." : "Autosave needs a file: choose one with Save.",
-    idle: time ? `Saved at ${time}.` : "Nothing to save yet.",
-    pending: "Unsaved changes; autosave will save shortly.",
-    waiting: "Autosave waits until the open draft is applied or discarded.",
-    saving: "Saving…",
-    saved: status.pending ? `Saved at ${time}; newer edits are waiting to be saved.` : `Saved at ${time}.`,
-    failed: `Autosave failed: ${status.reason}. Retrying in ${Math.round(status.retryInMs / 1000)} s.`,
-    paused: `Autosave paused: write access to ${target?.name ?? "the file"} was removed. Restore access to continue.`,
-  }[status.state];
-  autosaveStatus.textContent = text ?? "";
-  autosaveRetry.hidden = status.state !== "failed";
-  autosaveRestore.hidden = status.state !== "paused";
-}
-async function writeTarget(handle, bytes) {
-  const writable = await handle.createWritable();
-  try {
-    await writable.write(bytes);
-    await writable.close();
-  } catch (error) {
-    await writable.abort?.().catch(() => {});
-    throw error;
-  }
-}
-const autosave = new Autosave({
-  prepare: () => {
-    const delivery = act("prepare_save");
-    if (delivery.error) throw new Error(delivery.error);
-    return { token: delivery.token, bytes: new Uint8Array(delivery.bytes) };
-  },
-  write: (bytes) => writeTarget(target.handle, bytes),
-  acknowledge: (token) => {
-    const result = act("acknowledge_save", { token });
-    if (result.error) throw new Error(result.error);
-  },
-  cancelDelivery: (token) => act("cancel_save", { token }),
-  isDirty: () => reader.is_dirty(),
-  canSave: () => target !== null && !hasDrafts(),
-  onStatus: renderAutosave,
-});
-function storedAutosaveSetting() {
-  try { return localStorage.getItem(AUTOSAVE_SETTING); } catch { return null; }
-}
-function autosaveWanted() {
-  const stored = storedAutosaveSetting();
-  return stored === null ? target !== null : stored === "on";
-}
-function syncAutosave() {
-  autosaveToggle.disabled = target === null;
-  autosaveToggle.checked = autosaveWanted();
-  autosave.setEnabled(autosaveWanted() && target !== null);
-}
-function setTarget(next) {
-  target = next;
-  syncAutosave();
-}
-function detachTarget() {
-  autosave.cancel();
-  target = null;
-  syncAutosave();
-}
 autosaveToggle.onchange = () => {
   try { localStorage.setItem(AUTOSAVE_SETTING, autosaveToggle.checked ? "on" : "off"); } catch {}
   syncAutosave();
 };
-autosaveRetry.onclick = () => autosave.retryNow();
+autosaveRetry.onclick = () => activeTab().autosave.retryNow();
 autosaveRestore.onclick = async () => {
-  if (!target) return;
+  const tab = activeTab();
+  if (!tab.target) return;
   try {
-    const permission = target.handle.requestPermission ? await target.handle.requestPermission({ mode: "readwrite" }) : "granted";
-    if (permission === "granted") autosave.resume();
+    const permission = tab.target.handle.requestPermission ? await tab.target.handle.requestPermission({ mode: "readwrite" }) : "granted";
+    if (permission === "granted") tab.autosave.resume();
     else autosaveStatus.textContent = "Access was not granted, so autosave stays paused. Use Save to choose a file.";
   } catch (error) {
     autosaveStatus.textContent = `Could not restore access: ${error.message}`;
@@ -1598,25 +2292,55 @@ autosaveRestore.onclick = async () => {
 };
 syncAutosave();
 
+// --- unified action dispatcher (matches Desktop tab + session contract) ----
+
 const dispatch = (action, params = {}, user = false) => {
+  if (action === "list_tabs") {
+    return workspace.listTabs();
+  }
+  if (action === "switch_tab") {
+    if (hasDrafts()) return { error: "Apply or discard the current draft before switching tabs." };
+    return workspace.switchTab(params.index);
+  }
+  if (action === "close") {
+    const idx = typeof params.index === "number" ? params.index : workspace.activeIndex;
+    if (idx === workspace.activeIndex && hasDrafts() && !params.discard) {
+      return { error: "Apply or discard the current draft before closing this tab." };
+    }
+    return workspace.closeTab(idx, { discard: Boolean(params.discard) });
+  }
   if (["create", "create_from_template", "open", "open_bytes", "restore_recovery"].includes(action) && hasDrafts()) {
     return { error: "Apply or discard the current block draft before replacing the document." };
   }
-  const result = JSON.parse(user ? reader.execute_user(action, JSON.stringify(params)) : reader.execute(action, JSON.stringify(params)));
+  const tab = activeTab();
+  const rdr = tab.reader;
+  const result = JSON.parse(user ? rdr.execute_user(action, JSON.stringify(params)) : rdr.execute(action, JSON.stringify(params)));
   if (!result.error) {
     if (["create", "create_from_template", "open", "open_bytes", "restore_recovery"].includes(action)) {
-      blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); commentPanel?.reset(); detachTarget();
+      blockEditor?.reset(); workbookEditor?.reset(); exportPanel?.reset(); commentPanel?.reset();
+      slideDeckPanel?.reset(); pdfInspectorPanel?.reset(); detachTarget(tab);
       a11y?.invalidateCache();
-      currentDocTitle = typeof result.title === "string" ? result.title : "";
+      const fallbackTitle = typeof params.name === "string" ? params.name
+        : action === "create" ? `Untitled ${params.kind || "document"}` : "";
+      workspace.syncActiveMetadata({
+        title: typeof result.title === "string" && result.title ? result.title : fallbackTitle,
+        fileName: typeof params.name === "string" ? params.name : "",
+        format: typeof result.format === "string" ? result.format : (action === "create" || action === "create_from_template" ? "adf" : ""),
+      });
       if (proposalBadge) { proposalBadge.textContent = "0"; proposalBadge.hidden = true; }
       const editBtn = document.getElementById("editBlocks");
       if (editBtn) editBtn.setAttribute("aria-label", "Edit blocks");
+      if (action === "open_bytes" && Array.isArray(params.bytes)) {
+        recordCurrentInRecents(new Uint8Array(params.bytes), params.name || "");
+      } else if (action === "create_from_template") {
+        recordCurrentInRecents(null, tab.title);
+      }
     } else if (["execute_transaction", "insert_block", "replace_block", "delete_block", "undo", "redo", "accept_proposal"].includes(action)) {
       a11y?.invalidateCache();
     }
-    if (action === "acknowledge_save" && result.acknowledged && !result.dirty) retireRecovery();
-    else if (reader.is_dirty() && !["recovery_snapshot", "prepare_save", "cancel_save", "compact"].includes(action)) {
-      scheduleRecovery(); autosave.notifyEdit();
+    if (action === "acknowledge_save" && result.acknowledged && !result.dirty) retireRecovery(tab);
+    else if (rdr.is_dirty() && !["recovery_snapshot", "prepare_save", "cancel_save", "compact"].includes(action)) {
+      scheduleRecovery(); tab.autosave.notifyEdit();
     }
     syncChromeIndicators();
   }
@@ -1624,6 +2348,8 @@ const dispatch = (action, params = {}, user = false) => {
 };
 const act = (action, params = {}) => dispatch(action, params);
 const actUser = (action, params = {}) => dispatch(action, params, true);
+
+// --- panels & tools --------------------------------------------------------
 
 liveSyncBar = new LiveSyncBar({ act: actUser, status });
 commentPanel = new CommentPanel({
@@ -1666,24 +2392,209 @@ templateGallery = new TemplateGallery({
   onCreated: (result) => {
     clearDelivery();
     results.classList.remove("visible");
-    currentDocTitle = result.title || "";
+    workspace.syncActiveMetadata({ title: result.title || "", format: "adf" });
     a11y?.invalidateCache();
     render();
     if (result.kind === "spreadsheet") workbookEditor.open();
+    else if (result.kind === "presentation") slideDeckPanel.open();
     syncChromeIndicators();
   },
 });
 a11y = new AccessibilityManager({
   act,
-  reader,
+  getReader: activeReader,
   status,
   onToggleView: () => syncChromeIndicators(),
-  getPageMeta: () => ({ page: reader.page(), pageCount: reader.page_count(), title: currentDocTitle }),
+  getPageMeta: () => ({ page: activeReader().page(), pageCount: activeReader().page_count(), title: activeTab().title }),
+});
+slideDeckPanel = new SlideDeckPanel({
+  panelEl: document.getElementById("slideDeckPanel"),
+  listEl: document.getElementById("slideList"),
+  titleInput: document.getElementById("slideTitleInput"),
+  notesInput: document.getElementById("slideNotesInput"),
+  addBtn: document.getElementById("slideAddBtn"),
+  dupBtn: document.getElementById("slideDupBtn"),
+  saveBtn: document.getElementById("slideSaveBtn"),
+  closeBtn: document.getElementById("slideCloseBtn"),
+  actUser,
+  render,
+  status,
+  onClose: () => syncChromeIndicators(),
+});
+pdfInspectorPanel = new PdfInspectorPanel({
+  panelEl: document.getElementById("pdfInspectorPanel"),
+  listEl: document.getElementById("pdfAnnotList"),
+  noteInput: document.getElementById("pdfNoteInput"),
+  proposeNoteBtn: document.getElementById("pdfAddNoteBtn"),
+  proposeHighlightBtn: document.getElementById("pdfAddHighlightBtn"),
+  securityOutEl: document.getElementById("pdfSecurityOut"),
+  inspectBtn: document.getElementById("pdfInspectSecurityBtn"),
+  closeBtn: document.getElementById("pdfCloseBtn"),
+  act,
+  actUser,
+  render,
+  status,
+  onClose: () => syncChromeIndicators(),
+});
+historyDrawer = new HistoryDrawer({
+  dialogEl: document.getElementById("historyDialog"),
+  listEl: document.getElementById("historyList"),
+  emptyEl: document.getElementById("historyEmpty"),
+  summaryEl: document.getElementById("historySummary"),
+  closeBtn: document.getElementById("historyClose"),
+  undoBtn: document.getElementById("historyUndoBtn"),
+  redoBtn: document.getElementById("historyRedoBtn"),
+  actUser,
+  onMutated: (msg) => {
+    status.textContent = msg;
+    render();
+    blockEditor?.refresh?.();
+    workbookEditor?.view && workbookEditor.refresh();
+  },
+  announce: (msg) => a11y?.announce(msg),
+});
+printPreview = new PrintPreview({
+  dialogEl: document.getElementById("printDialog"),
+  pagesInput: document.getElementById("printPages"),
+  orientationSelect: document.getElementById("printOrientation"),
+  modeSelect: document.getElementById("printMode"),
+  scaleSelect: document.getElementById("printScale"),
+  summaryEl: document.getElementById("printSummary"),
+  previewListEl: document.getElementById("printPreviewList"),
+  printSheetEl: document.getElementById("printSheet"),
+  printBtn: document.getElementById("printNowBtn"),
+  pdfBtn: document.getElementById("printPdfBtn"),
+  closeBtn: document.getElementById("printClose"),
+  getReader: activeReader,
+  getMeta: () => ({ title: activeTab().title, format: activeTab().format, kind: activeTab().kind }),
+  actUser,
+  status,
+  announce: (msg) => a11y?.announce(msg),
 });
 
-// Keep welcome visibility synced when editors toggle.
-document.getElementById("editBlocks").addEventListener("click", () => syncChromeIndicators());
-document.getElementById("editCells").addEventListener("click", () => syncChromeIndicators());
+function createNewPresentation() {
+  const result = actUser("create", { kind: "presentation" });
+  status.textContent = result.error || "Created presentation deck.";
+  if (!result.error) {
+    clearDelivery();
+    results.classList.remove("visible");
+    render();
+    slideDeckPanel.open();
+    syncChromeIndicators();
+  }
+}
+
+function createNewNotebook() {
+  const result = actUser("create", { kind: "notebook" });
+  status.textContent = result.error || "Created notebook.";
+  if (!result.error) {
+    clearDelivery();
+    results.classList.remove("visible");
+    render();
+    blockEditor.open();
+    syncChromeIndicators();
+  }
+}
+
+commandPalette = new CommandPalette({
+  dialogEl: document.getElementById("paletteDialog"),
+  inputEl: document.getElementById("paletteInput"),
+  listEl: document.getElementById("paletteList"),
+  countEl: document.getElementById("paletteCount"),
+  closeBtn: document.getElementById("paletteClose"),
+  announce: (msg) => a11y?.announce(msg),
+  getCommands: () => {
+    const tab = activeTab();
+    const hasDoc = tab.reader.page_count() > 0;
+    const cmds = [
+      { label: "New workspace tab", group: "Workspace", shortcut: "Alt+N", keywords: "tab blank start", run: () => { if (!hasDrafts()) workspace.addTab({ activate: true }); } },
+      { label: "Open file…", group: "File", keywords: "browse import load", run: () => document.getElementById("openFile").click() },
+      { label: "New blank document", group: "File", keywords: "prose markdown create", run: () => document.getElementById("newDocument").click() },
+      { label: "New blank workbook", group: "File", keywords: "spreadsheet excel sheet create", run: () => document.getElementById("newWorkbook").click() },
+      { label: "New presentation deck", group: "File", keywords: "slides pptx create", run: () => createNewPresentation() },
+      { label: "New notebook", group: "File", keywords: "notes create", run: () => createNewNotebook() },
+      { label: "Browse agentic templates", group: "File", keywords: "gallery starter", run: () => document.getElementById("templatesOpen").click() },
+      { label: "Save native ADF", group: "File", disabled: !hasDoc, disabledReason: "Open a document first.", run: () => document.getElementById("save").click() },
+      { label: "Export a copy…", group: "File", keywords: "pdf docx xlsx ods pptx odt odp", disabled: !hasDoc, disabledReason: "Open a document first.", run: () => document.getElementById("exportOpen").click() },
+      { label: "Print & Print preview", group: "File", shortcut: "Ctrl+P", keywords: "printer sheets pdf", disabled: !hasDoc, disabledReason: "Open a document first.", run: () => printPreview.open() },
+      { label: "Edit history timeline", group: "Workspace", keywords: "audit log undo redo conflicts", disabled: !hasDoc, disabledReason: "Open a document first.", run: () => historyDrawer.open() },
+      { label: "Close active tab", group: "Workspace", shortcut: "Alt+W", keywords: "dismiss", run: () => requestCloseTab(workspace.activeIndex) },
+      { label: "Visual page view", group: "View", disabled: !hasDoc, run: () => setAdaptiveView("page") },
+      { label: "Reflowable readable text view", group: "View", shortcut: "Alt+R", keywords: "accessibility vision screen reader", disabled: !hasDoc, run: () => setAdaptiveView("readable") },
+      { label: "Document outline, proposals & comments", group: "View", keywords: "blocks edit review", disabled: !hasDoc || tab.kind === "spreadsheet", run: () => setAdaptiveView("blocks") },
+      { label: "Spreadsheet cells grid", group: "View", keywords: "workbook formula sheet", disabled: !hasDoc || tab.kind !== "spreadsheet", run: () => setAdaptiveView("cells") },
+      { label: "Presentation slides & speaker notes", group: "View", keywords: "deck slide", disabled: !hasDoc || tab.kind !== "presentation", run: () => setAdaptiveView("slides") },
+      { label: "PDF annotations & security inspector", group: "View", keywords: "highlight note macros links", disabled: !hasDoc || tab.kind !== "pdf", run: () => setAdaptiveView("pdf") },
+      { label: "Search in document", group: "Navigation", keywords: "find query", disabled: !hasDoc, run: () => document.getElementById("query").focus() },
+      { label: "Next page", group: "Navigation", disabled: !hasDoc, run: () => go(1) },
+      { label: "Previous page", group: "Navigation", disabled: !hasDoc, run: () => go(-1) },
+      { label: "Zoom in", group: "Navigation", disabled: !hasDoc, run: () => document.getElementById("zoomIn").click() },
+      { label: "Zoom out", group: "Navigation", disabled: !hasDoc, run: () => document.getElementById("zoomOut").click() },
+      { label: "Inspect macros & external links (static)", group: "Agent", keywords: "security vba audit", disabled: !hasDoc, run: () => {
+        const macros = actUser("inspect_macros");
+        const links = actUser("inspect_links");
+        status.textContent = `Security check: ${macros.macro_count ?? 0} macro(s) [never_execute], ${links.external_count ?? 0} external link(s) [never_auto_fetch].`;
+        a11y?.announce(status.textContent);
+      } },
+      { label: "Vision & Accessibility settings", group: "Accessibility", shortcut: "Alt+A", keywords: "wcag aaa contrast zoom font speech", run: () => a11y?.openDialog() },
+      { label: "Start / Stop Read Aloud", group: "Accessibility", shortcut: "Alt+S", keywords: "speech tts voice", run: () => a11y?.toggleSpeech() },
+      { label: "Toggle Light / Dark theme", group: "Accessibility", keywords: "appearance", run: () => document.getElementById("themeToggle").click() },
+    ];
+    for (const openTab of workspace.listTabs().tabs) {
+      cmds.push({
+        label: `Switch to tab: ${openTab.title}`,
+        detail: `${kindBadgeLabel(openTab.kind)}${openTab.dirty ? " · Unsaved changes" : ""}`,
+        group: "Open Tabs",
+        keywords: `tab ${openTab.kind} ${openTab.format}`,
+        run: () => { actUser("switch_tab", { index: openTab.index }); },
+      });
+    }
+    for (const rec of recentsStore.list()) {
+      cmds.push({
+        label: `Reopen recent: ${rec.title}`,
+        detail: `${kindBadgeLabel(rec.kind)}${rec.format ? ` (${rec.format.toUpperCase()})` : ""}`,
+        group: "Recent",
+        keywords: `recent ${rec.kind} ${rec.format}`,
+        run: () => reopenRecent(rec.id),
+      });
+    }
+    return cmds;
+  },
+});
+
+// Wire toolbar, adaptive view bar, and gallery triggers.
+document.getElementById("paletteOpen").onclick = (e) => commandPalette.open(e.currentTarget);
+document.getElementById("printOpen").onclick = (e) => printPreview.open(e.currentTarget);
+document.getElementById("historyOpen").onclick = (e) => {
+  if (!activeReader().page_count()) { status.textContent = "Open a document to view edit history."; return; }
+  historyDrawer.open(e.currentTarget);
+};
+document.getElementById("newTabBtn").onclick = () => {
+  if (hasDrafts()) { status.textContent = "Apply or discard the active draft before opening a new tab."; return; }
+  workspace.addTab({ activate: true });
+};
+document.getElementById("recentsClear").onclick = () => {
+  recentsStore.clear();
+  renderRecents();
+  status.textContent = "Cleared recent documents list.";
+};
+document.getElementById("viewPageBtn").onclick = () => setAdaptiveView("page");
+document.getElementById("viewReadableBtn").onclick = () => setAdaptiveView("readable");
+document.getElementById("viewOutlineBtn").onclick = () => setAdaptiveView("blocks");
+document.getElementById("viewCellsBtn").onclick = () => setAdaptiveView("cells");
+document.getElementById("viewSlidesBtn").onclick = () => setAdaptiveView("slides");
+document.getElementById("viewPdfBtn").onclick = () => setAdaptiveView("pdf");
+
+document.getElementById("editBlocks").addEventListener("click", () => {
+  document.getElementById("slideDeckPanel").hidden = true;
+  document.getElementById("pdfInspectorPanel").hidden = true;
+  syncChromeIndicators();
+});
+document.getElementById("editCells").addEventListener("click", () => {
+  document.getElementById("slideDeckPanel").hidden = true;
+  document.getElementById("pdfInspectorPanel").hidden = true;
+  syncChromeIndicators();
+});
 
 document.getElementById("compactHistory").onclick = () => {
   if (!window.confirm(COMPACT_CONFIRM)) { status.textContent = "Compaction cancelled. Nothing was written."; return; }
@@ -1708,6 +2619,72 @@ document.getElementById("newDocument").onclick = () => {
 document.getElementById("heroOpenBtn").onclick = () => document.getElementById("openFile").click();
 document.getElementById("heroDocBtn").onclick = () => document.getElementById("newDocument").click();
 document.getElementById("heroSheetBtn").onclick = () => document.getElementById("newWorkbook").click();
+document.getElementById("heroDeckBtn").onclick = () => createNewPresentation();
+
+// Global workspace shortcuts (Ctrl/Cmd+K palette, Ctrl/Cmd+P print, Alt+N new tab, Alt+W close tab)
+window.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    commandPalette.open(document.activeElement);
+    return;
+  }
+  if (event.key === "F1" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    commandPalette.open(document.activeElement);
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "p") {
+    if (activeReader().page_count() > 0) {
+      event.preventDefault();
+      printPreview.open(document.activeElement);
+    }
+    return;
+  }
+  if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "n") {
+    event.preventDefault();
+    if (!hasDrafts()) workspace.addTab({ activate: true });
+    return;
+  }
+  if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "w") {
+    event.preventDefault();
+    requestCloseTab(workspace.activeIndex, document.activeElement);
+  }
+});
+
+// Drag-and-drop multi-file open onto workspace stage
+const stageEl = document.getElementById("stage");
+let dragDepth = 0;
+stageEl.addEventListener("dragenter", (event) => {
+  if (!event.dataTransfer?.types?.includes("Files")) return;
+  event.preventDefault();
+  dragDepth += 1;
+  if (dropOverlay) dropOverlay.hidden = false;
+});
+stageEl.addEventListener("dragover", (event) => {
+  if (!event.dataTransfer?.types?.includes("Files")) return;
+  event.preventDefault();
+});
+stageEl.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
+});
+stageEl.addEventListener("drop", async (event) => {
+  event.preventDefault();
+  dragDepth = 0;
+  if (dropOverlay) dropOverlay.hidden = true;
+  const dropped = Array.from(event.dataTransfer?.files || []);
+  if (!dropped.length) return;
+  for (let i = 0; i < dropped.length; i += 1) {
+    if (i > 0 || activeTab().kind !== "empty") {
+      if (hasDrafts()) {
+        status.textContent = "Apply or discard the active draft before dropping files.";
+        return;
+      }
+      workspace.addTab({ activate: true });
+    }
+    await openFile(dropped[i]);
+  }
+});
 
 restoreRecovery.onclick = async () => {
   try {
@@ -1715,8 +2692,8 @@ restoreRecovery.onclick = async () => {
     if (!record) throw new Error("This recovery was removed by another tab.");
     const result = act("restore_recovery", { ...record, bytes: Array.from(record.bytes) });
     if (result.error) throw new Error(result.error);
-    restoredRecoveryId = record.id;
-    lastCheckpointRevision = null;
+    activeTab().restoredRecoveryId = record.id;
+    activeTab().lastCheckpointRevision = null;
     status.textContent = "Recovered unsaved work. Save to keep a separate document.";
     clearDelivery();
     render();
@@ -1727,8 +2704,10 @@ discardRecovery.onclick = async () => {
   const id = recoveryEntries.value;
   await queueRecovery(async () => {
     await recoveryStore.remove(id);
-    if (id === recoveryId) lastCheckpointRevision = null;
-    if (id === restoredRecoveryId) restoredRecoveryId = null;
+    for (const tab of workspace.tabs) {
+      if (id === tab.recoveryId) tab.lastCheckpointRevision = null;
+      if (id === tab.restoredRecoveryId) tab.restoredRecoveryId = null;
+    }
     recoveryStatus.textContent = "Selected recovery discarded; the open document is unchanged.";
     await refreshRecovery();
   });
@@ -1791,18 +2770,26 @@ recoverDownload.onclick = () => {
 async function openFile(file, handle = null) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (hasDrafts()) { status.textContent = "Apply or discard the current block draft before opening another document."; return; }
-  const refusedWhileDirty = reader.is_dirty();
-  const info = JSON.parse(reader.open(bytes));
+  const tab = activeTab();
+  const rdr = tab.reader;
+  const refusedWhileDirty = rdr.is_dirty();
+  const info = JSON.parse(rdr.open(bytes));
   if (info.ok) {
     blockEditor.reset(); workbookEditor.reset(); exportPanel.reset(); commentPanel.reset();
-    currentDocTitle = info.title || file.name || "";
+    slideDeckPanel.reset(); pdfInspectorPanel.reset();
+    workspace.syncActiveMetadata({
+      title: info.title || file.name || "",
+      fileName: file.name || "",
+      format: info.format || "",
+    });
     a11y?.invalidateCache();
     if (proposalBadge) { proposalBadge.textContent = "0"; proposalBadge.hidden = true; }
     clearDelivery();
     clearRecovery();
-    autosave.cancel();
-    target = handle && info.format === "adf" && isAdfName(file.name) ? { handle, name: file.name } : null;
-    syncAutosave();
+    tab.autosave.cancel();
+    tab.target = handle && info.format === "adf" && isAdfName(file.name) ? { handle, name: file.name } : null;
+    syncAutosave(tab);
+    recordCurrentInRecents(bytes, file.name);
   } else if (!refusedWhileDirty && (isAdfName(file.name) || (bytes[0] === 0x89 && bytes[1] === 0x41 && bytes[2] === 0x44 && bytes[3] === 0x46))) {
     offerRecovery(file.name, bytes, info.error);
   }
@@ -1839,21 +2826,21 @@ document.getElementById("openFile").addEventListener("click", () => {
 });
 
 const go = (delta) => {
-  act("goto_page", { page: reader.page() + delta });
+  act("goto_page", { page: activeReader().page() + delta });
   render();
-  if (reader.page_count() > 0) a11y?.announce(`Page ${reader.page()} of ${reader.page_count()}.`);
+  if (activeReader().page_count() > 0) a11y?.announce(`Page ${activeReader().page()} of ${activeReader().page_count()}.`);
 };
 document.getElementById("prev").onclick = () => go(-1);
 document.getElementById("next").onclick = () => go(1);
 document.getElementById("zoomIn").onclick  = () => {
-  zoom = Math.min(zoom * 1.25, 8);
+  activeTab().zoom = Math.min(activeTab().zoom * 1.25, 8);
   render();
-  a11y?.announce(`Zoom ${Math.round(zoom * 100)} percent.`);
+  a11y?.announce(`Zoom ${Math.round(activeTab().zoom * 100)} percent.`);
 };
 document.getElementById("zoomOut").onclick = () => {
-  zoom = Math.max(zoom / 1.25, 0.1);
+  activeTab().zoom = Math.max(activeTab().zoom / 1.25, 0.1);
   render();
-  a11y?.announce(`Zoom ${Math.round(zoom * 100)} percent.`);
+  a11y?.announce(`Zoom ${Math.round(activeTab().zoom * 100)} percent.`);
 };
 
 const searchInput = document.getElementById("query");
@@ -1888,13 +2875,9 @@ searchInput.addEventListener("keydown", (event) => {
 });
 results.addEventListener("keydown", closeSearch);
 
-let pendingDelivery = null;
-const saveButton = document.getElementById("save");
-const confirmSave = document.getElementById("confirmSave");
-const cancelSave = document.getElementById("cancelSave");
-function clearDelivery() {
-  pendingDelivery = null;
-  confirmSave.hidden = cancelSave.hidden = true;
+function clearDelivery(tab = activeTab()) {
+  tab.pendingDelivery = null;
+  if (tab === activeTab()) confirmSave.hidden = cancelSave.hidden = true;
 }
 function acknowledgeDelivery(token) {
   const result = act("acknowledge_save", { token });
@@ -1903,19 +2886,22 @@ function acknowledgeDelivery(token) {
   status.textContent = result.dirty ? "Saved snapshot; newer edits remain unsaved." : "Save confirmed.";
 }
 confirmSave.onclick = () => {
-  if (!pendingDelivery) return;
-  try { acknowledgeDelivery(pendingDelivery); }
+  const token = activeTab().pendingDelivery;
+  if (!token) return;
+  try { acknowledgeDelivery(token); }
   catch (error) { status.textContent = error.message; }
 };
 cancelSave.onclick = () => {
-  if (pendingDelivery) act("cancel_save", { token: pendingDelivery });
+  const token = activeTab().pendingDelivery;
+  if (token) act("cancel_save", { token });
   clearDelivery();
   status.textContent = "Save confirmation cancelled; pending edits are retained.";
 };
 saveButton.onclick = async () => {
+  const tab = activeTab();
   saveButton.disabled = true;
-  if (pendingDelivery) act("cancel_save", { token: pendingDelivery });
-  clearDelivery();
+  if (tab.pendingDelivery) act("cancel_save", { token: tab.pendingDelivery });
+  clearDelivery(tab);
   let token = null;
   try {
     const handle = typeof window.showSaveFilePicker === "function"
@@ -1924,11 +2910,11 @@ saveButton.onclick = async () => {
       if (typeof handle.name === "string" && !isAdfName(handle.name)) {
         throw new Error("choose a name ending in .adf; only native ADF is written to a file");
       }
-      setTarget({ handle, name: handle.name ?? "document.adf" });
-      const result = await autosave.saveNow();
+      setTarget({ handle, name: handle.name ?? "document.adf" }, tab);
+      const result = await tab.autosave.saveNow();
       status.textContent = result.state === "failed" ? `Could not save: ${result.reason}`
         : result.pending ? `File written; ${result.note}`
-        : `Saved to ${target?.name ?? "the file"}.`;
+        : `Saved to ${tab.target?.name ?? "the file"}.`;
       return;
     }
     const delivery = act("prepare_save");
@@ -1938,8 +2924,8 @@ saveButton.onclick = async () => {
     const url = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.nervosys.adf" }));
     const link = Object.assign(document.createElement("a"), { href: url, download: "document.adf" });
     try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-    pendingDelivery = token;
-    confirmSave.hidden = cancelSave.hidden = false;
+    tab.pendingDelivery = token;
+    if (tab === activeTab()) confirmSave.hidden = cancelSave.hidden = false;
     status.textContent = `Download started (${bytes.length} bytes). Confirm after it is saved.`;
   } catch (error) {
     if (token) act("cancel_save", { token });
@@ -1961,18 +2947,35 @@ canvas.addEventListener("touchend", (e) => {
 
 window.addEventListener("resize", render);
 window.addEventListener("beforeunload", (event) => {
-  if (reader.is_dirty() || hasDrafts()) event.preventDefault();
+  if (workspace.hasAnyDirty() || hasDrafts()) event.preventDefault();
 });
 
 function escapeHtml(text) {
   return text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 
+renderRecents();
 syncChromeIndicators();
 
 // Expose the action surface so an agent driving the page has the same
 // vocabulary as one driving the desktop app.
-window.apdf = { act, render, flushRecovery, refreshRecovery, isDirty: () => reader.is_dirty(), capabilities: () => JSON.parse(reader.capabilities()), autosave: () => autosave.status };
+window.apdf = {
+  act,
+  render,
+  flushRecovery,
+  refreshRecovery,
+  isDirty: () => activeReader().is_dirty(),
+  capabilities: () => JSON.parse(activeReader().capabilities()),
+  autosave: () => activeTab().autosave.status,
+  listTabs: () => workspace.listTabs(),
+  switchTab: (index) => actUser("switch_tab", { index }),
+  closeTab: (index, options = {}) => actUser("close", { index, ...options }),
+  newTab: () => workspace.addTab({ activate: true }),
+  openCommandPalette: () => commandPalette.open(),
+  openPrintPreview: () => printPreview.open(),
+  openHistory: () => historyDrawer.open(),
+  recents: () => recentsStore.list(),
+};
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushRecovery(); });
 </script>
 </body>

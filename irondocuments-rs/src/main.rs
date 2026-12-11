@@ -2393,15 +2393,24 @@ fn cmd_history(action: HistoryCommands) -> Result<(), PdfError> {
     }
 }
 
-/// The human reviewer. The CLI is the trusted operator, as `transaction` already
-/// treats it; this is the actor the reader gives human edits.
+/// This device's replica (see `irondocuments::replica`), read once. Only edit
+/// paths ask for it, so read-only commands never create the state file.
 #[cfg(feature = "cli")]
-fn reviewer() -> irondocuments::adf::oplog::Actor {
-    irondocuments::adf::oplog::Actor {
-        id: irondocuments::editing::USER_ACTOR,
-        name: "user".into(),
-        is_agent: false,
-    }
+fn replica() -> Result<u64, PdfError> {
+    static REPLICA: std::sync::OnceLock<Result<u64, String>> = std::sync::OnceLock::new();
+    REPLICA
+        .get_or_init(irondocuments::replica::local)
+        .clone()
+        .map_err(PdfError::Unsupported)
+}
+
+/// The human reviewer on this device's replica. The CLI is the trusted
+/// operator, as `transaction` already treats it.
+#[cfg(feature = "cli")]
+fn reviewer(
+    editor: &irondocuments::editing::Editor,
+) -> Result<irondocuments::adf::oplog::Actor, PdfError> {
+    Ok(editor.person_on(replica()?))
 }
 
 #[cfg(feature = "cli")]
@@ -2457,12 +2466,13 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
             let id = proposal_id(&id)?;
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
             let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let reviewer = reviewer(&editor)?;
             let authority = irondocuments::command::EditAuthority {
-                actor: irondocuments::editing::USER_ACTOR,
+                actor: reviewer.id,
                 can_edit: true,
             };
             let acceptance = editor
-                .accept_proposal(reviewer(), authority, id, now_millis())
+                .accept_proposal(reviewer, authority, id, now_millis())
                 .map_err(refused)?;
             let bytes = editor.save(&file)?;
             guard.write_adf(&bytes)?;
@@ -2479,12 +2489,13 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
             let id = proposal_id(&id)?;
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
             let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let reviewer = reviewer(&editor)?;
             let authority = irondocuments::command::EditAuthority {
-                actor: irondocuments::editing::USER_ACTOR,
+                actor: reviewer.id,
                 can_edit: true,
             };
             let rejection = editor
-                .reject_proposal(reviewer(), authority, id, &reason, now_millis())
+                .reject_proposal(reviewer, authority, id, &reason, now_millis())
                 .map_err(refused)?;
             let bytes = editor.save(&file)?;
             guard.write_adf(&bytes)?;
@@ -2496,7 +2507,7 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
             let id = proposal_id(&id)?;
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
             let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
-            let proposer = editor.agent_actor();
+            let proposer = editor.agent_on(replica()?);
             let authority = irondocuments::command::EditAuthority {
                 actor: proposer.id,
                 can_edit: false,
@@ -2548,7 +2559,7 @@ fn run_transaction(
         )?)
     };
     let mut editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
-    let actor = editor.agent_actor();
+    let actor = editor.agent_on(replica()?);
     // A proposal is made by an actor that may not edit. Only the proposal is
     // written; the document's content is unchanged until a reviewer accepts it.
     let authority = irondocuments::command::EditAuthority {
@@ -3228,16 +3239,19 @@ fn cmd_merge(ours: &str, theirs: &str, output: &str) -> Result<(), PdfError> {
 fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
     use irondocuments::adf::oplog::Actor;
     use irondocuments::comments::{self, CommentAnchor};
-    use irondocuments::editing::USER_ACTOR;
 
     let now_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0);
-    let human = Actor {
-        id: USER_ACTOR,
-        name: "user".into(),
-        is_agent: false,
+    // The person on this device's replica, asked for only by the arms that
+    // write, so `list` never creates the replica file.
+    let human = || -> Result<Actor, PdfError> {
+        Ok(Actor {
+            id: irondocuments::replica::person(replica()?),
+            name: "user".into(),
+            is_agent: false,
+        })
     };
 
     match action {
@@ -3290,7 +3304,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
             };
             let thread = editor
                 .add_comment(
-                    human,
+                    human()?,
                     anchor,
                     &body,
                     Vec::new(),
@@ -3330,7 +3344,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
             let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
             let thread = editor
                 .reply_comment(
-                    human,
+                    human()?,
                     thread_id,
                     &body,
                     Vec::new(),
@@ -3355,7 +3369,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
             let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
             let thread = editor
-                .set_comment_resolved(human, thread_id, true, now_millis)
+                .set_comment_resolved(human()?, thread_id, true, now_millis)
                 .map_err(|r| PdfError::Unsupported(r.because))?;
             let bytes = editor.save(&file)?;
             guard.write_adf(&bytes)?;
@@ -3373,7 +3387,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
             let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
             let thread = editor
-                .set_comment_resolved(human, thread_id, false, now_millis)
+                .set_comment_resolved(human()?, thread_id, false, now_millis)
                 .map_err(|r| PdfError::Unsupported(r.because))?;
             let bytes = editor.save(&file)?;
             guard.write_adf(&bytes)?;

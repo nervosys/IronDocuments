@@ -16,3 +16,12 @@ linker = "armv7a-linux-androideabi21-clang.cmd"
 
 [target.x86_64-linux-android]
 linker = "x86_64-linux-android21-clang.cmd"
+
+# Tests and `cargo run` edit on the legacy shared replica (actor ids 1 and 2),
+# so goldens that record actor ids stay deterministic and a test run never
+# writes a replica file into the developer's profile. An installed `irondoc`
+# mints its own replica per device; see src/replica.rs. A variable already set
+# in the environment wins; tests/replica_actors.rs removes it from the CLI
+# processes it runs, to exercise the real path against a temporary state folder.
+[env]
+IRONDOC_REPLICA = "0"

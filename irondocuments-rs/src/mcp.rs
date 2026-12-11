@@ -307,6 +307,13 @@ pub fn tool_defs() -> Vec<Value> {
     ]
 }
 
+/// This device's replica (see `crate::replica`), read once, for the agent's
+/// edits. Only tools that write ask for it.
+fn replica() -> Result<u64, String> {
+    static REPLICA: std::sync::OnceLock<Result<u64, String>> = std::sync::OnceLock::new();
+    REPLICA.get_or_init(crate::replica::local).clone()
+}
+
 fn run_tool(name: &str, args: &Value) -> Result<String, String> {
     run_tool_in(name, args, &crate::sandbox::Sandbox::from_env())
 }
@@ -692,7 +699,7 @@ fn run_tool_in(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing required argument: output".to_string())?;
             let _target = sandbox.resolve_write(output)?;
-            let agent = editor.agent_actor();
+            let agent = editor.agent_on(replica()?);
             let mut editor = editor;
             let thread = match name {
                 "add_comment" => {
@@ -829,7 +836,7 @@ fn run_tool_in(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing required argument: output".to_string())?;
             let target = sandbox.resolve_write(output)?;
-            let agent = editor.agent_actor();
+            let agent = editor.agent_on(replica()?);
             let authority = crate::command::EditAuthority {
                 actor: agent.id,
                 can_edit: false,
@@ -870,7 +877,7 @@ fn run_tool_in(
             args.get("transaction")
                 .ok_or_else(|| "missing required argument: transaction".to_string())?
         };
-        let actor = editor.agent_actor();
+        let actor = editor.agent_on(replica()?);
         let authority = crate::command::EditAuthority {
             actor: actor.id,
             can_edit: true,

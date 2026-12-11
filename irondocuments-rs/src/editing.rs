@@ -206,8 +206,33 @@ impl Editor {
             .search(&self.log, query)
     }
 
+    /// The agent on the legacy shared replica (actor 2). Hosts that edit
+    /// copies which may later be merged use [`Editor::agent_on`] with their
+    /// own replica; see [`crate::replica`].
     pub fn agent_actor(&self) -> Actor {
-        self.log.actor(AGENT_ACTOR).cloned().unwrap_or_else(agent)
+        self.agent_on(crate::replica::LEGACY)
+    }
+
+    /// The agent editing on `replica`, named as this document's log names it
+    /// when it already knows that actor.
+    pub fn agent_on(&self, replica: u64) -> Actor {
+        let id = crate::replica::agent(replica);
+        self.log.actor(id).cloned().unwrap_or(Actor {
+            id,
+            name: "agent".into(),
+            is_agent: true,
+        })
+    }
+
+    /// The person editing on `replica`, named as this document's log names
+    /// them when it already knows that actor.
+    pub fn person_on(&self, replica: u64) -> Actor {
+        let id = crate::replica::person(replica);
+        self.log.actor(id).cloned().unwrap_or(Actor {
+            id,
+            name: "user".into(),
+            is_agent: false,
+        })
     }
     /// The revision token `state()` reports, without serialising the state.
     pub fn revision(&self) -> Option<command::Revision> {

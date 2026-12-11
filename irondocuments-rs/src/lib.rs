@@ -46,6 +46,7 @@ pub mod policy;
 pub mod proposal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod relay;
+pub mod replica;
 pub mod sandbox;
 pub mod sanitize;
 pub mod shading;

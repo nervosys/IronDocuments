@@ -447,10 +447,25 @@ fn kept_operations(
         }
     }
 
+    // List items are kept whole, whatever their age: an item's insert, and every
+    // replace, delete and restore of it. Its insert is what names it, and folding
+    // its content would change the bytes that let two replicas' promotions of the
+    // same list name the same items.
+    let items: HashSet<NodeId> = log
+        .ops()
+        .filter(|op| matches!(op.change, Change::InsertItem { .. }))
+        .map(|op| op.id)
+        .collect();
     let mut keep = HashSet::new();
     for op in log.ops() {
         let kept_here = match &op.change {
             Change::Insert { .. } => nodes.contains(&op.id),
+            Change::InsertItem { .. } => true,
+            Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target }
+                if items.contains(target) =>
+            {
+                true
+            }
             Change::Delete { target } | Change::Restore { target } => {
                 op.id >= cut
                     || (nodes.contains(target) && last_state.get(target) == Some(&op.id))

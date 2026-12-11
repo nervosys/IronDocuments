@@ -3601,6 +3601,8 @@ mod tests {
                     align: Some(irondocuments::doc::Align::Center),
                     indent: Some(12.0),
                     heading_level: None,
+                    ordered: None,
+                    start: None,
                 }],
             )
             .unwrap();

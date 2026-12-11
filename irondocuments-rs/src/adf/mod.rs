@@ -164,7 +164,14 @@ pub const VERSION_MAJOR: u16 = 1;
 // Minor 19 adds notebook sections, note pages and their structural edits.
 // Minor 20 adds an embedded PDF source chunk and PDF annotation operations.
 // Minor 21 adds anchored agentic comment threads (`oplog::Change::Comment`, tag 24).
-pub const VERSION_MINOR: u16 = 21;
+// Minor 22 adds list item nodes (`oplog::Change::InsertItem`, tag 25): a list
+// whose items have been edited carries them as child nodes, so edits to two
+// different items merge. A minor 21 reader meets an unknown operation tag and
+// refuses the file rather than show the list's stale items.
+pub const VERSION_MINOR: u16 = 22;
+
+/// The minor that first supports list item nodes.
+pub const MINOR_WITH_LIST_ITEMS: u16 = 22;
 
 /// The minor that first supports anchored comment threads.
 pub const MINOR_WITH_COMMENTS: u16 = 21;

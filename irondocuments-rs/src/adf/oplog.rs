@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use crate::doc::Block;
+use crate::doc::{Block, ListItem};
 
 use super::AdfError;
 use super::codec;
@@ -75,6 +75,23 @@ pub enum Change {
         parent: OpId,
         left: Option<OpId>,
         block: Block,
+    },
+    /// Insert one item of the list block `parent`, after the item `left` (or
+    /// first when `left` is `None`). A list with any item insert is *promoted*:
+    /// its items are its live item nodes in RGA order, and the items its own
+    /// content carries are ignored. An item is edited by [`Change::Replace`] with
+    /// [`item_block`] as the content, and deleted and restored like a block.
+    ///
+    /// `base` is set when the insert promotes item `base` of the list's content.
+    /// Two replicas can promote the same list without seeing each other, so
+    /// promotion inserts with the same parent, base and item name one node, the
+    /// one with the lowest id; operations on the others apply to it. Added in ADF
+    /// 1.22 as tag 25.
+    InsertItem {
+        parent: OpId,
+        left: Option<OpId>,
+        item: ListItem,
+        base: Option<u32>,
     },
     /// Tombstone a node. Its children go with it.
     Delete {
@@ -382,6 +399,8 @@ const TAG_SLIDE_STRUCTURE: u8 = 21;
 const TAG_NOTEBOOK_STRUCTURE: u8 = 22;
 const TAG_PDF_ANNOTATION: u8 = 23;
 const TAG_COMMENT: u8 = 24;
+/// One item of a promoted list (ADF 1.22).
+const TAG_INSERT_ITEM: u8 = 25;
 
 /// The id of the style-base marker. Operation ids count from 1, and section
 /// parents are `{counter 0, actor n}` for small `n`, so the largest actor id
@@ -555,10 +574,10 @@ impl OpLog {
 
     /// Replay the log into the blocks under `parent`.
     pub fn materialize(&self, parent: OpId) -> Vec<Block> {
-        let latest = self.latest_replaces();
+        let view = self.view();
         self.order(parent)
             .into_iter()
-            .filter_map(|id| self.resolve(id, &latest))
+            .filter_map(|id| self.resolve(id, &view))
             .collect()
     }
 
@@ -566,10 +585,10 @@ impl OpLog {
     /// callers that need to address nodes afterwards — an editor selection, or
     /// an agent citing what it just changed.
     pub fn materialize_with_ids(&self, parent: OpId) -> Vec<(OpId, Block)> {
-        let latest = self.latest_replaces();
+        let view = self.view();
         self.order(parent)
             .into_iter()
-            .filter_map(|id| self.resolve(id, &latest).map(|block| (id, block)))
+            .filter_map(|id| self.resolve(id, &view).map(|block| (id, block)))
             .collect()
     }
 
@@ -577,13 +596,11 @@ impl OpLog {
     /// insert in the log: what [`OpLog::winning_block`] answers for each, computed
     /// in one pass instead of one scan of the log per node.
     pub fn winning_blocks(&self) -> HashMap<OpId, Block> {
-        let latest = self.latest_replaces();
+        let view = self.view();
         self.ops
             .values()
             .filter_map(|op| match &op.change {
-                Change::Insert { .. } => self
-                    .content_with(op.id, &latest)
-                    .map(|block| (op.id, block)),
+                Change::Insert { .. } => self.resolve(op.id, &view).map(|block| (op.id, block)),
                 _ => None,
             })
             .collect()
@@ -608,17 +625,16 @@ impl OpLog {
                 inserts.entry(parent).or_default().push((&op.id, left));
             }
         }
-        let latest = self.latest_replaces();
-        let deleted = self.deleted();
+        let view = self.view();
         sections
             .into_iter()
             .map(|section| {
                 let under = inserts
                     .get(&section_parent(section))
                     .map_or(&[][..], Vec::as_slice);
-                let blocks = sequence(under, &deleted)
+                let blocks = sequence(under, &view.deleted)
                     .into_iter()
-                    .filter_map(|id| self.resolve(id, &latest).map(|block| (id, block)))
+                    .filter_map(|id| self.resolve(id, &view).map(|block| (id, block)))
                     .collect();
                 (section, blocks)
             })
@@ -639,6 +655,15 @@ impl OpLog {
         match self.ops.get(&node)?.change {
             Change::Insert { parent, .. } => Some(parent),
             _ => None,
+        }
+    }
+
+    /// The block a node belongs to: the list of a list item, otherwise the node
+    /// itself.
+    pub fn owning_block(&self, node: OpId) -> OpId {
+        match self.ops.get(&node).map(|op| &op.change) {
+            Some(Change::InsertItem { parent, .. }) => *parent,
+            _ => node,
         }
     }
 
@@ -687,20 +712,151 @@ impl OpLog {
 
     /// Tombstoned nodes, so a caller can distinguish "never existed" from
     /// "deleted" — the two need different answers when resolving a citation.
+    ///
+    /// An operation on a duplicate promotion of a list item applies to the item
+    /// it duplicates (see [`Change::InsertItem`]), so both ids are reported.
     pub fn deleted(&self) -> HashSet<OpId> {
+        self.deleted_with(&self.item_aliases())
+    }
+
+    fn deleted_with(&self, aliases: &HashMap<OpId, OpId>) -> HashSet<OpId> {
         let mut deleted = HashSet::new();
         for op in self.ops.values() {
             match op.change {
                 Change::Delete { target } => {
-                    deleted.insert(target);
+                    deleted.insert(canonical(aliases, target));
                 }
                 Change::Restore { target } => {
-                    deleted.remove(&target);
+                    deleted.remove(&canonical(aliases, target));
                 }
                 _ => {}
             }
         }
+        for (alias, item) in aliases {
+            if deleted.contains(item) {
+                deleted.insert(*alias);
+            }
+        }
         deleted
+    }
+
+    /// The duplicate promotion inserts of list items, each mapped to the insert
+    /// that names the item: the lowest id among promotion inserts with the same
+    /// list, base position and item. Empty for a log without list items.
+    pub(crate) fn item_aliases(&self) -> HashMap<OpId, OpId> {
+        let mut aliases = HashMap::new();
+        let mut first: HashMap<(OpId, u32, Vec<u8>), OpId> = HashMap::new();
+        // Id order, so the first insert seen for a key is the lowest.
+        for op in self.ops.values() {
+            if let Change::InsertItem {
+                parent,
+                item,
+                base: Some(base),
+                ..
+            } = &op.change
+            {
+                let key = (
+                    *parent,
+                    *base,
+                    serde_json::to_vec(item).expect("list items serialize"),
+                );
+                match first.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(named) => {
+                        aliases.insert(op.id, *named.get());
+                    }
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(op.id);
+                    }
+                }
+            }
+        }
+        aliases
+    }
+
+    /// Everything materializing needs, computed once: the winning replaces, the
+    /// tombstones, and the live items of each promoted list.
+    fn view(&self) -> View<'_> {
+        let aliases = self.item_aliases();
+        let deleted = self.deleted_with(&aliases);
+        let latest = self.latest_replaces_with(&aliases);
+        let mut inserts: HashMap<OpId, Vec<(&OpId, Option<OpId>)>> = HashMap::new();
+        for op in self.ops.values() {
+            if let Change::InsertItem { parent, left, .. } = &op.change
+                && !aliases.contains_key(&op.id)
+            {
+                let left = left.map(|left| canonical(&aliases, left));
+                inserts.entry(*parent).or_default().push((&op.id, left));
+            }
+        }
+        let items = inserts
+            .into_iter()
+            .map(|(list, under)| (list, sequence(&under, &deleted)))
+            .collect();
+        View {
+            latest,
+            deleted,
+            items,
+            aliases,
+        }
+    }
+
+    /// Whether `list` is promoted: whether any item insert hangs under it.
+    pub fn is_promoted(&self, list: OpId) -> bool {
+        self.ops
+            .values()
+            .any(|op| matches!(op.change, Change::InsertItem { parent, .. } if parent == list))
+    }
+
+    /// Whether the log holds list items, which a reader before ADF 1.22 would
+    /// replay as the list's stale content.
+    pub fn has_list_items(&self) -> bool {
+        self.ops
+            .values()
+            .any(|op| matches!(op.change, Change::InsertItem { .. }))
+    }
+
+    /// The live items of a promoted list, in order, each with its node id.
+    /// `None` when `list` is not promoted.
+    pub fn list_items(&self, list: OpId) -> Option<Vec<(OpId, ListItem)>> {
+        let view = self.view();
+        let ids = view.items.get(&list)?;
+        Some(
+            ids.iter()
+                .filter_map(|id| self.item_content(*id, &view).map(|item| (*id, item)))
+                .collect(),
+        )
+    }
+
+    /// A list item node: the list it belongs to, and its content now, or `None`
+    /// when `item` is not an item insert. Its content is reported deleted or not
+    /// by [`OpLog::deleted`]. A duplicate promotion answers for its item.
+    pub fn list_item(&self, item: OpId) -> Option<(OpId, ListItem)> {
+        let view = self.view();
+        let item = canonical(&view.aliases, item);
+        let Change::InsertItem { parent, .. } = &self.ops.get(&item)?.change else {
+            return None;
+        };
+        Some((*parent, self.item_content(item, &view)?))
+    }
+
+    /// What a promotion insert holds: its list and the item it promoted, as the
+    /// list's content had it. `None` for any other operation.
+    pub fn promoted_item(&self, id: OpId) -> Option<(OpId, ListItem)> {
+        match &self.ops.get(&id)?.change {
+            Change::InsertItem {
+                parent,
+                item,
+                base: Some(_),
+                ..
+            } => Some((*parent, item.clone())),
+            _ => None,
+        }
+    }
+
+    /// The item a node id names: itself, or the item a duplicate promotion
+    /// insert duplicates.
+    pub fn canonical_item(&self, item: OpId) -> OpId {
+        canonical(&self.item_aliases(), item)
     }
 
     /// Who last changed a node, and when.
@@ -717,10 +873,12 @@ impl OpLog {
     /// id, so the Lamport counter decides and the actor id breaks exact ties —
     /// never the wall clock.
     fn winning_op(&self, node: OpId) -> Option<&Op> {
+        let aliases = self.item_aliases();
+        let node = canonical(&aliases, node);
         let mut winner = self.ops.get(&node)?;
         for op in self.ops.values() {
             if let Change::Replace { target, .. } = &op.change
-                && *target == node
+                && canonical(&aliases, *target) == node
                 && op.id > winner.id
             {
                 winner = op;
@@ -733,14 +891,15 @@ impl OpLog {
     /// greatest replace of a node that is later than its insert, so the winner
     /// is the greater of the insert and this entry. Computed once per
     /// materialization, not once per node.
-    fn latest_replaces(&self) -> HashMap<OpId, &Op> {
+    fn latest_replaces_with(&self, aliases: &HashMap<OpId, OpId>) -> HashMap<OpId, &Op> {
         let mut latest: HashMap<OpId, &Op> = HashMap::new();
         for op in self.ops.values() {
             if let Change::Replace { target, .. } = &op.change {
-                match latest.get(target) {
+                let target = canonical(aliases, *target);
+                match latest.get(&target) {
                     Some(best) if best.id >= op.id => {}
                     _ => {
-                        latest.insert(*target, op);
+                        latest.insert(target, op);
                     }
                 }
             }
@@ -765,8 +924,31 @@ impl OpLog {
 
     /// The current content of a node that `order` kept, or `None` if it is
     /// deleted. `order` drops deleted nodes, so this does not check them again.
-    fn resolve(&self, node: OpId, latest: &HashMap<OpId, &Op>) -> Option<Block> {
-        self.content_with(node, latest)
+    /// A promoted list carries its live items rather than its own.
+    fn resolve(&self, node: OpId, view: &View<'_>) -> Option<Block> {
+        let mut block = self.content_with(node, &view.latest)?;
+        if let (Block::List(list), Some(items)) = (&mut block, view.items.get(&node)) {
+            list.items = items
+                .iter()
+                .filter_map(|id| self.item_content(*id, view))
+                .collect();
+        }
+        Some(block)
+    }
+
+    /// A list item's content under its winning operation: its insert, unless a
+    /// later replace of it, or of a duplicate of it, beats that.
+    fn item_content(&self, item: OpId, view: &View<'_>) -> Option<ListItem> {
+        let insert = self.ops.get(&item)?;
+        let winner = match view.latest.get(&item) {
+            Some(replace) if replace.id > insert.id => replace,
+            _ => insert,
+        };
+        match &winner.change {
+            Change::InsertItem { item, .. } => Some(item.clone()),
+            Change::Replace { block, .. } => block_item(block).cloned(),
+            _ => None,
+        }
     }
 
     /// RGA ordering of `parent`'s live children.
@@ -1162,9 +1344,12 @@ impl OpLog {
     /// or not it is deleted. Compaction folds this into a baseline insert, so a
     /// node later restored still carries its last content.
     pub fn winning_block(&self, node: OpId) -> Option<Block> {
-        match &self.winning_op(node)?.change {
-            Change::Insert { block, .. } | Change::Replace { block, .. } => Some(block.clone()),
-            _ => None,
+        match &self.ops.get(&node)?.change {
+            Change::Insert { .. } => self.resolve(node, &self.view()),
+            _ => match &self.winning_op(node)?.change {
+                Change::Insert { block, .. } | Change::Replace { block, .. } => Some(block.clone()),
+                _ => None,
+            },
         }
     }
 
@@ -1388,6 +1573,22 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool, blocks: &mut codec::Stand
                 w.u64(id.actor);
             });
             out.bytes_with_len(blocks.encode(block));
+        }
+        Change::InsertItem {
+            parent,
+            left,
+            item,
+            base,
+        } => {
+            out.u8(TAG_INSERT_ITEM);
+            out.u64(parent.counter);
+            out.u64(parent.actor);
+            out.option(*left, |w, id| {
+                w.u64(id.counter);
+                w.u64(id.actor);
+            });
+            out.option(*base, |w, base| w.u32(base));
+            out.bytes_with_len(blocks.encode(&item_block(item.clone())));
         }
         Change::Delete { target } => {
             out.u8(TAG_DELETE);
@@ -2064,6 +2265,29 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
         TAG_STYLE_BASE => Change::StyleBase {
             digest: reader.digest()?,
         },
+        TAG_INSERT_ITEM => {
+            let parent = OpId {
+                counter: reader.u64()?,
+                actor: reader.u64()?,
+            };
+            let left = reader.option(|r| {
+                Ok(OpId {
+                    counter: r.u64()?,
+                    actor: r.u64()?,
+                })
+            })?;
+            let base = reader.option(|r| r.u32())?;
+            let block = codec::decode_block_standalone(reader.bytes_with_len()?)?;
+            let item = block_item(&block).cloned().ok_or(AdfError::Malformed(
+                "a list item operation holds no single item",
+            ))?;
+            Change::InsertItem {
+                parent,
+                left,
+                item,
+                base,
+            }
+        }
         TAG_SET_STYLE => {
             let sheet = reader.u32()?;
             let scope = read_scope(reader)?;
@@ -2123,6 +2347,39 @@ pub fn section_of_parent(parent: OpId) -> Option<u32> {
         return None;
     }
     u32::try_from(parent.actor).ok()
+}
+
+/// What [`OpLog::view`] computes once for a materialization.
+struct View<'a> {
+    /// The greatest replace of each node, keyed by the item a duplicate
+    /// promotion names.
+    latest: HashMap<OpId, &'a Op>,
+    deleted: HashSet<OpId>,
+    /// The live items of each promoted list, in order.
+    items: HashMap<OpId, Vec<OpId>>,
+    aliases: HashMap<OpId, OpId>,
+}
+
+fn canonical(aliases: &HashMap<OpId, OpId>, id: OpId) -> OpId {
+    aliases.get(&id).copied().unwrap_or(id)
+}
+
+/// A list item as block content: a one-item list. Item replaces carry it, and
+/// the codec stores items in it.
+pub fn item_block(item: ListItem) -> Block {
+    Block::List(crate::doc::List {
+        ordered: false,
+        start: 1,
+        items: vec![item],
+    })
+}
+
+/// The item in [`item_block`] content, or `None` for any other block.
+pub fn block_item(block: &Block) -> Option<&ListItem> {
+    match block {
+        Block::List(list) if list.items.len() == 1 => list.items.first(),
+        _ => None,
+    }
 }
 
 /// RGA order of one parent's inserts, without the tombstoned nodes.
@@ -2503,6 +2760,125 @@ mod tests {
             matches!(refused, AdfError::Malformed("unknown operation tag")),
             "{refused:?}"
         );
+    }
+
+    fn list(items: &[&str]) -> Block {
+        Block::List(crate::doc::List {
+            ordered: false,
+            start: 1,
+            items: items
+                .iter()
+                .map(|text| ListItem {
+                    blocks: vec![Block::paragraph(*text)],
+                    checked: None,
+                })
+                .collect(),
+        })
+    }
+
+    fn promote(log: &mut OpLog, actor: u64, list_id: OpId, items: &[&str]) -> Vec<OpId> {
+        let mut left = None;
+        let Block::List(content) = list(items) else {
+            unreachable!()
+        };
+        content
+            .items
+            .into_iter()
+            .enumerate()
+            .map(|(base, item)| {
+                let id = log.push(
+                    actor,
+                    2,
+                    Change::InsertItem {
+                        parent: list_id,
+                        left,
+                        item,
+                        base: Some(base as u32),
+                    },
+                );
+                left = Some(id);
+                id
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_list_item_round_trips_and_a_minor_21_reader_refuses_it() {
+        let mut log = OpLog::new();
+        let id = log.push(
+            1,
+            1,
+            Change::Insert {
+                parent: OpId::ROOT,
+                left: None,
+                block: list(&["a", "b"]),
+            },
+        );
+        promote(&mut log, 1, id, &["a", "b"]);
+        assert!(log.has_list_items() && log.is_promoted(id));
+        let bytes = log.encode();
+        assert!(bytes.contains(&TAG_INSERT_ITEM));
+        assert_eq!(OpLog::parse(&bytes).unwrap().encode(), bytes);
+        // A minor 21 reader knows tags up to 24 and refuses tag 25 by name.
+        let refused = OpLog::parse_upto(&bytes, TAG_COMMENT).unwrap_err();
+        assert!(
+            matches!(refused, AdfError::Malformed("unknown operation tag")),
+            "{refused:?}"
+        );
+    }
+
+    /// Two replicas promote the same list without seeing each other and edit
+    /// one item each, one of them through its duplicate of the other's item.
+    /// The merge names three items, not six, and keeps both edits, the same in
+    /// either order.
+    #[test]
+    fn duplicate_promotions_name_the_same_items() {
+        let mut base = OpLog::new();
+        let id = base.push(
+            1,
+            1,
+            Change::Insert {
+                parent: OpId::ROOT,
+                left: None,
+                block: list(&["a", "b", "c"]),
+            },
+        );
+        let edit = |actor: u64, index: usize, text: &str| {
+            let mut log = base.clone();
+            let items = promote(&mut log, actor, id, &["a", "b", "c"]);
+            log.push(
+                actor,
+                3,
+                Change::Replace {
+                    target: items[index],
+                    block: item_block(ListItem {
+                        blocks: vec![Block::paragraph(text)],
+                        checked: None,
+                    }),
+                },
+            );
+            let item = items[index];
+            (log, item)
+        };
+        let (left, _) = edit(5, 0, "A");
+        let (right, right_item) = edit(9, 2, "C");
+        let (mut one, mut two) = (left.clone(), right.clone());
+        one.merge(&right);
+        two.merge(&left);
+        let text = |log: &OpLog| {
+            let mut out = String::new();
+            crate::doc::block_text_into(&log.materialize(OpId::ROOT)[0], &mut out);
+            out.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(text(&one), "A b C");
+        assert_eq!(text(&two), text(&one));
+        // The right replica's item is a duplicate; it answers for the left's.
+        let named = one.canonical_item(right_item);
+        assert!(named < right_item);
+        assert_eq!(one.list_item(right_item).unwrap().1.blocks.len(), 1);
+        // Deleting through the duplicate deletes the item.
+        one.push(9, 4, Change::Delete { target: right_item });
+        assert_eq!(text(&one), "A b");
     }
 
     #[test]

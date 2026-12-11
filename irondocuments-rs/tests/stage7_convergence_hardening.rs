@@ -108,6 +108,8 @@ fn offline_convergence_across_nested_prose_spreadsheets_slides_and_notebooks() {
                     align: Some(Align::Center),
                     indent: None,
                     heading_level: None,
+                    ordered: None,
+                    start: None,
                 },
             ],
         },

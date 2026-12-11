@@ -125,6 +125,12 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       Android from `noBackupFilesDir`, iOS from a folder excluded from backup;
       authority checks go by role on any replica
       (`authority_follows_the_role_on_any_replica`).
+      *Partial (2026-12-11, phase 1: list items):* a list's items become nodes
+      on the first edit to them (lazy promotion, ADF minor 22, tag 25), so edits
+      to different items on two devices merge without conflict, concurrent item
+      inserts both survive, and undo is per item; two devices' promotions of
+      one list name the same items (`tests/list_item_nodes.rs`). Remaining:
+      table rows and cells (phase 2), item-level citations and comment anchors.
 - [ ] Reordering and row/column insertion keep references to existing objects.
 - [x] Scope ids to document lineage so copies cannot verify each other's citations.
       *Met (2026-12-09):* `AdfDoc::doc_id_hex()`, `Editor::doc_id()`, and `Session::doc_id()`

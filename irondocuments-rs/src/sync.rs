@@ -23,7 +23,7 @@
 //! above the peer's frontier, so a reused id below it is never sent. A distinct
 //! actor id per replica would close that; see `tests/merge_reused_op_ids.rs`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -307,13 +307,26 @@ enum TargetKey {
     Proposal(OpId),
 }
 
-fn target_key(op: &Op) -> Option<(TargetKey, ConflictKind, String)> {
+/// What an operation edits, for pairing concurrent edits. `aliases` maps a
+/// duplicate promotion of a list item to the item, so two replicas' edits of one
+/// item pair up whichever promotion each made.
+fn target_key(
+    op: &Op,
+    aliases: &HashMap<OpId, OpId>,
+    items: &BTreeSet<OpId>,
+) -> Option<(TargetKey, ConflictKind, String)> {
     match &op.change {
         Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
+            let target = aliases.get(target).copied().unwrap_or(*target);
+            let noun = if items.contains(&target) {
+                "list item"
+            } else {
+                "block"
+            };
             Some((
-                TargetKey::Block(*target),
+                TargetKey::Block(target),
                 ConflictKind::Block,
-                format!("block {}:{}", target.counter, target.actor),
+                format!("{noun} {}:{}", target.counter, target.actor),
             ))
         }
         Change::SetCell { sheet, cell, .. } => Some((
@@ -554,8 +567,22 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
     // Delete vs Frame edits classify accurately.
     let mut asset_nodes: BTreeSet<OpId> = BTreeSet::new();
     let mut frame_nodes: BTreeSet<OpId> = BTreeSet::new();
+    let mut items: BTreeSet<OpId> = BTreeSet::new();
+    let aliases = if ours.has_list_items() || incoming.has_list_items() {
+        let mut both = ours.clone();
+        both.merge(incoming);
+        both.item_aliases()
+    } else {
+        HashMap::new()
+    };
     for op in ours.ops().chain(incoming.ops()) {
         match &op.change {
+            Change::InsertItem { item, .. } => {
+                items.insert(op.id);
+                if item.blocks.iter().any(block_has_asset) {
+                    asset_nodes.insert(op.id);
+                }
+            }
             Change::Insert { block, .. } => {
                 if block_has_asset(block) {
                     asset_nodes.insert(op.id);
@@ -586,7 +613,7 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
         if let Change::SetStyle { sheet, scope, .. } = &op.change {
             ours_styles.push((op, *sheet, scope));
         }
-        if let Some((key, kind, label)) = target_key(op) {
+        if let Some((key, kind, label)) = target_key(op, &aliases, &items) {
             match ours_latest.get(&key) {
                 Some((prev, _, _)) if prev.id >= op.id => {}
                 _ => {
@@ -605,7 +632,7 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
         if let Change::SetStyle { sheet, scope, .. } = &op.change {
             incoming_styles.push((op, *sheet, scope));
         }
-        if let Some((key, kind, label)) = target_key(op) {
+        if let Some((key, kind, label)) = target_key(op, &aliases, &items) {
             match incoming_latest.get(&key) {
                 Some((prev, _, _)) if prev.id >= op.id => {}
                 _ => {

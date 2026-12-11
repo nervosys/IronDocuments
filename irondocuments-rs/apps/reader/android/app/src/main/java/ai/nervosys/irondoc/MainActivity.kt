@@ -17,6 +17,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 /**
  * The Android shell.
@@ -41,6 +43,29 @@ class MainActivity : Activity() {
      * from what `goto_page` answers, since it clamps to the document.
      */
     private var currentPage = 1
+
+    /**
+     * Reads and parses a picked file off the UI thread: a 17 MB PDF held the
+     * main thread for up to 1.7 s, and a larger file would pass the 5 s ANR
+     * threshold.
+     */
+    private val openExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "irondoc-open").apply { isDaemon = true }
+    }
+
+    /**
+     * True while a file is being opened. Every `Reader` call takes one native
+     * session lock, which the open holds for its whole parse, so any `Reader`
+     * call on the UI thread meanwhile would wait for it: the very stall moving
+     * the open was meant to remove. Each UI-thread entry point checks
+     * [stillOpening] and steps aside instead. Read and written on the UI thread only.
+     */
+    private var opening = false
+
+    private fun stillOpening(): Boolean {
+        if (opening) status.text = "Still opening the document…"
+        return opening
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,7 +143,10 @@ class MainActivity : Activity() {
         Button(this).apply {
             text = label
             contentDescription = description
-            setOnClickListener { onClick(); showRecoveryError(); page.invalidateContent() }
+            setOnClickListener {
+                if (stillOpening()) return@setOnClickListener
+                onClick(); showRecoveryError(); page.invalidateContent()
+            }
         }
 
     /**
@@ -142,17 +170,31 @@ class MainActivity : Activity() {
         if (request != openDocument || result != RESULT_OK) return
         val uri: Uri = data?.data ?: return
 
-        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
-        val info = Reader.open(bytes)
-        currentPage = 1
-        status.text = if (info.optBoolean("ok"))
-            "${info.optString("title")} — ${info.optString("format")}, ${info.optInt("pages")} page(s)"
-        else
-            "Could not open: ${info.optString("error")}"
-        page.invalidateContent()
+        opening = true
+        status.text = "Opening…"
+        openExecutor.execute {
+            val info: JSONObject = try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes == null) JSONObject().put("ok", false).put("error", "the file could not be read")
+                else Reader.open(bytes)
+            } catch (error: Exception) {
+                JSONObject().put("ok", false).put("error", error.message ?: error.toString())
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                opening = false
+                currentPage = 1
+                status.text = if (info.optBoolean("ok"))
+                    "${info.optString("title")} — ${info.optString("format")}, ${info.optInt("pages")} page(s)"
+                else
+                    "Could not open: ${info.optString("error")}"
+                page.invalidateContent()
+            }
+        }
     }
 
     private fun turn(delta: Int) {
+        if (stillOpening()) return
         val target = (currentPage + delta).coerceAtLeast(1)
         currentPage = Reader.execute("goto_page", JSONObject().put("page", target))
             .optInt("page", currentPage)
@@ -160,6 +202,7 @@ class MainActivity : Activity() {
     }
 
     private fun search() {
+        if (stillOpening()) return
         val text = query.text.toString().trim()
         if (text.isEmpty()) return
         val hits = Reader.execute("search", JSONObject().put("query", text))
@@ -197,6 +240,7 @@ class MainActivity : Activity() {
     }
 
     private fun showRecoveryError() {
+        if (opening) return
         val recovery = Reader.execute("recovery_status")
         if (recovery.has("error")) status.text = "${status.text} — Recovery unavailable: ${recovery.optString("error")}"
     }
@@ -228,8 +272,15 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
-        Reader.execute("checkpoint_recovery")
+        // Mid-open there is nothing unsaved to checkpoint: opening is refused
+        // while the current document is dirty, and the new one is pristine.
+        if (!opening) Reader.execute("checkpoint_recovery")
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        openExecutor.shutdown()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -242,7 +293,7 @@ class MainActivity : Activity() {
     // stay thin — so the platform method is the right one here.
     @Deprecated("Superseded by OnBackPressedDispatcher in AndroidX")
     override fun onBackPressed() {
-        if (Reader.isDirty()) {
+        if (!opening && Reader.isDirty()) {
             Toast.makeText(this, "Unsaved edits — press again to discard.", Toast.LENGTH_SHORT).show()
             if (!discardArmed) { discardArmed = true; return }
         }

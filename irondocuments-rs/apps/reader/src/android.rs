@@ -55,6 +55,27 @@ fn error_json(env: &JNIEnv, message: &str) -> jstring {
     to_jstring(env, serde_json::json!({ "error": message }).to_string())
 }
 
+/// Choose this device's replica; the directory is `noBackupFilesDir`, so a
+/// restore onto another device never brings the id with it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ai_nervosys_irondoc_Reader_nativeConfigureReplica(
+    mut env: JNIEnv,
+    _class: JClass,
+    directory: JString,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Ok(directory) = env.get_string(&directory) else {
+            return error_json(&env, "replica directory must be a string");
+        };
+        let directory = std::path::PathBuf::from(String::from(directory));
+        to_jstring(
+            &env,
+            crate::mobile::configure_replica(&directory).to_string(),
+        )
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
 /// Platform-only configuration; the directory comes from Android app-private storage.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_ai_nervosys_irondoc_Reader_nativeConfigureRecovery(

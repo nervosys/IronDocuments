@@ -70,6 +70,14 @@ final class ViewController: UIViewController {
         do {
             let base = try FileManager.default.url(for: .applicationSupportDirectory,
                 in: .userDomainMask, appropriateFor: nil, create: true)
+            var device = base.appendingPathComponent("IronDocuments/device", isDirectory: true)
+            try FileManager.default.createDirectory(at: device, withIntermediateDirectories: true)
+            var excluded = URLResourceValues()
+            excluded.isExcludedFromBackup = true
+            try device.setResourceValues(excluded)
+            if let error = Reader.configureReplica(device)["error"] as? String {
+                status.text = "Editing unavailable: \(error)"
+            }
             let recovery = Reader.configureRecovery(base.appendingPathComponent("IronDocuments/recovery", isDirectory: true))
             if let error = recovery["error"] as? String { status.text = "Recovery unavailable: \(error)" }
             else if let entries = recovery["recoveries"] as? [[String: Any]], !entries.isEmpty {

@@ -41,6 +41,17 @@ impl WebReader {
         }
     }
 
+    /// Set this browser's replica, which the page keeps in `localStorage` and
+    /// mints with `crypto.getRandomValues` the first time. A decimal string,
+    /// because the id is 48 bits and the page holds it as a JavaScript number.
+    /// Until it is set the reader edits as replica 0.
+    pub fn set_replica(&self, replica: &str) -> String {
+        match irondocuments::replica::parse(replica).and_then(crate::session::set_local_replica) {
+            Ok(()) => serde_json::json!({"ok":true,"replica":replica.trim()}).to_string(),
+            Err(error) => serde_json::json!({"ok":false,"error":error}).to_string(),
+        }
+    }
+
     /// Open a document from bytes the host read — a file input, a fetch, a
     /// share intent. There are no paths here.
     pub fn open(&mut self, bytes: &[u8]) -> String {
@@ -89,13 +100,8 @@ impl WebReader {
         if !params.is_object() {
             return serde_json::json!({"error":"parameters must be a JSON object"}).to_string();
         }
-        actions::execute_as(
-            &mut self.session,
-            action,
-            &params,
-            crate::session::ACTOR_USER,
-        )
-        .to_string()
+        actions::execute_as(&mut self.session, action, &params, crate::session::person())
+            .to_string()
     }
 
     /// Paint the current page and return the recording for the host to replay.

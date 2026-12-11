@@ -132,6 +132,8 @@ class MainActivity : Activity() {
         root.addView(page, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         root.addView(status, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         setContentView(root)
+        val replica = Reader.configureReplica(noBackupFilesDir.absolutePath)
+        if (replica.has("error")) status.text = "Editing unavailable: ${replica.optString("error")}"
         val recovery = Reader.configureRecovery(File(filesDir, "recovery").absolutePath)
         if (recovery.has("error")) status.text = "Recovery unavailable: ${recovery.optString("error")}" else {
             val count = recovery.optJSONArray("recoveries")?.length() ?: 0

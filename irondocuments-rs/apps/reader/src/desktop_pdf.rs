@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Drawing and pointer tools for the persistent ADF overlay on a PDF canvas.
 
-use super::{ACTOR_USER, Activity, App, Msg, Pane, Session};
+use super::{Activity, App, Msg, Pane, Session};
 use dewey::prelude::*;
 use irondocuments::{command::Command, id::NodeId, pdf_overlay::Annotation};
 use std::cell::Cell;
@@ -148,7 +148,7 @@ impl App {
     fn apply_pdf_annotation(&mut self, command: Command, message: &'static str) {
         let apply = move |session: &mut Session| {
             session
-                .apply_commands(ACTOR_USER, vec![command])
+                .apply_commands(irondoc_reader::session::person(), vec![command])
                 .map(|_| message.to_owned())
                 .map_err(|error| error.because)
         };

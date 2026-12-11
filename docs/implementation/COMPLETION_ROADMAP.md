@@ -120,9 +120,11 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       the CLI and MCP edit as a per-device replica actor (`src/replica.rs`,
       `(replica << 2) | role`, replica 0 = the old ids 1 and 2), so operation ids no
       longer collide between copies edited on different devices; `merge_adf` and
-      frontier sync keep both copies' edits (`tests/replica_actors.rs`). Remaining
-      for phase 0: the reader apps (desktop, web, Android, iOS) still edit as
-      replica 0.
+      frontier sync keep both copies' edits (`tests/replica_actors.rs`). The reader
+      apps follow: desktop from the same state folder, web from `localStorage`,
+      Android from `noBackupFilesDir`, iOS from a folder excluded from backup;
+      authority checks go by role on any replica
+      (`authority_follows_the_role_on_any_replica`).
 - [ ] Reordering and row/column insertion keep references to existing objects.
 - [x] Scope ids to document lineage so copies cannot verify each other's citations.
       *Met (2026-12-09):* `AdfDoc::doc_id_hex()`, `Editor::doc_id()`, and `Session::doc_id()`

@@ -40,6 +40,26 @@ fn failure(message: &str) -> *mut c_char {
     into_c(serde_json::json!({ "error": message }).to_string())
 }
 
+/// Choose this device's replica; the directory is excluded from backup by
+/// the app, so a restore onto another device never brings the id with it.
+///
+/// # Safety
+///
+/// `directory` must be a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn irondoc_configure_replica(directory: *const c_char) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        if directory.is_null() {
+            return failure("replica directory must not be null");
+        }
+        let Ok(directory) = (unsafe { CStr::from_ptr(directory) }).to_str() else {
+            return failure("replica directory must be UTF-8");
+        };
+        into_c(crate::mobile::configure_replica(std::path::Path::new(directory)).to_string())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
 /// Configure app-private recovery storage; not an agent action.
 ///
 /// # Safety

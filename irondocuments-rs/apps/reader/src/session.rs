@@ -20,10 +20,56 @@ use irondocuments::doc::{Block, SemanticDoc};
 use irondocuments::document::Document;
 use irondocuments::{PdfError, engine::DisplayList};
 
-/// Actor id used for edits made through the user interface.
+/// The person's actor id on replica 0, the id every reader used before
+/// replicas. Tests and fixtures use it; the apps edit as [`person`].
 pub const ACTOR_USER: u64 = irondocuments::editing::USER_ACTOR;
-/// Actor id used for edits made by an agent over the protocol.
+/// The agent's actor id on replica 0. The apps edit as [`agent`].
 pub const ACTOR_AGENT: u64 = irondocuments::editing::AGENT_ACTOR;
+
+/// This device's replica (`irondocuments::replica`). Each shell sets it once
+/// at startup from storage that stays on the device: the desktop from
+/// `replica::local()`, the web from `localStorage`, Android from its
+/// no-backup files and iOS from a folder excluded from backup. Until a shell
+/// sets it, edits are made as replica 0, which is what tests rely on.
+static LOCAL_REPLICA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Set this device's replica. Refuses an id outside the 48-bit range.
+pub fn set_local_replica(replica: u64) -> Result<(), String> {
+    if replica > irondocuments::replica::MAX_REPLICA {
+        return Err(format!(
+            "a replica id is at most {} (48 bits), not {replica}",
+            irondocuments::replica::MAX_REPLICA
+        ));
+    }
+    LOCAL_REPLICA.store(replica, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// This device's replica, as set by [`set_local_replica`].
+pub fn local_replica() -> u64 {
+    LOCAL_REPLICA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The actor id of the person at this device.
+pub fn person() -> u64 {
+    irondocuments::replica::person(local_replica())
+}
+
+/// The actor id of an agent driving this device's reader.
+pub fn agent() -> u64 {
+    irondocuments::replica::agent(local_replica())
+}
+
+/// The actor recorded for `id` when the log names none: a person or an agent
+/// by the id's role, whichever replica it is from.
+pub fn default_actor(id: u64) -> Actor {
+    let is_agent = !irondocuments::replica::is_person(id);
+    Actor {
+        id,
+        name: if is_agent { "agent" } else { "user" }.into(),
+        is_agent,
+    }
+}
 
 static NEXT_DELIVERY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -1728,15 +1774,11 @@ impl Session {
         commands: Vec<Command>,
         coalesce: Option<irondocuments::command::Coalesce>,
     ) -> Result<irondocuments::command::ChangeSet, Refusal> {
-        let actor = self.log.actor(id).cloned().unwrap_or_else(|| Actor {
-            id,
-            name: if id == ACTOR_AGENT {
-                "agent".into()
-            } else {
-                "user".into()
-            },
-            is_agent: id == ACTOR_AGENT,
-        });
+        let actor = self
+            .log
+            .actor(id)
+            .cloned()
+            .unwrap_or_else(|| default_actor(id));
         let transaction = irondocuments::command::Transaction {
             idempotency_key: None,
             actor: id,

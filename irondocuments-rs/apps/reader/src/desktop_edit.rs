@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Text entry for the desktop shell. A draft becomes one shared transaction.
-use super::{ACTOR_USER, Activity, App, BODY_TEXT, Msg, Session};
+use super::{Activity, App, BODY_TEXT, Msg, Session};
 use dewey::prelude::*;
 use irondocuments::adf::oplog::OpId;
 use irondocuments::command::{self, Command, Revision};
@@ -723,7 +723,7 @@ impl Draft {
                 window_ms: None,
             });
         session
-            .apply_commands_grouped(ACTOR_USER, commands, coalesce)
+            .apply_commands_grouped(irondoc_reader::session::person(), commands, coalesce)
             .map_err(|refusal| refusal.because)?;
         Ok(label)
     }

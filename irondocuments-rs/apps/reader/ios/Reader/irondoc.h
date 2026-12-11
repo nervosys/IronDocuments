@@ -14,6 +14,7 @@
 #include <stddef.h>
 
 char  *irondoc_open(const unsigned char *data, size_t len);
+char  *irondoc_configure_replica(const char *directory);
 char  *irondoc_configure_recovery(const char *directory);
 char  *irondoc_execute(const char *action, const char *params);
 char  *irondoc_render_page(float width, float height, float zoom);

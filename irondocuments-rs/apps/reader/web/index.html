@@ -1672,6 +1672,24 @@ if (themeToggle) {
 }
 
 await init();
+// Edits are made as this browser's replica, so copies edited in two browsers
+// merge without their operation ids colliding. It is minted once and kept in
+// localStorage, which stays in this browser profile; without storage it lasts
+// for this page only, which still avoids collisions. The replica is one per
+// page, shared by every tab's reader, so it is set once here.
+{
+  const key = "irondoc.replica";
+  const bootstrap = new WebReader();
+  let replica = null;
+  try { replica = localStorage.getItem(key); } catch {}
+  if (!replica || !JSON.parse(bootstrap.set_replica(replica)).ok) {
+    const words = crypto.getRandomValues(new Uint32Array(2));
+    replica = String((words[0] & 0xffff) * 2 ** 32 + words[1] || 1);
+    bootstrap.set_replica(replica);
+    try { localStorage.setItem(key, replica); } catch {}
+  }
+  bootstrap.free?.();
+}
 
 // --- recovery & autosave primitives ----------------------------------------
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import React from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { CanvasOp } from "../engine/transport";
 import { RADII, SPACING } from "../theme/palettes";
 import { useTheme } from "../theme/ThemeProvider";
@@ -26,80 +26,168 @@ export function PageViewport({
   onZoomIn,
   onZoomOut,
 }: PageViewportProps) {
-  const { palette } = useTheme();
+  const { palette, textScale, enhancedSpacing, borderWidth } = useTheme();
   const textRuns = ops.filter((op) => typeof op.text === "string" && op.text.trim().length > 0);
+  const totalPages = Math.max(pageCount, 1);
+  const effectiveScale = Math.min(Math.max(zoom * textScale, 0.85), 2.4);
+  const useThemeSheet = Boolean(palette.isHighContrast || palette.isDark);
+  const sheetBg = useThemeSheet ? palette.surface : "#ffffff";
+  const sheetText = useThemeSheet ? palette.text : "#111827";
+  const sheetMuted = useThemeSheet ? palette.textMuted : "#374151";
+  const letterSpacing = enhancedSpacing ? 0.6 : 0;
+
+  const handlePrev = () => {
+    onPrev();
+    if (page > 1) {
+      AccessibilityInfo.announceForAccessibility?.(`Page ${page - 1} of ${totalPages}`);
+    }
+  };
+
+  const handleNext = () => {
+    onNext();
+    if (page < totalPages) {
+      AccessibilityInfo.announceForAccessibility?.(`Page ${page + 1} of ${totalPages}`);
+    }
+  };
 
   return (
     <View style={[styles.container, { backgroundColor: palette.canvas }]}>
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        accessibilityLabel={`Document content, page ${page} of ${totalPages}`}
+      >
         <View
           style={[
             styles.pageSheet,
             {
-              backgroundColor: "#ffffff",
+              backgroundColor: sheetBg,
               borderColor: palette.border,
-              transform: [{ scale: Math.min(Math.max(zoom, 0.75), 1.6) }],
+              borderWidth,
             },
           ]}
         >
-          <View style={styles.pageHeaderRow}>
-            <Text style={styles.pageMeta}>
-              Page {page} of {Math.max(pageCount, 1)}
+          <View
+            style={[styles.pageHeaderRow, { borderBottomColor: palette.border }]}
+            accessibilityRole="header"
+          >
+            <Text style={[styles.pageMeta, { color: sheetMuted, fontSize: 12 * textScale }]}>
+              Page {page} of {totalPages}
             </Text>
-            <Text style={styles.pageMeta}>{ops.length} draw ops</Text>
+            <Text style={[styles.pageMeta, { color: sheetMuted, fontSize: 12 * textScale }]}>
+              {textRuns.length > 0 ? `${textRuns.length} text spans` : `${ops.length} draw ops`}
+            </Text>
           </View>
           {textRuns.length > 0 ? (
-            textRuns.slice(0, 60).map((run, idx) => (
-              <Text
-                key={idx}
-                style={[
-                  styles.pageText,
-                  typeof run.size === "number" && run.size > 15 ? styles.pageHeading : null,
-                ]}
-              >
-                {run.text}
-              </Text>
-            ))
+            textRuns.map((run, idx) => {
+              const isHeading = typeof run.size === "number" && run.size > 15;
+              const baseSize = isHeading ? 18 : 14.5;
+              const fontSize = Math.round(baseSize * effectiveScale * 10) / 10;
+              const lineHeight = Math.round(fontSize * (enhancedSpacing ? 1.7 : 1.48));
+              return (
+                <Text
+                  key={idx}
+                  accessibilityRole={isHeading ? "header" : "text"}
+                  style={[
+                    styles.pageText,
+                    {
+                      color: sheetText,
+                      fontSize,
+                      lineHeight,
+                      letterSpacing,
+                      fontWeight: isHeading ? "700" : "400",
+                      marginTop: isHeading ? 10 : 0,
+                      marginBottom: enhancedSpacing ? 12 : 6,
+                    },
+                  ]}
+                >
+                  {run.text}
+                </Text>
+              );
+            })
           ) : (
-            <Text style={styles.emptyPageHint}>
-              Typeset canvas rendered locally ({ops.length} deterministic draw operations).
+            <Text
+              style={[
+                styles.emptyPageHint,
+                {
+                  color: sheetMuted,
+                  fontSize: Math.round(14 * effectiveScale),
+                  lineHeight: Math.round(21 * effectiveScale),
+                },
+              ]}
+            >
+              Typeset canvas rendered locally ({ops.length} deterministic draw operations). Switch
+              to Outline view for structured block reading.
             </Text>
           )}
         </View>
       </ScrollView>
 
       <View
+        accessibilityRole="toolbar"
+        accessibilityLabel="Page navigation and text zoom controls"
         style={[
           styles.floatingPill,
-          { backgroundColor: palette.surface, borderColor: palette.border },
+          { backgroundColor: palette.surface, borderColor: palette.border, borderWidth },
         ]}
       >
-        <Pressable style={styles.pillBtn} onPress={onPrev} disabled={page <= 1}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Previous page"
+          accessibilityState={{ disabled: page <= 1 }}
+          style={styles.pillBtn}
+          onPress={handlePrev}
+          disabled={page <= 1}
+        >
           <Text style={[styles.pillText, { color: page <= 1 ? palette.disabled : palette.text }]}>
             ‹ Prev
           </Text>
         </Pressable>
-        <Text style={[styles.pillCounter, { color: palette.textMuted }]}>
-          {page} / {Math.max(pageCount, 1)}
+        <Text
+          accessibilityLiveRegion="polite"
+          accessibilityLabel={`Page ${page} of ${totalPages}`}
+          style={[styles.pillCounter, { color: palette.text }]}
+        >
+          {page} / {totalPages}
         </Text>
-        <Pressable style={styles.pillBtn} onPress={onNext} disabled={page >= pageCount}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Next page"
+          accessibilityState={{ disabled: page >= totalPages }}
+          style={styles.pillBtn}
+          onPress={handleNext}
+          disabled={page >= totalPages}
+        >
           <Text
             style={[
               styles.pillText,
-              { color: page >= pageCount ? palette.disabled : palette.text },
+              { color: page >= totalPages ? palette.disabled : palette.text },
             ]}
           >
             Next ›
           </Text>
         </Pressable>
         <View style={[styles.divider, { backgroundColor: palette.border }]} />
-        <Pressable style={styles.pillBtn} onPress={onZoomOut}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Decrease text zoom"
+          style={styles.pillBtn}
+          onPress={onZoomOut}
+        >
           <Text style={[styles.pillText, { color: palette.text }]}>−</Text>
         </Pressable>
-        <Text style={[styles.pillCounter, { color: palette.textMuted }]}>
+        <Text
+          accessibilityLiveRegion="polite"
+          accessibilityLabel={`Zoom ${Math.round(zoom * 100)} percent`}
+          style={[styles.pillCounter, { color: palette.text }]}
+        >
           {Math.round(zoom * 100)}%
         </Text>
-        <Pressable style={styles.pillBtn} onPress={onZoomIn}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Increase text zoom"
+          style={styles.pillBtn}
+          onPress={onZoomIn}
+        >
           <Text style={[styles.pillText, { color: palette.text }]}>+</Text>
         </Pressable>
       </View>
@@ -114,7 +202,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: SPACING.lg,
-    paddingBottom: 88,
+    paddingBottom: 96,
     alignItems: "center",
   },
   pageSheet: {
@@ -122,7 +210,6 @@ const styles = StyleSheet.create({
     maxWidth: 680,
     minHeight: 480,
     borderRadius: RADII.md,
-    borderWidth: 1,
     padding: SPACING.xl,
     shadowColor: "#0f172a",
     shadowOpacity: 0.1,
@@ -136,28 +223,14 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.md,
     paddingBottom: SPACING.sm,
     borderBottomWidth: 1,
-    borderBottomColor: "#e5e7eb",
   },
   pageMeta: {
-    fontSize: 11.5,
     fontWeight: "600",
-    color: "#6b7280",
   },
   pageText: {
-    fontSize: 14,
-    lineHeight: 22,
-    color: "#111827",
     marginBottom: 6,
   },
-  pageHeading: {
-    fontSize: 18,
-    fontWeight: "700",
-    marginTop: 8,
-    marginBottom: 8,
-  },
   emptyPageHint: {
-    fontSize: 13.5,
-    color: "#4b5563",
     lineHeight: 20,
   },
   floatingPill: {
@@ -166,11 +239,10 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     flexDirection: "row",
     alignItems: "center",
-    gap: SPACING.sm,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm,
+    gap: SPACING.xs,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 4,
     borderRadius: RADII.pill,
-    borderWidth: 1,
     shadowColor: "#000",
     shadowOpacity: 0.14,
     shadowRadius: 12,
@@ -178,19 +250,23 @@ const styles = StyleSheet.create({
     elevation: 5,
   },
   pillBtn: {
+    minWidth: 48,
+    minHeight: 48,
+    alignItems: "center",
+    justifyContent: "center",
     paddingHorizontal: SPACING.sm,
-    paddingVertical: 4,
   },
   pillText: {
-    fontSize: 13.5,
-    fontWeight: "600",
+    fontSize: 14,
+    fontWeight: "700",
   },
   pillCounter: {
-    fontSize: 12.5,
-    fontWeight: "600",
+    fontSize: 13,
+    fontWeight: "700",
+    paddingHorizontal: 4,
   },
   divider: {
     width: 1,
-    height: 16,
+    height: 20,
   },
 });

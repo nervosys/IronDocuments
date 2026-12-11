@@ -436,12 +436,7 @@ impl App {
             .as_ref()
             .and_then(|(_, preview)| preview.as_ref());
         if let Some((target, preview)) = dirty.zip(preview) {
-            Self::register_page_canvas(
-                page.area,
-                page.number,
-                page.list.ops.len() - preview.replaced.len() + preview.ops.len(),
-                frame,
-            );
+            Self::register_page_canvas(page.area, page.number, page.count, &page.list, frame);
             let head = &page.list.ops[..preview.replaced.start];
             let tail = preview
                 .shifted_tail
@@ -492,7 +487,7 @@ impl App {
                 );
             }
         } else {
-            Self::register_page_canvas(page.area, page.number, page.list.ops.len(), frame);
+            Self::register_page_canvas(page.area, page.number, page.count, &page.list, frame);
             canvas::paint_page_in(
                 frame.painter(),
                 &page.list,

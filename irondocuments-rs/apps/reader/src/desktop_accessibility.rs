@@ -228,7 +228,13 @@ fn populate(
         SemanticRole::Action => Role::Button,
         SemanticRole::Input => Role::TextInput,
         SemanticRole::Display => Role::Label,
-        SemanticRole::Canvas => Role::Canvas,
+        SemanticRole::Canvas => {
+            if node.accessibility.value_text.is_some() {
+                Role::Document
+            } else {
+                Role::Canvas
+            }
+        }
         SemanticRole::Tab => Role::Tab,
         SemanticRole::Navigation => Role::Navigation,
         SemanticRole::Selection => Role::ListBox,
@@ -279,6 +285,13 @@ fn populate(
     match info.live.as_deref() {
         Some("polite") => output.set_live(accesskit::Live::Polite),
         Some("assertive") => output.set_live(accesskit::Live::Assertive),
+        _ if matches!(
+            node.agent_id.as_deref(),
+            Some("status") | Some("page_position")
+        ) =>
+        {
+            output.set_live(accesskit::Live::Polite);
+        }
         _ => {}
     }
 }
@@ -382,5 +395,41 @@ mod tests {
         );
         assert_eq!(app.mode, original_mode);
         assert!(!app.reduced_motion);
+    }
+
+    #[test]
+    fn the_native_tree_exposes_document_page_text_and_polite_status() {
+        let mut app = App::new();
+        let md = b"# Accessibility Audit\n\nScreen readers can read every line on this page.\n";
+        let session = irondoc_reader::session::Session::open(md.to_vec()).unwrap();
+        app.open_session(session);
+        app.status = "Loaded accessibility document.".into();
+
+        let mut bridge = Accessibility::default();
+        let tree = native_tree(&app, &mut bridge);
+
+        let page_node = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == accesskit::Role::Document)
+            .map(|(_, node)| node)
+            .expect("AccessKit tree must expose Document role for rendered page text");
+        assert!(
+            page_node
+                .value()
+                .unwrap_or_default()
+                .contains("Screen readers can read every line"),
+            "page text missing from AccessKit value: {:?}",
+            page_node.value()
+        );
+        assert_eq!(page_node.live(), Some(accesskit::Live::Polite));
+
+        let status_node = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Loaded accessibility document."))
+            .map(|(_, node)| node)
+            .expect("status label must be exposed in AccessKit tree");
+        assert_eq!(status_node.live(), Some(accesskit::Live::Polite));
     }
 }

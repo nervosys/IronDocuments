@@ -21,7 +21,7 @@ function colLetter(index: number): string {
 }
 
 export function SheetGrid({ windowData, onCommitCell }: SheetGridProps) {
-  const { palette } = useTheme();
+  const { palette, scaled, borderWidth } = useTheme();
   const [active, setActive] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
   const [formulaText, setFormulaText] = useState("");
 
@@ -58,18 +58,23 @@ export function SheetGrid({ windowData, onCommitCell }: SheetGridProps) {
         </View>
         <Text style={[styles.fxLabel, { color: palette.textMuted }]}>fx</Text>
         <TextInput
+          accessibilityLabel={`Formula or value for cell ${colLetter(active.col)}${active.row + 1}`}
           value={formulaText}
           onChangeText={setFormulaText}
           placeholder="Enter value or =SUM(A1:A5)"
           placeholderTextColor={palette.textMuted}
-          style={[styles.formulaInput, { color: palette.text }]}
+          style={[styles.formulaInput, { color: palette.text, fontSize: scaled(14) }]}
         />
         {onCommitCell ? (
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Set value for cell ${colLetter(active.col)}${active.row + 1}`}
             onPress={() => void onCommitCell(active.row, active.col, formulaText)}
-            style={[styles.commitBtn, { backgroundColor: palette.accent }]}
+            style={[styles.commitBtn, { minHeight: 44, justifyContent: "center", backgroundColor: palette.accent }]}
           >
-            <Text style={[styles.commitText, { color: palette.accentText }]}>Set</Text>
+            <Text style={[styles.commitText, { color: palette.accentText, fontSize: scaled(13.5) }]}>
+              Set
+            </Text>
           </Pressable>
         ) : null}
       </View>
@@ -115,16 +120,24 @@ export function SheetGrid({ windowData, onCommitCell }: SheetGridProps) {
                   return (
                     <Pressable
                       key={c}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      accessibilityLabel={`Cell ${colLetter(c)}${r + 1}, ${cell?.display ? cell.display : "empty"}${cell?.formula ? `, formula ${cell.formula}` : ""}`}
                       onPress={() => selectCell(r, c)}
                       style={[
                         styles.dataCell,
                         {
+                          minHeight: 44,
                           backgroundColor: selected ? palette.selection : palette.surface,
                           borderColor: selected ? palette.accent : palette.border,
+                          borderWidth: selected ? 2 : borderWidth,
                         },
                       ]}
                     >
-                      <Text style={[styles.cellText, { color: palette.text }]} numberOfLines={1}>
+                      <Text
+                        style={[styles.cellText, { color: palette.text, fontSize: scaled(13.5) }]}
+                        numberOfLines={1}
+                      >
                         {cell?.display ?? ""}
                       </Text>
                     </Pressable>

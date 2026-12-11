@@ -25,7 +25,7 @@ interface ThreadCardProps {
 }
 
 export function ThreadCard({ thread, onReply, onToggleResolved }: ThreadCardProps) {
-  const { palette } = useTheme();
+  const { palette, scaled, borderWidth } = useTheme();
   const [replyText, setReplyText] = useState("");
   const [busy, setBusy] = useState(false);
   const label = `${thread.id.counter}:${thread.id.actor}`;
@@ -103,38 +103,70 @@ export function ThreadCard({ thread, onReply, onToggleResolved }: ThreadCardProp
 
       <View style={styles.actions}>
         <TextInput
+          accessibilityLabel={`Reply to comment thread ${label}`}
           value={replyText}
           onChangeText={setReplyText}
           placeholder={`Reply to ${label} or @mention…`}
           placeholderTextColor={palette.textMuted}
           style={[
             styles.replyInput,
-            { backgroundColor: palette.raised, borderColor: palette.border, color: palette.text },
+            {
+              minHeight: 48,
+              backgroundColor: palette.raised,
+              borderColor: palette.border,
+              borderWidth,
+              color: palette.text,
+              fontSize: scaled(14),
+            },
           ]}
         />
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Send reply to thread ${label}`}
+          accessibilityState={{ disabled: !replyText.trim() || busy }}
           onPress={() => void submitReply()}
           disabled={!replyText.trim() || busy}
           style={[
             styles.btn,
-            { backgroundColor: replyText.trim() ? palette.accent : palette.disabled },
+            {
+              minHeight: 48,
+              justifyContent: "center",
+              backgroundColor: replyText.trim() ? palette.accent : palette.disabled,
+            },
           ]}
         >
-          <Text style={[styles.btnText, { color: palette.accentText }]}>Reply</Text>
+          <Text
+            style={[
+              styles.btnText,
+              { color: replyText.trim() ? palette.accentText : palette.text, fontSize: scaled(13.5) },
+            ]}
+          >
+            Reply
+          </Text>
         </Pressable>
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={isResolved ? `Reopen thread ${label}` : `Resolve thread ${label}`}
+          accessibilityState={{ disabled: busy }}
           onPress={() => void onToggleResolved(thread)}
           disabled={busy}
           style={[
             styles.btn,
             {
+              minHeight: 48,
+              justifyContent: "center",
               backgroundColor: isResolved ? palette.panel : palette.success,
               borderColor: palette.border,
-              borderWidth: isResolved ? 1 : 0,
+              borderWidth: isResolved ? borderWidth : 0,
             },
           ]}
         >
-          <Text style={[styles.btnText, { color: isResolved ? palette.text : "#ffffff" }]}>
+          <Text
+            style={[
+              styles.btnText,
+              { color: isResolved ? palette.text : palette.successText, fontSize: scaled(13.5) },
+            ]}
+          >
             {isResolved ? "Reopen" : "Resolve"}
           </Text>
         </Pressable>

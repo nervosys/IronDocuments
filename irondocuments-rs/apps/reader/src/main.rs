@@ -1500,27 +1500,36 @@ impl Model for App {
             Msg::ChooseTheme(mode) => {
                 self.mode = mode;
                 self.open_menu = None;
+                self.status = format!("Theme: {}.", mode.name());
             }
             Msg::NextPage => {
                 if let Some(session) = self.session_mut() {
                     session.next_page();
+                    let (page, count) = (session.page(), session.page_count());
+                    self.status = format!("Page {page} of {count}.");
                 }
             }
             Msg::PreviousPage => {
                 if let Some(session) = self.session_mut() {
                     session.previous_page();
+                    let (page, count) = (session.page(), session.page_count());
+                    self.status = format!("Page {page} of {count}.");
                 }
             }
             Msg::ZoomIn => {
                 if let Some(session) = self.session_mut() {
                     let zoom = session.zoom();
                     session.set_zoom(zoom * 1.25);
+                    let pct = (session.zoom() * 100.0).round();
+                    self.status = format!("Zoom {pct:.0}%.");
                 }
             }
             Msg::ZoomOut => {
                 if let Some(session) = self.session_mut() {
                     let zoom = session.zoom();
                     session.set_zoom(zoom / 1.25);
+                    let pct = (session.zoom() * 100.0).round();
+                    self.status = format!("Zoom {pct:.0}%.");
                 }
             }
             Msg::RunSearch => {
@@ -4336,7 +4345,13 @@ impl App {
                 let transform = Self::document_transform(&list, area, session.zoom(), frame);
                 // Registered before painting so the page is addressable by an
                 // agent even while its pixels are still being produced.
-                Self::register_page_canvas(area, session.page(), list.ops.len(), frame);
+                Self::register_page_canvas(
+                    area,
+                    session.page(),
+                    session.page_count(),
+                    &list,
+                    frame,
+                );
                 // Only as many pixels as the page area can show.
                 let budget = (area.width as f64 * area.height as f64).max(1.0) as usize;
                 let textures = session.textures(budget);
@@ -4401,15 +4416,61 @@ impl App {
         transform
     }
 
-    fn register_page_canvas(area: Rect, page: usize, ops: usize, frame: &mut Frame<'_>) {
-        frame.register_widget(
-            UiNode::new("DocumentCanvas", SemanticRole::Canvas)
-                .with_id("page_canvas")
-                .with_label(format!("Document page {page}"))
-                .with_bounds(area.into())
-                .with_property("page", serde_json::json!(page))
-                .with_property("ops", serde_json::json!(ops)),
-        );
+    fn extract_accessible_page_text(list: &irondocuments::engine::DisplayList) -> String {
+        const MAX_BYTES: usize = 16 * 1024;
+        let mut out = String::new();
+        let mut last_y: Option<f64> = None;
+        for op in &list.ops {
+            if let irondocuments::engine::RenderOp::Text { text, y, .. } = op {
+                let piece = text.trim();
+                if piece.is_empty() {
+                    continue;
+                }
+                if !out.is_empty() {
+                    let newline = last_y.is_some_and(|prev| (prev - *y).abs() > 3.5);
+                    out.push(if newline { '\n' } else { ' ' });
+                }
+                if out.len() + piece.len() > MAX_BYTES {
+                    out.push('…');
+                    break;
+                }
+                out.push_str(piece);
+                last_y = Some(*y);
+            }
+        }
+        out
+    }
+
+    fn register_page_canvas(
+        area: Rect,
+        page: usize,
+        page_count: usize,
+        list: &irondocuments::engine::DisplayList,
+        frame: &mut Frame<'_>,
+    ) {
+        let page_text = Self::extract_accessible_page_text(list);
+        let words = page_text.split_whitespace().count();
+        let summary = if words == 0 {
+            format!("Page {page} of {page_count}, graphic content")
+        } else {
+            format!("Page {page} of {page_count}, {words} words")
+        };
+        let mut node = UiNode::new("DocumentCanvas", SemanticRole::Canvas)
+            .with_id("page_canvas")
+            .with_label(format!("Document page {page} of {page_count}"))
+            .with_bounds(area.into())
+            .with_property("page", serde_json::json!(page))
+            .with_property("page_count", serde_json::json!(page_count))
+            .with_property("ops", serde_json::json!(list.ops.len()));
+        if !page_text.is_empty() {
+            node = node.with_accessibility(dewey::ontology::Accessibility {
+                description: Some(summary),
+                value_text: Some(page_text),
+                live: Some("polite".into()),
+                ..Default::default()
+            });
+        }
+        frame.register_widget(node);
     }
 
     fn view_page_editing(
@@ -6123,7 +6184,7 @@ mod interaction_tests {
         let mut window = window();
         window.app.update(Msg::Run("choose_color_theme"));
         window.draw();
-        assert_eq!(Mode::choices().count(), 18);
+        assert_eq!(Mode::choices().count(), 20);
         for theme in Mode::choices() {
             assert!(
                 window.drawn_exactly(theme.name()),
@@ -6131,6 +6192,11 @@ mod interaction_tests {
                 theme.name()
             );
         }
+        window.click(Msg::ChooseTheme(Mode::HighContrastDark));
+        assert_eq!(window.app.palette().window, Color::hex("#000000"));
+        assert_eq!(window.app.palette().focus_ring, Color::hex("#ffe600"));
+        window.app.update(Msg::Run("choose_color_theme"));
+        window.draw();
         let tokyo = Mode::choices()
             .find(|theme| theme.name() == "Tokyo Night")
             .unwrap();

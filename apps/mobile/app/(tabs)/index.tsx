@@ -21,7 +21,7 @@ const CATEGORIES = [
 type CategoryId = (typeof CATEGORIES)[number]["id"];
 
 export default function HomeScreen() {
-  const { palette } = useTheme();
+  const { palette, scaled, lineHeightFor, borderWidth } = useTheme();
   const { client, ready, templates, activeDoc, setActiveDoc, refreshState } = useEngine();
   const router = useRouter();
   const [category, setCategory] = useState<CategoryId>("all");
@@ -92,88 +92,133 @@ export default function HomeScreen() {
       <View
         style={[
           styles.hero,
-          { backgroundColor: palette.surface, borderColor: palette.border },
+          { backgroundColor: palette.surface, borderColor: palette.border, borderWidth },
         ]}
       >
-        <Text style={[styles.eyebrow, { color: palette.accentInk }]}>
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[styles.eyebrow, { color: palette.accentInk, fontSize: scaled(11.5) }]}
+        >
           AGENT-NATIVE ADF STUDIO · {ready ? "LOCAL WASM READY" : "BOOTING ENGINE…"}
         </Text>
-        <Text style={[styles.heroTitle, { color: palette.text }]}>
+        <Text
+          accessibilityRole="header"
+          style={[styles.heroTitle, { color: palette.text, fontSize: scaled(22) }]}
+        >
           Deterministic documents, anywhere
         </Text>
-        <Text style={[styles.heroCopy, { color: palette.textMuted }]}>
+        <Text
+          style={[
+            styles.heroCopy,
+            { color: palette.textMuted, fontSize: scaled(14), lineHeight: lineHeightFor(14) },
+          ]}
+        >
           Inspect provenance, review agent proposals hunk-by-hunk, and launch structured templates —
           offline in Expo Go.
         </Text>
         <View style={styles.heroActions}>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open file from device"
             onPress={() => void openPickedFile()}
             style={[styles.primaryBtn, { backgroundColor: palette.accent }]}
           >
-            <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>Open file…</Text>
+            <Text style={[styles.primaryBtnText, { color: palette.accentText, fontSize: scaled(14) }]}>
+              Open file…
+            </Text>
           </Pressable>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Create blank document"
             onPress={() => void launchBlank("document")}
             style={[
               styles.secondaryBtn,
-              { backgroundColor: palette.panel, borderColor: palette.border },
+              { backgroundColor: palette.panel, borderColor: palette.border, borderWidth },
             ]}
           >
-            <Text style={[styles.secondaryBtnText, { color: palette.text }]}>Blank doc</Text>
+            <Text style={[styles.secondaryBtnText, { color: palette.text, fontSize: scaled(13.5) }]}>
+              Blank doc
+            </Text>
           </Pressable>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Create blank spreadsheet"
             onPress={() => void launchBlank("spreadsheet")}
             style={[
               styles.secondaryBtn,
-              { backgroundColor: palette.panel, borderColor: palette.border },
+              { backgroundColor: palette.panel, borderColor: palette.border, borderWidth },
             ]}
           >
-            <Text style={[styles.secondaryBtnText, { color: palette.text }]}>Blank sheet</Text>
+            <Text style={[styles.secondaryBtnText, { color: palette.text, fontSize: scaled(13.5) }]}>
+              Blank sheet
+            </Text>
           </Pressable>
         </View>
       </View>
 
       {activeDoc ? (
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Resume ${activeDoc.title}, ${activeDoc.format}${activeDoc.dirty ? ", unsaved changes" : ""}`}
           onPress={() => router.push("/doc/active")}
           style={[
             styles.activeCard,
-            { backgroundColor: palette.selection, borderColor: palette.accent },
+            { backgroundColor: palette.selection, borderColor: palette.accent, borderWidth },
           ]}
         >
-          <View>
-            <Text style={[styles.activeEyebrow, { color: palette.accentInk }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.activeEyebrow, { color: palette.accentInk, fontSize: scaled(11.5) }]}>
               CURRENTLY OPEN · {activeDoc.format.toUpperCase()}
               {activeDoc.dirty ? " · UNSAVED" : ""}
             </Text>
-            <Text style={[styles.activeTitle, { color: palette.text }]}>{activeDoc.title}</Text>
+            <Text style={[styles.activeTitle, { color: palette.text, fontSize: scaled(16) }]}>
+              {activeDoc.title}
+            </Text>
           </View>
-          <Text style={[styles.activeCta, { color: palette.accentInk }]}>Resume →</Text>
+          <Text style={[styles.activeCta, { color: palette.accentInk, fontSize: scaled(14) }]}>
+            Resume →
+          </Text>
         </Pressable>
       ) : null}
 
-      <Text style={[styles.sectionTitle, { color: palette.text }]}>Agentic Template Gallery</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipBar}>
+      <Text
+        accessibilityRole="header"
+        style={[styles.sectionTitle, { color: palette.text, fontSize: scaled(17) }]}
+      >
+        Agentic Template Gallery
+      </Text>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.chipBar}
+        accessibilityRole="tablist"
+        accessibilityLabel="Filter templates by document type"
+      >
         {CATEGORIES.map((cat) => {
           const selected = category === cat.id;
           return (
             <Pressable
               key={cat.id}
+              accessibilityRole="tab"
+              accessibilityState={{ selected }}
+              accessibilityLabel={`${cat.label} templates`}
               onPress={() => setCategory(cat.id)}
               style={[
                 styles.chip,
                 {
                   backgroundColor: selected ? palette.accent : palette.surface,
                   borderColor: selected ? palette.accent : palette.border,
+                  borderWidth,
                 },
               ]}
             >
               <Text
                 style={[
                   styles.chipText,
-                  { color: selected ? palette.accentText : palette.text },
+                  { color: selected ? palette.accentText : palette.text, fontSize: scaled(13.5) },
                 ]}
               >
+                {selected ? "✓ " : ""}
                 {cat.label}
               </Text>
             </Pressable>
@@ -220,6 +265,8 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   primaryBtn: {
+    minHeight: 48,
+    justifyContent: "center",
     paddingHorizontal: 16,
     paddingVertical: 11,
     borderRadius: RADII.sm,
@@ -229,6 +276,8 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   secondaryBtn: {
+    minHeight: 48,
+    justifyContent: "center",
     paddingHorizontal: 14,
     paddingVertical: 11,
     borderRadius: RADII.sm,

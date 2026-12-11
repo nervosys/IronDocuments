@@ -11,7 +11,7 @@ interface PresencePillProps {
 }
 
 export function PresencePill({ frames, onCancelAgentTask }: PresencePillProps) {
-  const { palette } = useTheme();
+  const { palette, scaled, borderWidth } = useTheme();
   if (frames.length === 0) return null;
 
   const workingAgent = frames.find(
@@ -51,20 +51,29 @@ export function PresencePill({ frames, onCancelAgentTask }: PresencePillProps) {
 
       {workingAgent && workingAgent.cancel_token_id ? (
         <View
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
           style={[
             styles.workingBar,
-            { backgroundColor: palette.warnBg, borderColor: palette.warn },
+            { backgroundColor: palette.warnBg, borderColor: palette.warn, borderWidth },
           ]}
         >
-          <Text style={[styles.workingText, { color: palette.warn }]} numberOfLines={1}>
-            {workingAgent.actor_name}: {workingAgent.task || "Working…"}
+          <Text
+            style={[styles.workingText, { color: palette.warn, fontSize: scaled(13) }]}
+            numberOfLines={2}
+          >
+            [▲] {workingAgent.actor_name}: {workingAgent.task || "Working…"}
           </Text>
           {onCancelAgentTask ? (
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Cancel ${workingAgent.actor_name} task`}
               onPress={() => onCancelAgentTask(workingAgent.cancel_token_id!)}
-              style={[styles.cancelBtn, { backgroundColor: palette.danger }]}
+              style={[styles.cancelBtn, { minHeight: 44, justifyContent: "center", backgroundColor: palette.danger }]}
             >
-              <Text style={styles.cancelText}>Cancel</Text>
+              <Text style={[styles.cancelText, { color: palette.dangerText, fontSize: scaled(13) }]}>
+                Cancel
+              </Text>
             </Pressable>
           ) : null}
         </View>

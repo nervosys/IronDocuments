@@ -11,7 +11,7 @@ const FILTERS = ["all", "open", "resolved", "orphaned"] as const;
 type ThreadFilter = (typeof FILTERS)[number];
 
 export default function ThreadsScreen() {
-  const { palette } = useTheme();
+  const { palette, scaled, borderWidth } = useTheme();
   const { client, comments, activeDoc, refreshState } = useEngine();
   const [filter, setFilter] = useState<ThreadFilter>("all");
   const [draft, setDraft] = useState("");
@@ -63,6 +63,7 @@ export default function ThreadsScreen() {
           New Thread {activeDoc ? `· ${activeDoc.title}` : ""}
         </Text>
         <TextInput
+          accessibilityLabel="New comment thread text"
           value={draft}
           onChangeText={setDraft}
           multiline
@@ -70,39 +71,74 @@ export default function ThreadsScreen() {
           placeholderTextColor={palette.textMuted}
           style={[
             styles.input,
-            { backgroundColor: palette.raised, borderColor: palette.border, color: palette.text },
+            {
+              minHeight: 72,
+              backgroundColor: palette.raised,
+              borderColor: palette.border,
+              borderWidth,
+              color: palette.text,
+              fontSize: scaled(14),
+            },
           ]}
         />
         <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Post new comment thread"
+          accessibilityState={{ disabled: !draft.trim() || !activeDoc }}
           onPress={() => void postComment()}
           disabled={!draft.trim() || !activeDoc}
           style={[
             styles.postBtn,
-            { backgroundColor: draft.trim() && activeDoc ? palette.accent : palette.disabled },
+            {
+              minHeight: 48,
+              justifyContent: "center",
+              backgroundColor: draft.trim() && activeDoc ? palette.accent : palette.disabled,
+            },
           ]}
         >
-          <Text style={[styles.postBtnText, { color: palette.accentText }]}>Post Thread</Text>
+          <Text
+            style={[
+              styles.postBtnText,
+              { color: draft.trim() && activeDoc ? palette.accentText : palette.text, fontSize: scaled(14) },
+            ]}
+          >
+            Post Thread
+          </Text>
         </Pressable>
       </View>
 
-      <View style={styles.filterRow}>
+      <View
+        style={styles.filterRow}
+        accessibilityRole="tablist"
+        accessibilityLabel="Filter comment threads by status"
+      >
         {FILTERS.map((f) => {
           const active = filter === f;
           return (
             <Pressable
               key={f}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: active }}
+              accessibilityLabel={`Show ${f} comment threads`}
               onPress={() => setFilter(f)}
               style={[
                 styles.filterChip,
                 {
+                  minHeight: 44,
+                  justifyContent: "center",
                   backgroundColor: active ? palette.accent : palette.surface,
                   borderColor: active ? palette.accent : palette.border,
+                  borderWidth,
                 },
               ]}
             >
               <Text
-                style={[styles.filterText, { color: active ? palette.accentText : palette.text }]}
+                style={[
+                  styles.filterText,
+                  { color: active ? palette.accentText : palette.text, fontSize: scaled(13.5) },
+                ]}
               >
+                {active ? "✓ " : ""}
                 {f[0].toUpperCase() + f.slice(1)}
               </Text>
             </Pressable>

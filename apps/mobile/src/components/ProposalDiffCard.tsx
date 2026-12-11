@@ -30,7 +30,7 @@ export function ProposalDiffCard({
   onReject,
   onRepreviewStale,
 }: ProposalDiffCardProps) {
-  const { palette } = useTheme();
+  const { palette, scaled, borderWidth } = useTheme();
   const label = `${proposal.id.counter}:${proposal.id.actor}`;
   const cmds = proposal.commands ?? [];
 
@@ -128,19 +128,24 @@ export function ProposalDiffCard({
             return (
               <Pressable
                 key={idx}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked }}
+                accessibilityLabel={`Command ${idx + 1}: ${summarizeCommand(cmd, idx)}`}
                 onPress={() => toggleIndex(idx)}
                 style={[
                   styles.hunkRow,
                   {
+                    minHeight: 48,
                     backgroundColor: checked ? palette.selection : palette.panel,
                     borderColor: checked ? palette.accent : palette.border,
+                    borderWidth,
                   },
                 ]}
               >
-                <Text style={[styles.checkbox, { color: palette.accentInk }]}>
+                <Text style={[styles.checkbox, { color: palette.accentInk, fontSize: scaled(16) }]}>
                   {checked ? "☑" : "☐"}
                 </Text>
-                <Text style={[styles.hunkLabel, { color: palette.text }]}>
+                <Text style={[styles.hunkLabel, { color: palette.text, fontSize: scaled(13.5) }]}>
                   {summarizeCommand(cmd, idx)}
                 </Text>
               </Pressable>
@@ -152,11 +157,22 @@ export function ProposalDiffCard({
       {isPending || proposal.state === "stale" ? (
         <View style={styles.controls}>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              cmds.length > 1 && !allChecked
+                ? `Accept ${selected.length} of ${cmds.length} commands in proposal ${label}`
+                : `Accept proposal ${label}`
+            }
+            accessibilityState={{
+              disabled: !isPending || busy || (cmds.length > 1 && selected.length === 0),
+            }}
             onPress={() => void handleAccept()}
             disabled={!isPending || busy || (cmds.length > 1 && selected.length === 0)}
             style={[
               styles.acceptBtn,
               {
+                minHeight: 48,
+                justifyContent: "center",
                 backgroundColor:
                   !isPending || (cmds.length > 1 && selected.length === 0)
                     ? palette.disabled
@@ -164,7 +180,18 @@ export function ProposalDiffCard({
               },
             ]}
           >
-            <Text style={styles.acceptBtnText}>
+            <Text
+              style={[
+                styles.acceptBtnText,
+                {
+                  color:
+                    !isPending || (cmds.length > 1 && selected.length === 0)
+                      ? palette.text
+                      : palette.successText,
+                  fontSize: scaled(14),
+                },
+              ]}
+            >
               {cmds.length > 1 && !allChecked
                 ? `Accept ${selected.length}/${cmds.length} Hunks`
                 : `Accept Proposal ${label}`}
@@ -216,6 +243,8 @@ export function ProposalDiffCard({
                   </Text>
                   {!rebaseCheck.refusal ? (
                     <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Accept re-previewed proposal ${label}`}
                       onPress={async () => {
                         setBusy(true);
                         try {
@@ -224,9 +253,19 @@ export function ProposalDiffCard({
                           setBusy(false);
                         }
                       }}
-                      style={[styles.acceptBtn, { backgroundColor: palette.success, marginTop: 8 }]}
+                      style={[
+                        styles.acceptBtn,
+                        { minHeight: 48, justifyContent: "center", backgroundColor: palette.success, marginTop: 8 },
+                      ]}
                     >
-                      <Text style={styles.acceptBtnText}>Accept Re-previewed {label}</Text>
+                      <Text
+                        style={[
+                          styles.acceptBtnText,
+                          { color: palette.successText, fontSize: scaled(14) },
+                        ]}
+                      >
+                        Accept Re-previewed {label}
+                      </Text>
                     </Pressable>
                   ) : (
                     <Text style={{ color: palette.danger, fontSize: 12.5, marginTop: 4 }}>

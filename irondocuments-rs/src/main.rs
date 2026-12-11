@@ -281,7 +281,18 @@ enum Commands {
     #[command(name = "search_notebook")]
     SearchNotebook { file: String, query: String },
     /// Inspect editable block IDs, typed cells and the complete revision token
-    State { file: String },
+    State {
+        file: String,
+        /// Optional zero-based section index for bounded block pagination
+        #[arg(long, default_value_t = 0)]
+        section: u32,
+        /// Optional zero-based block offset for bounded pagination
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        /// Optional max blocks per page (1..=500; enables paginated response)
+        #[arg(long)]
+        limit: Option<usize>,
+    },
     /// Preview or apply a typed transaction; committed output is native ADF
     Transaction {
         file: String,
@@ -361,6 +372,9 @@ enum Commands {
         /// Output format: text or json
         #[arg(short, long, default_value = "text")]
         format: String,
+        /// Visibility policy: visible, hidden, or forensic (emits untrusted content JSON envelope)
+        #[arg(long)]
+        policy: Option<String>,
         /// Output file path (stdout if omitted)
         #[arg(short, long)]
         output: Option<String>,
@@ -448,6 +462,9 @@ enum Commands {
         /// Drop hidden / off-page text (prompt-injection defense)
         #[arg(long)]
         sanitize: bool,
+        /// Visibility policy: visible, hidden, or forensic (emits untrusted content JSON envelope)
+        #[arg(long)]
+        policy: Option<String>,
         /// Output file path (stdout if omitted)
         #[arg(short, long)]
         output: Option<String>,
@@ -472,6 +489,22 @@ enum Commands {
         file: String,
         /// Output format: text or json
         #[arg(short, long, default_value = "text")]
+        format: String,
+    },
+    /// Statically inspect a document container for embedded VBA macros or scripts (never executes)
+    Macros {
+        /// Path to any supported document
+        file: String,
+        /// Output format: json or text
+        #[arg(short, long, default_value = "json")]
+        format: String,
+    },
+    /// Statically enumerate hyperlinks and external references without fetching any URL
+    Links {
+        /// Path to any supported document
+        file: String,
+        /// Output format: json or text
+        #[arg(short, long, default_value = "json")]
         format: String,
     },
     /// Detect figures and link them to captions
@@ -572,6 +605,18 @@ enum Commands {
         /// Output format: text or json
         #[arg(short, long, default_value = "json")]
         format: String,
+        /// Visibility policy: visible, hidden, or forensic
+        #[arg(long)]
+        policy: Option<String>,
+        /// Zero-based pagination offset
+        #[arg(long)]
+        offset: Option<usize>,
+        /// Bounded page size (1..=500)
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Optional expected revision JSON to detect and explain stale chunks
+        #[arg(long)]
+        expected_revision: Option<String>,
         /// Output file path
         #[arg(long)]
         output: Option<String>,
@@ -597,6 +642,21 @@ enum Commands {
         file: String,
         /// Terms to find; every term must match
         query: String,
+        /// Visibility policy: visible (default), hidden, or forensic
+        #[arg(long)]
+        policy: Option<String>,
+        /// Zero-based pagination offset
+        #[arg(long)]
+        offset: Option<usize>,
+        /// Bounded page size (1..=500)
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Optional expected revision JSON to detect and explain stale results
+        #[arg(long)]
+        expected_revision: Option<String>,
+        /// Optional expected 32-char hex doc_id lineage
+        #[arg(long)]
+        doc_id: Option<String>,
         /// Output as JSON rather than text
         #[arg(long)]
         json: bool,
@@ -626,6 +686,9 @@ enum Commands {
         /// so citations cannot verify against an unrelated document copy.
         #[arg(long)]
         doc_id: Option<String>,
+        /// Optional expected revision JSON; enriches verdict with revision_stale and stale_explanation
+        #[arg(long)]
+        expected_revision: Option<String>,
         /// Output as JSON rather than text
         #[arg(long)]
         json: bool,
@@ -764,9 +827,13 @@ enum Commands {
     },
     /// Run as an MCP (Model Context Protocol) stdio server for agents
     Mcp,
-    /// Output machine-readable JSON-LD ontology for LLM agent discovery
+    /// Output machine-readable JSON-LD ontology (or NS-ONTO-001 N-Quads / descriptor) for LLM agent discovery
     #[command(alias = "ontology")]
-    Describe,
+    Describe {
+        /// Output format: legacy (default JSON-LD), nquads, ns-onto-jsonld, or descriptor
+        #[arg(short, long, default_value = "legacy")]
+        format: String,
+    },
     /// Show library info and capabilities
     Info {
         /// Output format: text or json
@@ -799,7 +866,12 @@ fn run_cli() {
             Commands::CreateNotebook { output, title } => cmd_create_notebook(&output, &title),
             Commands::GetNotebook { file } => cmd_notebook(&file, None),
             Commands::SearchNotebook { file, query } => cmd_notebook(&file, Some(&query)),
-            Commands::State { file } => cmd_edit_state(&file),
+            Commands::State {
+                file,
+                section,
+                offset,
+                limit,
+            } => cmd_edit_state(&file, section, offset, limit),
             Commands::Transaction {
                 file,
                 request,
@@ -851,15 +923,29 @@ fn run_cli() {
                 file,
                 pages,
                 format,
+                policy,
                 output,
-            } => cmd_text(&file, pages.as_deref(), &format, output.as_deref()),
+            } => cmd_text(
+                &file,
+                pages.as_deref(),
+                &format,
+                policy.as_deref(),
+                output.as_deref(),
+            ),
             Commands::Meta { file, format } => cmd_meta(&file, &format),
             Commands::Markdown {
                 file,
                 pages,
                 sanitize,
+                policy,
                 output,
-            } => cmd_markdown(&file, pages.as_deref(), sanitize, output.as_deref()),
+            } => cmd_markdown(
+                &file,
+                pages.as_deref(),
+                sanitize,
+                policy.as_deref(),
+                output.as_deref(),
+            ),
             Commands::Layout {
                 file,
                 pages,
@@ -885,6 +971,8 @@ fn run_cli() {
                 cell,
             } => cmd_eval(&file, &formula, sheet.as_deref(), cell.as_deref()),
             Commands::Scan { file, format } => cmd_scan(&file, &format),
+            Commands::Macros { file, format } => cmd_macros(&file, &format),
+            Commands::Links { file, format } => cmd_links(&file, &format),
             Commands::Structure { file, format } => cmd_structure(&file, &format),
             Commands::Forms { file, format } => cmd_forms(&file, &format),
             Commands::Displaylist { file, page } => cmd_displaylist(&file, page),
@@ -923,15 +1011,47 @@ fn run_cli() {
                 size,
                 overlap,
                 format,
+                policy,
+                offset,
+                limit,
+                expected_revision,
                 output,
-            } => cmd_chunk(&file, size, overlap, &format, output.as_deref()),
+            } => cmd_chunk(
+                &file,
+                size,
+                overlap,
+                &format,
+                policy.as_deref(),
+                offset,
+                limit,
+                expected_revision.as_deref(),
+                output.as_deref(),
+            ),
             Commands::All {
                 file,
                 chunk_size,
                 chunk_overlap,
                 output,
             } => cmd_all(&file, chunk_size, chunk_overlap, output.as_deref()),
-            Commands::Search { file, query, json } => cmd_search(&file, &query, json),
+            Commands::Search {
+                file,
+                query,
+                policy,
+                offset,
+                limit,
+                expected_revision,
+                doc_id,
+                json,
+            } => cmd_search(
+                &file,
+                &query,
+                policy.as_deref(),
+                offset,
+                limit,
+                expected_revision.as_deref(),
+                doc_id.as_deref(),
+                json,
+            ),
             Commands::Verify {
                 file,
                 text,
@@ -939,6 +1059,7 @@ fn run_cli() {
                 block,
                 node,
                 doc_id,
+                expected_revision,
                 json,
             } => cmd_verify(
                 &file,
@@ -947,6 +1068,7 @@ fn run_cli() {
                 block,
                 node.as_deref(),
                 doc_id.as_deref(),
+                expected_revision.as_deref(),
                 json,
             ),
             Commands::Convert {
@@ -995,7 +1117,7 @@ fn run_cli() {
             Commands::Serve { file, bind, token } => cmd_serve(&file, &bind, &token),
             Commands::Formats { format } => cmd_formats(&format),
             Commands::Mcp => irondocuments::mcp::serve().map_err(PdfError::from),
-            Commands::Describe => cmd_describe(),
+            Commands::Describe { format } => cmd_describe(&format),
             Commands::Info { format } => cmd_info(format.as_deref().unwrap_or("text")),
         };
 
@@ -1053,8 +1175,23 @@ fn cmd_text(
     file: &str,
     pages: Option<&str>,
     format: &str,
+    policy: Option<&str>,
     output: Option<&str>,
 ) -> Result<(), PdfError> {
+    if let Some(policy_raw) = policy {
+        let data = fs::read(file)?;
+        let document = load_document(file)?;
+        let parsed = irondocuments::agent_ops::QueryPolicy::parse(policy_raw)?;
+        let envelope =
+            irondocuments::agent_ops::extract_with_policy(&data, &document, parsed, false)?;
+        let rendered = serde_json::to_string_pretty(&envelope)
+            .map_err(|e| PdfError::ExportError(e.to_string()))?;
+        match output {
+            Some(path) => write_output(path, &rendered)?,
+            None => println!("{}", rendered),
+        }
+        return Ok(());
+    }
     let document = load_document(file)?;
     let doc = document.geometric();
     let (start, end) = parse_page_range(pages, doc.pages.len());
@@ -1144,8 +1281,23 @@ fn cmd_markdown(
     file: &str,
     pages: Option<&str>,
     sanitize: bool,
+    policy: Option<&str>,
     output: Option<&str>,
 ) -> Result<(), PdfError> {
+    if let Some(policy_raw) = policy {
+        let data = fs::read(file)?;
+        let document = load_document(file)?;
+        let parsed = irondocuments::agent_ops::QueryPolicy::parse(policy_raw)?;
+        let envelope =
+            irondocuments::agent_ops::extract_with_policy(&data, &document, parsed, true)?;
+        let rendered = serde_json::to_string_pretty(&envelope)
+            .map_err(|e| PdfError::ExportError(e.to_string()))?;
+        match output {
+            Some(path) => write_output(path, &rendered)?,
+            None => println!("{}", rendered),
+        }
+        return Ok(());
+    }
     let document = load_document(file)?;
     let document = if sanitize {
         document.sanitized()
@@ -1587,16 +1739,114 @@ fn cmd_images(file: &str, pages: Option<&str>, format: &str) -> Result<(), PdfEr
 }
 
 #[cfg(feature = "cli")]
+fn cmd_macros(file: &str, format: &str) -> Result<(), PdfError> {
+    let data = fs::read(file)?;
+    let document = load_document(file)?;
+    let report = irondocuments::agent_ops::inspect_macros(&data, &document)?;
+    if format == "text" {
+        println!(
+            "Macros: {} (executable: false, policy: never_execute)",
+            report["macro_count"]
+        );
+        if let Some(entries) = report["entries"].as_array() {
+            for e in entries {
+                println!(
+                    "  [{}] {} ({} bytes)",
+                    e["kind"].as_str().unwrap_or(""),
+                    e["path"].as_str().unwrap_or(""),
+                    e["size_bytes"]
+                );
+            }
+        }
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report)
+                .map_err(|e| PdfError::ExportError(e.to_string()))?
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+fn cmd_links(file: &str, format: &str) -> Result<(), PdfError> {
+    let data = fs::read(file)?;
+    let document = load_document(file)?;
+    let report = irondocuments::agent_ops::inspect_links(&data, &document)?;
+    if format == "text" {
+        println!(
+            "Links: {} total ({} external, {} internal; fetched: false)",
+            report["total"], report["external_count"], report["internal_count"]
+        );
+        if let Some(links) = report["links"].as_array() {
+            for link in links {
+                println!(
+                    "  [{}] {} ({})",
+                    link["kind"].as_str().unwrap_or(""),
+                    link["href"].as_str().unwrap_or(""),
+                    link["location"].as_str().unwrap_or("")
+                );
+            }
+        }
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report)
+                .map_err(|e| PdfError::ExportError(e.to_string()))?
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "cli")]
+#[allow(clippy::too_many_arguments)]
 fn cmd_chunk(
     file: &str,
     size: usize,
     overlap: usize,
     format: &str,
+    policy: Option<&str>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    expected_revision: Option<&str>,
     output: Option<&str>,
 ) -> Result<(), PdfError> {
     // Clamp chunk size to reasonable bounds
     let size = size.clamp(50, 10_000);
     let overlap = overlap.clamp(0, size / 2);
+
+    if policy.is_some() || offset.is_some() || limit.is_some() || expected_revision.is_some() {
+        let data = fs::read(file)?;
+        let document = load_document(file)?;
+        let parsed_policy = match policy {
+            Some(p) => irondocuments::agent_ops::QueryPolicy::parse(p)?,
+            None => irondocuments::agent_ops::QueryPolicy::Visible,
+        };
+        let parsed_rev = match expected_revision {
+            Some(raw) => Some(
+                serde_json::from_str::<irondocuments::command::Revision>(raw).map_err(|e| {
+                    PdfError::Unsupported(format!("invalid --expected-revision: {e}"))
+                })?,
+            ),
+            None => None,
+        };
+        let opts = irondocuments::agent_ops::QueryOptions {
+            policy: parsed_policy,
+            offset: offset.unwrap_or(0),
+            limit,
+            expected_revision: parsed_rev,
+            expected_doc_id: None,
+        };
+        let envelope =
+            irondocuments::agent_ops::chunk_with_options(&data, &document, size, overlap, &opts)?;
+        let rendered = serde_json::to_string_pretty(&envelope)
+            .map_err(|e| PdfError::ExportError(e.to_string()))?;
+        match output {
+            Some(path) => write_output(path, &rendered)?,
+            None => println!("{}", rendered),
+        }
+        return Ok(());
+    }
 
     let document = load_document(file)?;
     let chunks = document.generate_chunks(size, overlap);
@@ -1671,13 +1921,51 @@ fn cmd_all(
 /// The implementation lives in `agent_ops` so that the CLI, the MCP server and
 /// the reader app cannot answer the same question differently.
 #[cfg(feature = "cli")]
-fn cmd_search(file: &str, query: &str, json: bool) -> Result<(), PdfError> {
+#[allow(clippy::too_many_arguments)]
+fn cmd_search(
+    file: &str,
+    query: &str,
+    policy: Option<&str>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    expected_revision: Option<&str>,
+    doc_id: Option<&str>,
+    json: bool,
+) -> Result<(), PdfError> {
     let data = fs::read(file)?;
     let document = load_document(file)?;
-    let result = irondocuments::agent_ops::search(&data, &document, query)?;
+    let use_opts = policy.is_some()
+        || offset.is_some()
+        || limit.is_some()
+        || expected_revision.is_some()
+        || doc_id.is_some();
+    let result = if use_opts {
+        let parsed_policy = match policy {
+            Some(p) => irondocuments::agent_ops::QueryPolicy::parse(p)?,
+            None => irondocuments::agent_ops::QueryPolicy::Visible,
+        };
+        let parsed_rev = match expected_revision {
+            Some(raw) => Some(
+                serde_json::from_str::<irondocuments::command::Revision>(raw).map_err(|e| {
+                    PdfError::Unsupported(format!("invalid --expected-revision: {e}"))
+                })?,
+            ),
+            None => None,
+        };
+        let opts = irondocuments::agent_ops::QueryOptions {
+            policy: parsed_policy,
+            offset: offset.unwrap_or(0),
+            limit,
+            expected_revision: parsed_rev,
+            expected_doc_id: doc_id.map(str::to_owned),
+        };
+        irondocuments::agent_ops::search_with_options(&data, &document, query, &opts)?
+    } else {
+        irondocuments::agent_ops::search(&data, &document, query)?
+    };
     let hits = result["hits"].as_array().cloned().unwrap_or_default();
 
-    if json {
+    if json || use_opts {
         println!(
             "{}",
             serde_json::to_string_pretty(&result)
@@ -1699,6 +1987,7 @@ fn cmd_search(file: &str, query: &str, json: bool) -> Result<(), PdfError> {
 
 /// Check a quotation against recorded provenance.
 #[cfg(feature = "cli")]
+#[allow(clippy::too_many_arguments)]
 fn cmd_verify(
     file: &str,
     text: &str,
@@ -1706,6 +1995,7 @@ fn cmd_verify(
     block: u32,
     node: Option<&str>,
     doc_id: Option<&str>,
+    expected_revision: Option<&str>,
     json: bool,
 ) -> Result<(), PdfError> {
     let data = fs::read(file)?;
@@ -1723,6 +2013,13 @@ fn cmd_verify(
             ));
         }
     }
+    let parsed_rev = match expected_revision {
+        Some(raw) => Some(
+            serde_json::from_str::<irondocuments::command::Revision>(raw)
+                .map_err(|e| PdfError::Unsupported(format!("invalid --expected-revision: {e}")))?,
+        ),
+        None => None,
+    };
     let verdict = match node {
         Some(spec) => {
             // `counter:actor`, or the `node` object a search hit carries, pasted as
@@ -1743,12 +2040,13 @@ fn cmd_verify(
                         .into(),
                 )
             })?;
-            match doc_id {
-                Some(expected) => {
-                    irondocuments::agent_ops::verify_node_for_doc(&data, expected, text, id)?
-                }
-                None => irondocuments::agent_ops::verify_node(&data, text, id)?,
-            }
+            irondocuments::agent_ops::verify_with_options(
+                &data,
+                text,
+                id,
+                doc_id,
+                parsed_rev.as_ref(),
+            )?
         }
         None => irondocuments::agent_ops::verify(&data, text, section, block)?,
     };
@@ -2028,12 +2326,20 @@ fn cmd_notebook(file: &str, query: Option<&str>) -> Result<(), PdfError> {
 }
 
 #[cfg(feature = "cli")]
-fn cmd_edit_state(file: &str) -> Result<(), PdfError> {
+fn cmd_edit_state(
+    file: &str,
+    section: u32,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<(), PdfError> {
     let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let state = match limit {
+        Some(lim) => editor.state_paginated(section, offset, lim),
+        None => editor.state(),
+    };
     println!(
         "{}",
-        serde_json::to_string_pretty(&editor.state())
-            .map_err(|e| PdfError::ExportError(e.to_string()))?
+        serde_json::to_string_pretty(&state).map_err(|e| PdfError::ExportError(e.to_string()))?
     );
     Ok(())
 }
@@ -3181,8 +3487,26 @@ fn cmd_new(template: &str, output: &str, raw_params: &[String]) -> Result<(), Pd
 }
 
 #[cfg(feature = "cli")]
-fn cmd_describe() -> Result<(), PdfError> {
-    println!("{}", irondocuments::describe_ontology());
+fn cmd_describe(format: &str) -> Result<(), PdfError> {
+    match format.trim().to_ascii_lowercase().as_str() {
+        "" | "legacy" => println!("{}", irondocuments::describe_ontology()),
+        "nquads" | "rdf" => print!("{}", irondocuments::ontology::emit_nquads()),
+        "ns-onto-jsonld" | "jsonld" => println!(
+            "{}",
+            serde_json::to_string_pretty(&irondocuments::ontology::emit_jsonld())
+                .map_err(|e| PdfError::ExportError(e.to_string()))?
+        ),
+        "descriptor" => println!(
+            "{}",
+            serde_json::to_string_pretty(&irondocuments::ontology::spec_descriptor())
+                .map_err(|e| PdfError::ExportError(e.to_string()))?
+        ),
+        other => {
+            return Err(PdfError::Unsupported(format!(
+                "unknown describe format '{other}'; expected legacy, nquads, ns-onto-jsonld, or descriptor"
+            )));
+        }
+    }
     Ok(())
 }
 

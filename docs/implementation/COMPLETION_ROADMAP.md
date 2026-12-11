@@ -583,7 +583,8 @@ formats, and ODS in-cell drawings remain deferred.
 - [ ] Runs, lists, links, images, tables, page/section settings, footnotes,
       comments, tracked changes (release subset).
 - [ ] Edits spanning nested structures without flattening.
-- [ ] Hidden content preserved, excluded from ordinary queries, inspectable explicitly.
+- [x] Hidden content preserved, excluded from ordinary queries, inspectable explicitly.
+      *Met (2026-12-10):* hidden inline runs (`style.hidden` from HTML `display:none`/`visibility:hidden`, DOCX `w:vanish`, RTF, EPUB), PDF off-page/tiny fragments, and hidden workbook sheets/rows/columns are preserved in the model, excluded from `QueryPolicy::Visible` queries (`search_with_options`, `chunk_with_options`, `extract_with_policy`), and explicitly inspectable under `QueryPolicy::Hidden` or `QueryPolicy::Forensic` with untrusted-content framing (`tests/stage5_agent_surface_complete.rs`, `apps/reader/tests/stage5_reader_surface.rs`).
 - [x] Templates and new-document creation.
       *Met (2026-12-10):* `src/templates.rs` provides 7 curated built-in agentic templates across all four document families (`exec_brief`, `tech_spec`, `meeting_notes`, `budget_model`, `kpi_tracker`, `pitch_deck`, `research_notebook`) with typed parameter validation (`text`/`number`/`date`/`enum`), pre-recalculated live spreadsheet formulas, speaker notes, notebook hierarchy validation, and live `doc_id`, schema-3 `revision`, and addressable `TemplateSlot` handles. Exposed across CLI (`irondoc templates`, `irondoc new --template --output --param`, create-only), MCP (`list_templates`, `create_from_template`), NS-ONTO-001 (`engine.templates`, `document.create_from_template`), Reader (`list_templates`, `create_from_template`), and the Web Reader Agentic Template Gallery (`tests/stage4_templates_export.rs`).
 
@@ -647,17 +648,62 @@ reader and keeps its promised semantics; losses are visible before save.
 
 ## Stage 5 — Agent surface (ICP §6, ORI phase 7)
 
-- [ ] Every query and mutation declared under NS-ONTO-001 (inputs, outputs,
+- [x] Every query and mutation declared under NS-ONTO-001 (inputs, outputs,
       effects, authority, reversibility, refusals).
-- [ ] Reconcile `apps/reader/src/ontology.rs` with the engine manifest or mark it unmapped.
-- [ ] Reachability tests in both directions for CLI, MCP and runtime entry points.
-- [ ] Lifecycle ops: create, open, inspect, edit, preview, commit, export, close, recover.
-- [ ] Stable-id queries, bounded pagination, ranges, revision-aware results, structured diffs.
-- [ ] Stale search/chunk/citation results explained rather than silently wrong.
-- [ ] Visible / hidden / forensic query policies; injected document text treated as content.
-- [ ] Macros and external links as explicit capabilities; imported VBA never executes.
-- [ ] After the Ontology branch merges: tag the standard revision on `master`, emit
+      *Met (2026-12-10):* `src/ontology.rs` (`irondocuments::ontology::manifest()`) and
+      `apps/reader/src/ontology.rs` (`ns_onto_manifest()`) declare every CLI, MCP, and Reader
+      query and mutation under NS-ONTO-001 with explicit effects, authority, reversibility,
+      agent safety, and refusals (`tests/ontology.rs`, `apps/reader/src/ontology.rs`).
+- [x] Reconcile `apps/reader/src/ontology.rs` with the engine manifest or mark it unmapped.
+      *Met (2026-12-10):* `apps/reader/src/ontology.rs` exports `ns_onto_manifest()`,
+      `served_routes()`, and `ENGINE_CAPABILITY_MAP`, reconciling every Reader action and native
+      recovery handler bi-directionally against `irondocuments::ontology::manifest()` and
+      certifying 10/10 NS-ONTO-001 clauses (`reader_and_engine_ontologies_reconcile_cleanly`,
+      `reader_ns_onto_manifest_conforms_and_catches_drift_bidirectionally`).
+- [x] Reachability tests in both directions for CLI, MCP and runtime entry points.
+      *Met (2026-12-10):* `tests/ontology.rs`, `tests/agent_surface.rs`, and
+      `apps/reader/src/ontology.rs` verify bi-directional reachability across CLI `--help`,
+      MCP `tool_defs()`, WASM runtime exports (`src/wasm.rs` vs `ontology::WASM_EXPORTS`), and
+      Reader `actions::ACTIONS` + `CHROME_COMMANDS`, with §2.1 paired negative drift tests.
+- [x] Lifecycle ops: create, open, inspect, edit, preview, commit, export, close, recover.
+      *Met (2026-12-10):* full lifecycle declared and verified across engine & Reader
+      (`create`/`create_from_template`, `open`/`open_bytes`, `state`/`structure`/`sheet`/`macros`/`links`/`scan`,
+      `preview_transaction`/`execute_transaction`/`propose_transaction`, `preview_export`/`export`/`convert`,
+      `close`, `recover`/`recover_file`).
+- [x] Stable-id queries, bounded pagination, ranges, revision-aware results, structured diffs.
+      *Met (2026-12-10):* stable `NodeId` queries, bounded pagination (`offset`/`limit` capped at
+      500 via `Editor::state_paginated`, `search_with_options`, `chunk_with_options`, and
+      Reader `get_cell_region` 500-cell windows), schema-3 revision-aware outputs, and object-level
+      `preview.diff` across Library, CLI, MCP, and Reader (`tests/stage5_agent_surface_complete.rs`).
+- [x] Stale search/chunk/citation results explained rather than silently wrong.
+      *Met (2026-12-10):* `search_with_options`, `chunk_with_options`, `verify_with_options`, and
+      Reader `Session::search_with_options`/`verify_with_options` detect stale persisted ADF
+      indexes (`index_status: "rebuilt_from_live_log"`) and mismatched `expected_revision` tokens,
+      returning `stale`/`revision_stale` plus explicit `stale_explanation` naming transaction
+      drift, last-editor attribution, and block movement (`tests/stage5_agent_surface_complete.rs`,
+      `apps/reader/tests/stage5_reader_surface.rs`).
+- [x] Visible / hidden / forensic query policies; injected document text treated as content.
+      *Met (2026-12-10):* `QueryPolicy::{Visible, Hidden, Forensic}` across search, chunking,
+      text/Markdown extraction, CLI (`--policy`), MCP (`policy`), Reader (`search.policy`), and
+      `WorkspacePolicy` (`allow_hidden_queries`), tagging returned strings with
+      `content_trust: "untrusted_document_data"`, `tainted`, and `prompt_injection_warning`
+      (`tests/stage5_agent_surface_complete.rs`, `apps/reader/tests/stage5_reader_surface.rs`).
+- [x] Macros and external links as explicit capabilities; imported VBA never executes.
+      *Met (2026-12-10):* static `inspect_macros` (CLI `macros`, MCP & Reader `inspect_macros`)
+      and `inspect_links` (CLI `links`, MCP & Reader `inspect_links`) inspect OOXML/ODF ZIP,
+      OLE2 CFB, workbook formulas, PDF actions/URIs, and OOXML `TargetMode="External"` parts with
+      `executable: false` / `execution_policy: "never_execute"` and `fetched: false` /
+      `fetch_policy: "never_auto_fetch"`; `WorkspacePolicy` gates `allow_macro_inspection` and
+      `allow_external_links` and unconditionally refuses `execute_macro`/`run_vba` for all roles
+      (`tests/stage5_agent_surface_complete.rs`).
+- [~] After the Ontology branch merges: tag the standard revision on `master`, emit
       the RDF projection, register in the hub, wire the §7.2 currency check.
+      *Partial (2026-12-10):* deterministic RDF N-Quads & JSON-LD projection (`ontology::emit_nquads`,
+      `emit_jsonld`, `graph_fingerprint`, CLI `irondoc describe --format nquads|ns-onto-jsonld|descriptor`),
+      SHACL shape conformance, and offline §7.2 currency verification (`ontology::check_currency`
+      with paired negative test) are implemented and tested (`tests/ontology.rs`,
+      `tests/stage5_agent_surface_complete.rs`). Remaining: tagging `master` and registering the
+      projected graph with the external company Ontology hub outside this repository.
 - [x] Demonstration: an agent, using only public tools, edits across formats and
       exports, and verifies the result from receipts.
       *Met (2026-12-10):* `tests/stage5_agent_demo.rs` drives an end-to-end autonomous agent

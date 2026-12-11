@@ -77,18 +77,24 @@ pub struct SyncDelta {
     pub op_count: usize,
 }
 
-/// Target family of a concurrent multi-replica edit conflict.
+/// Target family and conflict rule of a concurrent multi-replica edit conflict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictKind {
     Block,
+    DeleteVsEdit,
+    Style,
+    Formula,
+    Asset,
+    ShapeMove,
     Cell,
     PdfAnnotation,
     Proposal,
 }
 
 /// Explicit record of two concurrent edits from distinct replicas targeting the
-/// same object, naming both the deterministic winner and the overridden op.
+/// same object, naming both the deterministic winner and the overridden op with
+/// full actor/agent attribution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeConflict {
     pub kind: ConflictKind,
@@ -96,7 +102,17 @@ pub struct MergeConflict {
     pub winner: OpId,
     pub overridden: OpId,
     pub winner_actor: u64,
+    #[serde(default)]
+    pub winner_name: String,
+    #[serde(default)]
+    pub winner_is_agent: bool,
     pub overridden_actor: u64,
+    #[serde(default)]
+    pub overridden_name: String,
+    #[serde(default)]
+    pub overridden_is_agent: bool,
+    #[serde(default)]
+    pub rule: String,
     pub summary: String,
 }
 
@@ -238,6 +254,7 @@ fn exact_missing_delta(doc_id: &str, ours: &OpLog, theirs: &OpLog) -> SyncDelta 
 enum TargetKey {
     Block(OpId),
     Cell(u32, u32, u32),
+    Slide(u32),
     PdfAnnotation(OpId),
     Proposal(OpId),
 }
@@ -261,6 +278,21 @@ fn target_key(op: &Op) -> Option<(TargetKey, ConflictKind, String)> {
             ConflictKind::Cell,
             format!("sheet {} cell {}", sheet, a1(*row, *column)),
         )),
+        Change::SlideStructure { edit } => {
+            use crate::slides::SlideEdit;
+            let id = match edit {
+                SlideEdit::Add { id, .. }
+                | SlideEdit::Remove { id }
+                | SlideEdit::Move { id, .. }
+                | SlideEdit::SetTitle { id, .. }
+                | SlideEdit::SetNotes { id, .. } => *id,
+            };
+            Some((
+                TargetKey::Slide(id),
+                ConflictKind::ShapeMove,
+                format!("slide {id}"),
+            ))
+        }
         Change::PdfAnnotation { id, .. } => Some((
             TargetKey::PdfAnnotation(*id),
             ConflictKind::PdfAnnotation,
@@ -275,17 +307,236 @@ fn target_key(op: &Op) -> Option<(TargetKey, ConflictKind, String)> {
     }
 }
 
+fn block_has_asset(block: &crate::doc::Block) -> bool {
+    use crate::doc::{Block, Inline};
+    match block {
+        Block::Figure { .. } => true,
+        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+            content.iter().any(|i| matches!(i, Inline::Image(_)))
+        }
+        Block::Quote { blocks } => blocks.iter().any(block_has_asset),
+        Block::Frame(frame) => frame.blocks.iter().any(block_has_asset),
+        Block::List(list) => list
+            .items
+            .iter()
+            .any(|item| item.blocks.iter().any(block_has_asset)),
+        Block::Table(table) => table.rows.iter().any(|row| {
+            row.cells
+                .iter()
+                .any(|c| c.blocks.iter().any(block_has_asset))
+        }),
+        Block::Code { .. } | Block::Divider | Block::PageBreak => false,
+    }
+}
+
+fn block_plain_text(block: &crate::doc::Block) -> String {
+    let mut out = String::new();
+    crate::doc::block_text_into(block, &mut out);
+    out
+}
+
+fn classify_pair(
+    base_kind: ConflictKind,
+    a: &Op,
+    b: &Op,
+    asset_nodes: &BTreeSet<OpId>,
+    frame_nodes: &BTreeSet<OpId>,
+) -> (ConflictKind, &'static str) {
+    match (&a.change, &b.change) {
+        // Delete vs Edit/Restore on a prose/asset/frame block
+        (Change::Delete { .. }, Change::Replace { .. } | Change::Restore { .. })
+        | (Change::Replace { .. } | Change::Restore { .. }, Change::Delete { .. }) => (
+            ConflictKind::DeleteVsEdit,
+            "delete-vs-edit resolved by deterministic Lamport order (deleted block remains recoverable via restore_block)",
+        ),
+        // Two replacements on the same block
+        (
+            Change::Replace {
+                target,
+                block: block_a,
+            },
+            Change::Replace { block: block_b, .. },
+        ) => {
+            if matches!(block_a, crate::doc::Block::Frame(_))
+                || matches!(block_b, crate::doc::Block::Frame(_))
+                || frame_nodes.contains(target)
+            {
+                (
+                    ConflictKind::ShapeMove,
+                    "shape-move conflict resolved by deterministic Lamport order; both movers' attribution preserved",
+                )
+            } else if block_has_asset(block_a)
+                || block_has_asset(block_b)
+                || asset_nodes.contains(target)
+            {
+                (
+                    ConflictKind::Asset,
+                    "asset conflict resolved by deterministic Lamport order; binary assets remain preserved in ADF",
+                )
+            } else if block_plain_text(block_a) == block_plain_text(block_b) {
+                (
+                    ConflictKind::Style,
+                    "prose style conflict resolved by deterministic Lamport order; identical text content preserved",
+                )
+            } else {
+                (
+                    ConflictKind::Block,
+                    "concurrent block edit resolved by deterministic Lamport order",
+                )
+            }
+        }
+        // Cell formula conflicts (formula vs formula, formula vs literal, formula vs clear)
+        (Change::SetCell { cell: ca, .. }, Change::SetCell { cell: cb, .. })
+            if ca.formula.is_some() || cb.formula.is_some() =>
+        {
+            (
+                ConflictKind::Formula,
+                "formula conflict resolved by deterministic Lamport order; recalculate workbook after merge",
+            )
+        }
+        (Change::SetCell { cell, .. }, Change::ClearCell { .. })
+        | (Change::ClearCell { .. }, Change::SetCell { cell, .. })
+            if cell.formula.is_some() =>
+        {
+            (
+                ConflictKind::Formula,
+                "formula-vs-clear conflict resolved by deterministic Lamport order; recalculate workbook after merge",
+            )
+        }
+        // Slide remove vs edit / move
+        (Change::SlideStructure { edit: ea }, Change::SlideStructure { edit: eb }) => {
+            use crate::slides::SlideEdit;
+            let del =
+                matches!(ea, SlideEdit::Remove { .. }) != matches!(eb, SlideEdit::Remove { .. });
+            if del {
+                (
+                    ConflictKind::DeleteVsEdit,
+                    "slide delete-vs-edit conflict resolved by deterministic Lamport order",
+                )
+            } else {
+                (
+                    ConflictKind::ShapeMove,
+                    "concurrent slide layout/metadata edit resolved by deterministic Lamport order",
+                )
+            }
+        }
+        _ => (
+            base_kind,
+            "concurrent edit resolved by deterministic Lamport order",
+        ),
+    }
+}
+
+fn scopes_overlap(a: &crate::cell_style::StyleScope, b: &crate::cell_style::StyleScope) -> bool {
+    use crate::cell_style::StyleScope;
+    match (a, b) {
+        (StyleScope::Cells { range: ra }, StyleScope::Cells { range: rb }) => {
+            ra.first_row <= rb.last_row
+                && rb.first_row <= ra.last_row
+                && ra.first_column <= rb.last_column
+                && rb.first_column <= ra.last_column
+        }
+        (
+            StyleScope::Rows {
+                first: fa,
+                last: la,
+            },
+            StyleScope::Rows {
+                first: fb,
+                last: lb,
+            },
+        ) => fa <= lb && fb <= la,
+        (
+            StyleScope::Columns {
+                first: fa,
+                last: la,
+            },
+            StyleScope::Columns {
+                first: fb,
+                last: lb,
+            },
+        ) => fa <= lb && fb <= la,
+        (StyleScope::Cells { range }, StyleScope::Rows { first, last })
+        | (StyleScope::Rows { first, last }, StyleScope::Cells { range }) => {
+            range.first_row <= *last && *first <= range.last_row
+        }
+        (StyleScope::Cells { range }, StyleScope::Columns { first, last })
+        | (StyleScope::Columns { first, last }, StyleScope::Cells { range }) => {
+            range.first_column <= *last && *first <= range.last_column
+        }
+        // Whole rows always intersect whole columns on the same worksheet.
+        (StyleScope::Rows { .. }, StyleScope::Columns { .. })
+        | (StyleScope::Columns { .. }, StyleScope::Rows { .. }) => true,
+    }
+}
+
+fn describe_scope(sheet: u32, scope: &crate::cell_style::StyleScope) -> String {
+    use crate::cell_style::StyleScope;
+    match scope {
+        StyleScope::Cells { range } => format!(
+            "sheet {sheet} style {}:{}",
+            a1(range.first_row, range.first_column),
+            a1(range.last_row, range.last_column)
+        ),
+        StyleScope::Rows { first, last } => {
+            format!("sheet {sheet} style rows {}..={}", first + 1, last + 1)
+        }
+        StyleScope::Columns { first, last } => {
+            format!("sheet {sheet} style cols {}..={}", first + 1, last + 1)
+        }
+    }
+}
+
+fn actor_info(actor_id: u64, ours: &OpLog, incoming: &OpLog) -> (String, bool) {
+    if let Some(a) = ours.actor(actor_id).or_else(|| incoming.actor(actor_id)) {
+        (a.name.clone(), a.is_agent)
+    } else {
+        (format!("actor:{actor_id}"), false)
+    }
+}
+
 /// Detect concurrent operations between `ours_only` and `theirs_only` that
-/// modified the same target object and resolve deterministically by `OpId`.
+/// modified the same target object (or overlapping style scopes) and resolve
+/// deterministically by `OpId` while preserving full actor attribution.
 fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
     let incoming_ids: BTreeSet<OpId> = incoming.ops().map(|op| op.id).collect();
     let ours_ids: BTreeSet<OpId> = ours.ops().map(|op| op.id).collect();
 
+    // Index original asset/frame nodes across both logs so Delete vs Asset or
+    // Delete vs Frame edits classify accurately.
+    let mut asset_nodes: BTreeSet<OpId> = BTreeSet::new();
+    let mut frame_nodes: BTreeSet<OpId> = BTreeSet::new();
+    for op in ours.ops().chain(incoming.ops()) {
+        match &op.change {
+            Change::Insert { block, .. } => {
+                if block_has_asset(block) {
+                    asset_nodes.insert(op.id);
+                }
+                if matches!(block, crate::doc::Block::Frame(_)) {
+                    frame_nodes.insert(op.id);
+                }
+            }
+            Change::Replace { target, block } => {
+                if block_has_asset(block) {
+                    asset_nodes.insert(*target);
+                }
+                if matches!(block, crate::doc::Block::Frame(_)) {
+                    frame_nodes.insert(*target);
+                }
+            }
+            _ => {}
+        }
+    }
+
     // Keep the latest op per target on each divergent branch (ops unique to each side).
     let mut ours_latest: BTreeMap<TargetKey, (&Op, ConflictKind, String)> = BTreeMap::new();
+    let mut ours_styles: Vec<(&Op, u32, &crate::cell_style::StyleScope)> = Vec::new();
     for op in ours.ops() {
         if incoming_ids.contains(&op.id) {
             continue;
+        }
+        if let Change::SetStyle { sheet, scope, .. } = &op.change {
+            ours_styles.push((op, *sheet, scope));
         }
         if let Some((key, kind, label)) = target_key(op) {
             match ours_latest.get(&key) {
@@ -298,9 +549,13 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
     }
 
     let mut incoming_latest: BTreeMap<TargetKey, (&Op, ConflictKind, String)> = BTreeMap::new();
+    let mut incoming_styles: Vec<(&Op, u32, &crate::cell_style::StyleScope)> = Vec::new();
     for op in incoming.ops() {
         if ours_ids.contains(&op.id) {
             continue;
+        }
+        if let Change::SetStyle { sheet, scope, .. } = &op.change {
+            incoming_styles.push((op, *sheet, scope));
         }
         if let Some((key, kind, label)) = target_key(op) {
             match incoming_latest.get(&key) {
@@ -313,7 +568,7 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
     }
 
     let mut conflicts = Vec::new();
-    for (key, (a, kind, label)) in ours_latest {
+    for (key, (a, base_kind, label)) in ours_latest {
         let Some((b, _, _)) = incoming_latest.get(&key) else {
             continue;
         };
@@ -321,8 +576,11 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
             continue;
         }
         let (winner, overridden) = if a.id > b.id { (a, *b) } else { (*b, a) };
+        let (kind, rule) = classify_pair(base_kind, a, b, &asset_nodes, &frame_nodes);
+        let (winner_name, winner_is_agent) = actor_info(winner.author, ours, incoming);
+        let (overridden_name, overridden_is_agent) = actor_info(overridden.author, ours, incoming);
         let summary = format!(
-            "Concurrent edit on {label}: op {}:{} (actor {}) won over {}:{} (actor {}) by deterministic Lamport order",
+            "Concurrent {kind:?} edit on {label}: op {}:{} ({winner_name}, actor {}) won over {}:{} ({overridden_name}, actor {}) — {rule}",
             winner.id.counter,
             winner.id.actor,
             winner.author,
@@ -336,10 +594,69 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
             winner: winner.id,
             overridden: overridden.id,
             winner_actor: winner.author,
+            winner_name,
+            winner_is_agent,
             overridden_actor: overridden.author,
+            overridden_name,
+            overridden_is_agent,
+            rule: rule.to_string(),
             summary,
         });
     }
+
+    // Detect overlapping concurrent workbook style scopes (`Change::SetStyle`),
+    // keeping canonical ordering independent of merge direction.
+    let mut style_pairs: BTreeSet<(OpId, OpId)> = BTreeSet::new();
+    for (op_a, sheet_a, scope_a) in &ours_styles {
+        for (op_b, sheet_b, scope_b) in &incoming_styles {
+            if sheet_a != sheet_b || op_a.id == op_b.id || !scopes_overlap(scope_a, scope_b) {
+                continue;
+            }
+            let (winner, overridden, win_scope) = if op_a.id > op_b.id {
+                (*op_a, *op_b, *scope_a)
+            } else {
+                (*op_b, *op_a, *scope_b)
+            };
+            if !style_pairs.insert((winner.id, overridden.id)) {
+                continue;
+            }
+            let label = describe_scope(*sheet_a, win_scope);
+            let rule = "cell-style scope overlap resolved by deterministic Lamport order";
+            let (winner_name, winner_is_agent) = actor_info(winner.author, ours, incoming);
+            let (overridden_name, overridden_is_agent) =
+                actor_info(overridden.author, ours, incoming);
+            let summary = format!(
+                "Concurrent Style edit on {label}: op {}:{} ({winner_name}, actor {}) won over {}:{} ({overridden_name}, actor {}) — {rule}",
+                winner.id.counter,
+                winner.id.actor,
+                winner.author,
+                overridden.id.counter,
+                overridden.id.actor,
+                overridden.author
+            );
+            conflicts.push(MergeConflict {
+                kind: ConflictKind::Style,
+                target: label,
+                winner: winner.id,
+                overridden: overridden.id,
+                winner_actor: winner.author,
+                winner_name,
+                winner_is_agent,
+                overridden_actor: overridden.author,
+                overridden_name,
+                overridden_is_agent,
+                rule: rule.to_string(),
+                summary,
+            });
+        }
+    }
+
+    conflicts.sort_by(|a, b| {
+        a.target
+            .cmp(&b.target)
+            .then_with(|| a.winner.cmp(&b.winner))
+            .then_with(|| a.overridden.cmp(&b.overridden))
+    });
     conflicts
 }
 

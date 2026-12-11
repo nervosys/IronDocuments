@@ -1358,6 +1358,8 @@ pub(crate) fn execute_as(
                 || to.eq_ignore_ascii_case("ods")
                 || to.eq_ignore_ascii_case("pptx")
                 || to.eq_ignore_ascii_case("pdf")
+                || to.eq_ignore_ascii_case("odt")
+                || to.eq_ignore_ascii_case("odp")
             {
                 let result = if to.eq_ignore_ascii_case("xlsx") {
                     session.export_xlsx()
@@ -1367,6 +1369,10 @@ pub(crate) fn execute_as(
                     session.export_pptx()
                 } else if to.eq_ignore_ascii_case("pdf") {
                     session.export_pdf()
+                } else if to.eq_ignore_ascii_case("odt") {
+                    session.export_odt()
+                } else if to.eq_ignore_ascii_case("odp") {
+                    session.export_odp()
                 } else {
                     session.export_docx()
                 };

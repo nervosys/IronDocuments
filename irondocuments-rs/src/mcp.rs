@@ -172,7 +172,7 @@ pub fn tool_defs() -> Vec<Value> {
             "name": "convert",
             "description": "Convert a document to ADF, Markdown, HTML, text, JSON or Typst markup, or export a typed workbook to CSV or XLSX. Typst source can also be exported verbatim. ADF records import provenance and retrieval indexes. Binary ADF and XLSX output requires a confined output path. XLSX preserves modeled workbook fields only.",
             "inputSchema": path_schema(json!({
-                "to": { "type": "string", "description": "adf | pdf | markdown | html | text | json | csv | xlsx | ods | docx | typst | latex | pptx (PDF renders searchable text, vectors, images and URI links from the shared display list; untagged/no PDF/UA). ODS writes literal typed cells and visibility only; unsupported modeled fields are refused. XLSX writes typed workbook fields only; charts, macros, pivots and drawings are not preserved. CSV requires one worksheet. DOCX writes prose runs, headings, simple lists and tables; unimplemented content is refused." },
+                "to": { "type": "string", "description": "adf | pdf | odt | odp | markdown | html | text | json | csv | xlsx | ods | docx | typst | latex | pptx (PDF renders searchable text, vectors, images and URI links from the shared display list; untagged/no PDF/UA; ODT/ODP write OpenDocument 1.3 packages with embedded pictures and speaker notes). ODS writes literal typed cells and visibility only; unsupported modeled fields are refused. XLSX writes typed workbook fields only; charts, macros, pivots and drawings are not preserved. CSV requires one worksheet. DOCX writes prose runs, headings, simple lists and tables; unimplemented content is refused." },
                 "note_page": { "type": "integer", "minimum": 0, "maximum": u32::MAX, "description": "Stable note page ID from get_notebook. Markdown or HTML only. Cannot be combined with note_section." },
                 "note_section": { "type": "integer", "minimum": 0, "maximum": u32::MAX, "description": "Stable notebook section ID from get_notebook. Markdown or HTML only. Cannot be combined with note_page." },
                 "output": { "type": "string", "description": "Path to write to. Required for adf, which is binary." }
@@ -926,7 +926,7 @@ fn run_tool_in(
                 }
                 // ADF is binary; returning it as lossy text would hand back a
                 // corrupted document that looks like it worked.
-                None if ["adf", "pdf", "xlsx", "ods", "docx", "pptx"]
+                None if ["adf", "pdf", "odt", "odp", "xlsx", "ods", "docx", "pptx"]
                     .iter()
                     .any(|format| to.eq_ignore_ascii_case(format)) =>
                 {

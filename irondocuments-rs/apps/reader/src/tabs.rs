@@ -37,8 +37,12 @@ pub struct Tab {
     /// caller sees a tab that holds its document.
     session: Option<Session>,
     background: Option<BackgroundTab>,
-    /// The outline row the user selected in this document.
-    pub selected: Option<usize>,
+    /// The block the user selected in the outline of `prose_section`, by node
+    /// id, so an edit elsewhere (an agent's insert above it, an accepted
+    /// proposal, inline typing) cannot hand the selection to another block.
+    /// The outline row is derived from it when drawn; a deleted block leaves
+    /// no row selected.
+    pub selected: Option<OpId>,
     /// The prose section selected in the desktop outline.
     pub prose_section: u32,
     pub empty_note_section: Option<u32>,

@@ -161,12 +161,7 @@ impl App {
                 ("Last changed by", author),
             ];
         }
-        let block = self.selected().and_then(|index| {
-            session
-                .editable_blocks(self.prose_section())?
-                .into_iter()
-                .nth(index)
-        });
+        let block = self.selected_block();
         block
             .and_then(|(id, _)| session.attribution(id))
             .map(|(name, agent, at)| vec![("Block last changed by", who(name, agent, at))])

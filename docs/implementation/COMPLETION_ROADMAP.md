@@ -169,6 +169,16 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       derived from them and the log, and compaction keeps it with a lineage record
       checked by `verify --node` (`tests/compaction.rs`), so no format change is planned.
       [Identity survey status](IDENTITY_SURVEY.md#status-as-of-2026-12-05-read-this-before-the-tables)
+      *Partial (2026-12-11, reader selections):* the desktop reader's outline
+      selection is a node id, not a row (`apps/reader/src/tabs.rs`). Before, an
+      agent's insert above the selected block made the person's next Heading or
+      Insert button act on the agent's block (reproduced by
+      `the_selection_follows_its_block_when_an_agent_inserts_above_it`, which failed
+      before the change); a deleted selection now selects nothing
+      (`a_selection_whose_block_an_agent_deletes_selects_nothing`). Automation
+      `state` reports `selected` (the row) and `selected_node`. The web editor
+      already named its target by node id. Still positional by decision: chunks,
+      provenance rows, sheet addresses (2026-12-05 above).
 
 ### 2b. One mutation path (ORI phase 2, ICP §2)
 - [ ] Extend the existing executor past the first section: nested blocks, runs,

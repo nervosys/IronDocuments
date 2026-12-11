@@ -542,9 +542,35 @@ impl App {
         self.tabs.active_mut().and_then(Tab::session_mut)
     }
 
-    /// The outline row selected in the active tab.
-    fn selected(&self) -> Option<usize> {
+    /// The selected block of the active tab's outline, by node id.
+    fn selected_node(&self) -> Option<irondocuments::id::NodeId> {
         self.tabs.active().and_then(|tab| tab.selected)
+    }
+
+    /// The outline row the selected block is in now, if it is still there.
+    fn selected(&self) -> Option<usize> {
+        let id = self.selected_node()?;
+        self.session()?
+            .editable_blocks(self.prose_section())?
+            .iter()
+            .position(|(node, _)| *node == id)
+    }
+
+    /// The selected block as it stands now, with its node id.
+    fn selected_block(&self) -> Option<(irondocuments::id::NodeId, irondocuments::doc::Block)> {
+        let id = self.selected_node()?;
+        self.session()?
+            .editable_blocks(self.prose_section())?
+            .into_iter()
+            .find(|(node, _)| *node == id)
+    }
+
+    /// The node id of outline row `index` of prose section `section`.
+    fn block_id_at(&self, section: u32, index: usize) -> Option<irondocuments::id::NodeId> {
+        self.session()?
+            .editable_blocks(section)?
+            .get(index)
+            .map(|(id, _)| *id)
     }
 
     fn prose_section(&self) -> u32 {
@@ -1540,8 +1566,11 @@ impl Model for App {
                 }
             }
             Msg::SelectBlock(index) => {
+                // The row is resolved to its block once, here, against the
+                // outline as drawn; from then on the selection is the block.
+                let id = self.block_id_at(self.prose_section(), index);
                 if let Some(tab) = self.tabs.active_mut() {
-                    tab.selected = Some(index);
+                    tab.selected = id;
                     let section = tab.prose_section;
                     if let Some(session) = tab.session_mut()
                         && let Some(page) = session.page_of_block(section, index)
@@ -1641,14 +1670,14 @@ impl Model for App {
             Msg::CancelDraft => self.draft = None,
             Msg::DeleteSelected => {
                 if let Some(tab) = self.tabs.active_mut()
-                    && let Some(index) = tab.selected
+                    && let Some(id) = tab.selected
                     && let section = tab.prose_section
                     && let Some(session) = tab.session_mut()
                     && !session.is_pdf()
                     && session.typesetting_source().is_none()
-                    && let Some(id) = session
+                    && session
                         .editable_blocks(section)
-                        .and_then(|blocks| blocks.get(index).map(|(id, _)| *id))
+                        .is_some_and(|blocks| blocks.iter().any(|(node, _)| *node == id))
                 {
                     match session.delete_block(ACTOR_USER, id) {
                         Ok(_) => {
@@ -3169,16 +3198,14 @@ impl App {
     /// Restyle the outline's selected block, as Normal or a heading, through
     /// `replace_block`, as the person.
     fn set_block_style(&mut self, label: &str, level: usize) {
-        let Some(index) = self.selected() else {
+        if self.selected_node().is_none() {
             self.status = format!("{label}: select a block in the outline first.");
             return;
-        };
-        let Some((id, block)) = self
-            .session()
-            .filter(|session| !session.is_pdf() && session.typesetting_source().is_none())
-            .and_then(|session| session.editable_blocks(self.prose_section()))
-            .and_then(|blocks| blocks.into_iter().nth(index))
-        else {
+        }
+        let Some((id, block)) = self.selected_block().filter(|_| {
+            self.session()
+                .is_some_and(|session| !session.is_pdf() && session.typesetting_source().is_none())
+        }) else {
             self.status = format!("{label}: the selected block is gone.");
             return;
         };
@@ -3202,13 +3229,7 @@ impl App {
     /// nothing is selected, as the person.
     fn insert_typed_block(&mut self, label: &str, block: serde_json::Value) {
         let after = self
-            .selected()
-            .and_then(|index| {
-                self.session()?
-                    .editable_blocks(self.prose_section())?
-                    .into_iter()
-                    .nth(index)
-            })
+            .selected_block()
             .map(|(id, _)| serde_json::json!({"counter": id.counter, "actor": id.actor}));
         let result = self.run_for_person(
             "insert_block",
@@ -8219,6 +8240,88 @@ mod interaction_tests {
         assert!(
             matches!(block, Block::Heading { level: 1, .. }),
             "{block:?}"
+        );
+    }
+
+    /// The block an agent inserts before the person's selection must not take
+    /// the person's next edit: the selection follows the block, not its row.
+    #[test]
+    fn the_selection_follows_its_block_when_an_agent_inserts_above_it() {
+        let mut w = window();
+        new_document(&mut w);
+        edit_active(&mut w.app, "Quarterly plan");
+        let _ = w.app.update(Msg::SelectBlock(0));
+        let base = w.app.base_revision().unwrap();
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let inserted = actions::execute(
+            &mut slot,
+            "insert_block",
+            &serde_json::json!({"base_revision": base, "after": null, "markdown": "Agent preface"}),
+        );
+        tab.put_session(slot);
+        assert!(inserted.get("error").is_none(), "{inserted}");
+        w.draw();
+        reveal(&mut w, "doc_style_heading_1");
+        w.click(Msg::Run("doc_style_heading_1"));
+        let blocks = w.app.session().unwrap().blocks();
+        let text = |block: &Block| {
+            let mut out = String::new();
+            irondocuments::doc::block_text_into(block, &mut out);
+            out
+        };
+        let (preface, plan) = (&blocks[0].1, &blocks[1].1);
+        assert_eq!(text(preface).trim(), "Agent preface");
+        assert!(
+            !matches!(preface, Block::Heading { .. }),
+            "the agent's block took the person's restyle: {preface:?}"
+        );
+        assert!(
+            matches!(plan, Block::Heading { level: 1, .. }),
+            "the selected block was not restyled: {plan:?}"
+        );
+        assert_eq!(
+            w.app.selected(),
+            Some(1),
+            "the selection moved with its block"
+        );
+    }
+
+    /// A selected block an agent deletes leaves nothing selected: the next
+    /// edit must not fall to the block that slid into its row.
+    #[test]
+    fn a_selection_whose_block_an_agent_deletes_selects_nothing() {
+        let mut w = window();
+        new_document(&mut w);
+        edit_active(&mut w.app, "Quarterly plan");
+        w.app.insert_typed_block("Paragraph", serde_json::json!({"block": "paragraph", "content": [{"inline": "run", "text": "Second"}]}));
+        let _ = w.app.update(Msg::SelectBlock(0));
+        let (doomed, _) = w.app.selected_block().unwrap();
+        let base = w.app.base_revision().unwrap();
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let deleted = actions::execute(
+            &mut slot,
+            "delete_block",
+            &serde_json::json!({"base_revision": base, "target": {"counter": doomed.counter, "actor": doomed.actor}}),
+        );
+        tab.put_session(slot);
+        assert!(deleted.get("error").is_none(), "{deleted}");
+        assert_eq!(
+            w.app.selected(),
+            None,
+            "no row is selected once the block is gone"
+        );
+        w.draw();
+        reveal(&mut w, "doc_style_heading_1");
+        w.click(Msg::Run("doc_style_heading_1"));
+        assert_eq!(w.app.status, "Heading 1: the selected block is gone.");
+        let blocks = w.app.session().unwrap().blocks();
+        assert!(
+            blocks
+                .iter()
+                .all(|(_, block)| !matches!(block, Block::Heading { .. })),
+            "the block that slid into the row was restyled: {blocks:?}"
         );
     }
 

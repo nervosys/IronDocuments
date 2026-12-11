@@ -121,7 +121,7 @@ pub fn tool_defs() -> Vec<Value> {
         json!({"name":"create_notebook","description":"Create a blank notebook in a new confined ADF output file.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"output":{"type":"string"}},"required":["output"]}}),
         json!({"name":"get_notebook","description":"Read notebook sections and pages with stable IDs. Propose hierarchy changes using edit_notebook and page content using block commands.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"search_notebook","description":"Search note titles and blocks on every page.","inputSchema":path_schema(json!({"query":{"type":"string"}}),&["query"])}),
-        json!({"name":"edit_state","description":"Read editable block IDs, typed workbook cells, or PDF annotation IDs and overlay coordinates, with a clock-free schema-3 revision token.","inputSchema":path_schema(json!({}),&[])}),
+        json!({"name":"edit_state","description":"Read editable block IDs, typed workbook cells, or PDF annotation IDs and overlay coordinates, with a clock-free schema-3 revision token. Pass optional limit (1..=500), offset, and section for bounded block pagination.","inputSchema":path_schema(json!({"section":{"type":"integer","minimum":0,"description":"Optional zero-based prose section index for bounded pagination"},"offset":{"type":"integer","minimum":0,"description":"Optional zero-based block offset for bounded pagination"},"limit":{"type":"integer","minimum":1,"maximum":500,"description":"Optional max blocks to return (enables bounded paginated response)"}}),&[])}),
         json!({"name":"preview_transaction","description":"Validate and calculate a typed transaction without writing. Uses the same executor and revision checks as commit.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"base_revision and commands from edit_state (including structural_edit, merge_cells, unmerge_cells, add_sheet, remove_sheet, rename_sheet, move_sheet, set_sheet_hidden, resize); optional idempotency_key for durable retries and optional rationale"}}),&["transaction"])}),
         json!({"name":"get_cell_author","description":"Report who last wrote one cell. known is false when the cell is as imported, or when rows, columns, merges or sheets changed after the last write. Read-only.","inputSchema":path_schema(json!({"sheet":{"type":"integer","description":"Zero-based sheet index"},"row":{"type":"integer","description":"Zero-based row"},"column":{"type":"integer","description":"Zero-based column"}}),&["sheet","row","column"])}),
         json!({"name":"history_conflicts","description":"Report whether one recorded edit can be undone now, and the later edits still in effect that touch the same blocks or cells (each with its transaction id and overlapping targets). An undo of an edit in a typing unit reverts the whole unit, and names the unit's latest transaction. Read-only.","inputSchema":path_schema(json!({"transaction":{"type":"object","description":"Transaction id of the edit, {counter, actor}, as given by edit_state history","properties":{"counter":{"type":"integer"},"actor":{"type":"integer"}},"required":["counter","actor"]}}),&["transaction"])}),
@@ -140,32 +140,41 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "extract_text",
-            "description": "Extract plain text from any supported document (PDF, HTML, Markdown, CSV, plain text).",
-            "inputSchema": path_schema(json!({}), &[])
+            "description": "Extract plain text from any supported document. Optional policy: visible (default), hidden, or forensic (returns untrusted_document_data envelope with prompt-injection metadata).",
+            "inputSchema": path_schema(json!({
+                "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible)" }
+            }), &[])
         }),
         json!({
             "name": "markdown",
-            "description": "Render any supported document as reading-order Markdown (headings, paragraphs, lists, tables). Set sanitize=true to drop hidden text. This is usually the best way to put a document into a context window.",
+            "description": "Render any supported document as reading-order Markdown (headings, paragraphs, lists, tables). Set sanitize=true or policy=visible|hidden|forensic to control concealed content handling.",
             "inputSchema": path_schema(json!({
-                "sanitize": { "type": "boolean", "description": "Drop hidden / off-page text (prompt-injection defense)" }
+                "sanitize": { "type": "boolean", "description": "Drop hidden / off-page text (prompt-injection defense)" },
+                "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible when omitted)" }
             }), &[])
         }),
         json!({
             "name": "search",
-            "description": "Find blocks matching every term in a query. An ADF document answers from the retrieval index stored inside the file; every other format is scanned. Returns each hit's section and block, so results can be cited and verified. An ADF hit also carries `node`, a stable identity that survives later edits; pass it to verify as `node` rather than trusting the position.",
+            "description": "Find blocks matching every term in a query. Supports optional policy (visible | hidden | forensic), bounded pagination (offset, limit), expected_doc_id, and expected_revision for stale-result explanations. An ADF hit carries `node`, a stable identity that survives later edits.",
             "inputSchema": path_schema(json!({
-                "query": { "type": "string", "description": "Terms to find; every term must match" }
+                "query": { "type": "string", "description": "Terms to find; every term must match" },
+                "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible)" },
+                "offset": { "type": "integer", "minimum": 0, "description": "Optional zero-based pagination offset" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Optional max hits per page (1..=500)" },
+                "expected_revision": { "type": "object", "description": "Optional revision token to detect and explain stale search results" },
+                "expected_doc_id": { "type": "string", "description": "Optional 32-character hex document lineage ID" }
             }), &["query"])
         }),
         json!({
             "name": "verify",
-            "description": "Check a quotation against a document's recorded provenance. By position (section, block, as imported) returns matched, drifted (the block's text has changed since import) or unrecorded, and names the node. By node ({counter, actor}, as given by get_blocks or a prior verify) it checks the document as it stands now and survives insertions above the block: matched, drifted, deleted or unknown_node, plus where the node sits today and whether it has moved. Prefer node. ADF only — import other formats with convert first.",
+            "description": "Check a quotation against a document's recorded provenance. By position (section, block, as imported) returns matched, drifted or unrecorded, and names the node. By node ({counter, actor}) it checks the document as it stands now and survives insertions above the block. Pass optional expected_revision to receive explicit stale-citation explanations. ADF only.",
             "inputSchema": path_schema(json!({
                 "text": { "type": "string", "description": "The text being attributed to the document" },
                 "section": { "type": "integer", "description": "Section index the text is claimed to come from (import-time position)" },
                 "block": { "type": "integer", "description": "Block index within that section (import-time position)" },
                 "node": { "type": "object", "description": "Stable node identity; takes precedence over section and block", "properties": { "counter": { "type": "integer" }, "actor": { "type": "integer" } }, "required": ["counter", "actor"] },
-                "doc_id": { "type": "string", "description": "Optional 32-character hex document lineage ID; refuses if the document belongs to a different lineage" }
+                "doc_id": { "type": "string", "description": "Optional 32-character hex document lineage ID; refuses if the document belongs to a different lineage" },
+                "expected_revision": { "type": "object", "description": "Optional revision token; when supplied, enriches the verdict with revision_stale and stale_explanation" }
             }), &["text"])
         }),
         json!({
@@ -253,6 +262,16 @@ pub fn tool_defs() -> Vec<Value> {
             "inputSchema": path_schema(json!({}), &[])
         }),
         json!({
+            "name": "inspect_macros",
+            "description": "Statically inspect a document container (OOXML/ODF ZIP, OLE2 CFB, or PDF) for embedded VBA macros, macro sheets, ODF Basic scripts, or PDF active-content actions. Imported VBA NEVER executes (executable is always false).",
+            "inputSchema": path_schema(json!({}), &[])
+        }),
+        json!({
+            "name": "inspect_links",
+            "description": "Statically enumerate hyperlinks and external references across prose, slides, spreadsheets (including external workbook formula references), PDF URI annotations, and OOXML TargetMode=External relationships without fetching any URL.",
+            "inputSchema": path_schema(json!({}), &[])
+        }),
+        json!({
             "name": "metadata",
             "description": "Document metadata (format, title, author, dates, page count, features) as JSON.",
             "inputSchema": path_schema(json!({}), &[])
@@ -274,10 +293,14 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "chunk",
-            "description": "Generate semantic chunks for RAG. Optional size (words, default 500) and overlap (default 50).",
+            "description": "Generate semantic chunks for RAG. Optional size (words, default 500), overlap (default 50), policy (visible | hidden | forensic), offset, limit (1..=500), and expected_revision for stale explanations.",
             "inputSchema": path_schema(json!({
                 "size": { "type": "integer", "description": "Max chunk size in words (default 500)" },
-                "overlap": { "type": "integer", "description": "Word overlap (default 50)" }
+                "overlap": { "type": "integer", "description": "Word overlap (default 50)" },
+                "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible)" },
+                "offset": { "type": "integer", "minimum": 0, "description": "Optional zero-based pagination offset" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Optional max chunks per page (1..=500)" },
+                "expected_revision": { "type": "object", "description": "Optional revision token to detect and explain stale chunks" }
             }), &[])
         }),
     ]
@@ -514,6 +537,11 @@ fn run_tool_in(
     ) {
         let editor = crate::editing::Editor::from_document(document).map_err(|e| e.to_string())?;
         if name == "edit_state" {
+            if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+                let section = args.get("section").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                return to_json(&editor.state_paginated(section, offset, limit as usize));
+            }
             return to_json(&editor.state());
         }
         if name == "get_notebook" {
@@ -836,7 +864,19 @@ fn run_tool_in(
     let pdf_only = || document.require_pdf(name).map_err(|e| e.to_string());
 
     match name {
-        "extract_text" => Ok(document.extract_text()),
+        "extract_text" => {
+            if let Some(policy_str) = args.get("policy").and_then(Value::as_str) {
+                let policy =
+                    crate::agent_ops::QueryPolicy::parse(policy_str).map_err(|e| e.to_string())?;
+                return crate::agent_ops::extract_with_policy(&data, &document, policy, false)
+                    .and_then(|v| {
+                        serde_json::to_string_pretty(&v)
+                            .map_err(|e| crate::PdfError::ExportError(e.to_string()))
+                    })
+                    .map_err(|e| e.to_string());
+            }
+            Ok(document.extract_text())
+        }
 
         // The three below route through the same code the CLI calls, so an
         // agent over MCP and a person at a shell cannot get different answers.
@@ -845,6 +885,45 @@ fn run_tool_in(
                 .get("query")
                 .and_then(|q| q.as_str())
                 .ok_or_else(|| "missing required argument: query".to_string())?;
+            let has_opts = args.get("policy").is_some()
+                || args.get("offset").is_some()
+                || args.get("limit").is_some()
+                || args.get("expected_revision").is_some()
+                || args.get("expected_doc_id").is_some();
+            if has_opts {
+                let policy = match args.get("policy").and_then(Value::as_str) {
+                    Some(p) => {
+                        crate::agent_ops::QueryPolicy::parse(p).map_err(|e| e.to_string())?
+                    }
+                    None => crate::agent_ops::QueryPolicy::Visible,
+                };
+                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|l| l as usize);
+                let expected_revision = match args.get("expected_revision") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        serde_json::from_value::<crate::command::Revision>(v.clone())
+                            .map_err(|e| format!("invalid expected_revision: {e}"))?,
+                    ),
+                };
+                let expected_doc_id = args
+                    .get("expected_doc_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let opts = crate::agent_ops::QueryOptions {
+                    policy,
+                    offset,
+                    limit,
+                    expected_revision,
+                    expected_doc_id,
+                };
+                return crate::agent_ops::search_with_options(&data, &document, query, &opts)
+                    .map(|hits| hits.to_string())
+                    .map_err(|e| e.to_string());
+            }
             crate::agent_ops::search(&data, &document, query)
                 .map(|hits| hits.to_string())
                 .map_err(|e| e.to_string())
@@ -859,14 +938,25 @@ fn run_tool_in(
                 Some(Value::String(id)) => Some(id.as_str()),
                 Some(_) => return Err("doc_id must be a 32-character hex string".to_string()),
             };
+            let expected_revision = match args.get("expected_revision") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    serde_json::from_value::<crate::command::Revision>(v.clone())
+                        .map_err(|e| format!("invalid expected_revision: {e}"))?,
+                ),
+            };
             if let Some(node) = args.get("node") {
                 let id = serde_json::from_value::<crate::id::NodeId>(node.clone())
                     .map_err(|_| "node must be {\"counter\": n, \"actor\": n}".to_string())?;
-                let verdict = match expected_doc_id {
-                    Some(doc_id) => crate::agent_ops::verify_node_for_doc(&data, doc_id, text, id),
-                    None => crate::agent_ops::verify_node(&data, text, id),
-                };
-                return verdict.map(|v| v.to_string()).map_err(|e| e.to_string());
+                return crate::agent_ops::verify_with_options(
+                    &data,
+                    text,
+                    id,
+                    expected_doc_id,
+                    expected_revision.as_ref(),
+                )
+                .map(|v| v.to_string())
+                .map_err(|e| e.to_string());
             }
             if let Some(doc_id) = expected_doc_id {
                 let adf = crate::adf::AdfDoc::open(&data).map_err(|e| e.to_string())?;
@@ -936,6 +1026,16 @@ fn run_tool_in(
             }
         }
         "markdown" => {
+            if let Some(policy_str) = args.get("policy").and_then(Value::as_str) {
+                let policy =
+                    crate::agent_ops::QueryPolicy::parse(policy_str).map_err(|e| e.to_string())?;
+                return crate::agent_ops::extract_with_policy(&data, &document, policy, true)
+                    .and_then(|v| {
+                        serde_json::to_string_pretty(&v)
+                            .map_err(|e| crate::PdfError::ExportError(e.to_string()))
+                    })
+                    .map_err(|e| e.to_string());
+            }
             let sanitize = args
                 .get("sanitize")
                 .and_then(|s| s.as_bool())
@@ -989,6 +1089,12 @@ fn run_tool_in(
             to_json(&fields)
         }
         "scan_injection" => to_json(&document.scan()),
+        "inspect_macros" => {
+            to_json(&crate::agent_ops::inspect_macros(&data, &document).map_err(|e| e.to_string())?)
+        }
+        "inspect_links" => {
+            to_json(&crate::agent_ops::inspect_links(&data, &document).map_err(|e| e.to_string())?)
+        }
         "metadata" => to_json(document.metadata()),
         "outline" => to_json(document.geometric().get_outline()),
         "annotations" => to_json(document.geometric().get_annotations()),
@@ -1002,6 +1108,41 @@ fn run_tool_in(
             let overlap = args.get("overlap").and_then(|s| s.as_u64()).unwrap_or(50) as usize;
             let size = size.clamp(50, 10_000);
             let overlap = overlap.clamp(0, size / 2);
+            let has_opts = args.get("policy").is_some()
+                || args.get("offset").is_some()
+                || args.get("limit").is_some()
+                || args.get("expected_revision").is_some();
+            if has_opts {
+                let policy = match args.get("policy").and_then(Value::as_str) {
+                    Some(p) => {
+                        crate::agent_ops::QueryPolicy::parse(p).map_err(|e| e.to_string())?
+                    }
+                    None => crate::agent_ops::QueryPolicy::Visible,
+                };
+                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|l| l as usize);
+                let expected_revision = match args.get("expected_revision") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(
+                        serde_json::from_value::<crate::command::Revision>(v.clone())
+                            .map_err(|e| format!("invalid expected_revision: {e}"))?,
+                    ),
+                };
+                let opts = crate::agent_ops::QueryOptions {
+                    policy,
+                    offset,
+                    limit,
+                    expected_revision,
+                    expected_doc_id: None,
+                };
+                return to_json(
+                    &crate::agent_ops::chunk_with_options(&data, &document, size, overlap, &opts)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
             to_json(&document.generate_chunks(size, overlap))
         }
         "extract_all" => {

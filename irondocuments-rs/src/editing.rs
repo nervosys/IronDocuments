@@ -237,6 +237,40 @@ impl Editor {
         state
     }
 
+    /// Bounded, paginated block view for one prose section with stable node IDs,
+    /// schema-3 `revision`, and optional `doc_id` lineage.
+    pub fn state_paginated(&self, section: u32, offset: usize, limit: usize) -> serde_json::Value {
+        let capped = limit.clamp(1, crate::agent_ops::MAX_QUERY_LIMIT);
+        let sections = command::section_views(&self.log);
+        let target = sections.iter().find(|s| s.section == section);
+        let (total, slice) = match target {
+            Some(sec) => {
+                let total = sec.blocks.len();
+                let start = offset.min(total);
+                let end = start.saturating_add(capped).min(total);
+                (total, sec.blocks[start..end].to_vec())
+            }
+            None => (0, Vec::new()),
+        };
+        let returned = slice.len();
+        let next_offset =
+            (offset.saturating_add(returned) < total).then_some(offset.saturating_add(returned));
+        serde_json::json!({
+            "transaction_schema": 2,
+            "doc_id": self.doc_id(),
+            "revision": self.revision(),
+            "section": section,
+            "section_count": sections.len(),
+            "offset": offset,
+            "limit": capped,
+            "total": total,
+            "has_more": next_offset.is_some(),
+            "next_offset": next_offset,
+            "blocks": slice,
+            "content_trust": "untrusted_document_data",
+        })
+    }
+
     pub(crate) fn state_workbook(&self) -> Option<&Workbook> {
         self.workbook
             .as_ref()

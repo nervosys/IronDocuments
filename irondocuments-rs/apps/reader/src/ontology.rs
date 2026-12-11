@@ -125,15 +125,25 @@ pub fn capabilities() -> serde_json::Value {
             },
             {
                 "name": "search",
-                "summary": "Find blocks matching every term in a query.",
-                "arguments": { "query": "string" },
-                "returns": "hits with section, block, node (the stable id to verify; null where the document has none), page and text"
+                "summary": "Find blocks matching every term in a query. Supports optional policy (visible | hidden | forensic), bounded pagination (offset, limit), and expected_revision for stale-result explanations.",
+                "arguments": { "query": "string", "policy": "optional visible (default) | hidden | forensic", "offset": "optional zero-based offset", "limit": "optional page size (1..=500)", "expected_revision": "optional revision token to check staleness" },
+                "returns": "hits with section, block, node (the stable id to verify; null where the document has none), page, text, revision, stale, stale_explanation, and pagination metadata"
             },
             {
                 "name": "verify",
                 "summary": "Check a quotation against a node: matched, drifted, deleted or unknown_node, with where the node sits now and whether it moved. Answers for the document as it stands, unsaved edits included, and matches `irondoc verify --node` and MCP verify on the saved file. Verifies only ADF documents; other formats are refused.",
-                "arguments": { "text": "required, the quotation", "node": "required {counter, actor}, as search returns it" },
+                "arguments": { "text": "required, the quotation", "node": "required {counter, actor}, as search returns it", "doc_id": "optional 32-char hex lineage id", "expected_revision": "optional revision token; when supplied, enriches the verdict with revision_stale and stale_explanation" },
                 "returns": "the verdict (status, node, section, current_block, moved, provenance), or an error for a missing argument or a non-ADF document"
+            },
+            {
+                "name": "inspect_macros",
+                "summary": "Statically inspect the open document container for embedded VBA projects, macro sheets, ODF scripts, or PDF active-content actions. Imported VBA and scripts NEVER execute.",
+                "returns": "format, has_macros, executable (always false), execution_policy (never_execute), macro_count, entries, and warnings"
+            },
+            {
+                "name": "inspect_links",
+                "summary": "Statically enumerate hyperlinks and external references across prose, slides, spreadsheets (including external workbook formula references), PDF URI annotations, and OOXML external relationships. Never fetches any URL automatically.",
+                "returns": "format, total, external_count, internal_count, fetched (always false), fetch_policy (never_auto_fetch), and links"
             },
             {
                 "name": "search_similar",
@@ -801,6 +811,685 @@ pub fn chrome_commands_json() -> serde_json::Value {
     )
 }
 
+// ============================================================================
+// NS-ONTO-001 Reconciliation with Core Engine Manifest
+// ============================================================================
+
+/// Reconciliation table mapping every Reader action (in [`crate::actions::ACTIONS`]
+/// and [`NATIVE_RECOVERY_ACTIONS`]) to its corresponding capability in
+/// `irondocuments::ontology::manifest()`, or `None` when the action is a
+/// stateful Reader session, viewport, tab, or host-persistence lifecycle
+/// capability explicitly declared in [`ns_onto_manifest`] and accounted for in
+/// the core manifest's `unmapped` list.
+pub const ENGINE_CAPABILITY_MAP: &[(&str, Option<&str>)] = &[
+    ("create", None),
+    ("list_templates", Some("engine.templates")),
+    (
+        "create_from_template",
+        Some("document.create_from_template"),
+    ),
+    ("open", None),
+    ("open_bytes", None),
+    ("search", Some("document.search")),
+    ("search_similar", None),
+    ("find_replace", None),
+    ("verify", Some("document.verify")),
+    ("inspect_macros", Some("document.inspect_macros")),
+    ("inspect_links", Some("document.inspect_links")),
+    ("get_blocks", Some("document.edit_state")),
+    ("get_slides", Some("document.edit_state")),
+    ("get_pdf_annotations", Some("document.edit_state")),
+    ("get_notebook", Some("notebook.hierarchy")),
+    ("search_notebook", Some("notebook.search")),
+    ("get_cell_author", Some("document.cell_author")),
+    ("get_revision", Some("document.edit_state")),
+    ("get_workbook", Some("sheet.cells")),
+    ("get_cell_region", Some("sheet.cells")),
+    ("evaluate_formula", Some("sheet.eval")),
+    ("execute_transaction", Some("document.transaction_apply")),
+    ("preview_transaction", Some("document.transaction_preview")),
+    ("preview_block_edit", Some("document.transaction_preview")),
+    ("undo", Some("document.transaction_apply")),
+    ("redo", Some("document.transaction_apply")),
+    ("insert_block", Some("document.transaction_apply")),
+    ("replace_block", Some("document.transaction_apply")),
+    ("delete_block", Some("document.transaction_apply")),
+    ("goto_page", None),
+    ("save", Some("document.transaction_apply")),
+    ("prepare_save", None),
+    ("acknowledge_save", None),
+    ("cancel_save", None),
+    ("recovery_snapshot", None),
+    ("restore_recovery", None),
+    ("recover_file", Some("document.recover")),
+    ("compact", Some("document.compact")),
+    ("preview_export", Some("document.convert")),
+    ("export", Some("document.convert")),
+    ("preview_source", None),
+    ("list_proposals", Some("document.proposal_list")),
+    ("preview_proposal", Some("document.proposal_list")),
+    (
+        "repreview_stale_proposal",
+        Some("document.proposal_repreview"),
+    ),
+    ("propose_transaction", Some("document.proposal_create")),
+    ("set_style", Some("document.style_proposal")),
+    ("accept_proposal", Some("document.proposal_review")),
+    ("reject_proposal", Some("document.proposal_review")),
+    ("withdraw_proposal", Some("document.proposal_review")),
+    ("list_comments", Some("document.comments_list")),
+    ("add_comment", Some("document.comments_add")),
+    ("reply_comment", Some("document.comments_reply")),
+    ("resolve_comment", Some("document.comments_resolve")),
+    ("reopen_comment", Some("document.comments_resolve")),
+    ("evaluate_policy", Some("document.policy_evaluate")),
+    ("history_conflicts", Some("document.history_conflicts")),
+    ("capabilities", Some("engine.describe")),
+    ("list_tabs", None),
+    ("switch_tab", None),
+    ("close", None),
+    ("list_recoveries", None),
+    ("restore_latest_recovery", None),
+    ("restore_checkpoint", None),
+    ("discard_checkpoint", None),
+];
+
+/// Every machine action route actually served by `irondoc-reader` (portable
+/// action dispatcher plus desktop native recovery handlers).
+pub fn served_routes() -> Vec<irondocuments::ontology::ns_onto::spec::Route> {
+    use irondocuments::ontology::ns_onto::spec::Route;
+    use irondocuments::ontology::ns_onto::surface::SurfaceKind;
+
+    let mut routes = Vec::new();
+    for action in crate::actions::ACTIONS {
+        routes.push(Route::on(SurfaceKind::Machine, "", *action));
+    }
+    for action in NATIVE_RECOVERY_ACTIONS {
+        routes.push(Route::on(SurfaceKind::Machine, "", action));
+    }
+    routes
+}
+
+/// Formal NS-ONTO-001 [`Manifest`](irondocuments::ontology::ns_onto::Manifest)
+/// for `irondoc-reader`, declaring inputs, effects, reversibility, authority,
+/// agent safety, and refusals for every served action and reconciling stateful
+/// session/window capabilities with the stateless engine manifest.
+pub fn ns_onto_manifest() -> irondocuments::ontology::ns_onto::Manifest {
+    use irondocuments::ontology::ns_onto::capability::{
+        Authority, Capability, Manifest, Refusal, RefusalStatus, Unmapped,
+    };
+    use irondocuments::ontology::ns_onto::iri::Iri;
+    use irondocuments::ontology::ns_onto::surface::{Surface, SurfaceKind};
+
+    let reader_read = |name: &'static str, action: &'static str, purpose: &'static str| {
+        Capability::read(name, "", action, purpose)
+            .on_surface(SurfaceKind::Machine)
+            .requiring(Authority::Public)
+    };
+    let reader_mutate = |name: &'static str,
+                         action: &'static str,
+                         purpose: &'static str,
+                         authority: Authority,
+                         reversible: bool,
+                         agent_safe_reason: Option<&'static str>,
+                         refusal_when: &'static str,
+                         refusal_because: &'static str| {
+        let cap = Capability::read(name, "", action, purpose)
+            .on_surface(SurfaceKind::Machine)
+            .mutating(authority, reversible)
+            .refusing(Refusal {
+                when: refusal_when,
+                response: "structured refusal JSON with error and because; state unchanged",
+                because: refusal_because,
+            });
+        match agent_safe_reason {
+            Some(reason) => cap.agent_safe_because(reason),
+            None => cap,
+        }
+    };
+
+    let edit_scope = || Authority::Scope { name: "can_edit" };
+    let host_scope = || Authority::Scope {
+        name: "host_persistence",
+    };
+
+    let caps = vec![
+        // -- Session lifecycle ------------------------------------------------
+        reader_mutate(
+            "reader.create",
+            "create",
+            "Create a blank native ADF document, spreadsheet, presentation, or notebook in the active session.",
+            Authority::Public,
+            true,
+            Some("Creates an in-memory draft only and refuses to discard unsaved work."),
+            "the open document has unsaved edits",
+            "discarding unsaved work silently would lose user edits.",
+        ),
+        reader_read(
+            "reader.list_templates",
+            "list_templates",
+            "List built-in agentic templates with typed parameter schemas and slot guidance.",
+        ),
+        reader_mutate(
+            "reader.create_from_template",
+            "create_from_template",
+            "Instantiate a built-in template into a live native ADF session with doc_id, revision, and addressable slots.",
+            Authority::Public,
+            true,
+            Some("Creates an in-memory session only and refuses to discard unsaved work."),
+            "template_id is unknown, a parameter fails validation, or unsaved edits are open",
+            "invalid template parameters or silent overwrites would lose data.",
+        ),
+        reader_mutate(
+            "reader.open",
+            "open",
+            "Open a document from a native filesystem path into the reader session.",
+            Authority::Public,
+            true,
+            Some("Refuses to discard unsaved edits and never modifies the source file on open."),
+            "the active session is dirty or the path cannot be parsed",
+            "opening over dirty work would silently discard unsaved edits.",
+        ),
+        reader_mutate(
+            "reader.open_bytes",
+            "open_bytes",
+            "Open a document from supplied raw bytes (browser, mobile, and sandboxed hosts).",
+            Authority::Public,
+            true,
+            Some(
+                "Refuses to discard unsaved edits and validates every byte before replacing state.",
+            ),
+            "the active session is dirty or bytes are invalid",
+            "opening over dirty work would silently discard unsaved edits.",
+        ),
+        reader_read(
+            "reader.list_tabs",
+            "list_tabs",
+            "List open document tabs in the window, their dirty state, and active index.",
+        ),
+        reader_mutate(
+            "reader.switch_tab",
+            "switch_tab",
+            "Switch the active window tab without modifying any document.",
+            Authority::Public,
+            true,
+            Some("Changes window focus only; never mutates document history."),
+            "the requested tab index is out of range",
+            "switching to a nonexistent tab has no defined target.",
+        ),
+        reader_mutate(
+            "reader.close",
+            "close",
+            "Close an open tab; refuses unsaved changes unless saved explicitly or discarded.",
+            Authority::Public,
+            false,
+            None,
+            "the tab has unsaved edits and neither path nor discard=true was given",
+            "closing a dirty document without explicit save or discard would lose user work.",
+        ),
+        reader_mutate(
+            "reader.goto_page",
+            "goto_page",
+            "Move the reader viewport to a 1-based page number without modifying document state.",
+            Authority::Public,
+            true,
+            Some("Changes viewport position only; document bytes and history are untouched."),
+            "no document is open or the requested page is outside 1..=page_count",
+            "navigating to a nonexistent page would lie about viewport position.",
+        ),
+        // -- Read, search, citation, security & inspection --------------------
+        reader_read(
+            "reader.search",
+            "search",
+            "Search the open document with visible/hidden/forensic policy, bounded pagination, stable node IDs, and stale-revision explanations.",
+        ),
+        reader_read(
+            "reader.search_similar",
+            "search_similar",
+            "Rank blocks by embedding similarity on documents carrying vector embeddings.",
+        ),
+        reader_read(
+            "reader.verify",
+            "verify",
+            "Verify a quotation against a stable NodeId in live memory with optional doc_id lineage and expected_revision staleness explanation.",
+        ),
+        reader_read(
+            "reader.inspect_macros",
+            "inspect_macros",
+            "Statically inspect the open document container for VBA macros, macro sheets, ODF scripts, or PDF actions. Imported VBA NEVER executes.",
+        ),
+        reader_read(
+            "reader.inspect_links",
+            "inspect_links",
+            "Statically enumerate hyperlinks and external references without fetching any URL.",
+        ),
+        reader_read(
+            "reader.get_blocks",
+            "get_blocks",
+            "Read editable prose sections, stable block IDs, attribution, history, and schema-3 revision.",
+        ),
+        reader_read(
+            "reader.get_slides",
+            "get_slides",
+            "Read ordered presentation slides with stable IDs, titles, block counts, and speaker notes.",
+        ),
+        reader_read(
+            "reader.get_pdf_annotations",
+            "get_pdf_annotations",
+            "Read page-anchored PDF highlights and notes in the ADF overlay with stable IDs.",
+        ),
+        reader_read(
+            "reader.get_notebook",
+            "get_notebook",
+            "Read stable notebook section and page hierarchy and revision.",
+        ),
+        reader_read(
+            "reader.search_notebook",
+            "search_notebook",
+            "Search note titles and block text across every notebook page.",
+        ),
+        reader_read(
+            "reader.get_cell_author",
+            "get_cell_author",
+            "Report who last edited a worksheet cell (human or agent) and timestamp.",
+        ),
+        reader_read(
+            "reader.get_revision",
+            "get_revision",
+            "Read the schema-3 history revision, comments_revision, and dirty flag without serializing content.",
+        ),
+        reader_read(
+            "reader.get_workbook",
+            "get_workbook",
+            "Read the typed workbook model, styles, import_notes, and schema-3 revision.",
+        ),
+        reader_read(
+            "reader.get_cell_region",
+            "get_cell_region",
+            "Read a sparse bounded worksheet window (up to 500 positions) excluding hidden sheets/rows/columns by default.",
+        ),
+        reader_read(
+            "reader.evaluate_formula",
+            "evaluate_formula",
+            "Evaluate one spreadsheet formula in worksheet context without mutating state.",
+        ),
+        reader_read(
+            "reader.preview_transaction",
+            "preview_transaction",
+            "Validate, calculate, and diff a typed transaction against base_revision without mutating live state.",
+        ),
+        reader_read(
+            "reader.preview_block_edit",
+            "preview_block_edit",
+            "Parse Markdown into an exact typed block transaction and return a read-only semantic diff.",
+        ),
+        reader_read(
+            "reader.preview_export",
+            "preview_export",
+            "Run pre-flight structured export loss analysis before generating exchange bytes.",
+        ),
+        reader_read(
+            "reader.export",
+            "export",
+            "Generate frozen exchange-format bytes or text (PDF, ODT, ODP, DOCX, XLSX, ODS, PPTX, CSV, HTML, Markdown, Text, Typst, LaTeX) with loss disclosures without mutating native state.",
+        ),
+        reader_read(
+            "reader.preview_source",
+            "preview_source",
+            "Compile Typst or LaTeX source into a scratch PDF preview without mutating document state.",
+        ),
+        reader_read(
+            "reader.history_conflicts",
+            "history_conflicts",
+            "Inspect whether a recorded transaction can be selectively undone and list conflicting later transactions.",
+        ),
+        reader_read(
+            "reader.capabilities",
+            "capabilities",
+            "Return the machine-readable reader capability contract, formats, chrome bindings, and concurrency model.",
+        ),
+        // -- Direct & convenience editing -------------------------------------
+        reader_mutate(
+            "reader.execute_transaction",
+            "execute_transaction",
+            "Atomically execute a revision-checked batch of typed commands through the shared executor.",
+            edit_scope(),
+            true,
+            None,
+            "base_revision is stale, authority lacks can_edit, or any command fails validation",
+            "applying stale or unauthorized edits would corrupt concurrent work.",
+        ),
+        reader_mutate(
+            "reader.find_replace",
+            "find_replace",
+            "Replace matching text across blocks as one undo step (for humans) or a staged proposal (for agents).",
+            Authority::Public,
+            true,
+            Some("Agent calls stage a proposal rather than directly committing changes."),
+            "find is empty or occurrence is out of range",
+            "unbounded empty replacements would corrupt every block.",
+        ),
+        reader_mutate(
+            "reader.undo",
+            "undo",
+            "Undo a recorded edit transaction or coalesced typing unit through the shared executor.",
+            edit_scope(),
+            true,
+            None,
+            "base_revision is stale or later edits conflict with the target transaction",
+            "undoing over conflicting later edits would silently discard newer changes.",
+        ),
+        reader_mutate(
+            "reader.redo",
+            "redo",
+            "Redo a previously undone edit transaction through the shared executor.",
+            edit_scope(),
+            true,
+            None,
+            "base_revision is stale or later edits conflict with the target transaction",
+            "redoing over conflicting later edits would silently discard newer changes.",
+        ),
+        reader_mutate(
+            "reader.insert_block",
+            "insert_block",
+            "Insert typed or Markdown blocks into a prose section.",
+            edit_scope(),
+            true,
+            None,
+            "target section is read-only or anchor is invalid",
+            "inserting into an unlogged section would desynchronize provenance.",
+        ),
+        reader_mutate(
+            "reader.replace_block",
+            "replace_block",
+            "Replace a block's content by stable NodeId.",
+            edit_scope(),
+            true,
+            None,
+            "target block does not exist or is deleted",
+            "replacing an unknown block has no valid target.",
+        ),
+        reader_mutate(
+            "reader.delete_block",
+            "delete_block",
+            "Tombstone a block by stable NodeId (recoverable via restore_block or undo).",
+            edit_scope(),
+            true,
+            None,
+            "target block does not exist or is already deleted",
+            "deleting a missing node is not a valid mutation.",
+        ),
+        // -- Staged proposal review queue -------------------------------------
+        reader_read(
+            "reader.list_proposals",
+            "list_proposals",
+            "List all staged agent proposals with state, proposer, rationale, and queue_revision.",
+        ),
+        reader_read(
+            "reader.preview_proposal",
+            "preview_proposal",
+            "Preview a staged proposal against the current revision without mutating state.",
+        ),
+        reader_read(
+            "reader.repreview_stale_proposal",
+            "repreview_stale_proposal",
+            "Explicitly check whether intervening edits are disjoint from a stale proposal and return a fresh diff.",
+        ),
+        reader_mutate(
+            "reader.propose_transaction",
+            "propose_transaction",
+            "Stage a validated transaction proposal in the review queue without changing document content or revision.",
+            Authority::Public,
+            true,
+            Some(
+                "Staging a proposal changes neither content nor revision and awaits human review.",
+            ),
+            "base_revision is stale or any proposed command is invalid",
+            "staging an invalid or stale proposal would waste reviewer effort.",
+        ),
+        reader_mutate(
+            "reader.set_style",
+            "set_style",
+            "Propose a spreadsheet cell, row, or column style change for human review.",
+            Authority::Public,
+            true,
+            Some("Staged as a review proposal; leaves document content and revision unchanged."),
+            "scope exceeds 250,000 cells or base_revision is stale",
+            "unbounded or stale style proposals cannot be reviewed safely.",
+        ),
+        reader_mutate(
+            "reader.accept_proposal",
+            "accept_proposal",
+            "Accept a pending proposal (whole, selective hunk subset, or explicitly re-previewed stale rebase) as a human reviewer.",
+            edit_scope(),
+            true,
+            None,
+            "caller is the proposer, lacks can_edit, or proposal is stale without matching rebased_revision",
+            "agents cannot self-approve proposals and stale proposals never rebase silently.",
+        ),
+        reader_mutate(
+            "reader.reject_proposal",
+            "reject_proposal",
+            "Reject a pending proposal with a mandatory non-empty reason.",
+            edit_scope(),
+            false,
+            None,
+            "caller is the proposer, lacks can_edit, or reason is empty",
+            "every rejection must be human-authorized and explain why.",
+        ),
+        reader_mutate(
+            "reader.withdraw_proposal",
+            "withdraw_proposal",
+            "Withdraw a pending proposal authored by the calling actor.",
+            Authority::Public,
+            false,
+            Some("An agent may withdraw only its own unresolved proposal."),
+            "caller is not the proposer or proposal is already resolved",
+            "only the proposer may withdraw an open proposal.",
+        ),
+        // -- Anchored agentic comments & governance ---------------------------
+        reader_read(
+            "reader.list_comments",
+            "list_comments",
+            "List anchored comment threads (block, cell-range, PDF region, or document) and comments_revision.",
+        ),
+        reader_mutate(
+            "reader.add_comment",
+            "add_comment",
+            "Add an anchored comment thread with @mentions and optional citations outside the content revision.",
+            Authority::Public,
+            true,
+            Some("Comments are append-only discussion metadata outside the content revision."),
+            "body is empty or exceeds 4096 bytes",
+            "empty or unbounded comments violate the ADF 1.21 comment contract.",
+        ),
+        reader_mutate(
+            "reader.reply_comment",
+            "reply_comment",
+            "Append a reply to an existing anchored comment thread.",
+            Authority::Public,
+            true,
+            Some("Replies are append-only discussion metadata outside the content revision."),
+            "thread does not exist or body is invalid",
+            "replies must target an existing thread with valid text.",
+        ),
+        reader_mutate(
+            "reader.resolve_comment",
+            "resolve_comment",
+            "Resolve an open anchored comment thread (reversible via reopen_comment).",
+            Authority::Public,
+            true,
+            Some("Reversible thread status transition outside document content revision."),
+            "thread does not exist",
+            "cannot resolve a nonexistent comment thread.",
+        ),
+        reader_mutate(
+            "reader.reopen_comment",
+            "reopen_comment",
+            "Reopen a resolved anchored comment thread.",
+            Authority::Public,
+            true,
+            Some("Reversible thread status transition outside document content revision."),
+            "thread does not exist",
+            "cannot reopen a nonexistent comment thread.",
+        ),
+        reader_read(
+            "reader.evaluate_policy",
+            "evaluate_policy",
+            "Evaluate a WorkspacePolicy role and scope verdict for an actor and action without mutating state.",
+        ),
+        // -- Guarded persistence, browser delivery & recovery -----------------
+        reader_mutate(
+            "reader.save",
+            "save",
+            "Save native ADF through guarded atomic replacement (native) or token-bearing preparation (browser/mobile).",
+            host_scope(),
+            true,
+            None,
+            "destination changed on disk, save-as target already exists, or no document is open",
+            "overwriting concurrent external changes would destroy user data.",
+        ),
+        reader_read(
+            "reader.prepare_save",
+            "prepare_save",
+            "Prepare validated frozen ADF bytes with a delivery token and SHA-256 without clearing dirty state.",
+        ),
+        reader_mutate(
+            "reader.acknowledge_save",
+            "acknowledge_save",
+            "Acknowledge completed host persistence for a matching prepare_save token and clear dirty state if unchanged.",
+            host_scope(),
+            false,
+            None,
+            "token is unknown, cancelled, superseded, or history changed after preparation",
+            "clearing dirty state after newer edits would silently lose those edits.",
+        ),
+        reader_mutate(
+            "reader.cancel_save",
+            "cancel_save",
+            "Release a pending prepare_save token without discarding edits.",
+            host_scope(),
+            true,
+            None,
+            "token does not match the active pending delivery",
+            "cancelling an unknown token must report the mismatch explicitly.",
+        ),
+        reader_read(
+            "reader.recovery_snapshot",
+            "recovery_snapshot",
+            "Return schema-1 native ADF recovery bytes, revision, and SHA-256 without changing dirty state.",
+        ),
+        reader_mutate(
+            "reader.restore_recovery",
+            "restore_recovery",
+            "Restore a checksum- and revision-verified schema-1 recovery checkpoint as unsaved work.",
+            host_scope(),
+            true,
+            None,
+            "active session is dirty or checksum/revision verification fails",
+            "restoring corrupted bytes or clobbering dirty edits would lose work.",
+        ),
+        reader_mutate(
+            "reader.recover_file",
+            "recover_file",
+            "Salvage a truncated native ADF archive into a new copy without modifying the damaged input.",
+            Authority::Public,
+            true,
+            Some("Reads the damaged input read-only and writes recovered output create-only."),
+            "snapshot chunks are corrupted or in-place tampering broke checksums",
+            "guessing damaged snapshot bytes would fabricate document content.",
+        ),
+        reader_mutate(
+            "reader.compact",
+            "compact",
+            "Compact history into a verified create-only ADF copy after passing full reopen equivalence checks.",
+            Authority::Public,
+            false,
+            None,
+            "compaction equivalence check finds any discrepancy or output already exists",
+            "compaction must prove semantic equivalence before discarding old history.",
+        ),
+        reader_read(
+            "reader.list_recoveries",
+            "list_recoveries",
+            "List persisted native desktop recovery checkpoint metadata without loading payloads.",
+        ),
+        reader_mutate(
+            "reader.restore_latest_recovery",
+            "restore_latest_recovery",
+            "Restore the newest valid persisted desktop recovery checkpoint into a clean session.",
+            host_scope(),
+            true,
+            None,
+            "active session is dirty or no valid checkpoint exists",
+            "restoring over unsaved edits would lose active work.",
+        ),
+        reader_mutate(
+            "reader.restore_checkpoint",
+            "restore_checkpoint",
+            "Restore a named persisted recovery checkpoint by ID into a clean session.",
+            host_scope(),
+            true,
+            None,
+            "active session is dirty, checkpoint ID is unknown, or payload fails verification",
+            "restoring over dirty work or corrupt payloads would lose work.",
+        ),
+        reader_mutate(
+            "reader.discard_checkpoint",
+            "discard_checkpoint",
+            "Explicitly discard one persisted recovery checkpoint by ID without altering the open document.",
+            host_scope(),
+            false,
+            None,
+            "checkpoint ID does not exist",
+            "discarding an unknown checkpoint must report the mismatch explicitly.",
+        ),
+    ];
+
+    Manifest {
+        schema: 1,
+        product: "IronDocuments Reader",
+        base: Iri::parse("https://ontology.nervosys.com/entity/irondocuments-reader")
+            .expect("reader base IRI is valid"),
+        purpose: "Stateful cross-platform document reader and editor (Desktop, Web, Mobile) sharing one session, executor, and NS-ONTO-001 contract with the IronDocuments engine.",
+        principles: vec![
+            "Every GUI control either invokes a declared Session action or is recorded as an explicit GUI-only or planned exclusion.",
+            "Human and agent callers share one command executor; agents never self-approve proposals and imported VBA never executes.",
+            "Persistence uses guarded replacement or explicit token-bearing delivery acknowledgement; unsaved edits are never silently discarded.",
+        ],
+        capabilities: caps,
+        concepts: Vec::new(),
+        surfaces: vec![Surface {
+            id: "reader-actions",
+            kind: SurfaceKind::Machine,
+            purpose: "Shared action dispatcher invoked identically by Desktop (Dewey), Web (WASM), and Mobile (Expo Go / JNI / C ABI).",
+            implemented: true,
+            not_built: None,
+            source: Some("irondocuments-rs/apps/reader/src/actions.rs"),
+            views: Vec::new(),
+        }],
+        refusal_statuses: vec![RefusalStatus {
+            code: 1,
+            meaning: "structured refusal JSON with error/because; live session unchanged",
+            retryable: false,
+        }],
+        unmapped: vec![
+            Unmapped {
+                area: "GUI-only viewport and theme chrome controls",
+                why: "listed explicitly in CHROME_COMMANDS with Binding::GuiOnly and non-empty reason; they change window presentation only and never touch document state.",
+            },
+            Unmapped {
+                area: "Planned ribbon backlog controls",
+                why: "listed explicitly in PLANNED with Binding::Planned; drawn disabled and never executed until backed by a Session action.",
+            },
+            Unmapped {
+                area: "VBA macro execution",
+                why: "imported VBA and document scripts are inspected statically via inspect_macros and never executed.",
+            },
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -930,5 +1619,84 @@ mod tests {
         let capabilities = capabilities();
         let conflicts = capabilities["concurrency"]["conflicts"].as_str().unwrap();
         assert!(conflicts.contains("discarded"));
+    }
+
+    #[test]
+    fn reader_ns_onto_manifest_conforms_and_catches_drift_bidirectionally() {
+        use irondocuments::ontology::ns_onto::spec::{self, Route};
+        use irondocuments::ontology::ns_onto::surface::SurfaceKind;
+
+        let manifest = ns_onto_manifest();
+        let routes = served_routes();
+        let cert = spec::certify_manifest(&manifest, &routes);
+        assert!(cert.conforms(), "{}", cert.report());
+        assert_eq!(cert.checked, spec::CLAUSES.len());
+
+        // Paired negative test (§2.1): undeclared served route must fail.
+        let mut extra = routes.clone();
+        extra.push(Route::on(
+            SurfaceKind::Machine,
+            "",
+            "undeclared_reader_action",
+        ));
+        let extra_cert = spec::certify_manifest(&manifest, &extra);
+        assert!(!extra_cert.conforms());
+        assert!(
+            extra_cert
+                .findings
+                .iter()
+                .any(|f| f.clause == "served-entry-points-are-declared")
+        );
+
+        // Paired negative test (§2.1): declared route missing from server must fail.
+        let truncated = routes[..routes.len() - 1].to_vec();
+        let trunc_cert = spec::certify_manifest(&manifest, &truncated);
+        assert!(!trunc_cert.conforms());
+        assert!(
+            trunc_cert
+                .findings
+                .iter()
+                .any(|f| f.clause == "declared-paths-are-served")
+        );
+    }
+
+    #[test]
+    fn reader_and_engine_ontologies_reconcile_cleanly() {
+        use std::collections::BTreeSet;
+
+        let engine = irondocuments::ontology::manifest();
+        let engine_caps: BTreeSet<&str> = engine.capabilities.iter().map(|c| c.name).collect();
+        let mapped_actions: BTreeSet<&str> =
+            ENGINE_CAPABILITY_MAP.iter().map(|(a, _)| *a).collect();
+        let all_served: BTreeSet<&str> = crate::actions::ACTIONS
+            .iter()
+            .copied()
+            .chain(NATIVE_RECOVERY_ACTIONS.iter().copied())
+            .collect();
+
+        assert_eq!(
+            mapped_actions, all_served,
+            "ENGINE_CAPABILITY_MAP must cover every Reader action and native recovery action bi-directionally"
+        );
+        for (action, core_cap) in ENGINE_CAPABILITY_MAP {
+            if let Some(cap_name) = core_cap {
+                assert!(
+                    engine_caps.contains(cap_name),
+                    "Reader action '{action}' maps to core capability '{cap_name}', which is absent from irondocuments::ontology::manifest()"
+                );
+            }
+        }
+
+        // Verify projected RDF N-Quads parse cleanly and satisfy SHACL shapes.
+        let quads = irondocuments::ontology::ns_onto::emit::to_quads(&ns_onto_manifest());
+        let nquads = irondocuments::ontology::ns_onto::emit::to_nquads(&quads);
+        let parsed = irondocuments::ontology::ns_onto::parse::parse_nquads(&nquads)
+            .expect("reader N-Quads projection must parse cleanly");
+        let shapes = irondocuments::ontology::ns_onto::shapes::shapes();
+        let report = irondocuments::ontology::ns_onto::conform::check(&shapes, &parsed);
+        assert!(
+            report.conforms(),
+            "reader RDF projection failed SHACL: {report:?}"
+        );
     }
 }

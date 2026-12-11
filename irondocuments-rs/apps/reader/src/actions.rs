@@ -34,6 +34,8 @@ pub const ACTIONS: &[&str] = &[
     "search_similar",
     "find_replace",
     "verify",
+    "inspect_macros",
+    "inspect_links",
     "get_blocks",
     "get_slides",
     "get_pdf_annotations",
@@ -997,7 +999,51 @@ pub(crate) fn execute_as(
             json!({ "decision": policy.evaluate_action(&subject, target_action) })
         }
         "search" => match params.get("query").and_then(Value::as_str) {
-            Some(query) => json!({ "hits": hits_to_json(&session.search(query)) }),
+            Some(query) => {
+                let use_opts = params.get("policy").is_some()
+                    || params.get("offset").is_some()
+                    || params.get("limit").is_some()
+                    || params.get("expected_revision").is_some()
+                    || params.get("expected_doc_id").is_some();
+                if use_opts {
+                    let policy = match params.get("policy").and_then(Value::as_str) {
+                        Some(p) => match irondocuments::agent_ops::QueryPolicy::parse(p) {
+                            Ok(policy) => policy,
+                            Err(why) => return error(&why.to_string()),
+                        },
+                        None => irondocuments::agent_ops::QueryPolicy::Visible,
+                    };
+                    let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let limit = params
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .map(|l| l as usize);
+                    let expected_revision = match params.get("expected_revision") {
+                        None | Some(Value::Null) => None,
+                        Some(v) => match serde_json::from_value(v.clone()) {
+                            Ok(rev) => Some(rev),
+                            Err(why) => return error(&format!("invalid expected_revision: {why}")),
+                        },
+                    };
+                    let expected_doc_id = params
+                        .get("expected_doc_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let opts = irondocuments::agent_ops::QueryOptions {
+                        policy,
+                        offset,
+                        limit,
+                        expected_revision,
+                        expected_doc_id,
+                    };
+                    match session.search_with_options(query, &opts) {
+                        Ok(res) => res,
+                        Err(why) => error(&why.to_string()),
+                    }
+                } else {
+                    json!({ "hits": hits_to_json(&session.search(query)) })
+                }
+            }
             None => error("search requires a 'query' parameter"),
         },
 
@@ -1013,16 +1059,38 @@ pub(crate) fn execute_as(
                     "verify requires a 'node' object, {\"counter\": n, \"actor\": n}, as search returns it",
                 );
             };
-            let verdict = match params.get("doc_id") {
-                None | Some(Value::Null) => session.verify_node(text, node),
-                Some(Value::String(doc_id)) => session.verify_node_for_doc(doc_id, text, node),
+            let expected_doc_id = match params.get("doc_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(doc_id)) => Some(doc_id.as_str()),
                 Some(_) => return error("verify 'doc_id' must be a 32-character hex string"),
             };
-            match verdict {
+            let expected_revision = match params.get("expected_revision") {
+                None | Some(Value::Null) => None,
+                Some(v) => match serde_json::from_value(v.clone()) {
+                    Ok(rev) => Some(rev),
+                    Err(why) => return error(&format!("invalid expected_revision: {why}")),
+                },
+            };
+            match session.verify_with_options(
+                text,
+                node,
+                expected_doc_id,
+                expected_revision.as_ref(),
+            ) {
                 Ok(verdict) => verdict,
                 Err(why) => error(&why.to_string()),
             }
         }
+
+        "inspect_macros" => match session.inspect_macros() {
+            Ok(report) => report,
+            Err(why) => error(&why.to_string()),
+        },
+
+        "inspect_links" => match session.inspect_links() {
+            Ok(report) => report,
+            Err(why) => error(&why.to_string()),
+        },
 
         "search_similar" => {
             let Some(vector) = params.get("vector").and_then(Value::as_array) else {

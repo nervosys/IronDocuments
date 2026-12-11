@@ -47,6 +47,9 @@ impl Role {
                 can_propose: false,
                 can_accept_proposals: false,
                 can_direct_commit: false,
+                allow_hidden_queries: false,
+                allow_external_links: false,
+                allow_macro_inspection: false,
                 allowed_sections: None,
                 allowed_sheets: None,
                 allowed_commands: None,
@@ -58,6 +61,9 @@ impl Role {
                 can_propose: true,
                 can_accept_proposals: true,
                 can_direct_commit: true,
+                allow_hidden_queries: true,
+                allow_external_links: true,
+                allow_macro_inspection: true,
                 allowed_sections: None,
                 allowed_sheets: None,
                 allowed_commands: None,
@@ -69,6 +75,9 @@ impl Role {
                 can_propose: false,
                 can_accept_proposals: false,
                 can_direct_commit: false,
+                allow_hidden_queries: true,
+                allow_external_links: false,
+                allow_macro_inspection: true,
                 allowed_sections: None,
                 allowed_sheets: None,
                 allowed_commands: Some(Vec::new()),
@@ -80,6 +89,9 @@ impl Role {
                 can_propose: true,
                 can_accept_proposals: false,
                 can_direct_commit: false,
+                allow_hidden_queries: false,
+                allow_external_links: false,
+                allow_macro_inspection: false,
                 allowed_sections: None,
                 allowed_sheets: None,
                 allowed_commands: None,
@@ -91,6 +103,9 @@ impl Role {
                 can_propose: true,
                 can_accept_proposals: false,
                 can_direct_commit: false,
+                allow_hidden_queries: false,
+                allow_external_links: false,
+                allow_macro_inspection: false,
                 allowed_sections: None,
                 allowed_sheets: None,
                 allowed_commands: Some(vec![
@@ -122,6 +137,18 @@ pub struct PolicyScope {
     pub can_accept_proposals: bool,
     #[serde(default)]
     pub can_direct_commit: bool,
+    /// Whether the actor may invoke `hidden` or `forensic` query policies to
+    /// inspect concealed text, hidden workbook rows/sheets, and injection scans.
+    #[serde(default)]
+    pub allow_hidden_queries: bool,
+    /// Explicit capability flag authorizing inspection or external follow-up of
+    /// document hyperlinks and external references. Links are never auto-fetched.
+    #[serde(default)]
+    pub allow_external_links: bool,
+    /// Explicit capability flag authorizing static inspection of embedded VBA
+    /// or script containers. Imported macros NEVER execute regardless of role.
+    #[serde(default)]
+    pub allow_macro_inspection: bool,
     /// When `Some`, prose edits are restricted to these zero-based section indices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_sections: Option<Vec<u32>>,
@@ -296,6 +323,41 @@ impl WorkspacePolicy {
                         "role {role:?} cannot directly commit edits; submit a proposal for human review"
                     )
                 },
+            ),
+            "query_hidden" | "query_forensic" => (
+                scope.can_read && scope.allow_hidden_queries,
+                if scope.can_read && scope.allow_hidden_queries {
+                    "hidden/forensic query policy granted; returned text remains untrusted document content".into()
+                } else {
+                    format!(
+                        "role {role:?} cannot run hidden or forensic queries; use visible query policy"
+                    )
+                },
+            ),
+            "inspect_macros" | "macros" => (
+                scope.can_read && scope.allow_macro_inspection,
+                if scope.can_read && scope.allow_macro_inspection {
+                    "static macro inspection granted; imported VBA and document scripts never execute".into()
+                } else {
+                    format!(
+                        "role {role:?} does not hold the explicit macro-inspection capability"
+                    )
+                },
+            ),
+            "inspect_links" | "links" | "external_links" => (
+                scope.can_read && scope.allow_external_links,
+                if scope.can_read && scope.allow_external_links {
+                    "external-link capability granted; links are reported statically and never auto-fetched".into()
+                } else {
+                    format!(
+                        "role {role:?} does not hold the explicit external-links capability"
+                    )
+                },
+            ),
+            "execute_macro" | "run_vba" | "execute_vba" => (
+                false,
+                "imported VBA and document macros never execute in IronDocuments; static inspection only"
+                    .into(),
             ),
             other => (
                 false,

@@ -66,6 +66,18 @@ impl<'a> Ole2<'a> {
     pub fn read_any(&mut self, names: &[&str]) -> Option<Vec<u8>> {
         names.iter().find_map(|name| self.read_optional(name))
     }
+
+    /// List every stream and storage entry `(path, byte_len)` statically without
+    /// reading stream contents.
+    pub fn entries(&self) -> Vec<(String, u64)> {
+        self.inner
+            .walk()
+            .map(|entry| {
+                let path = entry.path().to_string_lossy().replace('\\', "/");
+                (path, entry.len())
+            })
+            .collect()
+    }
 }
 
 // ============================================================================

@@ -1403,6 +1403,26 @@ fn build_ontology_inner() -> serde_json::Value {
                 "examples": ["irondoc scanned doc.pdf", "irondoc scanned doc.pdf --format json"]
             },
             {
+                "name": "macros",
+                "description": "Statically inspect a document container (OOXML/ODF ZIP, OLE2 CFB, or PDF) for embedded VBA macros, macro sheets, ODF Basic scripts, or PDF JavaScript/Launch actions. Imported VBA never executes.",
+                "usage": "irondoc macros <FILE> [--format json|text]",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to any supported document" },
+                    { "name": "--format", "type": "enum", "values": ["json", "text"], "default": "json", "description": "Output format" }
+                ],
+                "examples": ["irondoc macros report.xlsm", "irondoc macros report.docx --format json"]
+            },
+            {
+                "name": "links",
+                "description": "Statically enumerate hyperlinks and external references across prose, slides, spreadsheets, PDF URI annotations, and OOXML TargetMode=External relationships without fetching any URL.",
+                "usage": "irondoc links <FILE> [--format json|text]",
+                "parameters": [
+                    { "name": "file", "type": "string", "required": true, "description": "Path to any supported document" },
+                    { "name": "--format", "type": "enum", "values": ["json", "text"], "default": "json", "description": "Output format" }
+                ],
+                "examples": ["irondoc links report.docx", "irondoc links budget.xlsx --format json"]
+            },
+            {
                 "name": "mcp",
                 "description": "Run as a Model Context Protocol (MCP) stdio server, exposing the PDF capabilities as MCP tools (extract_text, markdown, layout, tables, figures, scan_injection, metadata, outline, annotations, images, chunk) over newline-delimited JSON-RPC 2.0 on stdin/stdout. Configure as an MCP server in an agent client.",
                 "usage": "irondoc mcp",

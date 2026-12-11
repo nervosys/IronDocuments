@@ -23,6 +23,11 @@
 //! actually reach this engine. Three hand-maintained surfaces and nothing that
 //! noticed one had been missed.
 
+/// Re-export of the vendored NS-ONTO-001 vocabulary so sibling workspace crates
+/// (such as `irondoc-reader`) reconcile their manifests against the exact same
+/// standard revision without adding Cargo dependencies.
+pub use nervosys_ontology as ns_onto;
+
 use nervosys_ontology::capability::{
     Absence, Authority, Capability, Evidence, Invocation, Manifest, Refusal, RefusalStatus,
     Unmapped,
@@ -409,8 +414,35 @@ fn capabilities() -> Vec<Capability> {
             "scan",
             "Detect hidden, off-page and prompt-injection text.",
         )
+        .taking(&["file"])
         .returning(&["ScanReport"])
         .reachable(Invocation::machine("scan_injection")),
+        read(
+            "document.inspect_macros",
+            "macros",
+            "Statically inspect a document container (OOXML/ODF ZIP, OLE2 CFB, or PDF) for embedded VBA macros, macro sheets, Basic scripts, or PDF JavaScript/Launch actions. Imported VBA and scripts NEVER execute.",
+        )
+        .taking(&["file"])
+        .returning(&["MacroReport"])
+        .refusing(Refusal {
+            when: "the caller attempts to execute imported VBA or embedded scripts",
+            response: "refused unconditionally; no execution entry point exists",
+            because: "executing untrusted document macros compromises host and agent safety.",
+        })
+        .reachable(Invocation::machine("inspect_macros")),
+        read(
+            "document.inspect_links",
+            "links",
+            "Statically enumerate hyperlinks and external references across prose, slides, spreadsheets (including external workbook formula references), PDF URI annotations, and OOXML TargetMode=External relationships without fetching any URL.",
+        )
+        .taking(&["file"])
+        .returning(&["LinkReport"])
+        .refusing(Refusal {
+            when: "the caller expects the document engine to fetch an external URL automatically",
+            response: "every link is returned statically with fetched: false",
+            because: "dereferencing untrusted external URLs requires an explicit capability outside the document engine.",
+        })
+        .reachable(Invocation::machine("inspect_links")),
         read(
             "document.scanned",
             "scanned",
@@ -623,6 +655,38 @@ fn concepts() -> Vec<Concept> {
                           ran and found nothing.",
             )],
         },
+        Concept {
+            name: "MacroReport",
+            meaning: "Static inventory of embedded VBA projects, macro sheets, ODF scripts, or PDF active-content actions. Imported macros never execute.",
+            found_in: "macros, inspect_macros",
+            properties: vec![
+                field(
+                    "has_macros",
+                    "Whether any macro or script container artifact was found.",
+                ),
+                field(
+                    "executable",
+                    "Always false: IronDocuments never executes imported macros.",
+                ),
+                field("execution_policy", "Always \"never_execute\"."),
+            ],
+        },
+        Concept {
+            name: "LinkReport",
+            meaning: "Static inventory of hyperlinks and external references extracted from document content and package relationships without fetching any remote target.",
+            found_in: "links, inspect_links",
+            properties: vec![
+                field("total", "Total distinct link entries discovered."),
+                field(
+                    "external_count",
+                    "Number of links targeting external schemes, URLs, or workbooks.",
+                ),
+                field(
+                    "fetched",
+                    "Always false: external URLs are never auto-fetched.",
+                ),
+            ],
+        },
     ]
 }
 
@@ -704,3 +768,69 @@ fn unmapped() -> Vec<Unmapped> {
         },
     ]
 }
+
+// ============================================================================
+// RDF Projection, §7.2 Currency Check, and WASM Runtime Inventory
+// ============================================================================
+
+/// The NS-ONTO-001 standard revision this crate was compiled against.
+pub fn standard_revision() -> &'static str {
+    nervosys_ontology::spec::REVISION
+}
+
+/// Project the engine [`Manifest`] into canonical N-Quads using NS-ONTO-001 IRIs.
+pub fn emit_nquads() -> String {
+    let quads = nervosys_ontology::emit::to_quads(&manifest());
+    nervosys_ontology::emit::to_nquads(&quads)
+}
+
+/// Project the engine [`Manifest`] into JSON-LD using the NS-ONTO-001 context.
+pub fn emit_jsonld() -> serde_json::Value {
+    nervosys_ontology::emit::to_jsonld(&manifest())
+}
+
+/// Deterministic SHA-256 fingerprint of the projected RDF graph.
+pub fn graph_fingerprint() -> nervosys_ontology::fingerprint::Fingerprint {
+    let quads = nervosys_ontology::emit::to_quads(&manifest());
+    nervosys_ontology::fingerprint::fingerprint(&quads)
+}
+
+/// Publishable specification descriptor for offline and hub §7.2 currency checks.
+pub fn spec_descriptor() -> nervosys_ontology::spec::Descriptor {
+    nervosys_ontology::spec::descriptor()
+}
+
+/// Evaluate NS-ONTO-001 §7.2 currency against a published specification descriptor.
+pub fn check_currency(
+    published: &nervosys_ontology::spec::Descriptor,
+) -> nervosys_ontology::spec::Currency {
+    nervosys_ontology::spec::currency(published)
+}
+
+/// Declared JavaScript entry points exported by `src/wasm.rs` (`#[wasm_bindgen(js_name = ...)]`).
+///
+/// Held in bi-directional sync with `src/wasm.rs` by `tests/ontology.rs` so
+/// runtime WASM exports cannot drift away from the engine ontology.
+pub const WASM_EXPORTS: &[&str] = &[
+    "detectFormat",
+    "supportedFormats",
+    "parsePdfMetadata",
+    "extractText",
+    "extractPageText",
+    "generateChunks",
+    "toMarkdown",
+    "toLayout",
+    "listImages",
+    "extractTables",
+    "scanInjection",
+    "extractFigures",
+    "extractFormulas",
+    "extractStructure",
+    "extractFormFields",
+    "displayList",
+    "pageImages",
+    "detectScanned",
+    "extractAll",
+    "decompressFlate",
+    "getPageCount",
+];

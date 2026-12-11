@@ -444,6 +444,21 @@ async function runLiveWasmBridgeTest() {
     const pdfHeader = String.fromCharCode(...pdfExport.bytes.slice(0, 8));
     assert.equal(pdfHeader, "%PDF-1.7", "Exported PDF must start with %PDF-1.7");
 
+    for (const fmt of ["odt", "odp"]) {
+      const prev = await page.evaluate(
+        (to) => window.__rpc("execute", { action: "preview_export", args: { to } }),
+        fmt,
+      );
+      assert.equal(prev.deliverable, true, `Expected ${fmt} export preview deliverable`);
+      const exp = await page.evaluate(
+        (to) => window.__rpc("execute_user", { action: "export", args: { to } }),
+        fmt,
+      );
+      assert.ok(Array.isArray(exp.bytes) && exp.bytes.length > 200, `Expected ${fmt} ZIP bytes`);
+      assert.equal(exp.bytes[0], 0x50, `Expected PK ZIP header for ${fmt}`);
+      assert.equal(exp.bytes[1], 0x4b, `Expected PK ZIP header for ${fmt}`);
+    }
+
     // 6. Stale proposal re-preview + explicit rebase + WorkspacePolicy check over RPC
     const staleProp = await page.evaluate(() => {
       return window.__rpc("execute", { action: "get_blocks", args: {} }).then(async (b) => {

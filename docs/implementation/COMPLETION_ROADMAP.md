@@ -598,8 +598,25 @@ formats, and ODS in-cell drawings remain deferred.
 - [ ] Unsupported PDF edits refused *before* applying.
 
 ### 4d. Writers
-- [ ] Common writer interface: shared assets, progress, cancellation, structured loss report.
-- [ ] Finish and validate: DOCX (started), XLSX, ODS, PPTX, ODT, ODP, HTML, Markdown, CSV, text.
+- [x] Common writer interface: shared assets, progress, cancellation, structured loss report.
+      *Met (2026-12-10):* `writer::export_with_options` (`ExportOptions`, `ExportProgress`,
+      `ExportResult` in `src/writer.rs`) unifies all 13 exchange writers (`pdf`, `docx`, `odt`,
+      `xlsx`, `ods`, `csv`, `pptx`, `odp`, `html`, `markdown`, `text`, `typst`, `latex`) behind
+      one contract carrying shared embedded assets, progress callbacks, cooperative `CancelToken`
+      cancellation (`CANCELLED_REFUSAL`), and structured pre-flight `ExportPreview` loss reports
+      (`tests/stage4d_odf_common_writer.rs`).
+- [~] Finish and validate: DOCX (started), XLSX, ODS, PPTX, ODT, ODP, HTML, Markdown, CSV, text.
+      *Partial (2026-12-10):* pure-Rust OpenDocument 1.3 Text (`.odt`) and Presentation (`.odp`)
+      writers (`src/writer_odf_doc.rs`, zero new dependencies, uncompressed `mimetype` first per
+      ODF 1.3 Part 2 §3.3, `META-INF/manifest.xml`, `meta.xml`, `styles.xml`, `content.xml`,
+      deduplicated `Pictures/` shared assets, rich runs, links, lists, tables with spans, embedded
+      images + alt text, footnotes, slide titles, positioned `Block::Frame`, and speaker notes) are
+      implemented and wired across Library, CLI (`irondoc convert --to odt|odp`), MCP (`convert`),
+      NS-ONTO-001, Reader (`Session::export_odt`/`export_odp`, Desktop & Web), and Expo Go Mobile.
+      Round-trip verified through `Document::open` (`tests/stage4d_odf_common_writer.rs`) and
+      independently validated with Python `zipfile` + `xml.etree.ElementTree` ODF 1.3 / OOXML / PDF
+      structural checks; remaining open: opening generated `.odt`/`.odp`/`.docx`/`.pptx` in desktop
+      LibreOffice / Microsoft Office COM where those hosts are available.
 - [x] PDF output from the shared display list: embedded fonts, images, links,
       searchable text. Tagged-PDF/accessibility stated as unsupported unless built.
       *Met (2026-12-10):* pure-Rust PDF 1.7 writer (`src/writer_pdf.rs`, zero new dependencies)
@@ -618,7 +635,7 @@ formats, and ODS in-cell drawings remain deferred.
       untagged PDF (no `/StructTreeRoot` / PDF-UA), both disclosed explicitly.
 - [x] Loss preview before export; never overwrite an original with a lossy result;
       "save back" distinct from "convert".
-      *Met (2026-12-10):* `writer::preview_export` (`ExportSeverity::{Info, Warning, Blocking}`, `ExportLoss`, `ExportPreview`) inspects the live document/workbook before exporting across CSV, XLSX, ODS, DOCX, PPTX, PDF, Markdown, HTML, Text, Typst, and LaTeX (surfacing workbook `import_notes`, flattened formulas, omitted hidden sheets/rows/columns, untagged PDF/UA disclosure, PDF overlay drop warnings, and blocking DOCX/ODS/PPTX constructs). Wired into Reader `preview_export` / `export` actions, Web Reader Export Dialog, and Expo Go Export screen (`tests/stage4_templates_export.rs`, `tests/writer_pdf_roundtrip.rs`).
+      *Met (2026-12-10):* `writer::preview_export` (`ExportSeverity::{Info, Warning, Blocking}`, `ExportLoss`, `ExportPreview`) inspects the live document/workbook before exporting across CSV, XLSX, ODS, DOCX, ODT, PPTX, ODP, PDF, Markdown, HTML, Text, Typst, and LaTeX (surfacing workbook `import_notes`, flattened formulas, omitted hidden sheets/rows/columns, untagged PDF/UA disclosure, PDF overlay drop warnings, and blocking DOCX/ODS/PPTX constructs). Wired into Reader `preview_export` / `export` actions, Web Reader Export Dialog, and Expo Go Export screen (`tests/stage4_templates_export.rs`, `tests/writer_pdf_roundtrip.rs`, `tests/stage4d_odf_common_writer.rs`).
 - [ ] Per-format round-trip read → edit → write → reopen, **plus** validation in
       an independent producer (Office COM, LibreOffice, openpyxl, PDF.js).
 - [ ] Publish per-format fidelity results and CI fixtures.
@@ -688,7 +705,16 @@ completes edits.
       convergence across nested prose (`EditTableCell`, `EditListItem`, `SetBlockStyle`), spreadsheets
       (`StructuralEdit` row insert with formula reference rewriting + concurrent `SetCell`), presentations
       (`SetSlideTitle` + `SetSlideNotes`), and notebooks (`EditInlineRun` + `SetNoteTask`).
-- [ ] Conflict rules for delete, style, formula, asset, shape move; attribution kept.
+- [x] Conflict rules for delete, style, formula, asset, shape move; attribution kept.
+      *Met (2026-12-10):* `src/sync.rs` classifies concurrent multi-replica collisions into
+      `ConflictKind::{DeleteVsEdit, Style, Formula, Asset, ShapeMove}` alongside `Block`/`Cell`,
+      covering tombstoned-vs-edited blocks (recoverable via `RestoreBlock`), prose style-only edits,
+      overlapping workbook `StyleScope` ranges (cells/rows/columns), concurrent formula edits,
+      embedded figure/image asset collisions, and concurrent `Block::Frame` moves / `SlideStructure`
+      edits. Every `MergeConflict` preserves full deterministic actor/agent attribution
+      (`winner_actor`, `winner_name`, `winner_is_agent`, `overridden_actor`, `overridden_name`,
+      `overridden_is_agent`, and `rule`) with zero ADF wire changes and commutative conflict ordering
+      (`tests/stage7_conflict_rules.rs`).
 - [x] Versioned sync transport: resume, duplicate delivery, peer compatibility;
       tested separately from merge semantics. Presence kept out of durable history.
       *Met (2026-12-10):* `src/relay.rs` (`RelayServer` + `SyncHub` over `adf-sync/v1` WebSocket/HTTP),

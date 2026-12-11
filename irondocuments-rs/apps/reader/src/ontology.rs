@@ -59,7 +59,7 @@ pub fn capabilities() -> serde_json::Value {
             .iter()
             .map(|format| format.id())
             .collect::<Vec<_>>(),
-        "writes": ["adf", "pdf", "markdown", "html", "text", "csv", "xlsx", "ods", "docx", "pptx", "typst", "latex"],
+        "writes": ["adf", "pdf", "odt", "odp", "markdown", "html", "text", "csv", "xlsx", "ods", "docx", "pptx", "typst", "latex"],
         "chrome": chrome_commands_json(),
         "ribbon": crate::ribbon::ribbon_json(),
         // Taken from the dispatcher's own list, so this cannot advertise an
@@ -191,14 +191,14 @@ pub fn capabilities() -> serde_json::Value {
             {
                 "name": "preview_export",
                 "summary": "Run a read-only pre-flight export loss analysis for the open document or workbook before generating exchange bytes. Reports deliverable status and structured info, warning, and blocking losses.",
-                "arguments": { "to": "pdf | markdown | html | text | csv | xlsx | ods | docx | pptx | typst | latex", "sheet": "optional zero-based worksheet index for CSV" },
+                "arguments": { "to": "pdf | odt | odp | markdown | html | text | csv | xlsx | ods | docx | pptx | typst | latex", "sheet": "optional zero-based worksheet index for CSV" },
                 "returns": "format, deliverable, losses: [{code, severity, message, location?, count?}], warnings, and revision"
             },
             {
                 "name": "export",
                 "note_scope": "For Markdown or HTML, pass one stable note_page or note_section ID from get_notebook. Omit both to export the whole document.",
                 "typst": "Export Typst source exactly or write common markup from structured content. Markdown, HTML and text conversions read supported Typst markup. Agent edits to Typst source require a proposal.",
-                "arguments": { "to": "pdf | markdown | html | text | csv | xlsx | ods | docx | pptx | typst | latex", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
+                "arguments": { "to": "pdf | odt | odp | markdown | html | text | csv | xlsx | ods | docx | pptx | typst | latex", "sheet":"optional zero-based visible worksheet index for CSV; default 0" },
                 "limitations": "ODS writes literal typed cells, links, visibility, validated merge ranges and number formats built from digit places, grouping, percent, literal, currency and date or time codes; unsupported modeled fields are refused and literal ODS reimport is supported; unsupported features retain document reading only. XLSX writes typed workbook fields only; CSV supports a single visible sheet and uses cached formula results. DOCX supports prose runs, headings, simple lists and tables; unsupported modeled content is refused. Binary exports return bytes with fidelity warnings."
             }
         ],

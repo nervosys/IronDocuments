@@ -12,8 +12,10 @@ import { useTheme } from "@/theme/ThemeProvider";
 const FORMATS = [
   { id: "pdf", label: "PDF" },
   { id: "docx", label: "DOCX" },
+  { id: "odt", label: "ODT" },
   { id: "xlsx", label: "XLSX" },
   { id: "pptx", label: "PPTX" },
+  { id: "odp", label: "ODP" },
   { id: "ods", label: "ODS" },
   { id: "markdown", label: "Markdown" },
   { id: "html", label: "HTML" },

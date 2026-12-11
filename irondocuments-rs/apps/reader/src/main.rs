@@ -4913,17 +4913,18 @@ fn native_capabilities() -> serde_json::Value {
 /// The paths named on the command line: every argument after the program, but
 /// not the `--flags` the window answers itself (such as `--capabilities`).
 fn export_bytes(session: &Session, to: &str) -> std::result::Result<Vec<u8>, String> {
-    if to == "pdf" {
-        return session
-            .original_pdf()
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| "PDF export requires a PDF document or compiled preview.".into());
+    if to == "pdf"
+        && let Some(original) = session.original_pdf()
+    {
+        return Ok(original.to_vec());
     }
     match to {
         "xlsx" => session.export_xlsx(),
         "ods" => session.export_ods(),
         "docx" => session.export_docx(),
         "pptx" => session.export_pptx(),
+        "odt" => session.export_odt(),
+        "odp" => session.export_odp(),
         "pdf" => session.export_pdf(),
         _ => session.export(to).map(String::into_bytes),
     }

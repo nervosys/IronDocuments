@@ -691,6 +691,16 @@ impl Session {
         irondocuments::writer::pdf(&self.materialized())
     }
 
+    /// Export the live document as an OpenDocument 1.3 Text (`.odt`) package.
+    pub fn export_odt(&self) -> Result<Vec<u8>, PdfError> {
+        irondocuments::writer::odt(&self.materialized())
+    }
+
+    /// Export the live presentation or document as an OpenDocument 1.3 Presentation (`.odp`) package.
+    pub fn export_odp(&self) -> Result<Vec<u8>, PdfError> {
+        irondocuments::writer::odp(&self.materialized())
+    }
+
     /// Who last touched a node, and when.
     pub fn attribution(&self, node: OpId) -> Option<(String, bool, u64)> {
         self.log

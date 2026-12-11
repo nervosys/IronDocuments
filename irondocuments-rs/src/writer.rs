@@ -9,6 +9,7 @@ use crate::cell_style::{
 };
 use crate::sheet::{Value, Workbook};
 pub use crate::writer_docx::docx;
+pub use crate::writer_odf_doc::{odp, odt};
 pub use crate::writer_ods::ods;
 pub use crate::writer_pdf::{PdfDocInfo, pdf, pdf_from_typeset};
 pub use crate::writer_pptx::pptx;
@@ -532,6 +533,79 @@ pub fn preview_export(
                 );
             }
         },
+        "odt" => match semantic {
+            None => push_loss(
+                &mut losses,
+                "no_document",
+                ExportSeverity::Blocking,
+                "No document is available for ODT export.",
+                None,
+                None,
+            ),
+            Some(_) => {
+                if workbook.is_some() {
+                    push_loss(
+                        &mut losses,
+                        "workbook_flattened_to_text",
+                        ExportSeverity::Warning,
+                        "Spreadsheet formulas and cell styles are flattened to ODT tables.",
+                        None,
+                        None,
+                    );
+                }
+                push_loss(
+                    &mut losses,
+                    "modeled_content_only",
+                    ExportSeverity::Info,
+                    "ODT exports headings, rich paragraphs, links, lists, tables with spans, embedded pictures, and footnotes as OpenDocument 1.3; unmodeled original package parts are omitted.",
+                    None,
+                    None,
+                );
+            }
+        },
+        "odp" => match semantic {
+            None => push_loss(
+                &mut losses,
+                "no_document",
+                ExportSeverity::Blocking,
+                "No presentation document is available for ODP export.",
+                None,
+                None,
+            ),
+            Some(doc) => {
+                if doc.sections.is_empty() {
+                    push_loss(
+                        &mut losses,
+                        "odp_empty_deck",
+                        ExportSeverity::Blocking,
+                        "ODP export requires at least one slide or section.",
+                        None,
+                        None,
+                    );
+                } else if !doc
+                    .sections
+                    .iter()
+                    .all(|s| s.kind == crate::doc::SectionKind::Slide)
+                {
+                    push_loss(
+                        &mut losses,
+                        "odp_flow_adapted_to_slides",
+                        ExportSeverity::Warning,
+                        "Document sections will be placed onto presentation slides in ODP.",
+                        None,
+                        Some(doc.sections.len()),
+                    );
+                }
+                push_loss(
+                    &mut losses,
+                    "modeled_content_only",
+                    ExportSeverity::Info,
+                    "ODP exports slide titles, text frames, pictures, tables, and speaker notes as OpenDocument 1.3; unmodeled animations and transitions are omitted.",
+                    None,
+                    None,
+                );
+            }
+        },
         "pdf" => {
             if semantic.is_none() {
                 push_loss(
@@ -615,6 +689,233 @@ pub fn preview_export(
         losses,
         warnings,
     }
+}
+
+/// Progress checkpoint reported by [`export_with_options`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportProgress {
+    pub stage: &'static str,
+    pub completed: usize,
+    pub total: usize,
+}
+
+/// Options for the Stage 4d common writer interface [`export_with_options`].
+#[derive(Default)]
+pub struct ExportOptions<'a> {
+    pub sheet_index: Option<usize>,
+    pub has_pdf_annotations: bool,
+    pub cancel: Option<&'a crate::command::CancelToken>,
+    pub on_progress: Option<&'a mut dyn FnMut(ExportProgress)>,
+}
+
+/// Unified output returned by [`export_with_options`] across all supported writers.
+#[derive(Debug, Clone)]
+pub struct ExportResult {
+    pub format: String,
+    pub mime_type: &'static str,
+    pub extension: &'static str,
+    pub bytes: Vec<u8>,
+    pub preview: ExportPreview,
+}
+
+fn check_export_cancel(cancel: Option<&crate::command::CancelToken>) -> Result<(), PdfError> {
+    if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+        return Err(PdfError::Unsupported(
+            crate::command::CANCELLED_REFUSAL.into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Common writer interface unifying all 13 exchange writers (`pdf`, `docx`,
+/// `odt`, `xlsx`, `ods`, `csv`, `pptx`, `odp`, `html`, `markdown`, `text`,
+/// `typst`, `latex`) with structured loss preview, cooperative cancellation,
+/// shared embedded assets, and progress reporting.
+pub fn export_with_options(
+    semantic: Option<&crate::doc::SemanticDoc>,
+    workbook: Option<&Workbook>,
+    format: &str,
+    mut options: ExportOptions<'_>,
+) -> Result<ExportResult, PdfError> {
+    check_export_cancel(options.cancel)?;
+    if let Some(cb) = options.on_progress.as_deref_mut() {
+        cb(ExportProgress {
+            stage: "preflight",
+            completed: 0,
+            total: 3,
+        });
+    }
+
+    let preview = preview_export(
+        semantic,
+        workbook,
+        options.has_pdf_annotations,
+        format,
+        options.sheet_index,
+    );
+    check_export_cancel(options.cancel)?;
+
+    if !preview.deliverable {
+        let reason = preview
+            .losses
+            .iter()
+            .find(|l| l.severity == ExportSeverity::Blocking)
+            .map(|l| l.message.clone())
+            .unwrap_or_else(|| format!("export to '{}' is blocked", preview.format));
+        return Err(PdfError::Unsupported(reason));
+    }
+
+    if let Some(cb) = options.on_progress.as_deref_mut() {
+        cb(ExportProgress {
+            stage: "encode",
+            completed: 1,
+            total: 3,
+        });
+    }
+
+    let (mime_type, extension, bytes) = match preview.format.as_str() {
+        "pdf" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no document available for PDF export".into())
+            })?;
+            ("application/pdf", "pdf", pdf(doc)?)
+        }
+        "docx" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no prose document available for DOCX export".into())
+            })?;
+            (
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "docx",
+                docx(doc)?,
+            )
+        }
+        "odt" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no document available for ODT export".into())
+            })?;
+            ("application/vnd.oasis.opendocument.text", "odt", odt(doc)?)
+        }
+        "pptx" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no presentation available for PPTX export".into())
+            })?;
+            (
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "pptx",
+                pptx(doc)?,
+            )
+        }
+        "odp" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no presentation available for ODP export".into())
+            })?;
+            (
+                "application/vnd.oasis.opendocument.presentation",
+                "odp",
+                odp(doc)?,
+            )
+        }
+        "xlsx" => {
+            let wb = workbook.ok_or_else(|| {
+                PdfError::Unsupported("no workbook available for XLSX export".into())
+            })?;
+            (
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "xlsx",
+                xlsx(wb)?,
+            )
+        }
+        "ods" => {
+            let wb = workbook.ok_or_else(|| {
+                PdfError::Unsupported("no workbook available for ODS export".into())
+            })?;
+            (
+                "application/vnd.oasis.opendocument.spreadsheet",
+                "ods",
+                ods(wb)?,
+            )
+        }
+        "csv" => {
+            let wb = workbook.ok_or_else(|| {
+                PdfError::Unsupported("no workbook available for CSV export".into())
+            })?;
+            let idx = options.sheet_index.unwrap_or(0);
+            ("text/csv;charset=utf-8", "csv", csv(wb, idx)?.into_bytes())
+        }
+        "markdown" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no document available for Markdown export".into())
+            })?;
+            (
+                "text/markdown;charset=utf-8",
+                "md",
+                crate::doc::to_markdown(doc).into_bytes(),
+            )
+        }
+        "html" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no document available for HTML export".into())
+            })?;
+            (
+                "text/html;charset=utf-8",
+                "html",
+                crate::doc::to_html(doc).into_bytes(),
+            )
+        }
+        "text" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no document available for text export".into())
+            })?;
+            ("text/plain;charset=utf-8", "txt", doc.text().into_bytes())
+        }
+        "typst" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no document available for Typst export".into())
+            })?;
+            (
+                "text/plain;charset=utf-8",
+                "typ",
+                crate::formats::source::export(doc, crate::detect::Format::Typst)?
+                    .into_owned()
+                    .into_bytes(),
+            )
+        }
+        "latex" => {
+            let doc = semantic.ok_or_else(|| {
+                PdfError::Unsupported("no document available for LaTeX export".into())
+            })?;
+            (
+                "application/x-tex",
+                "tex",
+                crate::formats::source::text(doc, crate::detect::Format::Latex)?
+                    .as_bytes()
+                    .to_vec(),
+            )
+        }
+        other => {
+            return Err(PdfError::Unsupported(format!(
+                "unsupported export format '{other}'"
+            )));
+        }
+    };
+
+    check_export_cancel(options.cancel)?;
+    if let Some(cb) = options.on_progress.as_deref_mut() {
+        cb(ExportProgress {
+            stage: "complete",
+            completed: 3,
+            total: 3,
+        });
+    }
+
+    Ok(ExportResult {
+        format: preview.format.clone(),
+        mime_type,
+        extension,
+        bytes,
+        preview,
+    })
 }
 
 fn xml(text: &str) -> String {

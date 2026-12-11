@@ -34,6 +34,14 @@ class MainActivity : Activity() {
 
     private val openDocument = 1001
 
+    /**
+     * The page on screen, 1-based. The runtime has no read-only "current page"
+     * query, and asking `goto_page` for page 1 to learn it *moves* there, which
+     * pinned every turn to page 2 or 1. So the page is tracked here and resynced
+     * from what `goto_page` answers, since it clamps to the document.
+     */
+    private var currentPage = 1
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -136,6 +144,7 @@ class MainActivity : Activity() {
 
         val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
         val info = Reader.open(bytes)
+        currentPage = 1
         status.text = if (info.optBoolean("ok"))
             "${info.optString("title")} — ${info.optString("format")}, ${info.optInt("pages")} page(s)"
         else
@@ -144,9 +153,9 @@ class MainActivity : Activity() {
     }
 
     private fun turn(delta: Int) {
-        val current = Reader.execute("goto_page", JSONObject().put("page", 1))
-            .optInt("page", 1)
-        Reader.execute("goto_page", JSONObject().put("page", current + delta))
+        val target = (currentPage + delta).coerceAtLeast(1)
+        currentPage = Reader.execute("goto_page", JSONObject().put("page", target))
+            .optInt("page", currentPage)
         page.invalidateContent()
     }
 

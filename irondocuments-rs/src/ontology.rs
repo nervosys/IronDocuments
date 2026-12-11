@@ -573,6 +573,21 @@ fn capabilities() -> Vec<Capability> {
         )
         .reachable(Invocation::machine("evaluate_policy")),
         Capability::cli_read(
+            "automation.run",
+            "automate",
+            "Execute a versioned (1.0) plugin/automation request strictly confined to declared NS-ONTO-001 capabilities, WorkspacePolicy governance, per-operation ResourceLimits, and the shared command executor, recording every outcome in a bounded audit log.",
+        )
+        .taking(&["file", "manifest", "request"])
+        .returning(&["AutomationResponse"])
+        .mutating(local(), true)
+        .agent_safe_because("Confined strictly to declared NS-ONTO-001 capabilities, WorkspacePolicy roles, clamped ResourceLimits, and the command executor; imported VBA never executes.")
+        .refusing(Refusal {
+            when: "api_version is unsupported, a plugin declares an unknown capability, WorkspacePolicy denies the role/action, ResourceLimits are exceeded, or macro execution is attempted",
+            response: "structured AutomationResponse refusal (allowed: false) and bounded audit record; document unchanged",
+            because: "automation scripts must never escalate capabilities, bypass governance, exceed budgets, or execute embedded macros.",
+        })
+        .reachable(Invocation::machine("run_automation")),
+        Capability::cli_read(
             "document.sync_serve",
             "serve",
             "Run a local adf-sync/v1 WebSocket + HTTP relay with token-gated LAN pairing, ephemeral presence frames, and remote CancelToken signaling for a native ADF file.",
@@ -684,6 +699,25 @@ fn concepts() -> Vec<Concept> {
                 field(
                     "fetched",
                     "Always false: external URLs are never auto-fetched.",
+                ),
+            ],
+        },
+        Concept {
+            name: "AutomationResponse",
+            meaning: "Audited result of a versioned capability-confined plugin/automation invocation.",
+            found_in: "automate, run_automation",
+            properties: vec![
+                field(
+                    "api_version",
+                    "Pinned automation API contract version (\"1.0\").",
+                ),
+                field(
+                    "allowed",
+                    "Whether manifest confinement, WorkspacePolicy, and ResourceLimits permitted execution.",
+                ),
+                field(
+                    "mutated",
+                    "Whether the open document's operation log changed.",
                 ),
             ],
         },

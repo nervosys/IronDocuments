@@ -768,13 +768,37 @@ completes edits.
       and `tests/phase2_3_sync_relay_policy.rs` prove duplicate delta delivery idempotency,
       disconnect/reconnect frontier catch-up, `doc_id` lineage mismatch refusal (`409 Conflict`),
       token-gated pairing, and TTL-bounded ephemeral `PresenceFrame` isolation from durable `.adf` bytes.
-- [ ] Versioned plugin/automation API confined to declared capabilities and the executor.
+- [x] Versioned plugin/automation API confined to declared capabilities and the executor.
+      *Met (2026-12-10):* `src/automation.rs` (`AUTOMATION_API_VERSION = "1.0"`, `PluginManifest`,
+      `AutomationAction`, `AutomationRequest`, `AutomationResponse`, `AutomationHost`) validates
+      every plugin's `declared_capabilities` against `irondocuments::ontology::manifest()`, clamps
+      plugin budgets to host `ResourceLimits`, enforces `WorkspacePolicy` and cooperative
+      `CancelToken`, routes every mutation strictly through `Editor::execute_with_limits` /
+      `propose_with_limits`, unconditionally refuses `ExecuteMacro` for all roles, and records
+      every call in a bounded audit ring buffer. Declared under NS-ONTO-001 (`automation.run`) and
+      wired across Library, CLI (`irondoc automate`), and MCP (`run_automation`)
+      (`tests/stage7_hardening_automation.rs`, `tests/ontology.rs`).
 - [ ] Corpus tests report missing fixtures as skipped coverage; re-check the
       compare_corpus index for rot after any document move.
 - [ ] Render agreement vs PDF.js plus glyph correctness, images, clips, masks, annotations.
-- [ ] Malformed-input budgets, cancellation, disk exhaustion, interrupted saves;
+- [x] Malformed-input budgets, cancellation, disk exhaustion, interrupted saves;
       per-operation configurable limits.
-- [ ] Measure against Stage 1 budgets on named devices; bound caches.
+      *Met (2026-12-10):* `src/limits.rs` (`ResourceLimits`, `ResourceLimits::strict()`,
+      `clamp_to`) provides per-operation configurable ceilings (`max_input_bytes`, `max_zip_entries`,
+      `max_zip_entry_bytes`, `max_zip_uncompressed_bytes`, `max_ole_stream_bytes`, `max_pages`,
+      `max_commands_per_tx`, `max_query_results`, `max_export_bytes`, `max_audit_entries`) wired
+      into `ZipArchive::open_with_limits`, `Ole2::read_with_limits`, `Document::open_with_limits`,
+      `writer::export_with_options`, and `Editor::open_with_limits` / `execute_with_limits` /
+      `propose_with_limits` alongside cooperative `CancelToken`. Simulated `StorageFull` (`ENOSPC`)
+      and `WriteZero` disk-exhaustion fault injection proves committed ADF archives remain
+      byte-identical with zero staging temp leftovers (`tests/stage7_hardening_automation.rs`,
+      `tests/persistence_faults.rs`).
+- [~] Measure against Stage 1 budgets on named devices; bound caches.
+      *Partial (2026-12-10):* runtime caches are explicitly bounded (`OpLog` 16 MiB revision
+      prefix cap, Reader `Session::textures` 64 MiB + 64-entry cap with `Session::cache_stats()`,
+      `AutomationHost` bounded audit ring buffer) and Windows desktop reference benchmarks are
+      recorded in `docs/implementation/BENCHMARKS.md`; remaining open: multi-device measurements on
+      named macOS/Linux/iOS/Android target hardware.
 - [ ] Reproducible release artifacts per platform (binaries, WASM, npm, APK, iOS).
 - [ ] Offline behavior, telemetry opt-out, dependency and license notices (anydoc MIT notice), migration guide, docs.
 - [ ] Security: rotate the exposed OTEL token; consider signing the ADF chunk

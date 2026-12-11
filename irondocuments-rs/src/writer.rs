@@ -705,6 +705,7 @@ pub struct ExportOptions<'a> {
     pub sheet_index: Option<usize>,
     pub has_pdf_annotations: bool,
     pub cancel: Option<&'a crate::command::CancelToken>,
+    pub limits: Option<&'a crate::limits::ResourceLimits>,
     pub on_progress: Option<&'a mut dyn FnMut(ExportProgress)>,
 }
 
@@ -901,6 +902,9 @@ pub fn export_with_options(
     };
 
     check_export_cancel(options.cancel)?;
+    if let Some(limits) = options.limits {
+        limits.check_export_bytes(bytes.len())?;
+    }
     if let Some(cb) = options.on_progress.as_deref_mut() {
         cb(ExportProgress {
             stage: "complete",

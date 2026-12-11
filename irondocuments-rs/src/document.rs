@@ -128,6 +128,45 @@ impl Document {
         Document::open_as(data, format)
     }
 
+    /// Open a document while enforcing caller-configured [`crate::limits::ResourceLimits`]
+    /// and optional cooperative [`crate::command::CancelToken`] cancellation.
+    ///
+    /// Checks cancellation, raw byte ceiling, ZIP archive budgets (entry count,
+    /// per-entry uncompressed size, and total uncompressed size) before full
+    /// parsing, and page/section count ceiling after open.
+    pub fn open_with_limits(
+        data: &[u8],
+        hint: Option<&str>,
+        limits: &crate::limits::ResourceLimits,
+        cancel: Option<&crate::command::CancelToken>,
+    ) -> Result<Document, PdfError> {
+        if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+            return Err(PdfError::Unsupported(
+                crate::command::CANCELLED_REFUSAL.into(),
+            ));
+        }
+        limits.check_input_bytes(data.len())?;
+        // Pre-validate ZIP archive budgets whenever the payload carries a ZIP
+        // local-file-header signature (`PK\x03\x04`) so decompression bombs or
+        // oversized entry tables fail fast before format-specific XML parsing.
+        if data.starts_with(b"PK\x03\x04") {
+            let _ = crate::container::zip::ZipArchive::open_with_limits(data, limits)?;
+        }
+        if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+            return Err(PdfError::Unsupported(
+                crate::command::CANCELLED_REFUSAL.into(),
+            ));
+        }
+        let doc = Self::open_with_hint(data, hint)?;
+        limits.check_pages(doc.section_count())?;
+        if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
+            return Err(PdfError::Unsupported(
+                crate::command::CANCELLED_REFUSAL.into(),
+            ));
+        }
+        Ok(doc)
+    }
+
     /// Parse as a specific format, skipping detection.
     pub fn open_as(data: &[u8], format: Format) -> Result<Document, PdfError> {
         let adf = (format == Format::Adf)

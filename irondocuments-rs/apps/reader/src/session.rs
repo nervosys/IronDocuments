@@ -637,20 +637,58 @@ impl Session {
                 .collect();
         let shared = Arc::new(decoded);
         if let Ok(mut cache) = self.textures.lock() {
-            // Bounded by weight rather than by page count: eight pages of a
-            // scanned document is a hundred megabytes, and eight pages of a
-            // text document is nothing.
+            // Bounded by both byte weight (64 MiB) and entry count (64 pages)
+            // so neither scanned documents nor tiny multi-hundred-page PDFs
+            // grow the texture cache without bound.
+            const MAX_TEXTURE_CACHE_BYTES: usize = 64 << 20;
+            const MAX_TEXTURE_CACHE_ENTRIES: usize = 64;
             let held: usize = cache
                 .values()
                 .flat_map(|v| v.iter())
                 .map(|t| t.rgba.len())
                 .sum();
-            if held > 64 << 20 {
+            if held > MAX_TEXTURE_CACHE_BYTES || cache.len() >= MAX_TEXTURE_CACHE_ENTRIES {
                 cache.clear();
             }
             cache.insert(key, shared.clone());
         }
         shared
+    }
+
+    /// Inspect current bounded cache occupancy (texture cache bytes/entries and
+    /// live incremental search index size).
+    pub fn cache_stats(&self) -> serde_json::Value {
+        const MAX_TEXTURE_CACHE_BYTES: usize = 64 << 20;
+        const MAX_TEXTURE_CACHE_ENTRIES: usize = 64;
+        let (texture_entries, texture_bytes) = self
+            .textures
+            .lock()
+            .map(|cache| {
+                let bytes: usize = cache
+                    .values()
+                    .flat_map(|v| v.iter())
+                    .map(|t| t.rgba.len())
+                    .sum();
+                (cache.len(), bytes)
+            })
+            .unwrap_or((0, 0));
+        let (search_sections, search_blocks) = self
+            .search_index
+            .lock()
+            .ok()
+            .map(|idx| {
+                let blocks: usize = idx.sections.values().map(Vec::len).sum();
+                (idx.sections.len(), blocks)
+            })
+            .unwrap_or((0, 0));
+        serde_json::json!({
+            "texture_cache_bytes": texture_bytes,
+            "texture_cache_cap_bytes": MAX_TEXTURE_CACHE_BYTES,
+            "texture_cache_entries": texture_entries,
+            "texture_cache_max_entries": MAX_TEXTURE_CACHE_ENTRIES,
+            "search_index_sections": search_sections,
+            "search_index_blocks": search_blocks,
+        })
     }
 
     pub fn log(&self) -> &OpLog {

@@ -49,6 +49,14 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
+      # A cold build leaves nothing for incremental state to speed up, and
+      # full debug info is most of each test binary's size. On 2026-12-12 the
+      # run after #44 merged filled the disk while linking test binaries
+      # ("There is not enough space on the disk", os error 112). Line tables
+      # keep file:line in panics and backtraces, which is all a CI log uses.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

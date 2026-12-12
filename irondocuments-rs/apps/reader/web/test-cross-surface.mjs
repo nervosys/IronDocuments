@@ -77,6 +77,13 @@ try {
   browser = await chromium.launch({ channel: process.env.IRON_BROWSER_CHANNEL || "msedge" });
   const errors = [];
   const context = await browser.newContext();
+  // The golden steps were made as replica 0 (actors 1 and 2), as the library,
+  // CLI and MCP lanes make them under cargo's IRONDOC_REPLICA=0. Pin the page
+  // to the same replica before it starts, or it mints its own and every
+  // operation id differs.
+  await context.addInitScript(() => {
+    try { localStorage.setItem("irondoc.replica", "0"); } catch {}
+  });
   // A fresh page for each lane: a session with unsaved edits refuses to open
   // another document, so one page cannot run both lanes.
   const freshPage = async () => {

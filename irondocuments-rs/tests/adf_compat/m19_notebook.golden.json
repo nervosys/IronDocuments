@@ -1,0 +1,126 @@
+{
+ "cli:proposals": {
+  "proposals": [
+   {
+    "base_revision": null,
+    "commands": [
+     {
+      "command": "edit_notebook",
+      "edit": "add_section",
+      "title": "Field work"
+     },
+     {
+      "command": "edit_notebook",
+      "edit": "add_page",
+      "section": 2,
+      "title": "First survey"
+     },
+     {
+      "command": "edit_notebook",
+      "edit": "add_page",
+      "section": 2,
+      "title": "Second survey"
+     },
+     {
+      "after": null,
+      "block": {
+       "block": "paragraph",
+       "content": [
+        {
+         "inline": "run",
+         "text": "Return to the basalt outcrop."
+        }
+       ]
+      },
+      "command": "insert_block",
+      "section": 4
+     },
+     {
+      "command": "edit_notebook",
+      "edit": "toggle_tag",
+      "id": 4,
+      "tag": "Field observations"
+     }
+    ],
+    "conflict": false,
+    "id": {
+     "actor": 2,
+     "counter": 1
+    },
+    "proposer": 2,
+    "proposer_is_agent": true,
+    "proposer_name": "agent",
+    "rationale": "compatibility fixture",
+    "reason": null,
+    "resolved_by": 1,
+    "state": "accepted",
+    "timestamp": 1797013556786,
+    "transaction": {
+     "actor": 1,
+     "counter": 7
+    }
+   }
+  ]
+ },
+ "notebook": {
+  "sections": [
+   {
+    "id": 0,
+    "pages": [
+     {
+      "id": 1,
+      "title": "Untitled"
+     }
+    ],
+    "title": "General"
+   },
+   {
+    "id": 2,
+    "pages": [
+     {
+      "id": 3,
+      "title": "First survey"
+     },
+     {
+      "id": 4,
+      "tags": [
+       "Field observations"
+      ],
+      "title": "Second survey"
+     }
+    ],
+    "title": "Field work"
+   }
+  ]
+ },
+ "sections": [
+  {
+   "blocks": [],
+   "section": 1
+  },
+  {
+   "blocks": [],
+   "section": 3
+  },
+  {
+   "blocks": [
+    [
+     {
+      "actor": 1,
+      "counter": 5
+     },
+     {
+      "block": "paragraph",
+      "content": [
+       {
+        "inline": "run",
+        "text": "Return to the basalt outcrop."
+       }
+      ]
+     }
+    ]
+   ],
+   "section": 4
+  }
+ ]
+}

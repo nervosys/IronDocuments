@@ -1,0 +1,4 @@
+# Fixtures and their inputs are byte-exact: a CRLF checkout would break the
+# PDF's xref offsets and change what the generator writes.
+*.adf binary
+inputs/** -text

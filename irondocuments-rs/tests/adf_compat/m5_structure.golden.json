@@ -1,0 +1,396 @@
+{
+ "sheet": {
+  "sheets": [
+   {
+    "cells": [
+     {
+      "column": 1,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "Label"
+      }
+     },
+     {
+      "column": 2,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "Value"
+      }
+     },
+     {
+      "column": 1,
+      "row": 3,
+      "value": {
+       "type": "text",
+       "value": "Formula"
+      }
+     },
+     {
+      "column": 2,
+      "formula": "1+2",
+      "row": 3,
+      "value": {
+       "type": "number",
+       "value": 3.0
+      }
+     },
+     {
+      "column": 1,
+      "row": 4,
+      "value": {
+       "type": "text",
+       "value": "Merged across"
+      }
+     },
+     {
+      "column": 1,
+      "row": 5,
+      "value": {
+       "type": "text",
+       "value": "Date"
+      }
+     },
+     {
+      "column": 2,
+      "number_format": "yyyy\\-mm\\-dd",
+      "row": 5,
+      "value": {
+       "type": "number",
+       "value": 45351.0
+      }
+     },
+     {
+      "column": 1,
+      "row": 6,
+      "value": {
+       "type": "text",
+       "value": "Currency"
+      }
+     },
+     {
+      "column": 2,
+      "number_format": "\"$\"#,##0.00",
+      "row": 6,
+      "value": {
+       "type": "number",
+       "value": 1234.5
+      }
+     },
+     {
+      "column": 1,
+      "row": 7,
+      "value": {
+       "type": "text",
+       "value": "Percent"
+      }
+     },
+     {
+      "column": 2,
+      "number_format": "0.0%",
+      "row": 7,
+      "value": {
+       "type": "number",
+       "value": 0.075
+      }
+     },
+     {
+      "column": 1,
+      "row": 8,
+      "value": {
+       "type": "text",
+       "value": "Scientific"
+      }
+     },
+     {
+      "column": 2,
+      "row": 8,
+      "value": {
+       "type": "number",
+       "value": 12345678.0
+      }
+     },
+     {
+      "column": 1,
+      "row": 9,
+      "value": {
+       "type": "text",
+       "value": "Two lines"
+      }
+     },
+     {
+      "column": 2,
+      "row": 9,
+      "value": {
+       "type": "text",
+       "value": "first\r\nsecond"
+      }
+     },
+     {
+      "column": 1,
+      "row": 10,
+      "value": {
+       "type": "text",
+       "value": "Error"
+      }
+     },
+     {
+      "column": 2,
+      "formula": "1/0",
+      "row": 10,
+      "value": {
+       "type": "error",
+       "value": "div0"
+      }
+     },
+     {
+      "column": 1,
+      "row": 11,
+      "value": {
+       "type": "text",
+       "value": "Boolean"
+      }
+     },
+     {
+      "column": 2,
+      "formula": "TRUE",
+      "row": 11,
+      "value": {
+       "type": "bool",
+       "value": true
+      }
+     },
+     {
+      "column": 1,
+      "row": 12,
+      "value": {
+       "type": "text",
+       "value": "Link"
+      }
+     },
+     {
+      "column": 2,
+      "href": "https://example.invalid/cell",
+      "row": 12,
+      "value": {
+       "type": "text",
+       "value": "the link"
+      }
+     }
+    ],
+    "column_widths": [
+     0.0,
+     0.0,
+     10.42578125
+    ],
+    "merges": [
+     {
+      "first_column": 1,
+      "first_row": 4,
+      "last_column": 2,
+      "last_row": 4
+     }
+    ],
+    "name": "Cells"
+   }
+  ]
+ },
+ "workbook": {
+  "sheets": [
+   {
+    "cells": [
+     {
+      "column": 1,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "Label"
+      }
+     },
+     {
+      "column": 2,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "Value"
+      }
+     },
+     {
+      "column": 1,
+      "row": 3,
+      "value": {
+       "type": "text",
+       "value": "Formula"
+      }
+     },
+     {
+      "column": 2,
+      "formula": "1+2",
+      "row": 3,
+      "value": {
+       "type": "number",
+       "value": 3.0
+      }
+     },
+     {
+      "column": 1,
+      "row": 4,
+      "value": {
+       "type": "text",
+       "value": "Merged across"
+      }
+     },
+     {
+      "column": 1,
+      "row": 5,
+      "value": {
+       "type": "text",
+       "value": "Date"
+      }
+     },
+     {
+      "column": 2,
+      "number_format": "yyyy\\-mm\\-dd",
+      "row": 5,
+      "value": {
+       "type": "number",
+       "value": 45351.0
+      }
+     },
+     {
+      "column": 1,
+      "row": 6,
+      "value": {
+       "type": "text",
+       "value": "Currency"
+      }
+     },
+     {
+      "column": 2,
+      "number_format": "\"$\"#,##0.00",
+      "row": 6,
+      "value": {
+       "type": "number",
+       "value": 1234.5
+      }
+     },
+     {
+      "column": 1,
+      "row": 7,
+      "value": {
+       "type": "text",
+       "value": "Percent"
+      }
+     },
+     {
+      "column": 2,
+      "number_format": "0.0%",
+      "row": 7,
+      "value": {
+       "type": "number",
+       "value": 0.075
+      }
+     },
+     {
+      "column": 1,
+      "row": 8,
+      "value": {
+       "type": "text",
+       "value": "Scientific"
+      }
+     },
+     {
+      "column": 2,
+      "row": 8,
+      "value": {
+       "type": "number",
+       "value": 12345678.0
+      }
+     },
+     {
+      "column": 1,
+      "row": 9,
+      "value": {
+       "type": "text",
+       "value": "Two lines"
+      }
+     },
+     {
+      "column": 2,
+      "row": 9,
+      "value": {
+       "type": "text",
+       "value": "first\r\nsecond"
+      }
+     },
+     {
+      "column": 1,
+      "row": 10,
+      "value": {
+       "type": "text",
+       "value": "Error"
+      }
+     },
+     {
+      "column": 2,
+      "formula": "1/0",
+      "row": 10,
+      "value": {
+       "type": "error",
+       "value": "div0"
+      }
+     },
+     {
+      "column": 1,
+      "row": 11,
+      "value": {
+       "type": "text",
+       "value": "Boolean"
+      }
+     },
+     {
+      "column": 2,
+      "formula": "TRUE",
+      "row": 11,
+      "value": {
+       "type": "bool",
+       "value": true
+      }
+     },
+     {
+      "column": 1,
+      "row": 12,
+      "value": {
+       "type": "text",
+       "value": "Link"
+      }
+     },
+     {
+      "column": 2,
+      "href": "https://example.invalid/cell",
+      "row": 12,
+      "value": {
+       "type": "text",
+       "value": "the link"
+      }
+     }
+    ],
+    "column_widths": [
+     0.0,
+     0.0,
+     10.42578125
+    ],
+    "merges": [
+     {
+      "first_column": 1,
+      "first_row": 4,
+      "last_column": 2,
+      "last_row": 4
+     }
+    ],
+    "name": "Cells"
+   }
+  ]
+ }
+}

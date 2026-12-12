@@ -1,0 +1,642 @@
+{
+ "sheet": {
+  "sheets": [
+   {
+    "cells": [
+     {
+      "column": 0,
+      "row": 0,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "auto",
+        "pattern": 0
+       },
+       "font": {
+        "bold": true,
+        "color": "auto",
+        "italic": false,
+        "name": "Calibri",
+        "script": "baseline",
+        "size": 1100,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "bold"
+      }
+     },
+     {
+      "column": 1,
+      "row": 0,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "#0000FF",
+         "style": "thin"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "#FFFF00",
+        "pattern": 1
+       },
+       "font": {
+        "bold": false,
+        "color": "#FF0000",
+        "italic": true,
+        "name": "Arial",
+        "script": "baseline",
+        "size": 1200,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "styled"
+      }
+     },
+     {
+      "column": 2,
+      "row": 0,
+      "style": {
+       "align": {
+        "horizontal": "right",
+        "indent": 2,
+        "rotation": 0,
+        "vertical": "center",
+        "wrap": true
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "auto",
+        "pattern": 0
+       },
+       "font": {
+        "bold": false,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "number",
+       "value": 12.5
+      }
+     },
+     {
+      "column": 3,
+      "number_format": "0.00",
+      "row": 0,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "#FFFF00",
+        "pattern": 1
+       },
+       "font": {
+        "bold": false,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "number",
+       "value": 2.0
+      }
+     },
+     {
+      "column": 4,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "plain"
+      }
+     },
+     {
+      "column": 0,
+      "row": 30,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "#FFEE88",
+        "pattern": 1
+       },
+       "font": {
+        "bold": true,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "Edited in minor 15"
+      }
+     },
+     {
+      "column": 1,
+      "row": 30,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "#FFEE88",
+        "pattern": 1
+       },
+       "font": {
+        "bold": true,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "empty"
+      }
+     }
+    ],
+    "name": "Sheet1",
+    "row_heights": [
+     15.0
+    ]
+   }
+  ]
+ },
+ "workbook": {
+  "sheets": [
+   {
+    "cells": [
+     {
+      "column": 0,
+      "row": 0,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "auto",
+        "pattern": 0
+       },
+       "font": {
+        "bold": true,
+        "color": "auto",
+        "italic": false,
+        "name": "Calibri",
+        "script": "baseline",
+        "size": 1100,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "bold"
+      }
+     },
+     {
+      "column": 1,
+      "row": 0,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "#0000FF",
+         "style": "thin"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "#FFFF00",
+        "pattern": 1
+       },
+       "font": {
+        "bold": false,
+        "color": "#FF0000",
+        "italic": true,
+        "name": "Arial",
+        "script": "baseline",
+        "size": 1200,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "styled"
+      }
+     },
+     {
+      "column": 2,
+      "row": 0,
+      "style": {
+       "align": {
+        "horizontal": "right",
+        "indent": 2,
+        "rotation": 0,
+        "vertical": "center",
+        "wrap": true
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "auto",
+        "pattern": 0
+       },
+       "font": {
+        "bold": false,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "number",
+       "value": 12.5
+      }
+     },
+     {
+      "column": 3,
+      "number_format": "0.00",
+      "row": 0,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "#FFFF00",
+        "pattern": 1
+       },
+       "font": {
+        "bold": false,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "number",
+       "value": 2.0
+      }
+     },
+     {
+      "column": 4,
+      "row": 0,
+      "value": {
+       "type": "text",
+       "value": "plain"
+      }
+     },
+     {
+      "column": 0,
+      "row": 30,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "#FFEE88",
+        "pattern": 1
+       },
+       "font": {
+        "bold": true,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "text",
+       "value": "Edited in minor 15"
+      }
+     },
+     {
+      "column": 1,
+      "row": 30,
+      "style": {
+       "align": {
+        "horizontal": "general",
+        "indent": 0,
+        "rotation": 0,
+        "vertical": "bottom",
+        "wrap": false
+       },
+       "border": {
+        "bottom": {
+         "color": "auto",
+         "style": "none"
+        },
+        "left": {
+         "color": "auto",
+         "style": "none"
+        },
+        "right": {
+         "color": "auto",
+         "style": "none"
+        },
+        "top": {
+         "color": "auto",
+         "style": "none"
+        }
+       },
+       "fill": {
+        "bg": "auto",
+        "fg": "#FFEE88",
+        "pattern": 1
+       },
+       "font": {
+        "bold": true,
+        "color": "auto",
+        "italic": false,
+        "name": null,
+        "script": "baseline",
+        "size": 0,
+        "strike": false,
+        "underline": "none"
+       }
+      },
+      "value": {
+       "type": "empty"
+      }
+     }
+    ],
+    "name": "Sheet1",
+    "row_heights": [
+     15.0
+    ]
+   }
+  ]
+ }
+}

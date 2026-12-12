@@ -1,0 +1,122 @@
+{
+ "cli:proposals": {
+  "proposals": [
+   {
+    "base_revision": {
+     "fingerprint": [
+      253,
+      163,
+      87,
+      11,
+      90,
+      223,
+      220,
+      82,
+      214,
+      96,
+      251,
+      18,
+      61,
+      136,
+      48,
+      0,
+      184,
+      131,
+      80,
+      209,
+      165,
+      128,
+      138,
+      155,
+      161,
+      150,
+      203,
+      190,
+      239,
+      117,
+      51,
+      153
+     ],
+     "head": {
+      "actor": 1,
+      "counter": 1
+     },
+     "schema": 3
+    },
+    "commands": [
+     {
+      "annotation": {
+       "bounds": [
+        0.1,
+        0.8,
+        0.6,
+        0.86
+       ],
+       "kind": "highlight",
+       "page": 1
+      },
+      "command": "set_pdf_annotation"
+     },
+     {
+      "annotation": {
+       "anchor": [
+        0.5,
+        0.5
+       ],
+       "kind": "note",
+       "page": 1,
+       "text": "Noted in minor 20."
+      },
+      "command": "set_pdf_annotation"
+     }
+    ],
+    "conflict": false,
+    "id": {
+     "actor": 2,
+     "counter": 2
+    },
+    "proposer": 2,
+    "proposer_is_agent": true,
+    "proposer_name": "agent",
+    "rationale": "compatibility fixture",
+    "reason": null,
+    "resolved_by": 1,
+    "state": "accepted",
+    "timestamp": 1797013558860,
+    "transaction": {
+     "actor": 1,
+     "counter": 5
+    }
+   }
+  ]
+ },
+ "pdf_annotations": [
+  {
+   "bounds": [
+    0.1,
+    0.8,
+    0.6,
+    0.86
+   ],
+   "id": {
+    "actor": 1,
+    "counter": 3
+   },
+   "kind": "highlight",
+   "page": 1
+  },
+  {
+   "anchor": [
+    0.5,
+    0.5
+   ],
+   "id": {
+    "actor": 1,
+    "counter": 4
+   },
+   "kind": "note",
+   "page": 1,
+   "text": "Noted in minor 20."
+  }
+ ]
+}

@@ -1,0 +1,144 @@
+{
+ "blocks": [
+  [
+   {
+    "actor": 1,
+    "counter": 1
+   },
+   {
+    "block": "heading",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Compatibility fixture"
+     }
+    ],
+    "level": 1
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 2
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "First paragraph."
+     }
+    ]
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 3
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Second paragraph, to be replaced."
+     }
+    ]
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 4
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Third paragraph, to be deleted."
+     }
+    ]
+   }
+  ]
+ ],
+ "cli:proposals": {
+  "proposals": [
+   {
+    "base_revision": {
+     "fingerprint": [
+      194,
+      108,
+      231,
+      6,
+      242,
+      196,
+      232,
+      162,
+      98,
+      62,
+      202,
+      229,
+      199,
+      146,
+      130,
+      243,
+      132,
+      20,
+      171,
+      113,
+      252,
+      166,
+      0,
+      78,
+      208,
+      171,
+      14,
+      83,
+      122,
+      155,
+      238,
+      175
+     ],
+     "head": {
+      "actor": 1,
+      "counter": 4
+     },
+     "schema": 3
+    },
+    "commands": [
+     {
+      "after": {
+       "actor": 1,
+       "counter": 2
+      },
+      "block": {
+       "block": "paragraph",
+       "content": [
+        {
+         "inline": "run",
+         "text": "Proposed in minor 11."
+        }
+       ]
+      },
+      "command": "insert_block"
+     }
+    ],
+    "conflict": false,
+    "id": {
+     "actor": 2,
+     "counter": 5
+    },
+    "proposer": 2,
+    "proposer_is_agent": true,
+    "proposer_name": "agent",
+    "rationale": "compatibility fixture",
+    "reason": null,
+    "resolved_by": null,
+    "state": "pending",
+    "timestamp": 1797012130625,
+    "transaction": null
+   }
+  ]
+ }
+}

@@ -361,11 +361,19 @@ pub fn list(log: &OpLog) -> Vec<CommentThread> {
     }
 
     // Mark open threads anchored to a tombstoned block as Orphaned while
-    // preserving their full history.
+    // preserving their full history. A thread on a list item, table row or
+    // cell is orphaned when that child goes, or a row or block holding it.
+    let gone = |node: OpId| {
+        if log.is_child(node) {
+            !log.child_is_live(node) || deleted.contains(&log.owning_block(node))
+        } else {
+            deleted.contains(&node)
+        }
+    };
     for thread in threads.values_mut() {
         if thread.status == ThreadStatus::Open
             && let CommentAnchor::Block { node, .. } = &thread.anchor
-            && deleted.contains(node)
+            && gone(*node)
         {
             thread.status = ThreadStatus::Orphaned;
         }

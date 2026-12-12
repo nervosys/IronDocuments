@@ -1003,7 +1003,7 @@ impl OpLog {
     /// to its top-level block, which the caller checks.
     pub fn child_is_live(&self, id: OpId) -> bool {
         let deleted = self.deleted();
-        let mut node = id;
+        let mut node = self.canonical_child(id);
         while self.is_child(node) {
             if deleted.contains(&node) {
                 return false;
@@ -1088,10 +1088,66 @@ impl OpLog {
         Some((*parent, self.item_content(item, &view)?))
     }
 
-    /// The item a node id names: itself, or the item a duplicate promotion
-    /// insert duplicates.
-    pub fn canonical_item(&self, item: OpId) -> OpId {
-        canonical(&self.item_aliases(), item)
+    /// The child node an id names: itself, or the item, row or cell a
+    /// duplicate promotion insert duplicates. Any other id names itself.
+    pub fn canonical_child(&self, node: OpId) -> OpId {
+        canonical(&self.item_aliases(), node)
+    }
+
+    /// Where a child node sits now: what kind it is, the top-level block it
+    /// belongs to, and its position among its live siblings (a cell's as row
+    /// and column). The position is `None` when it or a node above it is
+    /// deleted. `None` when `node` is not a child node.
+    pub fn child_place(&self, node: OpId) -> Option<ChildPlace> {
+        let node = self.canonical_child(node);
+        let parent = self.child_parent(node)?;
+        let live = |siblings: &[OpId]| siblings.iter().position(|id| *id == node);
+        let (kind, position) = match &self.ops[&node].change {
+            Change::InsertItem { .. } => {
+                let items = self.list_items(parent).unwrap_or_default();
+                let ids: Vec<OpId> = items.into_iter().map(|(id, _)| id).collect();
+                (ChildKind::ListItem, live(&ids).map(|index| (index, None)))
+            }
+            Change::InsertRow { .. } => {
+                let rows = self.table_rows(parent).unwrap_or_default();
+                let ids: Vec<OpId> = rows.into_iter().map(|(id, _)| id).collect();
+                (ChildKind::TableRow, live(&ids).map(|index| (index, None)))
+            }
+            _ => {
+                let table = self.owning_block(parent);
+                let rows = self.table_rows(table).unwrap_or_default();
+                let position = rows.iter().enumerate().find_map(|(row, (id, cells))| {
+                    (*id == parent)
+                        .then(|| cells.iter().position(|(cell, _)| *cell == node))
+                        .flatten()
+                        .map(|column| (row, Some(column)))
+                });
+                (ChildKind::TableCell, position)
+            }
+        };
+        let position = position.filter(|_| self.child_is_live(node));
+        let base = |id: OpId| match self.ops.get(&id).map(|op| &op.change) {
+            Some(
+                Change::InsertItem { base, .. }
+                | Change::InsertRow { base, .. }
+                | Change::InsertCell { base, .. },
+            ) => base.map(|base| base as usize),
+            _ => None,
+        };
+        let promoted_at = match kind {
+            ChildKind::TableCell => base(parent)
+                .zip(base(node))
+                .map(|(row, column)| (row, Some(column))),
+            _ => base(node).map(|index| (index, None)),
+        };
+        Some(ChildPlace {
+            node,
+            kind,
+            block: self.owning_block(node),
+            index: position.map(|(index, _)| index),
+            column: position.and_then(|(_, column)| column),
+            promoted_at,
+        })
     }
 
     /// Who last changed a node, and when.
@@ -2679,6 +2735,43 @@ pub fn section_of_parent(parent: OpId) -> Option<u32> {
 /// A promoted table row: its node id, and its live cells with theirs.
 pub type TableRow = (OpId, Vec<(OpId, Cell)>);
 
+/// What kind of child node a node is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChildKind {
+    ListItem,
+    TableRow,
+    TableCell,
+}
+
+impl ChildKind {
+    /// The kind's name, as reports give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ListItem => "list_item",
+            Self::TableRow => "table_row",
+            Self::TableCell => "table_cell",
+        }
+    }
+}
+
+/// Where a child node sits; see [`OpLog::child_place`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildPlace {
+    /// The node, its duplicate promotions resolved.
+    pub node: OpId,
+    pub kind: ChildKind,
+    /// The top-level list or table it belongs to.
+    pub block: OpId,
+    /// Its position among its live siblings: an item's or row's index, a
+    /// cell's row. `None` when it or a node above it is deleted.
+    pub index: Option<usize>,
+    /// A live cell's column.
+    pub column: Option<usize>,
+    /// Where it was when its block was promoted, as `(index, column)`; `None`
+    /// for a child added since.
+    pub promoted_at: Option<(usize, Option<usize>)>,
+}
+
 /// What [`OpLog::view`] computes once for a materialization.
 struct View<'a> {
     /// The greatest replace of each node, keyed by the item a duplicate
@@ -3227,7 +3320,7 @@ mod tests {
         assert_eq!(text(&one), "A b C");
         assert_eq!(text(&two), text(&one));
         // The right replica's item is a duplicate; it answers for the left's.
-        let named = one.canonical_item(right_item);
+        let named = one.canonical_child(right_item);
         assert!(named < right_item);
         assert_eq!(one.list_item(right_item).unwrap().1.blocks.len(), 1);
         // Deleting through the duplicate deletes the item.

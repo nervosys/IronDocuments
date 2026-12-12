@@ -137,8 +137,11 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       edit to them, so edits to different cells merge, even in one row, and
       concurrent row inserts both survive; `set_table_attributes` sets the
       caption, header rows and column widths (`tests/table_cell_nodes.rs`).
-      Promoted blocks are never demoted. Remaining: citations, comment anchors
-      and reader selection naming an item or a cell; quotes and frames.
+      Promoted blocks are never demoted.
+      *Partial (2026-12-11, child citations):* editor state lists promoted
+      children's ids; `verify --node`, `evidence` and comment anchors take an
+      item, row or cell id (`tests/child_citations.rs`). Remaining: the reader's
+      selection naming an item or a cell; quotes and frames.
 - [ ] Reordering and row/column insertion keep references to existing objects.
 - [x] Scope ids to document lineage so copies cannot verify each other's citations.
       *Met (2026-12-09):* `AdfDoc::doc_id_hex()`, `Editor::doc_id()`, and `Session::doc_id()`

@@ -136,6 +136,9 @@ As built, beyond the proposal:
 - A whole-block replacement written by an older build over a promoted block
   is reported as a conflict rather than ignored silently (#53).
 
-Remaining: citations, comment anchors and the reader's selection still name
-the whole list or table, not an item or cell; quotes and frames (phase 3) wait
-for a use; compatibility fixtures for minors 22 and 23 follow #45.
+- Citations (`verify --node`, `evidence`) and comment anchors take an item,
+  row or cell id, which the editor state lists under `children`.
+
+Remaining: the reader's selection still names the whole list or table, not an
+item or cell; quotes and frames (phase 3) wait for a use; compatibility
+fixtures for minors 22 and 23 follow #45.

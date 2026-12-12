@@ -402,6 +402,22 @@ impl<'a> NodeVerifier<'a> {
 
     /// The answer for quotation `text` of `node`, as [`verify_node`] gives it.
     pub fn verify(&mut self, text: &str, node: crate::id::NodeId) -> Result<Value, PdfError> {
+        if let Some(child) = self.child(node) {
+            let digest = |value: &str| crate::adf::provenance::Provenance::hash_text(value.trim());
+            let mut answer = child.report();
+            answer["status"] = json!(match &child.text {
+                None => "deleted",
+                Some(now) if digest(now) == digest(text) => "matched",
+                Some(_) => "drifted",
+            });
+            if child.text.is_none() {
+                answer["detail"] = json!(format!(
+                    "the {} or a node holding it has been deleted; it can be restored",
+                    child.noun()
+                ));
+            }
+            return Ok(answer);
+        }
         // The node's section is the parent its insert hangs under. Positions below
         // are within that section.
         let parent = self.log.parent_of(node);
@@ -484,6 +500,43 @@ impl<'a> NodeVerifier<'a> {
         }))
     }
 
+    /// What a citation of a list item, table row or table cell needs: where
+    /// it sits, its text now (`None` when it, a node above it or its block is
+    /// deleted), and its text when its block was promoted. `None` when `node`
+    /// is not a child node.
+    fn child(&mut self, node: crate::id::NodeId) -> Option<ChildAnswer> {
+        let place = self.log.child_place(node)?;
+        let parent = self.log.parent_of(place.block);
+        let log = &self.log;
+        let current_block = parent.and_then(|parent| {
+            self.live
+                .entry(parent)
+                .or_insert_with(|| log.materialize_with_ids(parent))
+                .iter()
+                .position(|(id, _)| *id == place.block)
+        });
+        let text_of = |block: &doc::Block| {
+            let mut out = String::new();
+            doc::block_text_into(block, &mut out);
+            out.trim().to_string()
+        };
+        let text = current_block
+            .and(place.index)
+            .and_then(|_| self.log.child_block(place.node))
+            .map(|(_, block)| text_of(&block));
+        let promoted = self
+            .log
+            .promoted_child_block(place.node)
+            .map(|(_, block)| text_of(&block));
+        Some(ChildAnswer {
+            place,
+            section: parent.and_then(crate::adf::oplog::section_of_parent),
+            current_block,
+            text,
+            promoted,
+        })
+    }
+
     /// The document lineage ID (`doc_id`) as 32-character lowercase hex.
     pub fn doc_id(&self) -> String {
         self.adf.doc_id_hex()
@@ -511,6 +564,40 @@ impl<'a> NodeVerifier<'a> {
     /// and last-editor attribution for `node`, preserving original import
     /// evidence even if `node` was edited or deleted.
     pub fn evidence(&mut self, node: crate::id::NodeId) -> Result<Value, PdfError> {
+        if let Some(child) = self.child(node) {
+            let mut answer = child.report();
+            answer["doc_id"] = json!(self.adf.doc_id_hex());
+            answer["status"] = json!(if child.text.is_some() {
+                "live"
+            } else {
+                "deleted"
+            });
+            answer["current_text"] = json!(child.text);
+            answer["attribution"] = json!(self.log.attribution(child.place.node).map(
+                |(actor, timestamp)| {
+                    json!({
+                        "author_id": actor.id,
+                        "author_name": actor.name,
+                        "by_agent": actor.is_agent,
+                        "timestamp": timestamp,
+                    })
+                }
+            ));
+            answer["edit_ops"] = json!(
+                self.log
+                    .ops()
+                    .filter(|op| match &op.change {
+                        crate::adf::oplog::Change::Replace { target, .. }
+                        | crate::adf::oplog::Change::Delete { target }
+                        | crate::adf::oplog::Change::Restore { target } => {
+                            self.log.canonical_child(*target) == child.place.node
+                        }
+                        _ => false,
+                    })
+                    .count()
+            );
+            return Ok(answer);
+        }
         let parent = self.log.parent_of(node);
         let section = parent.and_then(crate::adf::oplog::section_of_parent);
         let home = section.unwrap_or(0);
@@ -623,6 +710,70 @@ impl<'a> NodeVerifier<'a> {
             "attribution": attribution,
             "edit_ops": edit_ops,
         }))
+    }
+}
+
+/// A list item, table row or table cell, as [`NodeVerifier`] answers for it.
+struct ChildAnswer {
+    place: crate::adf::oplog::ChildPlace,
+    section: Option<u32>,
+    /// The position of its top-level block in its section, when that is live.
+    current_block: Option<usize>,
+    text: Option<String>,
+    /// Its text when its block was promoted; `None` if it was added later.
+    promoted: Option<String>,
+}
+
+impl ChildAnswer {
+    fn noun(&self) -> &'static str {
+        match self.place.kind {
+            crate::adf::oplog::ChildKind::ListItem => "list item",
+            crate::adf::oplog::ChildKind::TableRow => "table row",
+            crate::adf::oplog::ChildKind::TableCell => "table cell",
+        }
+    }
+
+    /// The fields every answer for a child node carries. Import provenance is
+    /// recorded per top-level block, so a child reports its block's position
+    /// and whether it has changed since its block was promoted, the first
+    /// time anything addressed it.
+    fn report(&self) -> Value {
+        let named = |id: crate::id::NodeId| json!({ "counter": id.counter, "actor": id.actor });
+        let (row, column) = match self.place.kind {
+            crate::adf::oplog::ChildKind::TableCell => (self.place.index, self.place.column),
+            crate::adf::oplog::ChildKind::TableRow => (self.place.index, None),
+            crate::adf::oplog::ChildKind::ListItem => (None, None),
+        };
+        let mut within =
+            json!({ "block": named(self.place.block), "kind": self.place.kind.name() });
+        match self.place.kind {
+            crate::adf::oplog::ChildKind::ListItem => within["item"] = json!(self.place.index),
+            _ => {
+                within["row"] = json!(row);
+                if self.place.kind == crate::adf::oplog::ChildKind::TableCell {
+                    within["column"] = json!(column);
+                }
+            }
+        }
+        json!({
+            "node": named(self.place.node),
+            "section": self.section,
+            "current_block": self.current_block,
+            "within": within,
+            "moved": match (self.place.promoted_at, self.place.index) {
+                (Some(then), Some(index)) => then != (index, self.place.column),
+                _ => false,
+            },
+            "provenance": {
+                "detail": "import provenance is recorded per top-level block; see within.block",
+                "promoted_text": self.promoted,
+                "edited_since_promotion": match (&self.promoted, &self.text) {
+                    (Some(then), Some(now)) => Some(then != now),
+                    (None, Some(_)) => None,
+                    (_, None) => Some(true),
+                },
+            },
+        })
     }
 }
 

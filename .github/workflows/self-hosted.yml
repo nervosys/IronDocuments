@@ -1,0 +1,168 @@
+name: self-hosted
+
+# The hosted gates, on a runner this project provides.
+#
+# `ci.yml` and `rust.yml` run on GitHub-hosted runners. When the repository
+# went private on 2026-12-11 those started consuming paid minutes, and an
+# account billing block then refused every job before it started. A
+# self-hosted runner consumes no minutes, so this workflow keeps a gate
+# running through that, and stays as the check that survives if billing
+# lapses again. It runs the same commands as the hosted jobs, minus their
+# Node version matrix (the machine's one Node), the Codecov upload, and
+# rust.yml's `cargo build --release`, which compiles everything a second time
+# in another profile and checks nothing the tests have not.
+#
+# The runner is `irondocuments-win-x64` in C:\actions-runner-irondocuments,
+# registered to this repository only, beside IronCrypto's own runner on the
+# same machine. `runs-on` names its `irondocuments` label so a job can never
+# land on IronCrypto's runner, which belongs to another repository anyway.
+
+# `pull_request` is safe only while the repository is private: a pull request
+# runs its author's code on the machine hosting the runner, and in a private
+# repository only collaborators can open one. If the repository is made public
+# again, remove this trigger (see IronCrypto's self-hosted.yml for why) and set
+# outside contributors' workflows to require approval.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  # One machine. A newer push to the same branch supersedes a queued run; the
+  # in-progress one is left alone, since a half-killed cargo build leaves state
+  # the next run has to clean up.
+  group: self-hosted-${{ github.ref }}
+  cancel-in-progress: false
+
+# Read-only: no job here writes to the repository. Actions are pinned to
+# commit SHAs, which their owners cannot move the way they can a tag.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: full check (self-hosted)
+    runs-on: [self-hosted, irondocuments]
+    # Every run builds from cold: build output goes to the job's temp folder,
+    # which is cleaned after the job (see the first steps below).
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # This machine persists between runs; leave no token in .git/config.
+          persist-credentials: false
+
+      # On Windows the first bash.exe on the machine PATH is the WSL launcher,
+      # which exits 1 with no distribution installed. Git Bash lives in
+      # Git\bin, which the machine PATH does not carry.
+      - name: Put Git Bash ahead of WSL on PATH
+        shell: pwsh
+        run: |
+          $git = (Get-Command git -ErrorAction Stop).Source
+          $root = $git
+          while ($root -and (Split-Path -Leaf $root) -ne 'Git') {
+            $root = Split-Path -Parent $root
+          }
+          if (-not $root) { throw "could not find the Git install root from $git" }
+          $bin = Join-Path $root 'bin'
+          if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "no bash.exe in $bin" }
+          Write-Host "using $bin"
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # Set from a step because the `runner` context is not available in a
+      # job-level `env` block; GitHub rejects the whole file if it is used
+      # there. Values written to GITHUB_ENV apply to every later step.
+      #
+      # CARGO_TARGET_DIR is kept out of the checkout and out of the
+      # developer's own target directory: two cargo processes sharing one
+      # target directory block on its lock, and this machine's disk is nearly
+      # full, so build output must be cleaned with the job, not accumulate.
+      #
+      # TMP/TEMP: rustdoc writes an args file to %TEMP%, and on this host the
+      # runner account's profile temp has denied it before (IronCrypto's
+      # doctests failed with "failed to create args file: Access is denied").
+      - name: Keep build output and temp files in the job's temp folder
+        shell: pwsh
+        run: |
+          "CARGO_TARGET_DIR=$env:RUNNER_TEMP\irondocuments-target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # A self-hosted runner keeps whatever was installed last, so this reports
+      # rather than installs: a toolchain that drifted should show in the log.
+      - name: Report the toolchain
+        shell: bash
+        run: |
+          rustc --version
+          cargo --version
+          cargo audit --version
+          rustup target list --installed | grep -x wasm32-unknown-unknown
+          node --version
+          npm --version
+          df -h "$RUNNER_TEMP" | tail -1
+
+      # --- Rust: the same steps as rust.yml ---------------------------------
+
+      - name: Formatting
+        shell: bash
+        working-directory: irondocuments-rs
+        run: cargo fmt --check
+
+      # The two ignores are triaged in rust.yml; keep the lists identical.
+      - name: Dependency audit
+        shell: bash
+        working-directory: irondocuments-rs
+        run: >
+          cargo audit
+          --ignore RUSTSEC-2026-0194
+          --ignore RUSTSEC-2026-0195
+
+      - name: Clippy (default features)
+        shell: bash
+        working-directory: irondocuments-rs
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Clippy (ocr feature)
+        shell: bash
+        working-directory: irondocuments-rs
+        run: cargo clippy --features ocr --all-targets -- -D warnings
+
+      - name: Test (default features)
+        shell: bash
+        working-directory: irondocuments-rs
+        run: cargo test
+
+      - name: Test (ocr feature)
+        shell: bash
+        working-directory: irondocuments-rs
+        run: cargo test --features ocr
+
+      - name: Check WASM target
+        shell: bash
+        working-directory: irondocuments-rs
+        run: cargo check --target wasm32-unknown-unknown --features wasm --no-default-features
+
+      # --- Node: the same steps as ci.yml's test job ------------------------
+
+      - name: npm ci
+        shell: bash
+        run: npm ci
+
+      - name: Audit production dependencies
+        shell: bash
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Lint
+        shell: bash
+        run: npm run lint
+
+      - name: Type check
+        shell: bash
+        run: npm run typecheck
+
+      - name: Tests
+        shell: bash
+        run: npm run test:coverage

@@ -47,6 +47,12 @@ pub fn register(registry: &mut OntologyRegistry) {
     ));
 }
 
+/// Versioned cross-shell runtime interface shared across Desktop, Web (WASM),
+/// Android (JNI), iOS (C ABI), and Expo Go mobile shells.
+pub const RUNTIME_API_VERSION: &str = "1.0";
+/// Numeric schema generation for the cross-shell runtime interface.
+pub const RUNTIME_API_SCHEMA: u32 = 1;
+
 /// A machine-readable description of what the app can be asked to do.
 ///
 /// Dewey's registry describes the *widgets*; this describes the *operations*,
@@ -55,6 +61,8 @@ pub fn register(registry: &mut OntologyRegistry) {
 pub fn capabilities() -> serde_json::Value {
     serde_json::json!({
         "application": "irondoc-reader",
+        "runtime_api_version": RUNTIME_API_VERSION,
+        "runtime_api_schema": RUNTIME_API_SCHEMA,
         "reads": irondocuments::detect::Format::all()
             .iter()
             .map(|format| format.id())

@@ -25,7 +25,14 @@ use irondocuments::document::Document;
 /// Nothing may take longer than this on input this small. Generous by two
 /// orders of magnitude: the point is to catch a loop that does not terminate,
 /// not to measure performance.
-const BUDGET: Duration = Duration::from_secs(5);
+///
+/// Four times that in an unoptimized build, which is what `cargo test` and the
+/// CI gate run. There the 4 MB main part below takes about 4 s on its own
+/// (opening it, then chunking its 2 million characters, each linear in the
+/// input), so a loaded machine pushed it past 5 s: a timing failure, not the
+/// unbounded work this guards against. Work that does not terminate, or grows
+/// quadratically with a part of this size, still exceeds 20 s by far.
+const BUDGET: Duration = Duration::from_secs(if cfg!(debug_assertions) { 20 } else { 5 });
 
 /// A minimal PDF, a ZIP-shaped package, an RTF and the text formats, so the
 /// test has something to damage without any fixture present.

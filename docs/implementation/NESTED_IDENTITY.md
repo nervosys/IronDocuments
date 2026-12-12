@@ -1,18 +1,22 @@
 # Nested block identity: design note
 
-Status: **proposal, not approved** (2026-12-11). Nothing here is built. It
-answers the open 2a items "IDs on … nested blocks, tables" and 2b's "nested
-blocks inside tables and lists", which the 2026-12-05 decision held back until
-a failure was demonstrated. This note demonstrates one and proposes a fix.
+Status: **phases 0 to 2 built** (2026-12-11; #49 to #53). It answers the open
+2a items "IDs on … nested blocks, tables" and 2b's "nested blocks inside tables
+and lists", which the 2026-12-05 decision held back until a failure was
+demonstrated. This note demonstrated one and proposed the fix, which was
+approved with the answers under "Decisions" below. The protocol as built is in
+[TRANSACTION_PROTOCOL.md](TRANSACTION_PROTOCOL.md) ("List items", "Table rows
+and cells"); this note keeps the reasoning.
 
-## The gap, demonstrated
+## The gap, as it was
 
 A block's children have no node ids: table rows and cells, list items, the
 blocks inside a quote, and the blocks inside a slide frame. The op log only
 addresses top-level blocks (`Change::Insert` under a section parent), so any
 edit to a child is a `Replace` of the whole parent, decided last-writer-wins.
 
-Consequences, each checked by `tests/nested_identity_gap.rs`:
+Consequences, before phases 1 and 2 (`tests/nested_identity_gap.rs` now checks
+that the product path keeps both edits):
 
 1. **Concurrent edits to different cells of one table keep only one.** Two
    replicas each change a different cell; after merge the table carries one
@@ -110,13 +114,28 @@ Every phase reaches the library, CLI, MCP and reader together (agentic-first,
 no GUI-only operations). iOS cannot be built here, so phases that touch the
 iOS shell ship with that stated.
 
-## Open questions for review
+## Decisions (2026-12-11)
 
-1. Is phase 0 (per-replica actor ids) approved to start now, independently?
-2. Lists first, or tables first? Tables are where the demonstrated loss hurts
-   most; lists are the smaller proof.
-3. Should a promoted table ever be demoted (folded back to one node), for
-   example by compaction? Simplest answer: no.
-4. Should cells carry ids at all, or only rows with positional cells within a
-   row? Rows-only halves the node count but keeps cell edits in one row
-   conflicting.
+1. Phase 0 started on its own: replica actors `(replica << 2) | role`, with
+   replica 0 the old ids 1 and 2, persisted per device (#49 for the CLI and
+   MCP, #50 for the reader apps). Roles, not ids, decide authority.
+2. Lists first (#51, ADF minor 22), then tables (#52, minor 23).
+3. A promoted list or table is never demoted, compaction included.
+4. Rows and cells both carry ids, so edits to different cells in one row merge.
+
+As built, beyond the proposal:
+
+- The existing positional commands (`edit_list_item`, `edit_table_cell`,
+  `insert_table_row`, …) and a whole-block `replace_block` are lowered to child
+  edits by a longest-common-subsequence diff, so no client had to change.
+- Two replicas promoting one block independently name the same children:
+  promotion inserts carry their original position, and duplicates fold to the
+  lowest id (items and cells by position and content, rows by position).
+- A table's caption, header rows and column widths stay on the table, set by
+  `set_table_attributes`.
+- A whole-block replacement written by an older build over a promoted block
+  is reported as a conflict rather than ignored silently (#53).
+
+Remaining: citations, comment anchors and the reader's selection still name
+the whole list or table, not an item or cell; quotes and frames (phase 3) wait
+for a use; compatibility fixtures for minors 22 and 23 follow #45.

@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -544,7 +544,40 @@ fn write_http(stream: &mut TcpStream, status: &str, body: &Value) -> io::Result<
         payload.len()
     );
     stream.write_all(resp.as_bytes())?;
-    stream.flush()
+    stream.flush()?;
+    close_gracefully(stream);
+    Ok(())
+}
+
+/// End a `Connection: close` response so the client can read all of it.
+///
+/// A refusal is sent before the request's body is read -- no token, or a
+/// body over the limit -- and closing a socket with unread data in its
+/// receive buffer resets the connection instead of closing it (Windows does
+/// this every time). The reset discards whatever response the client has not
+/// read yet, so it saw "connection reset" where it was owed a `401`. Closing
+/// our side first and reading off what is still arriving lets the close be an
+/// orderly one. The reading is bounded in time and bytes: a client that keeps
+/// sending gets the reset after all.
+fn close_gracefully(stream: &mut TcpStream) {
+    const DRAIN_BYTES: usize = 4 * 1024 * 1024;
+    const DRAIN_TIME: Duration = Duration::from_millis(500);
+    if stream.shutdown(Shutdown::Write).is_err() {
+        return;
+    }
+    let deadline = std::time::Instant::now() + DRAIN_TIME;
+    let mut scratch = [0u8; 16 * 1024];
+    let mut drained = 0usize;
+    while drained < DRAIN_BYTES {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match stream.read(&mut scratch) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => drained += n,
+        }
+    }
 }
 
 fn run_websocket_session(

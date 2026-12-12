@@ -12,6 +12,16 @@
 //! Lamport order (`(counter, actor)`) and are surfaced explicitly in
 //! [`MergeReport::conflicts`] so reviewers can inspect or restore overridden
 //! work rather than experiencing silent loss.
+//!
+//! The union is only lossless while operation ids are unique across replicas.
+//! They are not guaranteed to be: every surface edits as the person (actor 1)
+//! or the agent (actor 2), so two copies edited apart mint the same ids for
+//! different edits. [`merge_adf`] and [`apply_delta`] compare every id both
+//! sides hold and refuse the merge when one names different operations,
+//! because a union would keep one side's edit and drop the other's with no
+//! conflict to report. [`diff_delta`] cannot detect it: it sends only counters
+//! above the peer's frontier, so a reused id below it is never sent. A distinct
+//! actor id per replica would close that; see `tests/merge_reused_op_ids.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -221,6 +231,44 @@ pub fn diff_delta(source_bytes: &[u8], remote: &SyncFrontier) -> Result<SyncDelt
 
 /// Build a delta containing strictly every operation in `theirs` absent from
 /// `ours` by exact `OpId` set difference (handles out-of-order concurrent histories).
+/// Refuse to merge `theirs` into `ours` when one operation id names different
+/// edits on the two sides. That happens when two copies are edited apart under
+/// the same actor id (every surface edits as the person or the agent, so any
+/// two copies edited separately can). A merge is a union by operation id, so
+/// it would keep one side's edit and drop the other's as a duplicate, with no
+/// conflict to show for it; refusing is the only answer that loses nothing.
+fn refuse_reused_ids(ours: &OpLog, theirs: &OpLog) -> Result<(), PdfError> {
+    let mine: std::collections::HashMap<OpId, &crate::adf::oplog::Op> =
+        ours.ops().map(|op| (op.id, op)).collect();
+    let reused: Vec<OpId> = theirs
+        .ops()
+        .filter(|op| {
+            mine.get(&op.id)
+                .is_some_and(|existing| !existing.same_as(op))
+        })
+        .map(|op| op.id)
+        .collect();
+    let Some(first) = reused.first() else {
+        return Ok(());
+    };
+    let actors: BTreeSet<u64> = reused.iter().map(|id| id.actor).collect();
+    let actors = actors
+        .iter()
+        .map(|actor| format!("actor {actor}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(PdfError::Unsupported(format!(
+        "cannot merge: the same operation id names different edits in the two copies \
+         ({} operation(s) by {actors}, the first {}:{}). Both copies were edited under \
+         the same actor id after they diverged, so a merge would keep one copy's edits \
+         and silently drop the other's. Nothing was merged; re-apply one copy's changes \
+         to the other instead.",
+        reused.len(),
+        first.counter,
+        first.actor
+    )))
+}
+
 fn exact_missing_delta(doc_id: &str, ours: &OpLog, theirs: &OpLog) -> SyncDelta {
     let mut delta_log = OpLog::new();
     let existing: BTreeSet<OpId> = ours.ops().map(|op| op.id).collect();
@@ -689,6 +737,7 @@ pub fn apply_delta(
         OpLog::parse(&delta.ops_encoded)?
     };
 
+    refuse_reused_ids(&log, &incoming_log)?;
     let conflicts = detect_conflicts(&log, &incoming_log);
 
     let mut ops_added = 0usize;
@@ -760,6 +809,9 @@ pub fn merge_adf(
 
     let ours_log = ours_adf.oplog()?;
     let theirs_log = theirs_adf.oplog()?;
+    // Checked here as well as in `apply_delta`: the delta below leaves out every
+    // id `ours` already holds, so a reused id would never reach it.
+    refuse_reused_ids(&ours_log, &theirs_log)?;
     let delta = exact_missing_delta(&ours_id, &ours_log, &theirs_log);
 
     // Count duplicate ops against the full remote log for accurate telemetry.

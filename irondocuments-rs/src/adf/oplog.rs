@@ -306,6 +306,27 @@ pub struct Op {
     pub change: Change,
 }
 
+impl Op {
+    /// Whether `other` is this operation: equal in everything the revision
+    /// digest covers (id, author, change), the wall-clock timestamp aside. A
+    /// copy of an operation always is. Two different edits that were given one
+    /// id, by copies edited apart under the same actor, are not, and a merge
+    /// must not treat one as a duplicate of the other.
+    pub fn same_as(&self, other: &Op) -> bool {
+        let encode = |op: &Op| {
+            let mut out = Writer::new();
+            encode_op(
+                &mut out,
+                op,
+                false,
+                &mut codec::StandaloneBlockEncoder::default(),
+            );
+            out.bytes
+        };
+        self.id == other.id && encode(self) == encode(other)
+    }
+}
+
 // Change tags.
 const TAG_INSERT: u8 = 1;
 const TAG_DELETE: u8 = 2;

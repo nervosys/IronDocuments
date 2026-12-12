@@ -933,9 +933,12 @@ impl App {
         if self.session().is_none_or(Session::is_pdf) {
             return;
         }
+        let selected = target
+            .block
+            .and_then(|index| self.block_id_at(target.section, index));
         if let Some(tab) = self.tabs.active_mut() {
             tab.prose_section = target.section;
-            tab.selected = target.block;
+            tab.selected = selected;
         }
         self.begin_block_edit(target.block.is_none());
         if let Some(draft) = &mut self.draft {
@@ -1234,10 +1237,7 @@ impl App {
 
     /// Commit the find and replace dialog for one match, from the selection on.
     pub(super) fn replace_one(&mut self) {
-        let from = self.selected().and_then(|index| {
-            let blocks = self.session()?.editable_blocks(self.prose_section())?;
-            blocks.into_iter().nth(index).map(|(id, _)| id)
-        });
+        let from = self.selected_block().map(|(id, _)| id);
         if let Some(draft) = &mut self.draft
             && matches!(draft.target, Target::FindReplace { .. })
         {

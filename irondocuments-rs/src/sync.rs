@@ -563,6 +563,83 @@ fn actor_info(actor_id: u64, ours: &OpLog, incoming: &OpLog) -> (String, bool) {
 /// Detect concurrent operations between `ours_only` and `theirs_only` that
 /// modified the same target object (or overlapping style scopes) and resolve
 /// deterministically by `OpId` while preserving full actor attribution.
+/// Replacements of a whole list or table, from one side, that the merged
+/// document overrides because the block is promoted there: a promoted block's
+/// items, rows and cells are its child nodes, and the children its own content
+/// carries are ignored. Only a build from before list and table nodes writes
+/// such a replacement with children that differ from what the block was
+/// promoted from (later builds change children as child edits, and a change to
+/// only the numbering or caption carries the children unchanged), so each one
+/// that does is a lost edit to report, not to drop quietly.
+fn whole_replacements_overridden(
+    both: &OpLog,
+    ours: &OpLog,
+    incoming: &OpLog,
+) -> Vec<MergeConflict> {
+    use crate::doc::Block;
+    let ours_ids: BTreeSet<OpId> = ours.ops().map(|op| op.id).collect();
+    let incoming_ids: BTreeSet<OpId> = incoming.ops().map(|op| op.id).collect();
+    let divergent = ours
+        .ops()
+        .filter(|op| !incoming_ids.contains(&op.id))
+        .chain(incoming.ops().filter(|op| !ours_ids.contains(&op.id)));
+    let mut conflicts = Vec::new();
+    for op in divergent {
+        let Change::Replace { target, block } = &op.change else {
+            continue;
+        };
+        let children = match block {
+            Block::List(list) if !list.items.is_empty() => serde_json::to_value(&list.items),
+            Block::Table(table) if !table.rows.is_empty() => serde_json::to_value(&table.rows),
+            _ => continue,
+        };
+        let Some((promotion, base)) = both.promotion_base(*target) else {
+            continue;
+        };
+        let promoted = match &base {
+            Block::List(list) => serde_json::to_value(&list.items),
+            Block::Table(table) => serde_json::to_value(&table.rows),
+            _ => continue,
+        };
+        if children.ok() == promoted.ok() {
+            continue;
+        }
+        let noun = if matches!(block, Block::List(_)) {
+            "list"
+        } else {
+            "table"
+        };
+        let promoter = both
+            .ops()
+            .find(|o| o.id == promotion)
+            .map_or(0, |o| o.author);
+        let (winner_name, winner_is_agent) = actor_info(promoter, ours, incoming);
+        let (overridden_name, overridden_is_agent) = actor_info(op.author, ours, incoming);
+        let label = format!("{noun} {}:{}", target.counter, target.actor);
+        let rule = format!(
+            "the {noun} is edited by its items, rows and cells, so a replacement of the whole {noun} made without them (by an older version) does not apply; re-apply its changes"
+        );
+        conflicts.push(MergeConflict {
+            kind: ConflictKind::Block,
+            summary: format!(
+                "Whole-{noun} edit on {label}: op {}:{} ({overridden_name}, actor {}) is overridden by the {noun}'s child nodes, promoted by op {}:{} ({winner_name}) — {rule}",
+                op.id.counter, op.id.actor, op.author, promotion.counter, promotion.actor
+            ),
+            target: label,
+            winner: promotion,
+            overridden: op.id,
+            winner_actor: promoter,
+            winner_name,
+            winner_is_agent,
+            overridden_actor: op.author,
+            overridden_name,
+            overridden_is_agent,
+            rule,
+        });
+    }
+    conflicts
+}
+
 fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
     let incoming_ids: BTreeSet<OpId> = incoming.ops().map(|op| op.id).collect();
     let ours_ids: BTreeSet<OpId> = ours.ops().map(|op| op.id).collect();
@@ -574,17 +651,16 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
     let mut items: BTreeSet<OpId> = BTreeSet::new();
     let mut rows: BTreeSet<OpId> = BTreeSet::new();
     let mut cells: BTreeSet<OpId> = BTreeSet::new();
-    let aliases = if ours.has_list_items()
+    let both = (ours.has_list_items()
         || incoming.has_list_items()
         || ours.has_table_cells()
-        || incoming.has_table_cells()
-    {
+        || incoming.has_table_cells())
+    .then(|| {
         let mut both = ours.clone();
         both.merge(incoming);
-        both.item_aliases()
-    } else {
-        HashMap::new()
-    };
+        both
+    });
+    let aliases = both.as_ref().map_or_else(HashMap::new, OpLog::item_aliases);
     for op in ours.ops().chain(incoming.ops()) {
         match &op.change {
             Change::InsertItem { item, .. } => {
@@ -662,6 +738,9 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
     }
 
     let mut conflicts = Vec::new();
+    if let Some(both) = &both {
+        conflicts.extend(whole_replacements_overridden(both, ours, incoming));
+    }
     for (key, (a, base_kind, label)) in ours_latest {
         let Some((b, _, _)) = incoming_latest.get(&key) else {
             continue;

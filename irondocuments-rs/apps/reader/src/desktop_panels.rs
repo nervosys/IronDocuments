@@ -768,6 +768,7 @@ fn describe(session: &super::Session, command: &Command) -> Option<String> {
         Command::EditNestedBlock { index, .. } => format!("Edit nested block {}", index + 1),
         Command::EditInlineRun { index, .. } => format!("Edit inline text run {}", index + 1),
         Command::SetBlockStyle { .. } => "Update block style".into(),
+        Command::SetTableAttributes { .. } => "Update table caption and layout".into(),
         Command::RestoreBlock { .. } => "Restore a deleted block".into(),
         Command::StructuralEdit {
             sheet: index, edit, ..

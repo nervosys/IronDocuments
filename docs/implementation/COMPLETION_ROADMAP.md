@@ -129,8 +129,14 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       on the first edit to them (lazy promotion, ADF minor 22, tag 25), so edits
       to different items on two devices merge without conflict, concurrent item
       inserts both survive, and undo is per item; two devices' promotions of
-      one list name the same items (`tests/list_item_nodes.rs`). Remaining:
-      table rows and cells (phase 2), item-level citations and comment anchors.
+      one list name the same items (`tests/list_item_nodes.rs`).
+      *Partial (2026-12-11, phase 2: table rows and cells):* the same for tables
+      (ADF minor 23, tags 26 and 27): rows and cells become nodes on the first
+      edit to them, so edits to different cells merge, even in one row, and
+      concurrent row inserts both survive; `set_table_attributes` sets the
+      caption, header rows and column widths (`tests/table_cell_nodes.rs`).
+      Promoted blocks are never demoted. Remaining: citations, comment anchors
+      and reader selection naming an item or a cell; quotes and frames.
 - [ ] Reordering and row/column insertion keep references to existing objects.
 - [x] Scope ids to document lineage so copies cannot verify each other's citations.
       *Met (2026-12-09):* `AdfDoc::doc_id_hex()`, `Editor::doc_id()`, and `Session::doc_id()`

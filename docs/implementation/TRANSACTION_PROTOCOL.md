@@ -160,7 +160,7 @@ Staging uses one disposable log/workbook copy for either path. Previews return t
 
 ### Nested prose and inline style commands
 
-Targeted prose commands (`edit_table_cell`, `insert_table_row`, `delete_table_row`, `edit_nested_block` on `Quote`/`Frame`, `edit_inline_run`, and `set_block_style`) mutate live top-level blocks in place as `Change::Replace` operations without an ADF minor version bump. They preserve table cell spans, sibling quote/frame children, frame coordinates, undo/redo, conflict checks, and proposals. `set_block_style` also takes a list's `ordered` and `start`.
+Targeted prose commands (`edit_nested_block` on `Quote`/`Frame`, `edit_inline_run`, and `set_block_style`) mutate live top-level blocks in place as `Change::Replace` operations without an ADF minor version bump. They preserve table cell spans, sibling quote/frame children, frame coordinates, undo/redo, conflict checks, and proposals. `set_block_style` also takes a list's `ordered` and `start`. List and table commands (`edit_list_item`, `insert_list_item`, `delete_list_item`, `edit_table_cell`, `insert_table_row`, `delete_table_row`) edit items, rows and cells as nodes; see below.
 
 ### List items (ADF minor 22)
 
@@ -171,6 +171,12 @@ The first change to a list's items **promotes** it: the same transaction inserts
 Two replicas can promote the same list without seeing each other. Promotion inserts with the same list, `base` and item content name one item, the one with the lowest id, and operations on the others apply to it, so after a merge the list has its items once. Edits to different items merge with no conflict; concurrent inserts both survive where they were made; edits to the same item are a `Block` conflict naming the `list item`. A proposal's list commands still address items by position, so any later item edit counts as touching the list when a proposal is checked for staleness.
 
 An item is the unit: the blocks inside one item (a second paragraph, a nested list) are replaced together. Compaction keeps every item insert and every operation on an item, whatever its age. A reader before minor 22 meets tag 25 and refuses the file rather than show the list's stale items. Tests: `tests/list_item_nodes.rs`.
+
+### Table rows and cells (ADF minor 23)
+
+Tables work the same way, one level deeper (phase 2). The first change to a table's rows or cells promotes it: each row is inserted under the table (`Change::InsertRow`, tag 26) and each of its cells under the row (`Change::InsertCell`, tag 27), each naming its position. From then on a table's rows are its live row nodes and each row's cells its live cell nodes. A row has no content of its own. Its caption, header row count and column widths stay the table's, changed by `set_table_attributes` (absolute: the caption, `header_rows` and `column_widths` the table is to have), which also undoes a change to them without touching cells. `edit_table_cell`, `insert_table_row`, `delete_table_row` and a whole-table `replace_block` are made as row and cell edits: rows are matched by a longest common subsequence, and a changed row is the same diff over its cells. A cell is replaced by `replace_block` with a table of one row of one cell; rows and cells are deleted and restored by id, a row with its cells.
+
+Edits to different cells merge with no conflict, in one row or in different rows; concurrent row inserts both survive where they were made; deleting a row and editing a cell in another both apply; edits to one cell are a `Block` conflict naming the `table cell`. Promotion inserts with the same table and row position name one row, and a cell's duplicates are matched under that row, so two replicas promoting one table name the same rows and cells. A promoted table is never folded back into one node, compaction included. A file whose only promoted blocks are lists stays at minor 22. Tests: `tests/table_cell_nodes.rs`.
 
 ### Agentic templates and pre-flight export loss preview
 

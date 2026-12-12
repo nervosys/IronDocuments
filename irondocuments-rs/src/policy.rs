@@ -495,6 +495,7 @@ pub fn command_name(command: &Command) -> &'static str {
         Command::EditNestedBlock { .. } => "edit_nested_block",
         Command::EditInlineRun { .. } => "edit_inline_run",
         Command::SetBlockStyle { .. } => "set_block_style",
+        Command::SetTableAttributes { .. } => "set_table_attributes",
         Command::SetCell { .. } => "set_cell",
         Command::Recalculate => "recalculate",
         Command::RestoreBlock { .. } => "restore_block",
@@ -554,7 +555,8 @@ pub fn command_prose_section(command: &Command, log: &OpLog) -> Option<u32> {
         | Command::DeleteListItem { target, .. }
         | Command::EditNestedBlock { target, .. }
         | Command::EditInlineRun { target, .. }
-        | Command::SetBlockStyle { target, .. } => block_section(log, *target),
+        | Command::SetBlockStyle { target, .. }
+        | Command::SetTableAttributes { target, .. } => block_section(log, *target),
         _ => None,
     }
 }

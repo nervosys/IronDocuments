@@ -139,6 +139,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<u64>,
     },
+    /// Set a prose table's caption, number of header rows and column widths,
+    /// keeping its rows. Absolute: the three values the table is to have, so
+    /// an absent caption or empty widths remove them. It is also the undo of a
+    /// change to them, which leaves the rows and cells alone.
+    SetTableAttributes {
+        target: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+        #[serde(default)]
+        header_rows: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        column_widths: Vec<f64>,
+    },
     SetCell {
         sheet: u32,
         cell: crate::sheet::Cell,
@@ -1285,186 +1298,62 @@ fn validate_rationale(raw: Option<String>) -> Result<Option<String>, Refusal> {
     Ok(Some(text))
 }
 
-/// Whether two lists hold the same items.
-fn same_items(a: &[crate::doc::ListItem], b: &[crate::doc::ListItem]) -> bool {
+/// Whether two sequences of items, rows or cells are the same.
+fn same<T: serde::Serialize>(a: &[T], b: &[T]) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b)
             .all(|(a, b)| serde_json::to_value(a).ok() == serde_json::to_value(b).ok())
 }
 
-/// Make the change from list `old` to list `new` as edits to its items, each
-/// with its undo and redo: a numbering change to the list itself, then a
-/// replace of each changed item, an insert of each new one and a delete of each
-/// removed one, matched by a longest common subsequence so an item inserted or
-/// removed in the middle leaves the others untouched.
-///
-/// A list that is not promoted is promoted first: an insert of each of its
-/// items, under the list, naming its position in `old`. Those inserts change no
-/// content, so they take no part in undo, and two replicas promoting the same
-/// list name the same items (see [`Change::InsertItem`]).
-fn lower_list(
-    staged: &mut OpLog,
-    list: NodeId,
-    old: &crate::doc::List,
-    new: &crate::doc::List,
-    (actor, timestamp): (u64, u64),
-    invalidated: &mut Invalidation,
-) -> Vec<(NodeId, Command, Command)> {
-    use crate::adf::oplog::item_block;
-    let push = |staged: &mut OpLog, change: Change, invalidated: &mut Invalidation| {
-        record_invalidation(staged, &change, None, false, invalidated);
-        staged.push(actor, timestamp, change)
-    };
-    let numbering = |list: &crate::doc::List| Command::SetBlockStyle {
-        target: NodeId::ROOT,
-        align: None,
-        indent: None,
-        heading_level: None,
-        ordered: Some(list.ordered),
-        start: Some(list.start),
-    };
-    let with_target = |command: Command, target: NodeId| match command {
-        Command::SetBlockStyle {
-            align,
-            indent,
-            heading_level,
-            ordered,
-            start,
-            ..
-        } => Command::SetBlockStyle {
-            target,
-            align,
-            indent,
-            heading_level,
-            ordered,
-            start,
-        },
-        other => other,
-    };
-    let mut steps = Vec::new();
-    if old.ordered != new.ordered || old.start != new.start {
-        // The items a promoted list's own content carries are ignored.
-        let block = Block::List(crate::doc::List {
-            ordered: new.ordered,
-            start: new.start,
-            items: Vec::new(),
-        });
-        let operation = push(
-            staged,
-            Change::Replace {
-                target: list,
-                block,
-            },
-            invalidated,
-        );
-        steps.push((
-            operation,
-            with_target(numbering(old), list),
-            with_target(numbering(new), list),
-        ));
-    }
-    let ids: Vec<NodeId> = match staged.list_items(list) {
-        Some(items) => items.into_iter().map(|(id, _)| id).collect(),
-        None => {
-            let mut left = None;
-            let mut ids = Vec::with_capacity(old.items.len());
-            for (base, item) in old.items.iter().enumerate() {
-                let id = push(
-                    staged,
-                    Change::InsertItem {
-                        parent: list,
-                        left,
-                        item: item.clone(),
-                        base: Some(base as u32),
-                    },
-                    invalidated,
-                );
-                left = Some(id);
-                ids.push(id);
-            }
-            ids
-        }
-    };
-    debug_assert_eq!(ids.len(), old.items.len());
+/// A list or table change to make as child edits.
+enum Lowered<'a> {
+    List(&'a crate::doc::List, &'a crate::doc::List),
+    Table(&'a crate::doc::Table, &'a crate::doc::Table),
+}
+
+/// One step of turning one sequence into another: keep old `i` as new `j`,
+/// change old `i` into new `j`, remove old `i`, or add new `j`.
+enum Step {
+    Keep(usize),
+    Change(usize, usize),
+    Remove(usize),
+    Add(usize),
+}
+
+/// The steps from `old` to `new`, in order. Equal elements are matched by a
+/// longest common subsequence, so an element inserted or removed in the middle
+/// leaves the others untouched; in each gap between matches, elements are
+/// changed pairwise, then the rest of old removed or the rest of new added.
+fn steps<T: serde::Serialize>(old: &[T], new: &[T]) -> Vec<Step> {
+    let mut out = Vec::new();
     let (mut i, mut j) = (0, 0);
-    let mut last: Option<NodeId> = None;
-    let mut matches = common_items(&old.items, &new.items).into_iter();
+    let mut matches = common(old, new).into_iter();
     loop {
-        let (to_i, to_j) = matches.next().unwrap_or((old.items.len(), new.items.len()));
-        // The gap before the next match: replace pairwise, then delete what old
-        // has left or insert what new has left.
+        let (to_i, to_j) = matches.next().unwrap_or((old.len(), new.len()));
         while i < to_i && j < to_j {
-            let target = ids[i];
-            let operation = push(
-                staged,
-                Change::Replace {
-                    target,
-                    block: item_block(new.items[j].clone()),
-                },
-                invalidated,
-            );
-            steps.push((
-                operation,
-                Command::ReplaceBlock {
-                    target,
-                    block: item_block(old.items[i].clone()),
-                },
-                Command::ReplaceBlock {
-                    target,
-                    block: item_block(new.items[j].clone()),
-                },
-            ));
-            last = Some(target);
+            out.push(Step::Change(i, j));
             i += 1;
             j += 1;
         }
-        while i < to_i {
-            let target = ids[i];
-            let operation = push(staged, Change::Delete { target }, invalidated);
-            steps.push((
-                operation,
-                Command::RestoreBlock { target },
-                Command::DeleteBlock { target },
-            ));
-            i += 1;
+        out.extend((i..to_i).map(Step::Remove));
+        out.extend((j..to_j).map(Step::Add));
+        if to_i == old.len() && to_j == new.len() {
+            return out;
         }
-        while j < to_j {
-            let operation = push(
-                staged,
-                Change::InsertItem {
-                    parent: list,
-                    left: last,
-                    item: new.items[j].clone(),
-                    base: None,
-                },
-                invalidated,
-            );
-            steps.push((
-                operation,
-                Command::DeleteBlock { target: operation },
-                Command::RestoreBlock { target: operation },
-            ));
-            last = Some(operation);
-            j += 1;
-        }
-        if to_i == old.items.len() && to_j == new.items.len() {
-            break;
-        }
-        last = Some(ids[to_i]);
+        out.push(Step::Keep(to_i));
         i = to_i + 1;
         j = to_j + 1;
     }
-    steps
 }
 
-/// The positions of a longest common subsequence of equal items, in order.
-/// Positional (no matches) for lists too long to compare in quadratic time.
-fn common_items(a: &[crate::doc::ListItem], b: &[crate::doc::ListItem]) -> Vec<(usize, usize)> {
+/// The positions of a longest common subsequence of equal elements, in order.
+/// Positional (no matches) for sequences too long to compare in quadratic time.
+fn common<T: serde::Serialize>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
     if a.len().saturating_mul(b.len()) > 4_000_000 {
         return Vec::new();
     }
-    let key = |item: &crate::doc::ListItem| serde_json::to_vec(item).unwrap_or_default();
+    let key = |item: &T| serde_json::to_vec(item).unwrap_or_default();
     let (a, b): (Vec<_>, Vec<_>) = (a.iter().map(key).collect(), b.iter().map(key).collect());
     let mut table = vec![vec![0u32; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
@@ -1491,6 +1380,291 @@ fn common_items(a: &[crate::doc::ListItem], b: &[crate::doc::ListItem]) -> Vec<(
     out
 }
 
+/// One child edit, with its undo and redo.
+type ChildStep = (NodeId, Command, Command);
+
+/// Pushes child edits onto the staged log, recording what each invalidates.
+struct Pusher<'a> {
+    staged: &'a mut OpLog,
+    invalidated: &'a mut Invalidation,
+    at: (u64, u64),
+}
+
+impl Pusher<'_> {
+    fn push(&mut self, change: Change) -> NodeId {
+        record_invalidation(self.staged, &change, None, false, self.invalidated);
+        self.staged.push(self.at.0, self.at.1, change)
+    }
+
+    fn replace(&mut self, target: NodeId, old: Block, new: Block) -> ChildStep {
+        let operation = self.push(Change::Replace {
+            target,
+            block: new.clone(),
+        });
+        (
+            operation,
+            Command::ReplaceBlock { target, block: old },
+            Command::ReplaceBlock { target, block: new },
+        )
+    }
+
+    fn delete(&mut self, target: NodeId) -> ChildStep {
+        let operation = self.push(Change::Delete { target });
+        (
+            operation,
+            Command::RestoreBlock { target },
+            Command::DeleteBlock { target },
+        )
+    }
+
+    fn inserted(&mut self, change: Change) -> ChildStep {
+        let operation = self.push(change);
+        (
+            operation,
+            Command::DeleteBlock { target: operation },
+            Command::RestoreBlock { target: operation },
+        )
+    }
+}
+
+/// Make the change from list `old` to list `new` as edits to its items, each
+/// with its undo and redo: a numbering change to the list itself, then the
+/// [`steps`] between the items: a replace of each changed item, a delete of
+/// each removed one and an insert of each added one.
+///
+/// A list that is not promoted is promoted first: an insert of each of its
+/// items, under the list, naming its position in `old`. Those inserts change no
+/// content, so they take no part in undo, and two replicas promoting the same
+/// list name the same items (see [`Change::InsertItem`]).
+fn lower_list(
+    staged: &mut OpLog,
+    list: NodeId,
+    old: &crate::doc::List,
+    new: &crate::doc::List,
+    at: (u64, u64),
+    invalidated: &mut Invalidation,
+) -> Vec<ChildStep> {
+    use crate::adf::oplog::item_block;
+    let numbering = |from: &crate::doc::List| Command::SetBlockStyle {
+        target: list,
+        align: None,
+        indent: None,
+        heading_level: None,
+        ordered: Some(from.ordered),
+        start: Some(from.start),
+    };
+    let ids: Option<Vec<NodeId>> = staged
+        .list_items(list)
+        .map(|items| items.into_iter().map(|(id, _)| id).collect());
+    let mut out = Pusher {
+        staged,
+        invalidated,
+        at,
+    };
+    let mut steps_made = Vec::new();
+    if old.ordered != new.ordered || old.start != new.start {
+        // The items a promoted list's own content carries are ignored.
+        let block = Block::List(crate::doc::List {
+            ordered: new.ordered,
+            start: new.start,
+            items: Vec::new(),
+        });
+        let operation = out.push(Change::Replace {
+            target: list,
+            block,
+        });
+        steps_made.push((operation, numbering(old), numbering(new)));
+    }
+    let ids = ids.unwrap_or_else(|| {
+        let mut left = None;
+        (0..old.items.len())
+            .map(|base| {
+                let id = out.push(Change::InsertItem {
+                    parent: list,
+                    left,
+                    item: old.items[base].clone(),
+                    base: Some(base as u32),
+                });
+                left = Some(id);
+                id
+            })
+            .collect()
+    });
+    debug_assert_eq!(ids.len(), old.items.len());
+    let mut last: Option<NodeId> = None;
+    for step in steps(&old.items, &new.items) {
+        match step {
+            Step::Keep(i) => last = Some(ids[i]),
+            Step::Change(i, j) => {
+                steps_made.push(out.replace(
+                    ids[i],
+                    item_block(old.items[i].clone()),
+                    item_block(new.items[j].clone()),
+                ));
+                last = Some(ids[i]);
+            }
+            Step::Remove(i) => steps_made.push(out.delete(ids[i])),
+            Step::Add(j) => {
+                let step = out.inserted(Change::InsertItem {
+                    parent: list,
+                    left: last,
+                    item: new.items[j].clone(),
+                    base: None,
+                });
+                last = Some(step.0);
+                steps_made.push(step);
+            }
+        }
+    }
+    steps_made
+}
+
+/// Make the change from table `old` to table `new` as edits to its rows and
+/// cells, as [`lower_list`] does for items: a change to the caption, header
+/// rows or column widths to the table itself, undone by
+/// `set_table_attributes`; then the [`steps`] between the rows, where a changed
+/// row is the steps between its cells, a removed row is deleted with its
+/// cells, and an added row is inserted with each of its cells.
+///
+/// A table that is not promoted is promoted first: an insert of each row under
+/// the table and of each cell under its row, naming their positions in `old`.
+fn lower_table(
+    staged: &mut OpLog,
+    table: NodeId,
+    old: &crate::doc::Table,
+    new: &crate::doc::Table,
+    at: (u64, u64),
+    invalidated: &mut Invalidation,
+) -> Vec<ChildStep> {
+    use crate::adf::oplog::cell_block;
+    let attributes = |from: &crate::doc::Table| Command::SetTableAttributes {
+        target: table,
+        caption: from.caption.clone(),
+        header_rows: from.header_rows,
+        column_widths: from.column_widths.clone(),
+    };
+    let promoted: Option<Vec<(NodeId, Vec<NodeId>)>> = staged.table_rows(table).map(|rows| {
+        rows.into_iter()
+            .map(|(row, cells)| (row, cells.into_iter().map(|(id, _)| id).collect()))
+            .collect()
+    });
+    let mut out = Pusher {
+        staged,
+        invalidated,
+        at,
+    };
+    let mut made = Vec::new();
+    if old.caption != new.caption
+        || old.header_rows != new.header_rows
+        || !same(&old.column_widths, &new.column_widths)
+    {
+        // The rows a promoted table's own content carries are ignored.
+        let block = Block::Table(crate::doc::Table {
+            caption: new.caption.clone(),
+            header_rows: new.header_rows,
+            column_widths: new.column_widths.clone(),
+            rows: Vec::new(),
+        });
+        let operation = out.push(Change::Replace {
+            target: table,
+            block,
+        });
+        made.push((operation, attributes(old), attributes(new)));
+    }
+    let rows = promoted.unwrap_or_else(|| {
+        let mut left_row = None;
+        old.rows
+            .iter()
+            .enumerate()
+            .map(|(base, row)| {
+                let id = out.push(Change::InsertRow {
+                    parent: table,
+                    left: left_row,
+                    base: Some(base as u32),
+                });
+                left_row = Some(id);
+                let mut left = None;
+                let cells = row
+                    .cells
+                    .iter()
+                    .enumerate()
+                    .map(|(base, cell)| {
+                        let cell = out.push(Change::InsertCell {
+                            parent: id,
+                            left,
+                            cell: cell.clone(),
+                            base: Some(base as u32),
+                        });
+                        left = Some(cell);
+                        cell
+                    })
+                    .collect();
+                (id, cells)
+            })
+            .collect()
+    });
+    debug_assert_eq!(rows.len(), old.rows.len());
+    let mut last_row: Option<NodeId> = None;
+    for step in steps(&old.rows, &new.rows) {
+        match step {
+            Step::Keep(i) => last_row = Some(rows[i].0),
+            Step::Change(i, j) => {
+                let (row, cells) = &rows[i];
+                let (before, after) = (&old.rows[i].cells, &new.rows[j].cells);
+                let mut last = None;
+                for step in steps(before, after) {
+                    match step {
+                        Step::Keep(c) => last = Some(cells[c]),
+                        Step::Change(c, d) => {
+                            made.push(out.replace(
+                                cells[c],
+                                cell_block(before[c].clone()),
+                                cell_block(after[d].clone()),
+                            ));
+                            last = Some(cells[c]);
+                        }
+                        Step::Remove(c) => made.push(out.delete(cells[c])),
+                        Step::Add(d) => {
+                            let step = out.inserted(Change::InsertCell {
+                                parent: *row,
+                                left: last,
+                                cell: after[d].clone(),
+                                base: None,
+                            });
+                            last = Some(step.0);
+                            made.push(step);
+                        }
+                    }
+                }
+                last_row = Some(*row);
+            }
+            Step::Remove(i) => made.push(out.delete(rows[i].0)),
+            Step::Add(j) => {
+                let step = out.inserted(Change::InsertRow {
+                    parent: table,
+                    left: last_row,
+                    base: None,
+                });
+                let row = step.0;
+                made.push(step);
+                let mut left = None;
+                for cell in &new.rows[j].cells {
+                    let step = out.inserted(Change::InsertCell {
+                        parent: row,
+                        left,
+                        cell: cell.clone(),
+                        base: None,
+                    });
+                    left = Some(step.0);
+                    made.push(step);
+                }
+                last_row = Some(row);
+            }
+        }
+    }
+    made
+}
+
 fn record_invalidation(
     log: &OpLog,
     change: &Change,
@@ -1512,8 +1686,11 @@ fn record_invalidation(
             invalidated.layout = true;
             invalidated.index = true;
         }
-        Change::InsertItem { parent, .. } => {
-            if let Some(section) = log.parent_of(*parent).and_then(section_of_parent) {
+        Change::InsertItem { parent, .. }
+        | Change::InsertRow { parent, .. }
+        | Change::InsertCell { parent, .. } => {
+            let block = log.owning_block(*parent);
+            if let Some(section) = log.parent_of(block).and_then(section_of_parent) {
                 record_section(section, invalidated);
             }
             invalidated.layout = true;
@@ -1959,6 +2136,7 @@ pub(crate) fn stage_cancellable_with_calc(
                 | Command::EditNestedBlock { .. }
                 | Command::EditInlineRun { .. }
                 | Command::SetBlockStyle { .. }
+                | Command::SetTableAttributes { .. }
         ) {
             staged.live_blocks()
         } else {
@@ -1982,12 +2160,12 @@ pub(crate) fn stage_cancellable_with_calc(
             live
         };
         let exists = |id: NodeId| live.iter().any(|(node, _)| *node == id);
-        // A list item node, of a list that is live: undo and redo address items
-        // by id, and so can an agent that read them.
-        let is_item = |id: NodeId| staged.owning_block(id) != id;
-        let live_item = |id: NodeId| {
-            let (list, item) = staged.list_item(id)?;
-            (exists(list) && !staged.deleted().contains(&id)).then_some(item)
+        // A child node (a list item, a table row or cell) whose block is live:
+        // undo and redo address them by id, and so can an agent that read them.
+        let is_child = |id: NodeId| staged.is_child(id);
+        let live_child = |id: NodeId| {
+            let (block, content) = staged.child_block(id)?;
+            (exists(block) && staged.child_is_live(id)).then_some(content)
         };
         let is_layout_only = matches!(
             command,
@@ -2524,10 +2702,15 @@ pub(crate) fn stage_cancellable_with_calc(
                 redo = slide_command(edit.clone());
                 (Change::SlideStructure { edit }, None)
             }
-            Command::RestoreBlock { target } if is_item(target) => {
-                let list = staged.owning_block(target);
-                if !staged.deleted().contains(&target) || !exists(list) {
-                    return Err(refuse("the restore target is not a deleted list item"));
+            Command::RestoreBlock { target } if is_child(target) => {
+                let block = staged.owning_block(target);
+                let parent_live = staged
+                    .child_parent(target)
+                    .is_some_and(|parent| !is_child(parent) || staged.child_is_live(parent));
+                if !staged.deleted().contains(&target) || !parent_live || !exists(block) {
+                    return Err(refuse(
+                        "the restore target is not a deleted list item, table row or cell",
+                    ));
                 }
                 inverse = Some(Command::DeleteBlock { target });
                 (Change::Restore { target }, Some(target))
@@ -2623,28 +2806,39 @@ pub(crate) fn stage_cancellable_with_calc(
                     None,
                 )
             }
-            Command::ReplaceBlock { target, block } if is_item(target) => {
-                let Some(old) = live_item(target) else {
+            Command::ReplaceBlock { target, block } if is_child(target) => {
+                let Some(old) = live_child(target) else {
                     return Err(refuse("the replacement target is absent or deleted"));
                 };
-                let Some(item) = crate::adf::oplog::block_item(&block) else {
-                    return Err(refuse(
-                        "a list item is replaced by a list holding exactly one item",
-                    ));
+                let blocks = match (crate::adf::oplog::block_item(&old), &block) {
+                    (Some(_), block) => crate::adf::oplog::block_item(block)
+                        .map(|item| &item.blocks)
+                        .ok_or_else(|| {
+                            refuse("a list item is replaced by a list holding exactly one item")
+                        })?,
+                    (None, _) if staged.child_parent(target).is_some_and(&is_child) => {
+                        crate::adf::oplog::block_cell(&block)
+                            .map(|cell| &cell.blocks)
+                            .ok_or_else(|| {
+                                refuse("a table cell is replaced by a table of one row of one cell")
+                            })?
+                    }
+                    (None, _) => {
+                        return Err(refuse(
+                            "a table row holds only its cells; replace or edit those",
+                        ));
+                    }
                 };
-                if crate::doc::holds_frame(&item.blocks) {
+                if crate::doc::holds_frame(blocks) {
                     return Err(refuse(
                         "a frame is placed directly on a slide, not inside another block",
                     ));
                 }
-                inverse = Some(Command::ReplaceBlock {
-                    target,
-                    block: crate::adf::oplog::item_block(old),
-                });
+                inverse = Some(Command::ReplaceBlock { target, block: old });
                 (Change::Replace { target, block }, Some(target))
             }
-            Command::DeleteBlock { target } if is_item(target) => {
-                if live_item(target).is_none() {
+            Command::DeleteBlock { target } if is_child(target) => {
+                if live_child(target).is_none() {
                     return Err(refuse("the deletion target is absent or deleted"));
                 }
                 inverse = Some(Command::RestoreBlock { target });
@@ -3083,6 +3277,40 @@ pub(crate) fn stage_cancellable_with_calc(
                     Some(target),
                 )
             }
+            Command::SetTableAttributes {
+                target,
+                caption,
+                header_rows,
+                column_widths,
+            } => {
+                let Some((_, Block::Table(old))) = live.iter().find(|(id, _)| *id == target) else {
+                    return Err(refuse("the target block is not a live table"));
+                };
+                if header_rows > old.rows.len() {
+                    return Err(refuse("header_rows exceeds the table's row count"));
+                }
+                if column_widths
+                    .iter()
+                    .any(|width| !width.is_finite() || *width < 0.0)
+                {
+                    return Err(refuse("column widths must be finite and not negative"));
+                }
+                let block = Block::Table(crate::doc::Table {
+                    caption,
+                    header_rows,
+                    column_widths,
+                    rows: old.rows.clone(),
+                });
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: Block::Table(old.clone()),
+                });
+                redo = Command::ReplaceBlock {
+                    target,
+                    block: block.clone(),
+                };
+                (Change::Replace { target, block }, Some(target))
+            }
             Command::DeleteBlock { target } => {
                 if !exists(target) {
                     return Err(refuse("the deletion target is absent or deleted"));
@@ -3091,25 +3319,37 @@ pub(crate) fn stage_cancellable_with_calc(
                 (Change::Delete { target }, Some(target))
             }
         };
-        // A change to a list's items is made to the items themselves, so edits to
-        // different items on two replicas merge. The list is promoted first if
-        // it is not yet; see `lower_list`.
-        if let Change::Replace {
-            target: list,
-            block: Block::List(new),
-        } = &change
-            && let Some((_, Block::List(old))) = live.iter().find(|(id, _)| id == list)
-            && (staged.is_promoted(*list) || !same_items(&old.items, &new.items))
-        {
-            let list = *list;
-            let steps = lower_list(
-                &mut staged,
-                list,
-                old,
-                new,
-                (transaction.actor, transaction.timestamp),
-                &mut invalidated,
-            );
+        // A change to a list's items, or to a table's rows and cells, is made to
+        // them, so edits to different items or cells on two replicas merge. The
+        // block is promoted first if it is not yet; see `lower_list`.
+        let lowered = match &change {
+            Change::Replace { target, block } => {
+                match (block, live.iter().find(|(id, _)| id == target)) {
+                    (Block::List(new), Some((_, Block::List(old))))
+                        if staged.is_promoted(*target) || !same(&old.items, &new.items) =>
+                    {
+                        Some((*target, Lowered::List(old, new)))
+                    }
+                    (Block::Table(new), Some((_, Block::Table(old))))
+                        if staged.is_promoted(*target) || !same(&old.rows, &new.rows) =>
+                    {
+                        Some((*target, Lowered::Table(old, new)))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some((list, lowered)) = lowered {
+            let at = (transaction.actor, transaction.timestamp);
+            let steps = match lowered {
+                Lowered::List(old, new) => {
+                    lower_list(&mut staged, list, old, new, at, &mut invalidated)
+                }
+                Lowered::Table(old, new) => {
+                    lower_table(&mut staged, list, old, new, at, &mut invalidated)
+                }
+            };
             for (operation, undo, again) in steps {
                 history.undo.push(undo);
                 history.redo.push(again);

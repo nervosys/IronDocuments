@@ -14,6 +14,13 @@ const CLI_PATH = path.join(process.cwd(), 'cli.js');
 const SAMPLE_PDF = path.join(process.cwd(), 'demos', 'sample.pdf');
 const TEST_OUTPUT_DIR = path.join(process.cwd(), 'tests', 'integration', 'cli-test-output');
 
+// Each test starts a fresh `node cli.js`, which transpiles cli.ts through tsx
+// before doing anything. That takes a few seconds on an idle machine and
+// several times that on a loaded CI runner, where 15 s budgets timed out
+// tests that only check the command returns. These are smoke tests, so the
+// budget is generous: a hang still fails, a slow machine does not.
+const CLI_TEST_TIMEOUT = 60000;
+
 /**
  * Helper function to execute CLI commands
  */
@@ -105,7 +112,7 @@ describe('CLI - Info Command', () => {
         expect(result.stdout).toContain('Title:');
         expect(result.stdout).toContain('Pages:');
         expect(result.stdout).toContain('PDF Version:');
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should show info with -i flag', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -116,7 +123,7 @@ describe('CLI - Info Command', () => {
         const result = await runCLI(['info', '-i', SAMPLE_PDF]);
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('PDF Information');
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should fail with non-existent file', async () => {
         const result = await runCLI(['info', 'nonexistent.pdf']);
@@ -133,7 +140,7 @@ describe('CLI - Info Command', () => {
         const result = await runCLI(['info', '-i', SAMPLE_PDF, '-v']);
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('Loading PDF');
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Extract Command', () => {
@@ -147,7 +154,7 @@ describe('CLI - Extract Command', () => {
         // Note: May fail due to incomplete PDF parsing in library
         // Just verify command structure is correct
         expect(['extract', result.stdout]).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should extract text to file', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -161,7 +168,7 @@ describe('CLI - Extract Command', () => {
         // May fail due to incomplete library implementation
         // Just verify the command parsing works
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should fail without input file', async () => {
         const result = await runCLI(['extract']);
@@ -180,7 +187,7 @@ describe('CLI - Convert Command', () => {
         const result = await runCLI(['convert', '-i', SAMPLE_PDF, '-f', 'json']);
         // Command structure validation
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should accept pretty flag', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -190,7 +197,7 @@ describe('CLI - Convert Command', () => {
 
         const result = await runCLI(['convert', '-i', SAMPLE_PDF, '-f', 'json', '--pretty']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Analyze Command', () => {
@@ -202,7 +209,7 @@ describe('CLI - Analyze Command', () => {
 
         const result = await runCLI(['analyze', '-i', SAMPLE_PDF]);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should accept AI flag', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -212,7 +219,7 @@ describe('CLI - Analyze Command', () => {
 
         const result = await runCLI(['analyze', '-i', SAMPLE_PDF, '--ai']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Chunk Command', () => {
@@ -225,7 +232,7 @@ describe('CLI - Chunk Command', () => {
         const outputFile = path.join(TEST_OUTPUT_DIR, 'chunks.json');
         const result = await runCLI(['chunk', '-i', SAMPLE_PDF, '-o', outputFile]);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should accept chunk-size option', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -235,7 +242,7 @@ describe('CLI - Chunk Command', () => {
 
         const result = await runCLI(['chunk', '-i', SAMPLE_PDF, '--chunk-size', '1000']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Images Command', () => {
@@ -247,7 +254,7 @@ describe('CLI - Images Command', () => {
 
         const result = await runCLI(['images', '-i', SAMPLE_PDF]);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should accept output directory', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -258,7 +265,7 @@ describe('CLI - Images Command', () => {
         const outputDir = path.join(TEST_OUTPUT_DIR, 'images');
         const result = await runCLI(['images', '-i', SAMPLE_PDF, '-o', outputDir]);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Forms Command', () => {
@@ -270,7 +277,7 @@ describe('CLI - Forms Command', () => {
 
         const result = await runCLI(['forms', '-i', SAMPLE_PDF]);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Argument Parsing', () => {
@@ -293,7 +300,7 @@ describe('CLI - Argument Parsing', () => {
         const outputFile = path.join(TEST_OUTPUT_DIR, 'out.txt');
         const result = await runCLI(['extract', '-i', SAMPLE_PDF, '-o', outputFile]);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should parse page range', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -303,7 +310,7 @@ describe('CLI - Argument Parsing', () => {
 
         const result = await runCLI(['extract', '-i', SAMPLE_PDF, '-p', '1-5']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should parse format flag', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -313,7 +320,7 @@ describe('CLI - Argument Parsing', () => {
 
         const result = await runCLI(['convert', '-i', SAMPLE_PDF, '-f', 'json']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should parse verbose flag', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -323,7 +330,7 @@ describe('CLI - Argument Parsing', () => {
 
         const result = await runCLI(['info', '-i', SAMPLE_PDF, '-v']);
         expect(result.stdout).toContain('Loading PDF');
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Error Handling', () => {
@@ -364,7 +371,7 @@ describe('CLI - Output Formatting', () => {
         expect(result.stdout).toContain('Title:');
         expect(result.stdout).toContain('Author:');
         expect(result.stdout).toContain('Pages:');
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Integration Tests', () => {
@@ -381,7 +388,7 @@ describe('CLI - Integration Tests', () => {
         // Step 2: Extract (may fail due to library issues)
         const extractResult = await runCLI(['extract', '-i', SAMPLE_PDF]);
         expect(extractResult).toBeDefined();
-    }, 30000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should handle multiple flags together', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -397,7 +404,7 @@ describe('CLI - Integration Tests', () => {
             '--tables'
         ]);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Page Range Parsing', () => {
@@ -409,7 +416,7 @@ describe('CLI - Page Range Parsing', () => {
 
         const result = await runCLI(['extract', '-i', SAMPLE_PDF, '-p', '1']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should parse hyphenated range', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -419,7 +426,7 @@ describe('CLI - Page Range Parsing', () => {
 
         const result = await runCLI(['extract', '-i', SAMPLE_PDF, '-p', '1-5']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should parse comma-separated pages', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -429,7 +436,7 @@ describe('CLI - Page Range Parsing', () => {
 
         const result = await runCLI(['extract', '-i', SAMPLE_PDF, '-p', '1,3,5']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Streaming Mode', () => {
@@ -441,7 +448,7 @@ describe('CLI - Streaming Mode', () => {
 
         const result = await runCLI(['extract', '-i', SAMPLE_PDF, '--stream']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should work with stream and verbose', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -451,7 +458,7 @@ describe('CLI - Streaming Mode', () => {
 
         const result = await runCLI(['extract', '-i', SAMPLE_PDF, '--stream', '-v']);
         expect(result).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - File Operations', () => {
@@ -473,7 +480,7 @@ describe('CLI - File Operations', () => {
         // File creation may fail due to library issues
         // Just verify command structure
         expect(outputFile).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 
     it('should create output directory for images', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -492,5 +499,5 @@ describe('CLI - File Operations', () => {
 
         // Directory creation may fail due to library issues
         expect(outputDir).toBeDefined();
-    }, 15000);
+    }, CLI_TEST_TIMEOUT);
 });

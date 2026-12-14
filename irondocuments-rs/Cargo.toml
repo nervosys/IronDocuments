@@ -14,6 +14,10 @@ repository = "https://github.com/nervosys/IronDocuments"
 documentation = "https://docs.rs/irondocuments"
 keywords = ["pdf", "docx", "xlsx", "mcp", "agentic"]
 categories = ["command-line-utilities", "wasm", "parser-implementations"]
+# The published crate is the library, CLI and MCP server. Tests, their
+# fixtures (real Office files and format-compatibility snapshots that carry
+# authoring metadata) and the JS render harness stay in the repository.
+exclude = ["tests/", "render/", "*.cjs", "demo.html", ".cargo/"]
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false

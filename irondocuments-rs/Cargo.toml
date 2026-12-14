@@ -1,12 +1,18 @@
 [package]
 name = "irondocuments"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2024"
+# File::try_lock (src/file_io.rs) is stable from 1.89; let chains need 1.88.
+# Clippy's incompatible_msrv finds no newer std API, and no dependency in
+# Cargo.lock declares a newer rust-version.
+rust-version = "1.89"
 authors = ["NERVOSYS, LLC"]
 license = "AGPL-3.0-or-later"
-description = "High-performance PDF processing CLI and WASM library for agentic AI workflows"
+description = "Read, edit and convert PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, HTML and Markdown for AI agents, as a library, CLI, MCP server or WASM"
+readme = "README.md"
 repository = "https://github.com/nervosys/IronDocuments"
-keywords = ["pdf", "ai", "wasm", "cli", "agentic"]
+documentation = "https://docs.rs/irondocuments"
+keywords = ["pdf", "docx", "xlsx", "mcp", "agentic"]
 categories = ["command-line-utilities", "wasm", "parser-implementations"]
 
 [package.metadata.wasm-pack.profile.release]

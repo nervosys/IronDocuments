@@ -1,6 +1,6 @@
 {
   "name": "irondocuments",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Modern, TypeScript-native PDF processing library with streaming, AI integration, and performance optimizations. Production-ready with comprehensive features.",
   "main": "dist/irondocuments.js",
   "types": "dist/irondocuments.d.ts",

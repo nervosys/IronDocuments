@@ -25,14 +25,15 @@ name = "idoc"
 path = "src/idoc.rs"
 
 [dependencies]
-# The company ontology vocabulary, vendored under `vendor/`. NS-ONTO-001 §7.1
-# has the obligations travel with the copy, so re-vendoring delivers new ones as
-# failing tests. A path dependency on a sibling checkout was tried and removed:
-# CI checks out this repository alone, so it built here and nowhere else.
-nervosys-ontology = { path = "vendor/nervosys-ontology" }
 wasm-bindgen = { version = "0.2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# The company ontology vocabulary is vendored under `vendor/nervosys-ontology`
+# and compiled as the module `ontology::ns_onto`, not as a separate package:
+# crates.io refuses path dependencies. serde, serde_json and sha2 are its
+# dependencies as well as ours, which is why sha2 is needed on wasm32 too.
+# Re-vendor with scripts/revendor-ontology.sh; see VENDORED.md there.
+sha2 = "0.10"
 miniz_oxide = "0.8"
 # Legacy Office (.doc/.xls/.ppt) live in OLE2 compound files and predate
 # Unicode, so they need a container reader and the Windows code pages.
@@ -53,7 +54,6 @@ irontelemetry = { git = "https://github.com/nervosys/IronTelemetry", rev = "bc78
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap = { version = "4", features = ["derive"] }
-sha2 = "0.10"
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
@@ -85,6 +85,3 @@ strip = true
 
 [workspace]
 members = ["apps/reader"]
-# Vendored, not ours: excluded so `--workspace` does not lint or test a copy
-# whose obligations this project is meant to be held to, not to maintain.
-exclude = ["vendor/nervosys-ontology"]

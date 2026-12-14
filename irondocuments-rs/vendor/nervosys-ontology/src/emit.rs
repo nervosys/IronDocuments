@@ -28,9 +28,9 @@
 //! represents absence as a present-but-null node teaches every consumer to
 //! misread it.
 
-use crate::capability::{Authority, Capability, Manifest};
-use crate::iri::{agent, core_terms, rdf, xsd, Iri};
-use crate::term::{Literal, Quad};
+use crate::ontology::ns_onto::capability::{Authority, Capability, Manifest};
+use crate::ontology::ns_onto::iri::{agent, core_terms, rdf, xsd, Iri};
+use crate::ontology::ns_onto::term::{Literal, Quad};
 
 /// Mint a stable IRI for a capability beneath the manifest's base.
 fn capability_iri(m: &Manifest, c: &Capability) -> Iri {
@@ -94,12 +94,12 @@ pub fn to_quads(m: &Manifest) -> Vec<Quad> {
         Quad::new(
             m.base.clone(),
             core_terms::CONFORMS_TO.clone(),
-            crate::spec::iri(),
+            crate::ontology::ns_onto::spec::iri(),
         ),
         Quad::new(
             m.base.clone(),
             core_terms::STANDARD_REVISION.clone(),
-            Literal::plain(crate::spec::REVISION),
+            Literal::plain(crate::ontology::ns_onto::spec::REVISION),
         ),
     ];
 
@@ -196,7 +196,7 @@ pub fn to_quads(m: &Manifest) -> Vec<Quad> {
 
 /// Serialise quads as N-Quads.
 pub fn to_nquads(quads: &[Quad]) -> String {
-    use crate::term::{Subject, Term};
+    use crate::ontology::ns_onto::term::{Subject, Term};
     let mut lines: Vec<String> = quads
         .iter()
         .map(|q| {
@@ -234,11 +234,11 @@ pub fn to_nquads(quads: &[Quad]) -> String {
 
 /// The JSON-LD context this crate's output uses.
 ///
-/// Generated from [`crate::iri::ALL`] so it cannot drift from the IRIs the
+/// Generated from [`crate::ontology::ns_onto::iri::ALL`] so it cannot drift from the IRIs the
 /// emitter actually writes.
 pub fn jsonld_context() -> serde_json::Value {
     let mut ctx = serde_json::Map::new();
-    for ns in crate::iri::ALL {
+    for ns in crate::ontology::ns_onto::iri::ALL {
         ctx.insert(ns.prefix.into(), serde_json::Value::String(ns.base.into()));
     }
     serde_json::json!({ "@context": ctx })
@@ -249,7 +249,7 @@ pub fn jsonld_context() -> serde_json::Value {
 /// Purely cosmetic — the full IRI is always correct, and a consumer that
 /// resolves the context gets the same graph either way.
 fn curie(i: &Iri) -> String {
-    for ns in crate::iri::ALL {
+    for ns in crate::ontology::ns_onto::iri::ALL {
         if let Some(local) = i.as_str().strip_prefix(ns.base) {
             if !local.contains('/') {
                 return format!("{}:{local}", ns.prefix);
@@ -257,9 +257,9 @@ fn curie(i: &Iri) -> String {
         }
     }
     for ns in [
-        crate::iri::xsd::NS,
-        crate::iri::rdf::NS,
-        crate::iri::rdf::RDFS,
+        crate::ontology::ns_onto::iri::xsd::NS,
+        crate::ontology::ns_onto::iri::rdf::NS,
+        crate::ontology::ns_onto::iri::rdf::RDFS,
     ] {
         if let Some(local) = i.as_str().strip_prefix(ns.base) {
             return format!("{}:{local}", ns.prefix);
@@ -276,7 +276,7 @@ fn curie(i: &Iri) -> String {
 /// example architecture took during compilation, after which no datatype
 /// constraint downstream could be evaluated.
 pub fn to_jsonld(m: &Manifest) -> serde_json::Value {
-    use crate::term::{Subject, Term};
+    use crate::ontology::ns_onto::term::{Subject, Term};
     use serde_json::{json, Map, Value};
     use std::collections::BTreeMap;
 
@@ -327,13 +327,13 @@ pub fn to_jsonld(m: &Manifest) -> serde_json::Value {
     }
 
     let mut ctx = Map::new();
-    for ns in crate::iri::ALL {
+    for ns in crate::ontology::ns_onto::iri::ALL {
         ctx.insert(ns.prefix.into(), Value::String(ns.base.into()));
     }
     for ns in [
-        crate::iri::xsd::NS,
-        crate::iri::rdf::NS,
-        crate::iri::rdf::RDFS,
+        crate::ontology::ns_onto::iri::xsd::NS,
+        crate::ontology::ns_onto::iri::rdf::NS,
+        crate::ontology::ns_onto::iri::rdf::RDFS,
     ] {
         ctx.insert(ns.prefix.into(), Value::String(ns.base.into()));
     }
@@ -347,8 +347,8 @@ pub fn to_jsonld(m: &Manifest) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::{Effect, Evidence};
-    use crate::test_support::manifest;
+    use crate::ontology::ns_onto::capability::{Effect, Evidence};
+    use crate::ontology::ns_onto::test_support::manifest;
 
     fn sample() -> Manifest {
         manifest(vec![
@@ -414,7 +414,7 @@ mod tests {
         let ci = capability_iri(&m, m.capability("session.create").unwrap());
         let has_auth = q.iter().any(|x| {
             x.predicate == *agent::REQUIRES_AUTHORITY
-                && matches!(&x.subject, crate::term::Subject::Iri(i) if *i == ci)
+                && matches!(&x.subject, crate::ontology::ns_onto::term::Subject::Iri(i) if *i == ci)
         });
         assert!(!has_auth);
     }
@@ -423,7 +423,7 @@ mod tests {
     fn the_context_covers_every_namespace_the_emitter_uses() {
         let ctx = jsonld_context();
         let map = ctx["@context"].as_object().unwrap();
-        for ns in crate::iri::ALL {
+        for ns in crate::ontology::ns_onto::iri::ALL {
             assert_eq!(map[ns.prefix].as_str(), Some(ns.base));
         }
         // And matches the company context as published in EXAMPLE-ONTO-000.
@@ -439,10 +439,10 @@ mod tests {
 
     #[test]
     fn emitting_then_fingerprinting_depends_on_the_manifest() {
-        let a = crate::fingerprint::fingerprint(&to_quads(&sample()));
+        let a = crate::ontology::ns_onto::fingerprint::fingerprint(&to_quads(&sample()));
         let mut m = sample();
         m.capabilities[0].purpose = "something else";
-        let b = crate::fingerprint::fingerprint(&to_quads(&m));
+        let b = crate::ontology::ns_onto::fingerprint::fingerprint(&to_quads(&m));
         assert_ne!(a, b);
         assert!(!a.is_empty());
     }

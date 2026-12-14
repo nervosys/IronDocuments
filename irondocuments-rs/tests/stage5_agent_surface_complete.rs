@@ -641,19 +641,19 @@ fn stale_search_chunk_and_citation_explanations_plus_bounded_pagination_and_cli_
         .expect("run irondoc describe --format nquads");
     assert!(rdf_out.status.success());
     let nquads = String::from_utf8(rdf_out.stdout).unwrap();
-    let parsed = nervosys_ontology::parse::parse_nquads(&nquads).unwrap();
-    let shapes = nervosys_ontology::shapes::shapes();
-    assert!(nervosys_ontology::conform::check(&shapes, &parsed).conforms());
+    let parsed = irondocuments::ontology::ns_onto::parse::parse_nquads(&nquads).unwrap();
+    let shapes = irondocuments::ontology::ns_onto::shapes::shapes();
+    assert!(irondocuments::ontology::ns_onto::conform::check(&shapes, &parsed).conforms());
 
     let desc_out = ProcCommand::new(exe)
         .args(["describe", "--format", "descriptor"])
         .output()
         .expect("run irondoc describe --format descriptor");
     assert!(desc_out.status.success());
-    let desc: nervosys_ontology::spec::Descriptor =
+    let desc: irondocuments::ontology::ns_onto::spec::Descriptor =
         serde_json::from_slice(&desc_out.stdout).unwrap();
     assert!(matches!(
         irondocuments::ontology::check_currency(&desc),
-        nervosys_ontology::spec::Currency::Current
+        irondocuments::ontology::ns_onto::spec::Currency::Current
     ));
 }

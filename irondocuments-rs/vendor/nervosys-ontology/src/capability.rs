@@ -25,7 +25,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Concept, Surface};
+use crate::ontology::ns_onto::{Concept, Surface};
 
 /// What a caller must hold in order to invoke a capability.
 ///
@@ -193,7 +193,7 @@ pub struct Evidence {
 /// exactly the agents that reach the product through the forgotten one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invocation {
-    pub surface: crate::surface::SurfaceKind,
+    pub surface: crate::ontology::ns_onto::surface::SurfaceKind,
     /// The verb slot for the surface: an HTTP method, a CLI subcommand's
     /// parent, or the empty string where the surface has no such notion.
     pub method: &'static str,
@@ -203,7 +203,7 @@ pub struct Invocation {
 
 impl Invocation {
     pub fn new(
-        surface: crate::surface::SurfaceKind,
+        surface: crate::ontology::ns_onto::surface::SurfaceKind,
         method: &'static str,
         path: &'static str,
     ) -> Self {
@@ -216,12 +216,12 @@ impl Invocation {
 
     /// A CLI subcommand.
     pub fn cli(subcommand: &'static str) -> Self {
-        Self::new(crate::surface::SurfaceKind::Cli, "", subcommand)
+        Self::new(crate::ontology::ns_onto::surface::SurfaceKind::Cli, "", subcommand)
     }
 
     /// A machine interface with no human view — an MCP tool, a webhook.
     pub fn machine(name: &'static str) -> Self {
-        Self::new(crate::surface::SurfaceKind::Machine, "", name)
+        Self::new(crate::ontology::ns_onto::surface::SurfaceKind::Machine, "", name)
     }
 }
 
@@ -258,7 +258,7 @@ pub struct Capability {
     /// all — a command-line tool, an MCP server — names the one it does have
     /// rather than inventing a route to satisfy the shape of this field.
     #[serde(default)]
-    pub primary_surface: crate::surface::SurfaceKind,
+    pub primary_surface: crate::ontology::ns_onto::surface::SurfaceKind,
 
     /// Other surfaces this same capability is reachable on.
     ///
@@ -297,7 +297,7 @@ impl Capability {
             reversible: true,
             refusals: Vec::new(),
             evidence: None,
-            primary_surface: crate::surface::SurfaceKind::Web,
+            primary_surface: crate::ontology::ns_onto::surface::SurfaceKind::Web,
             invocations: Vec::new(),
         }
     }
@@ -306,12 +306,12 @@ impl Capability {
     /// subcommand.
     pub fn cli_read(name: &'static str, subcommand: &'static str, purpose: &'static str) -> Self {
         let mut c = Self::read(name, "", subcommand, purpose);
-        c.primary_surface = crate::surface::SurfaceKind::Cli;
+        c.primary_surface = crate::ontology::ns_onto::surface::SurfaceKind::Cli;
         c
     }
 
     /// Name the surface `method`/`path` refers to.
-    pub fn on_surface(mut self, surface: crate::surface::SurfaceKind) -> Self {
+    pub fn on_surface(mut self, surface: crate::ontology::ns_onto::surface::SurfaceKind) -> Self {
         self.primary_surface = surface;
         self
     }
@@ -349,7 +349,7 @@ impl Capability {
     /// field was added to prevent.
     pub fn all_invocations(
         &self,
-    ) -> Vec<(crate::surface::SurfaceKind, &'static str, &'static str)> {
+    ) -> Vec<(crate::ontology::ns_onto::surface::SurfaceKind, &'static str, &'static str)> {
         let mut all = vec![(self.primary_surface, self.method, self.path)];
         all.extend(
             self.invocations
@@ -442,7 +442,7 @@ pub struct Manifest {
     pub product: &'static str,
     /// The IRI this product's entities live under, joining it to the company
     /// graph. Emitted subjects are minted beneath it.
-    pub base: crate::iri::Iri,
+    pub base: crate::ontology::ns_onto::iri::Iri,
     pub purpose: &'static str,
     pub principles: Vec<&'static str>,
     pub capabilities: Vec<Capability>,

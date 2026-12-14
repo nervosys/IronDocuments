@@ -35,7 +35,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::term::{Quad, Subject, Term};
+use crate::ontology::ns_onto::term::{Quad, Subject, Term};
 
 /// The algorithm used, carried alongside the digest.
 ///
@@ -183,8 +183,8 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::iri::{xsd, Iri, CORE};
-    use crate::term::{BlankNode, Literal};
+    use crate::ontology::ns_onto::iri::{xsd, Iri, CORE};
+    use crate::ontology::ns_onto::term::{BlankNode, Literal};
 
     fn iri(s: &str) -> Iri {
         Iri::parse(s).unwrap()

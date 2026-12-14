@@ -23,19 +23,34 @@
 //! actually reach this engine. Three hand-maintained surfaces and nothing that
 //! noticed one had been missed.
 
-/// Re-export of the vendored NS-ONTO-001 vocabulary so sibling workspace crates
-/// (such as `irondoc-reader`) reconcile their manifests against the exact same
-/// standard revision without adding Cargo dependencies.
-pub use nervosys_ontology as ns_onto;
+/// The vendored NS-ONTO-001 vocabulary (`nervosys-ontology`), compiled as part of
+/// this crate so sibling workspace crates (such as `irondoc-reader`) reconcile
+/// their manifests against the exact same standard revision without adding
+/// Cargo dependencies.
+///
+/// The source lives in `vendor/nervosys-ontology/src`, byte for byte as upstream
+/// wrote it except that its `crate::` paths are rewritten to point here; it is
+/// a module rather than a dependency because crates.io refuses path
+/// dependencies. Its unit tests run with this crate's. Re-vendor with
+/// `scripts/revendor-ontology.sh` and leave the copy unedited: see
+/// `vendor/nervosys-ontology/VENDORED.md`.
+//
+// Upstream is edition 2021 and this crate is 2024. rustfmt would restyle the
+// copy and clippy suggests let-chains, which 2021 lacks, so both are told to
+// leave upstream's code as upstream wrote it.
+#[path = "../vendor/nervosys-ontology/src/lib.rs"]
+#[rustfmt::skip]
+#[allow(clippy::collapsible_if)]
+pub mod ns_onto;
 
-use nervosys_ontology::capability::{
+use ns_onto::capability::{
     Absence, Authority, Capability, Evidence, Invocation, Manifest, Refusal, RefusalStatus,
     Unmapped,
 };
-use nervosys_ontology::concept::{Concept, Property};
-use nervosys_ontology::iri::Iri;
-use nervosys_ontology::surface::{Surface, SurfaceKind};
-use nervosys_ontology::unit::UnitRef;
+use ns_onto::concept::{Concept, Property};
+use ns_onto::iri::Iri;
+use ns_onto::surface::{Surface, SurfaceKind};
+use ns_onto::unit::UnitRef;
 
 /// A field of a returned object.
 ///
@@ -809,36 +824,34 @@ fn unmapped() -> Vec<Unmapped> {
 
 /// The NS-ONTO-001 standard revision this crate was compiled against.
 pub fn standard_revision() -> &'static str {
-    nervosys_ontology::spec::REVISION
+    ns_onto::spec::REVISION
 }
 
 /// Project the engine [`Manifest`] into canonical N-Quads using NS-ONTO-001 IRIs.
 pub fn emit_nquads() -> String {
-    let quads = nervosys_ontology::emit::to_quads(&manifest());
-    nervosys_ontology::emit::to_nquads(&quads)
+    let quads = ns_onto::emit::to_quads(&manifest());
+    ns_onto::emit::to_nquads(&quads)
 }
 
 /// Project the engine [`Manifest`] into JSON-LD using the NS-ONTO-001 context.
 pub fn emit_jsonld() -> serde_json::Value {
-    nervosys_ontology::emit::to_jsonld(&manifest())
+    ns_onto::emit::to_jsonld(&manifest())
 }
 
 /// Deterministic SHA-256 fingerprint of the projected RDF graph.
-pub fn graph_fingerprint() -> nervosys_ontology::fingerprint::Fingerprint {
-    let quads = nervosys_ontology::emit::to_quads(&manifest());
-    nervosys_ontology::fingerprint::fingerprint(&quads)
+pub fn graph_fingerprint() -> ns_onto::fingerprint::Fingerprint {
+    let quads = ns_onto::emit::to_quads(&manifest());
+    ns_onto::fingerprint::fingerprint(&quads)
 }
 
 /// Publishable specification descriptor for offline and hub §7.2 currency checks.
-pub fn spec_descriptor() -> nervosys_ontology::spec::Descriptor {
-    nervosys_ontology::spec::descriptor()
+pub fn spec_descriptor() -> ns_onto::spec::Descriptor {
+    ns_onto::spec::descriptor()
 }
 
 /// Evaluate NS-ONTO-001 §7.2 currency against a published specification descriptor.
-pub fn check_currency(
-    published: &nervosys_ontology::spec::Descriptor,
-) -> nervosys_ontology::spec::Currency {
-    nervosys_ontology::spec::currency(published)
+pub fn check_currency(published: &ns_onto::spec::Descriptor) -> ns_onto::spec::Currency {
+    ns_onto::spec::currency(published)
 }
 
 /// Declared JavaScript entry points exported by `src/wasm.rs` (`#[wasm_bindgen(js_name = ...)]`).

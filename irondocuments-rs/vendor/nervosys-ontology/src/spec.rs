@@ -4,7 +4,7 @@
 //!
 //! Under the hub-and-spoke model the company ontology reads projects, and
 //! projects never read the company ontology. That direction is not a policy —
-//! it is what the transport does, and [`crate::conform`] plus the hub enforce
+//! it is what the transport does, and [`crate::ontology::ns_onto::conform`] plus the hub enforce
 //! it from the outside.
 //!
 //! # What a project may and may not see
@@ -72,10 +72,10 @@
 //! which is the earliest a project can possibly learn of them without
 //! observing the hub.
 
-use crate::capability::Manifest;
-use crate::iri::{Iri, CORE};
-use crate::surface::SurfaceKind;
-use crate::{conform, emit, fingerprint, shapes};
+use crate::ontology::ns_onto::capability::Manifest;
+use crate::ontology::ns_onto::iri::{Iri, CORE};
+use crate::ontology::ns_onto::surface::SurfaceKind;
+use crate::ontology::ns_onto::{conform, emit, fingerprint, shapes};
 
 /// The short name of the standard this vocabulary implements.
 pub const NAME: &str = "NS-ONTO-001";
@@ -104,7 +104,7 @@ const FORM_DIGEST_AT_REVISION: &str =
 /// The IRI naming the standard itself.
 ///
 /// Minted in the company's `core` namespace rather than a namespace of its
-/// own: the pinned set in [`crate::iri::ALL`] comes verbatim from the
+/// own: the pinned set in [`crate::ontology::ns_onto::iri::ALL`] comes verbatim from the
 /// published company context, and adding a prefix that context does not
 /// declare would detach this crate from the graph it emits into — quietly,
 /// since the symptom is an empty query rather than an error.
@@ -209,7 +209,7 @@ pub struct Certification {
     pub revision: &'static str,
     /// How many clauses were actually evaluated.
     ///
-    /// Reported for the reason [`crate::check::Conformance`] reports it: a run
+    /// Reported for the reason [`crate::ontology::ns_onto::check::Conformance`] reports it: a run
     /// that checked nothing must not read like a run that checked everything.
     pub checked: usize,
     pub findings: Vec<Finding>,
@@ -547,10 +547,10 @@ pub fn clause(id: &str) -> Option<&'static Clause> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::{
+    use crate::ontology::ns_onto::capability::{
         Absence, Authority, Capability, Evidence, Invocation, Refusal, Unmapped,
     };
-    use crate::test_support::manifest;
+    use crate::ontology::ns_onto::test_support::manifest;
 
     fn routes_for(m: &Manifest) -> Vec<Route> {
         m.capabilities
@@ -874,7 +874,7 @@ mod tests {
         // Company facts are minted under `entity:`. Nothing in the spec may
         // reach into it — that namespace is the datastore's, not the spec's.
         assert!(
-            !json.contains(crate::iri::ENTITY.base),
+            !json.contains(crate::ontology::ns_onto::iri::ENTITY.base),
             "the published spec names an entity IRI, which is company data"
         );
 
@@ -893,9 +893,9 @@ mod tests {
     fn the_shape_graph_names_no_product_either() {
         // The shapes ship alongside the descriptor, so they inherit the same
         // obligation: they constrain classes, never instances.
-        let nq = crate::emit::to_nquads(&shapes::shapes());
+        let nq = crate::ontology::ns_onto::emit::to_nquads(&shapes::shapes());
         assert!(
-            !nq.contains(crate::iri::ENTITY.base),
+            !nq.contains(crate::ontology::ns_onto::iri::ENTITY.base),
             "a shape names a company entity"
         );
     }
@@ -968,7 +968,7 @@ mod tests {
             iri().as_str(),
             "https://ontology.nervosys.com/core/NS-ONTO-001"
         );
-        assert!(crate::iri::ALL
+        assert!(crate::ontology::ns_onto::iri::ALL
             .iter()
             .any(|ns| iri().as_str().starts_with(ns.base)));
     }

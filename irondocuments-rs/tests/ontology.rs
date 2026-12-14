@@ -17,8 +17,8 @@
 
 use std::collections::BTreeSet;
 
-use nervosys_ontology::spec::{self, Route};
-use nervosys_ontology::surface::SurfaceKind;
+use irondocuments::ontology::ns_onto::spec::{self, Route};
+use irondocuments::ontology::ns_onto::surface::SurfaceKind;
 
 /// Every subcommand the CLI actually exposes, from its own `--help`.
 ///
@@ -198,7 +198,7 @@ fn wasm_runtime_exports_match_ontology_bidirectionally() {
 #[test]
 fn rdf_projection_conforms_to_shacl_and_currency_check_catches_stale_spec() {
     use irondocuments::ontology;
-    use nervosys_ontology::{conform, parse, spec};
+    use irondocuments::ontology::ns_onto::{conform, parse, spec};
 
     let nquads = ontology::emit_nquads();
     assert!(
@@ -207,7 +207,7 @@ fn rdf_projection_conforms_to_shacl_and_currency_check_catches_stale_spec() {
         ontology::standard_revision()
     );
     let parsed = parse::parse_nquads(&nquads).expect("emitted N-Quads must parse cleanly");
-    let shacl = conform::check(&nervosys_ontology::shapes::shapes(), &parsed);
+    let shacl = conform::check(&irondocuments::ontology::ns_onto::shapes::shapes(), &parsed);
     assert!(shacl.conforms(), "RDF projection failed SHACL: {shacl:?}");
 
     let fp = ontology::graph_fingerprint();

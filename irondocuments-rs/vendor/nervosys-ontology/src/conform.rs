@@ -8,7 +8,7 @@
 //!
 //! # A subset, and it says which
 //!
-//! This evaluates the constraints [`crate::shapes`] actually uses:
+//! This evaluates the constraints [`crate::ontology::ns_onto::shapes`] actually uses:
 //! `sh:targetClass`, `sh:path`, `sh:minCount`, `sh:maxCount`, `sh:datatype`,
 //! `sh:class`, `sh:minInclusive`, `sh:maxInclusive`. It is **not** a SHACL
 //! engine — no property paths, no logical constraint components, no SPARQL
@@ -25,9 +25,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::iri::{rdf, Iri};
-use crate::shapes::SH;
-use crate::term::{Quad, Subject, Term};
+use crate::ontology::ns_onto::iri::{rdf, Iri};
+use crate::ontology::ns_onto::shapes::SH;
+use crate::ontology::ns_onto::term::{Quad, Subject, Term};
 
 /// One constraint that did not hold.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -328,13 +328,13 @@ pub fn by_focus(report: &Report) -> BTreeMap<&str, Vec<&Violation>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::{Authority, Capability, Evidence};
-    use crate::iri::{agent, core_terms, xsd};
-    use crate::term::Literal;
-    use crate::test_support::manifest;
+    use crate::ontology::ns_onto::capability::{Authority, Capability, Evidence};
+    use crate::ontology::ns_onto::iri::{agent, core_terms, xsd};
+    use crate::ontology::ns_onto::term::Literal;
+    use crate::ontology::ns_onto::test_support::manifest;
 
     fn sample_graph() -> Vec<Quad> {
-        crate::emit::to_quads(&manifest(vec![
+        crate::ontology::ns_onto::emit::to_quads(&manifest(vec![
             Capability::read("a.get", "GET", "/a", "read an artifact"),
             Capability::read("a.demote", "POST", "/d", "lower a tier")
                 .mutating(Authority::Scope { name: "demote" }, false)
@@ -349,7 +349,7 @@ mod tests {
     /// standard and the reference implementation disagree.
     #[test]
     fn a_real_emitted_manifest_conforms() {
-        let r = check(&crate::shapes::shapes(), &sample_graph());
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &sample_graph());
         assert!(r.conforms(), "{}", r.summary());
         assert!(
             r.evaluated > 20,
@@ -365,7 +365,7 @@ mod tests {
         let mut bad = sample_graph();
         // Drop a required predicate: every agent:Action needs sideEffect.
         bad.retain(|q| q.predicate != *agent::SIDE_EFFECT);
-        let r = check(&crate::shapes::shapes(), &bad);
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &bad);
         assert!(!r.conforms(), "removing a required property must fail");
         assert!(r.violations.iter().any(|v| v.path.ends_with("sideEffect")));
     }
@@ -380,7 +380,7 @@ mod tests {
                 q.object = Term::Literal(Literal::plain("true"));
             }
         }
-        let r = check(&crate::shapes::shapes(), &bad);
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &bad);
         assert!(!r.conforms());
         assert!(r.violations.iter().any(|v| v.expected.contains("boolean")));
     }
@@ -393,7 +393,7 @@ mod tests {
                 q.object = Term::Literal(Literal::typed("4.20", xsd::DECIMAL.clone()));
             }
         }
-        let r = check(&crate::shapes::shapes(), &bad);
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &bad);
         assert!(!r.conforms());
         assert!(r
             .violations
@@ -406,14 +406,14 @@ mod tests {
         let mut bad = sample_graph();
         // Keep the requiresAuthority link, delete the node it points at.
         bad.retain(|q| q.object.as_iri().map(|i| i.as_str()) != Some(agent::AUTHORITY.as_str()));
-        let r = check(&crate::shapes::shapes(), &bad);
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &bad);
         assert!(!r.conforms(), "a dangling sh:class reference must fail");
     }
 
     /// An empty graph must not read as success.
     #[test]
     fn nothing_checked_is_not_a_pass() {
-        let r = check(&crate::shapes::shapes(), &[]);
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &[]);
         assert!(r.vacuous());
         assert!(
             !r.conforms(),
@@ -437,7 +437,7 @@ mod tests {
     fn public_capabilities_do_not_trip_the_optional_authority_constraint() {
         // a.get is public and emits no authority node; maxCount 1 with no
         // minCount must accept that.
-        let r = check(&crate::shapes::shapes(), &sample_graph());
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &sample_graph());
         assert!(!r
             .violations
             .iter()
@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn unsupported_constraints_are_named_not_assumed_satisfied() {
-        let mut shapes = crate::shapes::shapes();
+        let mut shapes = crate::ontology::ns_onto::shapes::shapes();
         // Add a constraint component this checker does not implement.
         let target = shapes
             .iter()
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_report_round_trips_through_serde() {
-        let r = check(&crate::shapes::shapes(), &sample_graph());
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &sample_graph());
         let json = serde_json::to_string(&r).unwrap();
         let back: Report = serde_json::from_str(&json).unwrap();
         assert_eq!(r, back);
@@ -481,7 +481,7 @@ mod tests {
     fn violations_group_by_focus_node() {
         let mut bad = sample_graph();
         bad.retain(|q| q.predicate != *core_terms::NAME);
-        let r = check(&crate::shapes::shapes(), &bad);
+        let r = check(&crate::ontology::ns_onto::shapes::shapes(), &bad);
         assert!(!by_focus(&r).is_empty());
     }
 }

@@ -1,4 +1,4 @@
-//! SHACL shapes for the graph [`crate::emit`] produces.
+//! SHACL shapes for the graph [`crate::ontology::ns_onto::emit`] produces.
 //!
 //! # Why this exists
 //!
@@ -28,8 +28,8 @@
 //! NS-ONTO-001 §7.6 requires one. Publishing shapes does not retire that
 //! obligation, and a reader should not infer that it does.
 
-use crate::iri::{agent, core_terms, rdf, xsd, Iri, Namespace};
-use crate::term::{BlankNode, Literal, Quad};
+use crate::ontology::ns_onto::iri::{agent, core_terms, rdf, xsd, Iri, Namespace};
+use crate::ontology::ns_onto::term::{BlankNode, Literal, Quad};
 
 /// The SHACL vocabulary.
 pub const SH: Namespace = Namespace {
@@ -250,10 +250,10 @@ pub fn constrained_predicates() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability::{Authority, Capability, Evidence};
-    use crate::test_support::manifest;
+    use crate::ontology::ns_onto::capability::{Authority, Capability, Evidence};
+    use crate::ontology::ns_onto::test_support::manifest;
 
-    fn sample() -> crate::Manifest {
+    fn sample() -> crate::ontology::ns_onto::Manifest {
         manifest(vec![
             Capability::read("a.get", "GET", "/a", "read"),
             Capability::read("a.demote", "POST", "/d", "demote")
@@ -271,7 +271,7 @@ mod tests {
     /// happens to sit near the emitter rather than a constraint on it.
     #[test]
     fn every_emitted_predicate_is_constrained() {
-        let emitted = crate::emit::to_quads(&sample());
+        let emitted = crate::ontology::ns_onto::emit::to_quads(&sample());
         let constrained = constrained_predicates();
         let exempt: Vec<&str> = STRUCTURAL.iter().map(|(p, _)| *p).collect();
 
@@ -294,7 +294,7 @@ mod tests {
     /// weight, and worse, tells a consumer to expect data that never arrives.
     #[test]
     fn no_shape_constrains_a_predicate_the_emitter_never_writes() {
-        let emitted: Vec<String> = crate::emit::to_quads(&sample())
+        let emitted: Vec<String> = crate::ontology::ns_onto::emit::to_quads(&sample())
             .iter()
             .map(|q| q.predicate.as_str().to_string())
             .collect();
@@ -316,7 +316,7 @@ mod tests {
             "only {} quads of shapes; the generator is broken",
             s.len()
         );
-        assert!(!crate::fingerprint::fingerprint(&s).is_empty());
+        assert!(!crate::ontology::ns_onto::fingerprint::fingerprint(&s).is_empty());
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn risk_score_is_bounded_zero_to_one() {
-        let n = crate::emit::to_nquads(&shapes());
+        let n = crate::ontology::ns_onto::emit::to_nquads(&shapes());
         assert!(n.contains("<http://www.w3.org/ns/shacl#minInclusive> \"0\""));
         assert!(n.contains("<http://www.w3.org/ns/shacl#maxInclusive> \"1\""));
     }

@@ -22,13 +22,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::iri::Iri;
+use crate::ontology::ns_onto::iri::Iri;
 
 /// A label for a node that has no IRI.
 ///
 /// Scoped to the graph that produced it. Two blank nodes with the same label
 /// from different documents are different nodes, which is why canonicalisation
-/// ([`crate::fingerprint`]) relabels rather than trusting these.
+/// ([`crate::ontology::ns_onto::fingerprint`]) relabels rather than trusting these.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct BlankNode(pub String);
 
@@ -217,7 +217,7 @@ impl From<BlankNode> for Subject {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::iri::xsd;
+    use crate::ontology::ns_onto::iri::xsd;
 
     #[test]
     fn a_typed_number_and_a_string_that_looks_like_one_are_different_terms() {
@@ -239,7 +239,7 @@ mod tests {
         // want of this.
         let q = Quad::new(
             BlankNode::new("b0"),
-            crate::iri::rdf::TYPE.clone(),
+            crate::ontology::ns_onto::iri::rdf::TYPE.clone(),
             Iri::parse("https://ontology.nervosys.com/core/Entity").unwrap(),
         );
         assert!(matches!(q.subject, Subject::Blank(_)));
@@ -250,7 +250,7 @@ mod tests {
         let g = Iri::parse("https://ontology.nervosys.com/graph/provenance").unwrap();
         let q = Quad::new(
             Iri::parse("https://example.org/a").unwrap(),
-            crate::iri::rdf::TYPE.clone(),
+            crate::ontology::ns_onto::iri::rdf::TYPE.clone(),
             Iri::parse("https://example.org/B").unwrap(),
         )
         .in_graph(g.clone());

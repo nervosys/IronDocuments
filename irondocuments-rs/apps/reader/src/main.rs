@@ -33,7 +33,7 @@ use dewey::prelude::*;
 use dewey::widget::input::TextInputState;
 use dewey::widget::list::ListState;
 
-use session::{ACTOR_USER, Hit, Session};
+use session::{Hit, Session};
 
 mod desktop_accessibility;
 mod desktop_automation;
@@ -1679,7 +1679,7 @@ impl Model for App {
                         .editable_blocks(section)
                         .is_some_and(|blocks| blocks.iter().any(|(node, _)| *node == id))
                 {
-                    match session.delete_block(ACTOR_USER, id) {
+                    match session.delete_block(session::person(), id) {
                         Ok(_) => {
                             self.status = "Deleted a block.".into();
                             if let Some(tab) = self.tabs.active_mut() {
@@ -1697,7 +1697,7 @@ impl Model for App {
                 {
                     if self.submit_tab(index, Activity::Edit, None, move |session, _| {
                         session
-                            .undo_or_redo(ACTOR_USER, redo)
+                            .undo_or_redo(session::person(), redo)
                             .map(|_| {
                                 if redo {
                                     "Redid a transaction.".into()
@@ -1715,7 +1715,7 @@ impl Model for App {
                 if let Some(tab) = self.tabs.active_mut()
                     && let Some(session) = tab.session_mut()
                 {
-                    match session.undo_or_redo(ACTOR_USER, redo) {
+                    match session.undo_or_redo(session::person(), redo) {
                         Ok(_) => {
                             tab.selected = None;
                             self.status = if redo {
@@ -3180,7 +3180,7 @@ impl App {
                 let commands =
                     serde_json::from_value(commands).map_err(|error| error.to_string())?;
                 session
-                    .apply_commands(ACTOR_USER, commands)
+                    .apply_commands(session::person(), commands)
                     .map(|_| done)
                     .map_err(|why| why.because)
             });
@@ -4970,6 +4970,17 @@ fn main() -> std::result::Result<(), eframe::Error> {
         return Ok(());
     }
 
+    // Edits are made as this device's replica, kept in the local state folder
+    // the CLI and MCP server use. With none, refuse to start rather than edit as
+    // replica 0, which would collide with every other device's edits.
+    match irondocuments::replica::local().and_then(session::set_local_replica) {
+        Ok(()) => {}
+        Err(error) => {
+            eprintln!("irondoc-reader: cannot choose this device's replica id: {error}");
+            std::process::exit(2);
+        }
+    }
+
     let mut app = App::new();
     // Driven runs answer their own dialogs and leave the person's recovery
     // store alone.
@@ -4998,6 +5009,7 @@ fn main() -> std::result::Result<(), eframe::Error> {
 mod tests {
     use super::*;
     use dewey::event::{KeyEventKind, KeyModifiers};
+    use session::ACTOR_USER;
 
     #[test]
     fn the_export_dialog_names_what_docx_cannot_hold_and_writes_nothing() {
@@ -5813,6 +5825,7 @@ mod interaction_tests {
     use dewey::runtime::Frame;
     use irondoc_reader::dialogs::Scripted;
     use irondocuments::doc::Block;
+    use session::ACTOR_USER;
 
     const WIDTH: f32 = 1400.0;
     const HEIGHT: f32 = 800.0;

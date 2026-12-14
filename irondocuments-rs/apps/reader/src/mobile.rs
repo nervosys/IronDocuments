@@ -201,6 +201,21 @@ mod host {
     }
 }
 
+/// Choose this device's replica from `directory/replica`, minting it there
+/// the first time. The platform passes a folder that is never backed up or
+/// restored onto another device (Android's no-backup files, an iOS folder
+/// excluded from backup), because two devices sharing a replica would mint
+/// colliding operation ids. Until this succeeds the reader edits as replica 0.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn configure_replica(directory: &std::path::Path) -> Value {
+    match irondocuments::replica::load_or_mint(&directory.join("replica"))
+        .and_then(crate::session::set_local_replica)
+    {
+        Ok(()) => json!({"replica":crate::session::local_replica().to_string()}),
+        Err(error) => json!({"error":error}),
+    }
+}
+
 pub fn open(session: &mut Option<Session>, bytes: Vec<u8>) -> Value {
     if session.as_ref().is_some_and(Session::is_dirty) {
         return json!({"ok":false,"error":"save current changes before opening another document"});

@@ -400,8 +400,10 @@ impl App {
             } else {
                 palette.disabled
             };
-            let who = if item.actor == super::ACTOR_USER {
+            let who = if item.actor == irondoc_reader::session::person() {
                 "you"
+            } else if irondocuments::replica::is_person(item.actor) {
+                "a person"
             } else {
                 "agent"
             };
@@ -617,7 +619,7 @@ impl App {
                 let last = irondocuments::history::items(session.log())
                     .into_iter()
                     .rev()
-                    .find(|item| item.actor != super::ACTOR_USER);
+                    .find(|item| !irondocuments::replica::is_person(item.actor));
                 rows.push((
                     "Last agent edit",
                     last.map_or("none".to_string(), |item| {

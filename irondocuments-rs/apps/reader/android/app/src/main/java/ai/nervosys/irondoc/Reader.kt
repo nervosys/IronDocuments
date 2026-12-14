@@ -22,6 +22,7 @@ object Reader {
         System.loadLibrary("irondoc_reader")
     }
 
+    private external fun nativeConfigureReplica(directory: String): String
     private external fun nativeConfigureRecovery(directory: String): String
     private external fun nativeOpen(data: ByteArray): String
     private external fun nativeExecute(action: String, params: String): String
@@ -29,6 +30,9 @@ object Reader {
     private external fun nativeSave(): ByteArray
     private external fun nativeIsDirty(): Boolean
     private external fun nativeCapabilities(): String
+
+    /** Choose this device's replica id, kept in a folder that is never backed up. */
+    fun configureReplica(directory: String): JSONObject = JSONObject(nativeConfigureReplica(directory))
 
     fun configureRecovery(directory: String): JSONObject = JSONObject(nativeConfigureRecovery(directory))
 

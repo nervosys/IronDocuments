@@ -16,7 +16,7 @@
 
 use serde_json::{Value, json};
 
-use crate::session::{ACTOR_AGENT, Hit, Session};
+use crate::session::{Hit, Session};
 use irondocuments::adf::oplog::OpId;
 use irondocuments::doc::Block;
 
@@ -304,7 +304,7 @@ fn find_replace(session: &mut Option<Session>, params: &Value, actor_id: u64) ->
     if let Some(key) = params.get("idempotency_key") {
         request["idempotency_key"] = key.clone();
     }
-    let inner = if actor_id == crate::session::ACTOR_USER {
+    let inner = if irondocuments::replica::is_person(actor_id) {
         "execute_transaction"
     } else {
         "propose_transaction"
@@ -328,14 +328,14 @@ fn find_replace(session: &mut Option<Session>, params: &Value, actor_id: u64) ->
 /// `session` is `None` before a document is open; actions needing one say so
 /// rather than silently doing nothing.
 pub fn execute(session: &mut Option<Session>, action: &str, params: &Value) -> Value {
-    execute_as(session, action, params, ACTOR_AGENT)
+    execute_as(session, action, params, crate::session::agent())
 }
 
 /// Run an action as the person at the window. The ribbon's buttons come here:
 /// the same dispatcher an agent uses, attributed to the person, so a human
 /// write is recorded as theirs. Agents keep [`execute`], which proposes.
 pub fn execute_for_person(session: &mut Option<Session>, action: &str, params: &Value) -> Value {
-    execute_as(session, action, params, crate::session::ACTOR_USER)
+    execute_as(session, action, params, crate::session::person())
 }
 
 /// Actor selection is supplied by the host, never by request parameters.
@@ -612,18 +612,7 @@ pub(crate) fn execute_as(
                         return json!({"error":refusal.because,"because":refusal.because});
                     }
                 };
-            let actor = session.log().actor(actor_id).cloned().unwrap_or_else(|| {
-                irondocuments::adf::oplog::Actor {
-                    id: actor_id,
-                    name: if actor_id == crate::session::ACTOR_USER {
-                        "user"
-                    } else {
-                        "agent"
-                    }
-                    .into(),
-                    is_agent: actor_id != crate::session::ACTOR_USER,
-                }
-            });
+            let actor = actor_for(session, actor_id);
             if action == "preview_transaction" {
                 return match session.preview_transaction(
                     actor,
@@ -731,7 +720,8 @@ pub(crate) fn execute_as(
             let actor = actor_for(session, actor_id);
             let authority = irondocuments::command::EditAuthority {
                 actor: actor_id,
-                can_edit: action != "withdraw_proposal" && actor_id == crate::session::ACTOR_USER,
+                can_edit: action != "withdraw_proposal"
+                    && irondocuments::replica::is_person(actor_id),
             };
             let timestamp = crate::now_millis();
             let outcome = match action {
@@ -1840,16 +1830,7 @@ fn actor_for(session: &Session, actor_id: u64) -> irondocuments::adf::oplog::Act
         .log()
         .actor(actor_id)
         .cloned()
-        .unwrap_or_else(|| irondocuments::adf::oplog::Actor {
-            id: actor_id,
-            name: if actor_id == crate::session::ACTOR_USER {
-                "user"
-            } else {
-                "agent"
-            }
-            .into(),
-            is_agent: actor_id != crate::session::ACTOR_USER,
-        })
+        .unwrap_or_else(|| crate::session::default_actor(actor_id))
 }
 
 fn op_id_to_json(id: OpId) -> Value {
@@ -2403,6 +2384,100 @@ mod tests {
                 .unwrap()
                 .contains("Second.")
         );
+    }
+
+    /// The apps edit as their device's replica, not as ids 1 and 2. Who may
+    /// edit, accept and withdraw follows the actor's role and identity, so it
+    /// holds on any replica: an agent proposes, any person accepts, and only
+    /// the proposing agent withdraws.
+    #[test]
+    fn authority_follows_the_role_on_any_replica() {
+        use irondocuments::replica::{agent, person};
+        let (here, there) = (7, 9);
+        let mut session = opened();
+        let propose = |session: &mut Option<Session>, text: &str, actor: u64| {
+            let base = execute(session, "get_revision", &json!({}))["revision"].clone();
+            execute_as(
+                session,
+                "propose_transaction",
+                &json!({
+                    "base_revision": base,
+                    "commands": [{"command": "insert_block", "after": null, "block": Block::paragraph(text)}]
+                }),
+                actor,
+            )
+        };
+
+        let first = propose(&mut session, "From this device.", agent(here));
+        assert!(first.get("proposal").is_some(), "{first}");
+        let id = first["proposal"]["id"].clone();
+        let refused = execute_as(
+            &mut session,
+            "accept_proposal",
+            &json!({"proposal": id}),
+            agent(here),
+        );
+        assert!(
+            refused.get("error").is_some(),
+            "an agent never accepts: {refused}"
+        );
+        let accepted = execute_as(
+            &mut session,
+            "accept_proposal",
+            &json!({"proposal": id}),
+            person(there),
+        );
+        assert!(accepted.get("acceptance").is_some(), "{accepted}");
+        let blocks = execute(&mut session, "get_blocks", &json!({}));
+        let applied = blocks["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|block| block["text"] == "From this device.")
+            .unwrap_or_else(|| panic!("{blocks}"));
+        assert_eq!(
+            applied["by_agent"], false,
+            "applied by the person: {applied}"
+        );
+
+        let second = propose(&mut session, "Withdrawn.", agent(here));
+        let id = second["proposal"]["id"].clone();
+        let by_other = execute_as(
+            &mut session,
+            "withdraw_proposal",
+            &json!({"proposal": id}),
+            agent(there),
+        );
+        assert!(by_other.get("error").is_some(), "{by_other}");
+        let withdrawn = execute_as(
+            &mut session,
+            "withdraw_proposal",
+            &json!({"proposal": id}),
+            agent(here),
+        );
+        assert!(withdrawn.get("error").is_none(), "{withdrawn}");
+
+        // A person's find and replace applies; an agent's is proposed.
+        let by_person = execute_as(
+            &mut session,
+            "find_replace",
+            &json!({"find": "From this device", "replace": "Edited here"}),
+            person(here),
+        );
+        assert_eq!(by_person["applied"], true, "{by_person}");
+        let by_agent = execute_as(
+            &mut session,
+            "find_replace",
+            &json!({"find": "Edited here", "replace": "Agent text"}),
+            agent(there),
+        );
+        assert_eq!(by_agent["applied"], false, "{by_agent}");
+        assert!(by_agent.get("proposal").is_some(), "{by_agent}");
+
+        for (actor, is_agent) in [(person(there), false), (agent(here), true), (0, true)] {
+            let named = crate::session::default_actor(actor);
+            assert_eq!((named.id, named.is_agent), (actor, is_agent));
+        }
     }
 
     /// The look `tests/set_style_surfaces.rs` expects from the CLI and MCP for

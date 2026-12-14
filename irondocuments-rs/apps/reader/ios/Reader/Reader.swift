@@ -24,6 +24,12 @@ enum Reader {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
     }
 
+    /// Choose this device's replica id, kept in `directory`, which the caller
+    /// excludes from backup so a restore onto another device leaves it behind.
+    static func configureReplica(_ directory: URL) -> [String: Any] {
+        json(take(irondoc_configure_replica(directory.path)))
+    }
+
     static func configureRecovery(_ directory: URL) -> [String: Any] {
         json(take(irondoc_configure_recovery(directory.path)))
     }

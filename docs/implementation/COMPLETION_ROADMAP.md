@@ -116,6 +116,13 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
 ### 2a. Stable identity (ORI phase 1)
 - [ ] `src/id.rs` with `NodeId`; consume `materialize_with_ids` in the model.
 - [ ] IDs on sections, nested blocks, tables, assets, slides, shapes, sheets, rows, columns.
+      *Partial (2026-12-11, phase 0 of the nested-identity design: replica actors):*
+      the CLI and MCP edit as a per-device replica actor (`src/replica.rs`,
+      `(replica << 2) | role`, replica 0 = the old ids 1 and 2), so operation ids no
+      longer collide between copies edited on different devices; `merge_adf` and
+      frontier sync keep both copies' edits (`tests/replica_actors.rs`). Remaining
+      for phase 0: the reader apps (desktop, web, Android, iOS) still edit as
+      replica 0.
 - [ ] Reordering and row/column insertion keep references to existing objects.
 - [x] Scope ids to document lineage so copies cannot verify each other's citations.
       *Met (2026-12-09):* `AdfDoc::doc_id_hex()`, `Editor::doc_id()`, and `Session::doc_id()`

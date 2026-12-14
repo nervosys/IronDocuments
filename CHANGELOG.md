@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Usage telemetry now reaches the server
+
+- Usage telemetry now works. Before this release, the TypeScript library posted
+  its own JSON format to `https://telemetry.nervosys.ai/v1/events`. That address
+  returns 404, so every event was lost. The Rust tools sent nothing.
+- `irondoc`/`idoc`, `irondoc mcp` and the desktop reader now send opt-out usage
+  telemetry. Each report is an OTLP/HTTP JSON trace sent to
+  `https://telemetry.nervosys.ai/v1/traces` with a token for the install, which
+  the install requests once from `/v1/register`. A report contains:
+  - the command, MCP tool or reader action that ran, and whether it succeeded;
+  - the input and output format ids and a size bucket;
+  - the version, OS, CPU architecture and locale;
+  - a random install id.
+
+  It never contains document content, file names, paths, arguments or error
+  text. Reports are sent from a background thread. A CLI command waits at most
+  1 second for its report, and a failed report never changes an exit code.
+- The TypeScript library uses the same protocol under Node: registration, then
+  OTLP traces with the install's token. In browsers and Deno it never sends.
+- Turn telemetry off with `IRONDOCUMENTS_NO_TELEMETRY=1`,
+  `IRONDOCUMENTS_OFFLINE=1` or `DO_NOT_TRACK=1`. It is also off whenever `CI` is
+  set. In the TypeScript library, `Telemetry.enable()` no longer overrides an
+  environment opt-out.
+- The new `telemetry` cargo feature is on by default. Build with
+  `--no-default-features --features cli` to leave it out. The library API never
+  sends anything, and the WebAssembly, Android and iOS builds don't include
+  telemetry. See README "Privacy & Telemetry".
+- `SECURITY_AUDIT.md` called telemetry opt-in and off by default. That was wrong
+  and is now corrected.
+
 ### Reader polish and parity
 
 - Browser, Android, and iOS reader chrome follow the platform's light or dark

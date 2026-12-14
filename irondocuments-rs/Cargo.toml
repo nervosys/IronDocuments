@@ -43,8 +43,9 @@ encoding_rs = "0.8"
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
 # Optional: pure-Rust CCITT Group 3/4 (fax) decoder for scanned bilevel images.
 fax = { version = "0.2.7", optional = true }
-# Optional: lightweight blocking HTTP client (no TLS) for the HTTP OCR backend
-# that calls a PaddleOCR / EasyOCR / liteparse-compatible /ocr server.
+# Optional: lightweight blocking HTTP client for the HTTP OCR backend that calls
+# a PaddleOCR / EasyOCR / liteparse-compatible /ocr server (plain HTTP), and for
+# the `telemetry` feature, which adds its rustls TLS (see src/telemetry).
 ureq = { version = "2", optional = true, default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -55,8 +56,15 @@ sha2 = "0.10"
 wasm-bindgen-test = "0.3"
 
 [features]
-default = ["cli"]
+default = ["cli", "telemetry"]
 cli = []
+# Opt-out usage telemetry for the `irondoc`/`idoc` binaries, the MCP server and
+# the desktop reader: OTLP/JSON traces over HTTPS to telemetry.nervosys.ai. The
+# library never sends on its own; only a binary that calls `telemetry::start`
+# does. Native targets only: the module is compiled out on wasm32. Off at run
+# time with IRONDOCUMENTS_NO_TELEMETRY=1, IRONDOCUMENTS_OFFLINE=1, DO_NOT_TRACK=1
+# or CI set. See README "Privacy & Telemetry".
+telemetry = ["dep:ureq", "ureq/tls"]
 wasm = ["wasm-bindgen"]
 # Enables the image-decode pipeline (via the `image` crate) so scanned-page
 # images become grayscale pixels for an `ImageOcrBackend`. Scanned-page

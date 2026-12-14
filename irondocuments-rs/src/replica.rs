@@ -145,8 +145,11 @@ pub fn local() -> Result<u64, String> {
 }
 
 /// The folder the replica file lives in: local and per device, never roaming.
+/// [`STATE_DIR_ENV`] when set; otherwise `IronDocuments` under `%LOCALAPPDATA%`,
+/// `~/Library/Application Support` or `$XDG_STATE_HOME` (`~/.local/state`).
+/// Usage telemetry keeps its install id beside the replica, in `telemetry/`.
 #[cfg(not(target_arch = "wasm32"))]
-fn state_dir() -> Option<std::path::PathBuf> {
+pub fn state_dir() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     if let Some(dir) = std::env::var_os(STATE_DIR_ENV) {
         return Some(PathBuf::from(dir));

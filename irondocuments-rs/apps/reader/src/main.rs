@@ -1102,6 +1102,11 @@ impl App {
     }
 
     fn finish_open(&mut self, path: &str, result: std::result::Result<Session, String>) {
+        usage::feature(
+            "open",
+            result.as_ref().ok().map(|session| session.format().id()),
+            Some(result.is_ok()),
+        );
         match result {
             Ok(session) => {
                 self.status = format!(
@@ -1559,6 +1564,7 @@ impl Model for App {
                 }
             }
             Msg::RunSearch => {
+                usage::feature("search", None, None);
                 if let Some(session) = self.session() {
                     self.hits = session.search(&self.query);
                     self.status = format!("{} result(s) for \"{}\"", self.hits.len(), self.query);
@@ -1729,9 +1735,11 @@ impl Model for App {
                 }
             }
             Msg::Save => {
+                usage::feature("save", None, None);
                 self.save_active(false, false);
             }
             Msg::SaveAs => {
+                usage::feature("save_as", None, None);
                 self.save_active(true, false);
             }
             Msg::CloseTab => self.request_close(self.tabs.active_index()),
@@ -1792,8 +1800,12 @@ impl Model for App {
                     None => Command::None,
                 };
             }
-            Msg::Export(to) => self.export_to_dialog(&to, None),
+            Msg::Export(to) => {
+                usage::feature("export", Some(&to), None);
+                self.export_to_dialog(&to, None)
+            }
             Msg::ExportNote { to, section } => {
+                usage::feature("export_note", Some(to), None);
                 if let Some(scope) = self.note_export_scope(section) {
                     self.export_to_dialog(to, Some(scope));
                 } else {
@@ -5000,9 +5012,49 @@ fn main() -> std::result::Result<(), eframe::Error> {
             Err(error) => app.status = format!("Recovery unavailable: {error}"),
         }
     }
+    usage::start();
     app.open_paths(&paths_from_arguments(std::env::args().skip(1)));
 
-    desktop_host::run(app)
+    let result = desktop_host::run(app);
+    usage::stop();
+    result
+}
+
+/// Opt-out usage telemetry: the reader's launch (`session.start`) and a few
+/// top-level actions (open, save, export, search) by name, with a format id
+/// from a fixed list where there is one. Never a path, a file name, a query
+/// or any content. Desktop only: this binary is the desktop shell, and the
+/// Android, iOS and web builds of the reader do not link the engine's
+/// `telemetry` feature. Off under IRONDOCUMENTS_NO_TELEMETRY=1,
+/// IRONDOCUMENTS_OFFLINE=1, DO_NOT_TRACK=1 or CI; see the README.
+mod usage {
+    use irondocuments::telemetry::{self, EventType, Severity, Span, Surface, otlp};
+
+    pub fn start() {
+        telemetry::start(Surface::Reader, env!("CARGO_PKG_VERSION"));
+    }
+
+    /// `action` is always a literal from this file. `format` is kept only if
+    /// it is one of the engine's format ids.
+    pub fn feature(action: &'static str, format: Option<&str>, ok: Option<bool>) {
+        if !telemetry::enabled() {
+            return;
+        }
+        let mut span = Span::new(EventType::FeatureUsed, action);
+        if let Some(format) = format.and_then(otlp::format_id) {
+            span = span.str("format", format);
+        }
+        if let Some(ok) = ok {
+            span = span
+                .severity(if ok { Severity::Info } else { Severity::Warn })
+                .str("outcome", if ok { "success" } else { "failure" });
+        }
+        telemetry::record(span);
+    }
+
+    pub fn stop() {
+        telemetry::shutdown(telemetry::CLI_EXIT_BUDGET);
+    }
 }
 
 #[cfg(test)]

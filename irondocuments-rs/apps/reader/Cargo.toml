@@ -26,7 +26,9 @@ path = "src/main.rs"
 required-features = []
 
 [dependencies]
-irondocuments = { path = "../.." }
+# Without the engine's default `telemetry` feature: mobile and the browser never
+# link the HTTP client. The desktop table below turns it back on.
+irondocuments = { path = "../..", default-features = false, features = ["cli"] }
 # Pin the revision that includes the egui painter's bold and italic rendering.
 # Keep the portable dependency and the desktop dependency below on the same rev.
 dewey = { package = "deweygui", git = "https://github.com/nervosys/DeweyGUI.git", rev = "5906d29043ab6e00abd2097f7406cc26fd6cc1a1", default-features = false }
@@ -45,6 +47,8 @@ jni = "0.21"
 wasm-bindgen = "0.2"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
+# Usage telemetry is desktop only; see the engine's `telemetry` feature.
+irondocuments = { path = "../..", default-features = false, features = ["cli", "telemetry"] }
 eframe = "0.31"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "sync"] }

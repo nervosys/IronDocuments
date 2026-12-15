@@ -157,6 +157,17 @@ jobs:
         working-directory: irondocuments-rs
         run: cargo test
 
+      # The ocr build links a second full set of test binaries, and the first
+      # set is not reused by it, so drop the first set before it: without
+      # this, build output peaked at about 8.3 GB on a disk with about 9 free.
+      - name: Drop the default-feature test binaries
+        shell: bash
+        working-directory: irondocuments-rs
+        run: |
+          du -sh "$CARGO_TARGET_DIR" | cut -f1
+          cargo clean -p irondocuments
+          du -sh "$CARGO_TARGET_DIR" | cut -f1
+
       - name: Test (ocr feature)
         shell: bash
         working-directory: irondocuments-rs

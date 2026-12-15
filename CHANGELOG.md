@@ -19,11 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - the command, MCP tool or reader action that ran, and whether it succeeded;
   - the input and output format ids and a size bucket;
   - the version, OS, CPU architecture and locale;
-  - a random install id.
+  - a random install id;
+  - once per run, Basic device and network data: OS version, CPU model and
+    core counts, memory rounded to whole GiB, and the connection type
+    (`wired`, `wifi`, `cell`).
 
   It never contains document content, file names, paths, arguments or error
-  text. Reports are sent from a background thread. A CLI command waits at most
-  1 second for its report, and a failed report never changes an exit code.
+  text, or a name, hostname, serial number or other identifier besides the
+  random install id. The server, though, records the IP address each report
+  comes from and the country it resolves to. Reports are sent from a
+  background thread. A CLI command waits at most 1 second for its report, and
+  a failed report never changes an exit code. The Rust tools use the shared
+  NERVOSYS client, `irontelemetry`, rather than a client of their own.
 - The TypeScript library uses the same protocol under Node: registration, then
   OTLP traces with the install's token. In browsers and Deno it never sends.
 - Turn telemetry off with `IRONDOCUMENTS_NO_TELEMETRY=1`,

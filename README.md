@@ -268,7 +268,13 @@ const pdf = await IronDocuments.fromFile(file, {
 
 ## Privacy & Telemetry
 
-IronDocuments reports **anonymous usage telemetry** so we can see which commands and formats are used and where things fail. It is **on by default** and easy to turn off. Your documents never leave your machine.
+IronDocuments reports **usage telemetry** so we can see which commands and formats are used and where things fail. It is **on by default** and easy to turn off. Your documents never leave your machine.
+
+What the client sends is anonymized: no name, account, hostname, serial number or other identifier besides a random install ID. That is not the same as anonymous: **our server records the IP address each report comes from and the country it resolves to.**
+
+In short: the Rust tools send usage data by default: which command, MCP tool or reader action ran, the app version, a random install ID, and basic device and network facts (OS and version, CPU type and cores, memory to the nearest GB, locale, and whether you are on wired, Wi-Fi or cellular). They send no name, hostname, serial number or other identifier besides the random install ID. Our server records the IP address and country each report comes from. To turn it off, set `IRONDOCUMENTS_NO_TELEMETRY=1`, `IRONDOCUMENTS_OFFLINE=1` or `DO_NOT_TRACK=1`.
+
+The Rust tools use NERVOSYS's shared telemetry client, [IronTelemetry](https://github.com/nervosys/IronTelemetry), the same one the other NERVOSYS apps use.
 
 ### What is sent
 
@@ -280,18 +286,23 @@ Each report is an [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) JSON tr
 | | `os.type`, `host.arch` | `windows`, `x86_64` |
 | | `telemetry.locale` | `en_US` |
 | | `telemetry.install_id` | A random UUID made once per device. It is not derived from your hardware or account. |
+| Once per run (Rust tools only) | `device.*` (Basic tier) | OS type and version, kernel version, CPU architecture, vendor and model, logical and physical core counts, total memory rounded to whole GiB, locale. Never a hostname, user name, serial number, hardware UUID or MAC address. |
+| | `network.connection.type` | `wired`, `wifi`, `cell`, `unavailable` or `unknown`. Never an interface name, address or network name. |
 | Every event | `event.type` | `session.start`, `command`, `feature.used` or `error` |
 | | `severity`, `session.id` | `INFO`, plus a random id made for each run |
 | | Event name | The CLI command, MCP tool or reader action, such as `convert`, `extract_text` or `export` |
 | | `surface` | `cli`, `mcp`, `reader` or `node` |
 | | Start and end time | Used to work out duration |
 | Where known | `outcome` | `success` or `failure` |
+| | `subcommand` | The CLI subcommand, such as `list` under `proposal` |
 | | `format.input`, `format.output`, `format` | A format id from a fixed list, such as `pdf` or `docx` |
 | | `size.bucket` | `under-100kb`, `100kb-1mb`, `1mb-10mb`, `10mb-100mb` or `over-100mb` |
 
 **Never sent:** document content or extracted text, file names, paths, URLs, command arguments, search queries, error messages, or anything that identifies you.
 
-Every string value must be 1 to 48 lowercase letters, digits, `_` or `-`, so a path, file name or sentence can't fit. Names and formats also come from fixed lists. The receiving server keeps your IP address for 30 days and then only the country.
+Every string value must be 1 to 48 lowercase letters, digits, `_` or `-`, so a path, file name or sentence can't fit. Names and formats also come from fixed lists.
+
+"Anonymized" above describes only what the client sends. The receiving server records the IP address each report comes from and the country it resolves to.
 
 ### Where and when
 

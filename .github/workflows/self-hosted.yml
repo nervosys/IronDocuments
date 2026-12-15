@@ -46,7 +46,11 @@ jobs:
     runs-on: [self-hosted, irondocuments]
     # Every run builds from cold: build output goes to the job's temp folder,
     # which is cleaned after the job (see the first steps below).
-    timeout-minutes: 90
+    # An idle machine finishes in about an hour. On 2026-12-15, with the CPU
+    # at 100% from other builds on this machine, the runs for #52 and #54
+    # passed every step they reached but were cancelled at 90 minutes,
+    # partway through the OCR tests. 180 leaves room for a loaded machine.
+    timeout-minutes: 180
     env:
       CARGO_TERM_COLOR: always
       # A cold build leaves nothing for incremental state to speed up, and

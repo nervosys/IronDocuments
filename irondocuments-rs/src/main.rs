@@ -26,6 +26,11 @@ use irondocuments::{PdfError, document::Document};
 use std::fs;
 use std::process;
 
+/// Shown at the end of `irondoc --help`: the shared client's
+/// `DEFAULT_DISCLOSURE`, in IronDocuments' words and with its own switches.
+#[cfg(all(feature = "cli", feature = "telemetry"))]
+const TELEMETRY_NOTICE: &str = "Usage telemetry: irondoc sends usage data by default: which command or MCP tool ran, whether it succeeded, the input and output format and a size bucket, the app version, a random install ID, and basic device and network facts (OS and version, CPU type and cores, memory to the nearest GB, locale, and whether you are on wired, Wi-Fi or cellular). It never sends document content, file names, paths or error text, and no name, hostname, serial number or other identifier besides the random install ID. Our server records the IP address and country each report comes from. To turn it off, set IRONDOCUMENTS_NO_TELEMETRY=1, IRONDOCUMENTS_OFFLINE=1 or DO_NOT_TRACK=1. See README \"Privacy & Telemetry\".";
+
 #[cfg(feature = "cli")]
 #[derive(Parser)]
 #[command(
@@ -34,6 +39,7 @@ use std::process;
     about = "Parse and convert documents for agentic AI workflows",
     long_about = "IronDocuments (irondoc) — read a document and get structure back: text, headings, tables, figures, metadata, annotations and semantic chunks, with JSON output throughout.\n\nReads PDF, Word, Excel and PowerPoint (modern and legacy), OpenDocument, EPUB, HTML, Markdown, CSV, RTF, plain text and ADF. Every command below takes any of them; run `irondoc formats` for the list this build supports.\n\nRun `irondoc describe` for a machine-readable JSON-LD ontology, or `irondoc mcp` to serve the same operations over the Model Context Protocol."
 )]
+#[cfg_attr(feature = "telemetry", command(after_long_help = TELEMETRY_NOTICE))]
 struct Cli {
     #[command(subcommand)]
     command: Commands,

@@ -86,16 +86,29 @@ jobs:
       #
       # CARGO_TARGET_DIR is kept out of the checkout and out of the
       # developer's own target directory: two cargo processes sharing one
-      # target directory block on its lock, and this machine's disk is nearly
-      # full, so build output must be cleaned with the job, not accumulate.
+      # target directory block on its lock. It is cleaned with the job, never
+      # left to accumulate.
+      #
+      # It goes on E: when that drive has room. One run's build output reaches
+      # about 8.3 GB, and C: idles at about 9 GB free: on 2026-12-14/15 runs
+      # for #54, #48, #52 and #51 failed with "no space on device", LNK1140 or
+      # a runner that died mid-step, each while C: was under 1 GB. The runner
+      # runs one job at a time, so a fixed folder is safe; it is emptied at
+      # the start (a killed job leaves output behind) and again at the end.
       #
       # TMP/TEMP: rustdoc writes an args file to %TEMP%, and on this host the
       # runner account's profile temp has denied it before (IronCrypto's
       # doctests failed with "failed to create args file: Access is denied").
-      - name: Keep build output and temp files in the job's temp folder
+      - name: Put build output on the roomier drive, and temp files in the job's temp folder
         shell: pwsh
         run: |
-          "CARGO_TARGET_DIR=$env:RUNNER_TEMP\irondocuments-target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $target = "$env:RUNNER_TEMP\irondocuments-target"
+          $e = Get-PSDrive -Name E -PSProvider FileSystem -ErrorAction SilentlyContinue
+          if ($e -and $e.Free -gt 15GB) { $target = "E:\irondocuments-ci\target" }
+          if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+          New-Item -ItemType Directory -Force $target | Out-Null
+          "Build output: $target"
+          "CARGO_TARGET_DIR=$target" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -111,6 +124,7 @@ jobs:
           node --version
           npm --version
           df -h "$RUNNER_TEMP" | tail -1
+          df -h "$CARGO_TARGET_DIR" | tail -1
 
       # --- Rust: the same steps as rust.yml ---------------------------------
 
@@ -174,3 +188,13 @@ jobs:
       - name: Tests
         shell: bash
         run: npm run test:coverage
+
+      # The build-output folder may sit outside the runner's temp folder, which
+      # the runner cleans itself; this cleans it whatever the job's outcome.
+      - name: Remove build output
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:CARGO_TARGET_DIR -and (Test-Path $env:CARGO_TARGET_DIR)) {
+            Remove-Item -Recurse -Force $env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+          }

@@ -55,6 +55,12 @@ jobs:
       # ("There is not enough space on the disk", os error 112). Line tables
       # keep file:line in panics and backtraces, which is all a CI log uses.
       CARGO_INCREMENTAL: "0"
+      # This machine runs other repositories' runners and build sessions too.
+      # On 2026-12-15, with 23 linkers and 36 rustc processes alive at once,
+      # runs failed with "The paging file is too small for this operation to
+      # complete" (os error 1455) and LLVM "out of memory". Eight jobs instead
+      # of one per logical CPU (24) lowers this job's share of those peaks.
+      CARGO_BUILD_JOBS: "8"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:

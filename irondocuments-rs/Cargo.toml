@@ -46,6 +46,10 @@ fax = { version = "0.2.7", optional = true }
 # Optional: lightweight blocking HTTP client (no TLS) for the HTTP OCR backend
 # that calls a PaddleOCR / EasyOCR / liteparse-compatible /ocr server.
 ureq = { version = "2", optional = true, default-features = false }
+# Optional: the shared NERVOSYS usage-telemetry client behind the `telemetry`
+# feature (OTLP/JSON over HTTPS, per-install registration, Basic device tier).
+# Pinned by revision; see src/telemetry for the adapter.
+irontelemetry = { git = "https://github.com/nervosys/IronTelemetry", rev = "bc78e26a45412b998c778f88c2b65f275d6c6cca", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap = { version = "4", features = ["derive"] }
@@ -55,8 +59,16 @@ sha2 = "0.10"
 wasm-bindgen-test = "0.3"
 
 [features]
-default = ["cli"]
+default = ["cli", "telemetry"]
 cli = []
+# Opt-out usage telemetry for the `irondoc`/`idoc` binaries, the MCP server and
+# the desktop reader, through the shared `irontelemetry` crate: OTLP/JSON traces
+# over HTTPS to telemetry.nervosys.ai. The library never sends on its own; only
+# a binary that calls `telemetry::start` does. Native targets only: the module
+# is compiled out on wasm32. Off at run time with IRONDOCUMENTS_NO_TELEMETRY=1,
+# IRONDOCUMENTS_OFFLINE=1, DO_NOT_TRACK=1 or CI set. See README "Privacy &
+# Telemetry".
+telemetry = ["dep:irontelemetry"]
 wasm = ["wasm-bindgen"]
 # Enables the image-decode pipeline (via the `image` crate) so scanned-page
 # images become grayscale pixels for an `ImageOcrBackend`. Scanned-page

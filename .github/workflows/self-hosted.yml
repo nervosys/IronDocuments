@@ -67,6 +67,9 @@ jobs:
       CARGO_BUILD_JOBS: "8"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # No usage telemetry from CI: the binaries and the Node library also
+      # stand down when CI is set, but a test that clears CI must not send.
+      IRONDOCUMENTS_NO_TELEMETRY: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

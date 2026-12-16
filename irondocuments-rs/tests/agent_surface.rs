@@ -59,6 +59,24 @@ fn command_help() -> String {
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 
+/// The long help ends with the usage-telemetry disclosure, which must say what
+/// the server records and name every IronDocuments off switch.
+#[cfg(feature = "telemetry")]
+#[test]
+fn the_long_help_discloses_telemetry_and_its_off_switches() {
+    let help = command_help();
+    for needle in [
+        "Usage telemetry",
+        "address",
+        "country",
+        "IRONDOCUMENTS_NO_TELEMETRY",
+        "IRONDOCUMENTS_OFFLINE",
+        "DO_NOT_TRACK",
+    ] {
+        assert!(help.contains(needle), "{needle} missing from --help");
+    }
+}
+
 fn describe() -> serde_json::Value {
     let exe = env!("CARGO_BIN_EXE_irondoc");
     let output = std::process::Command::new(exe)

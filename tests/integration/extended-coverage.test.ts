@@ -242,7 +242,23 @@ describe('Telemetry API', () => {
     Telemetry.disable();
     expect(Telemetry.isEnabled()).toBe(false);
     Telemetry.enable();
-    expect(Telemetry.isEnabled()).toBe(true);
+    // tests/setup.ts sets IRONDOCUMENTS_NO_TELEMETRY=1, and an environment
+    // opt-out wins over enable(): jest never sends.
+    expect(Telemetry.isEnabled()).toBe(false);
+    const saved = process.env.IRONDOCUMENTS_NO_TELEMETRY;
+    const savedCi = process.env.CI;
+    const savedDnt = process.env.DO_NOT_TRACK;
+    delete process.env.IRONDOCUMENTS_NO_TELEMETRY;
+    delete process.env.CI;
+    delete process.env.DO_NOT_TRACK;
+    try {
+      expect(Telemetry.isEnabled()).toBe(true);
+    } finally {
+      process.env.IRONDOCUMENTS_NO_TELEMETRY = saved;
+      if (savedCi !== undefined) process.env.CI = savedCi;
+      if (savedDnt !== undefined) process.env.DO_NOT_TRACK = savedDnt;
+      Telemetry.disable();
+    }
   });
 });
 

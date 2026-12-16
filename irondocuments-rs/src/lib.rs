@@ -55,6 +55,8 @@ pub mod sheet_edit;
 pub mod slides;
 pub mod sync;
 pub mod tables;
+#[cfg(all(feature = "telemetry", not(target_arch = "wasm32")))]
+pub mod telemetry;
 pub mod templates;
 pub mod testing;
 pub mod text_norm;

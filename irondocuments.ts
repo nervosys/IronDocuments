@@ -22986,10 +22986,573 @@ export interface TelemetryEvent {
   data: Record<string, unknown>;
 }
 
+/** OTLP/HTTP trace ingest: the full signal path (a base URL silently 404s). */
+export const TELEMETRY_TRACES_URL = 'https://telemetry.nervosys.ai/v1/traces';
+/** Per-install registration for the ingest token. */
+export const TELEMETRY_REGISTER_URL = 'https://telemetry.nervosys.ai/v1/register';
+
 /**
- * Telemetry client for anonymous usage tracking.
- * Enabled by default, can be disabled with IRONDOCUMENTS_NO_TELEMETRY env var
- * or by calling Telemetry.disable().
+ * Whether an environment turns telemetry off: `IRONDOCUMENTS_NO_TELEMETRY` or
+ * `IRONDOCUMENTS_OFFLINE` set to `1`/`true`, `DO_NOT_TRACK` set to anything but
+ * empty or `0`, or `CI` set to anything but empty, `0` or `false`.
+ */
+export function telemetryOptedOut(env: Record<string, string | undefined>): boolean {
+  const truthy = (v?: string) => v !== undefined && ['1', 'true'].includes(v.trim().toLowerCase());
+  const dnt = env.DO_NOT_TRACK;
+  const ci = env.CI;
+  return truthy(env.IRONDOCUMENTS_NO_TELEMETRY)
+    || truthy(env.IRONDOCUMENTS_OFFLINE)
+    || (dnt !== undefined && !['', '0'].includes(dnt.trim()))
+    || (ci !== undefined && !['', '0', 'false'].includes(ci.trim().toLowerCase()));
+}
+
+/**
+ * A value that may be sent as a string attribute or span name: camelCase folds
+ * to snake_case, then 1 to 48 of `a-z 0-9 _ -`. Too narrow to carry a path, a
+ * file name, a URL, an address or a sentence; anything else is `undefined`.
+ */
+export function telemetryToken(value: string): string | undefined {
+  const folded = value.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  return /^[a-z0-9_-]{1,48}$/.test(folded) ? folded : undefined;
+}
+
+/** `en-US`, `en_US.UTF-8` → `en_US`; `C`/`POSIX`/junk → `undefined`. */
+export function normalizeTelemetryLocale(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const base = raw.trim().split(/[.@]/)[0];
+  if (!base || /^(c|posix)$/i.test(base)) return undefined;
+  const parts = base.split(/[-_]/);
+  if (parts.some(p => !/^[A-Za-z0-9]+$/.test(p)) || !/^[A-Za-z]+$/.test(parts[0])) return undefined;
+  const out = parts.map((p, i) => {
+    if (i === 0) return p.toLowerCase();
+    if (p.length === 4 && /^[A-Za-z]+$/.test(p)) return p[0].toUpperCase() + p.slice(1).toLowerCase();
+    return p.toUpperCase();
+  }).join('_');
+  return out.length <= 20 ? out : undefined;
+}
+
+/**
+ * A Node built-in module, from ESM or CommonJS: `process.getBuiltinModule`
+ * (Node 20.16+/22.3+) where there is no `require`. Throws if neither exists.
+ */
+function nodeBuiltin(name: 'fs' | 'path' | 'crypto'): any {
+  const get = typeof process !== 'undefined' ? (process as any).getBuiltinModule : undefined;
+  if (typeof get === 'function') {
+    const mod = get(name);
+    if (mod) return mod;
+  }
+  return require(name);
+}
+
+/** Whether this is Node (or a Node-compatible server runtime), not a browser or Deno. */
+function isNodeRuntime(): boolean {
+  return typeof (globalThis as any).Deno === 'undefined'
+    && typeof window === 'undefined'
+    && typeof process !== 'undefined'
+    && !!process.versions?.node;
+}
+
+/**
+ * The folder the Node library keeps its install id and token in:
+ * `telemetry-node` under `IRONDOC_STATE_DIR`, or under `IronDocuments` in
+ * `%LOCALAPPDATA%`, `~/Library/Application Support` or `$XDG_STATE_HOME`
+ * (`~/.local/state`) — the Rust tools' local state folder, beside their own
+ * `telemetry` folder.
+ */
+export function defaultTelemetryStateDir(
+  env: Record<string, string | undefined>,
+  platform: string,
+): string | undefined {
+  const path = nodeBuiltin('path');
+  if (env.IRONDOC_STATE_DIR) return path.join(env.IRONDOC_STATE_DIR, 'telemetry-node');
+  let root: string | undefined;
+  if (platform === 'win32') root = env.LOCALAPPDATA;
+  else if (platform === 'darwin') root = env.HOME ? path.join(env.HOME, 'Library', 'Application Support') : undefined;
+  else root = env.XDG_STATE_HOME || (env.HOME ? path.join(env.HOME, '.local', 'state') : undefined);
+  return root ? path.join(root, 'IronDocuments', 'telemetry-node') : undefined;
+}
+
+/** What an export came to: no token yet, no answer, or the HTTP status. */
+export type TelemetryDelivery = 'no-token' | 'unreachable' | number;
+
+/** @internal Options for {@link TelemetryExporter}; tests inject all of them. */
+export interface TelemetryExporterOptions {
+  stateDir: string;
+  version: string;
+  fetchImpl: typeof fetch;
+  registerUrl?: string;
+  tracesUrl?: string;
+  /** Unix seconds. */
+  now?: () => number;
+  /** Budget for one whole delivery (register + export), in ms. */
+  budgetMs?: number;
+  locale?: string;
+}
+
+interface TelemetryState {
+  version: number;
+  install_id: string;
+  token: string | null;
+  traces_url: string;
+  backoff_until: number;
+  failures: number;
+  refusals: number;
+  refused_version: string;
+  rest_until: number;
+  stop_until: number;
+  rotation_pending: boolean;
+  last_401_rotation: number;
+}
+
+const TELEMETRY_DAY = 86400;
+const BUILTIN_ERROR_NAMES = new Set([
+  'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'URIError',
+  'EvalError', 'AggregateError', 'AbortError',
+]);
+/** Numeric event fields that are counts or timings, never identities. */
+const TELEMETRY_NUMERIC_KEYS = new Set([
+  'pageCount', 'duration', 'resultCount', 'fieldCount', 'annotationCount', 'imageCount',
+  'chunkCount', 'textLength', 'pages', 'count', 'width', 'height', 'scale',
+]);
+
+/**
+ * @internal The Node half of the company's telemetry contract: per-install
+ * registration (`/v1/register`) and OTLP/JSON trace export (`/v1/traces`)
+ * with the install's bearer token. Mirrors `irondocuments-rs/src/telemetry`.
+ * Never used in browsers or Deno, and never when the environment opts out.
+ */
+export class TelemetryExporter {
+  private readonly fs = nodeBuiltin('fs');
+  private readonly path = nodeBuiltin('path');
+  private readonly opts: Required<Omit<TelemetryExporterOptions, 'locale'>> & { locale?: string };
+
+  constructor(options: TelemetryExporterOptions) {
+    this.opts = {
+      registerUrl: TELEMETRY_REGISTER_URL,
+      tracesUrl: TELEMETRY_TRACES_URL,
+      now: () => Math.floor(Date.now() / 1000),
+      budgetMs: 2000,
+      ...options,
+    };
+  }
+
+  static validInstallId(id: string): boolean {
+    return /^[A-Za-z0-9-]{8,64}$/.test(id);
+  }
+
+  private file(name: string): string {
+    return this.path.join(this.opts.stateDir, name);
+  }
+
+  /** The persisted install id, if it is one the server accepts. Never repaired. */
+  persistedInstallId(): string | undefined {
+    try {
+      const p = this.file('install-id');
+      if (this.fs.statSync(p).size > 1024) return undefined;
+      const id = String(this.fs.readFileSync(p, 'utf8')).trim();
+      return TelemetryExporter.validInstallId(id) ? id : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The install id: persisted, or a new random UUID written once and read back. */
+  ensureInstallId(): string | undefined {
+    const p = this.file('install-id');
+    if (this.fs.existsSync(p)) return this.persistedInstallId();
+    try {
+      this.fs.mkdirSync(this.opts.stateDir, { recursive: true });
+      const fd = this.fs.openSync(p, 'wx');
+      try {
+        this.fs.writeSync(fd, `${nodeBuiltin('crypto').randomUUID()}\n`);
+        this.fs.fsyncSync(fd);
+      } finally {
+        this.fs.closeSync(fd);
+      }
+    } catch (e: any) {
+      if (e?.code !== 'EEXIST') return undefined;
+    }
+    return this.persistedInstallId();
+  }
+
+  private fresh(id: string): TelemetryState {
+    return {
+      version: 1, install_id: id, token: null, traces_url: '', backoff_until: 0, failures: 0,
+      refusals: 0, refused_version: '', rest_until: 0, stop_until: 0, rotation_pending: false,
+      last_401_rotation: 0,
+    };
+  }
+
+  /** The saved state for `id`, a fresh one if absent or foreign, `undefined` if unreadable. */
+  private load(id: string): TelemetryState | undefined {
+    const p = this.file('registration.json');
+    let text: string;
+    try {
+      const stat = this.fs.statSync(p);
+      if (!stat.isFile() || stat.size > 64 * 1024) return this.fresh(id);
+      text = String(this.fs.readFileSync(p, 'utf8'));
+    } catch (e: any) {
+      return e?.code === 'ENOENT' ? this.fresh(id) : undefined;
+    }
+    try {
+      const st = JSON.parse(text);
+      if (st && st.version === 1 && st.install_id === id) return { ...this.fresh(id), ...st };
+    } catch { /* corrupt: start over */ }
+    return this.fresh(id);
+  }
+
+  /** Atomic: an owner-only temp file, then a rename. */
+  private save(st: TelemetryState): boolean {
+    const tmp = this.file(`registration.json.${process.pid}.${Date.now()}.tmp`);
+    try {
+      this.fs.writeFileSync(tmp, JSON.stringify(st, null, 2), { mode: 0o600, flag: 'wx' });
+      this.fs.renameSync(tmp, this.file('registration.json'));
+      return true;
+    } catch {
+      try { this.fs.unlinkSync(tmp); } catch { /* */ }
+      return false;
+    }
+  }
+
+  /** Exclusive lock by `wx`; stale after two minutes. Returns a release, or undefined if busy. */
+  private lock(now: number): (() => void) | undefined {
+    const p = this.file('registration.lock');
+    for (let i = 0; i < 2; i++) {
+      try {
+        const mine = `${process.pid}-${Math.random().toString(16).slice(2)}`;
+        this.fs.writeFileSync(p, `${now} ${mine}`, { flag: 'wx' });
+        return () => {
+          try {
+            if (String(this.fs.readFileSync(p, 'utf8')).split(/\s+/)[1] === mine) this.fs.unlinkSync(p);
+          } catch { /* */ }
+        };
+      } catch (e: any) {
+        if (e?.code !== 'EEXIST') return undefined;
+        let taken = NaN;
+        try { taken = Number(String(this.fs.readFileSync(p, 'utf8')).split(/\s+/)[0]); } catch { /* */ }
+        if (Number.isFinite(taken) && Math.abs(now - taken) <= 120) return undefined;
+        try { this.fs.unlinkSync(p); } catch { /* */ }
+      }
+    }
+    return undefined;
+  }
+
+  private sane(deadline: number, now: number): number {
+    return deadline > now + 8 * TELEMETRY_DAY ? 0 : deadline;
+  }
+
+  private newerBuild(st: TelemetryState): boolean {
+    const parts = (v: string) => v.split(/[.+-]/).slice(0, 3).map(Number);
+    const a = parts(this.opts.version);
+    const b = parts(st.refused_version);
+    if (!st.refused_version || a.some(Number.isNaN) || b.some(Number.isNaN)) return false;
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+    }
+    return false;
+  }
+
+  private dueState(st: TelemetryState, now: number): boolean {
+    return st.token === null && (this.newerBuild(st) || now >= this.sane(st.backoff_until, now));
+  }
+
+  private jittered(base: number): number {
+    return Math.floor(base * (0.75 + 0.5 * Math.random()));
+  }
+
+  /** Whether {@link register} would send now. */
+  due(): boolean {
+    const id = this.persistedInstallId();
+    if (!id) return false;
+    const st = this.load(id);
+    return !!st && this.dueState(st, this.opts.now());
+  }
+
+  private origin(url: string): string | undefined {
+    const m = /^(https?):\/\/([^/?#@\s\\]+)(?:[/?#]|$)/i.exec(url);
+    return m ? `${m[1]}://${m[2]}`.toLowerCase() : undefined;
+  }
+
+  private tracesUrlFor(stored: string): string {
+    const a = this.origin(stored);
+    return a && a === this.origin(this.opts.tracesUrl) && stored.endsWith('/v1/traces')
+      ? stored
+      : this.opts.tracesUrl;
+  }
+
+  private async post(url: string, body: string, token: string | null, signal: AbortSignal): Promise<{ status: number; text: string } | undefined> {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await this.opts.fetchImpl(url, { method: 'POST', headers, body, redirect: 'manual', signal });
+      let text = '';
+      try { text = await res.text(); } catch { /* status is what matters */ }
+      return { status: res.status, text: text.slice(0, 16384) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The registration body: exactly the contract's allowlisted keys. */
+  registerBody(id: string): string {
+    return JSON.stringify({
+      'service.name': 'irondocuments',
+      'telemetry.install_id': id,
+      'service.version': this.opts.version,
+      'os.type': telemetryOsType(),
+    });
+  }
+
+  /** Register if due. Writes its backoff before the request. */
+  async register(signal: AbortSignal): Promise<'registered' | 'refused' | 'retry' | 'not-due' | 'busy' | 'unwritable' | 'no-install-id'> {
+    const id = this.persistedInstallId();
+    if (!id) return 'no-install-id';
+    const now = this.opts.now();
+    const release = this.lock(now);
+    if (!release) return 'busy';
+    try {
+      const st = this.load(id);
+      if (!st) return 'unwritable';
+      if (!this.dueState(st, now)) return 'not-due';
+      if (this.newerBuild(st)) st.refusals = 0;
+      const prior = st.failures;
+      st.failures = prior + 1;
+      st.backoff_until = now + Math.min(this.jittered(Math.min(60 * 2 ** Math.min(prior, 20), TELEMETRY_DAY)), TELEMETRY_DAY);
+      st.refused_version = '';
+      if (!this.save(st)) return 'unwritable';
+      const reply = await this.post(this.opts.registerUrl, this.registerBody(id), null, signal);
+      if (!reply) return 'retry';
+      if (reply.status === 200 || reply.status === 201) {
+        let grant: any;
+        try { grant = JSON.parse(reply.text); } catch { return 'retry'; }
+        const token = typeof grant?.token === 'string' ? grant.token : '';
+        const signals = typeof grant?.signals === 'string' ? grant.signals : '';
+        if (!/^[\x21-\x7e]{1,1024}$/.test(token) || !signals.split(',').some((s: string) => s.trim() === 'traces')) {
+          return 'retry';
+        }
+        const base = typeof grant.endpoint === 'string' ? grant.endpoint.replace(/\/+$/, '') : '';
+        st.failures = 0;
+        st.refusals = 0;
+        st.backoff_until = 0;
+        st.rest_until = 0;
+        st.stop_until = 0;
+        if (st.rotation_pending) st.last_401_rotation = now;
+        st.rotation_pending = false;
+        st.traces_url = base.endsWith('/v1') ? this.tracesUrlFor(`${base}/traces`) : this.opts.tracesUrl;
+        st.token = token;
+        return this.save(st) ? 'registered' : 'retry';
+      }
+      if (reply.status === 400 || reply.status === 403 || reply.status === 413) {
+        st.failures = prior;
+        const base = Math.min(2 * TELEMETRY_DAY * 2 ** Math.min(st.refusals, 20), 7 * TELEMETRY_DAY);
+        st.backoff_until = now + Math.min(Math.max(this.jittered(base), 2 * TELEMETRY_DAY), 7 * TELEMETRY_DAY);
+        st.refusals += 1;
+        st.refused_version = this.opts.version;
+        this.save(st);
+        return 'refused';
+      }
+      return 'retry';
+    } finally {
+      release();
+    }
+  }
+
+  /** The token and URL to export with now, or undefined to send nothing. */
+  exportAuth(): { token: string; url: string } | undefined {
+    const id = this.persistedInstallId();
+    if (!id) return undefined;
+    const st = this.load(id);
+    const now = this.opts.now();
+    if (!st || !st.token) return undefined;
+    if (now < this.sane(st.stop_until, now) || now < this.sane(st.rest_until, now)) return undefined;
+    return { token: st.token, url: this.tracesUrlFor(st.traces_url) };
+  }
+
+  /** Record an export's answer for the token it used (401: rotate at most daily; 403: stop a day). */
+  noteExportStatus(tokenUsed: string, status: number): void {
+    const id = this.persistedInstallId();
+    if (!id) return;
+    const now = this.opts.now();
+    const release = this.lock(now);
+    if (!release) return;
+    try {
+      const st = this.load(id);
+      if (!st || st.token !== tokenUsed) return;
+      if (status >= 200 && status < 300) {
+        let changed = false;
+        if (st.rest_until && now >= this.sane(st.rest_until, now)) { st.rest_until = 0; changed = true; }
+        if (st.stop_until && now >= this.sane(st.stop_until, now)) { st.stop_until = 0; changed = true; }
+        if (changed) this.save(st);
+      } else if (status === 401) {
+        if (now < this.sane(st.stop_until, now) || now < this.sane(st.rest_until, now)) return;
+        if (st.last_401_rotation && Math.abs(now - st.last_401_rotation) < TELEMETRY_DAY) {
+          st.rest_until = (Math.floor(now / TELEMETRY_DAY) + 1) * TELEMETRY_DAY + Math.floor(Math.random() * 3601);
+        } else {
+          st.token = null;
+          st.rotation_pending = true;
+          st.backoff_until = 0;
+          st.rest_until = 0;
+        }
+        this.save(st);
+      } else if (status === 403) {
+        if (now < this.sane(st.stop_until, now)) return;
+        st.stop_until = now + TELEMETRY_DAY + Math.floor(Math.random() * 3601);
+        st.rest_until = 0;
+        this.save(st);
+      }
+    } finally {
+      release();
+    }
+  }
+
+  /** The OTLP/JSON body for `events`, exactly as POSTed to `/v1/traces`. */
+  buildBody(events: TelemetryEvent[], sessionId: string, installId: string): string {
+    const kv = (key: string, value: string | number | boolean) => ({
+      key,
+      value: typeof value === 'string' ? { stringValue: value }
+        : typeof value === 'boolean' ? { boolValue: value }
+          : { intValue: String(Math.round(value)) },
+    });
+    const resource = [
+      kv('service.name', 'irondocuments'),
+      kv('service.version', this.opts.version),
+      kv('os.type', telemetryOsType()),
+      kv('host.arch', telemetryArch()),
+    ];
+    if (this.opts.locale) resource.push(kv('telemetry.locale', this.opts.locale));
+    resource.push(kv('telemetry.install_id', installId));
+    const traceId = /^[0-9a-f]{32}$/.test(sessionId) ? sessionId : randomHex(16);
+    const ns = (ms: number) => (BigInt(Math.max(0, Math.round(ms))) * BigInt(1000000)).toString();
+    const spans = events.map(event => {
+      const span = telemetrySpanOf(event);
+      const attrs = [
+        kv('event.type', span.eventType),
+        kv('severity', span.severity),
+        kv('session.id', sessionId),
+        kv('surface', 'node'),
+        ...span.attributes.map(([k, v]) => kv(k, v)),
+      ];
+      const duration = typeof event.data.duration === 'number' && event.data.duration > 0 ? event.data.duration : 0;
+      return {
+        traceId,
+        spanId: randomHex(8),
+        name: span.name,
+        kind: 1,
+        startTimeUnixNano: ns(event.timestamp - duration),
+        endTimeUnixNano: ns(event.timestamp),
+        attributes: attrs,
+      };
+    });
+    return JSON.stringify({
+      resourceSpans: [{
+        resource: { attributes: resource },
+        scopeSpans: [{ scope: { name: 'irondocuments', version: this.opts.version }, spans }],
+      }],
+    });
+  }
+
+  /**
+   * Deliver `events`: register if due, export with the install's token, and on
+   * a 401 re-register once (if a rotation is allowed) and retry once. Bounded
+   * by the budget as a whole; never throws.
+   */
+  async deliver(events: TelemetryEvent[], sessionId: string): Promise<TelemetryDelivery> {
+    const installId = this.ensureInstallId();
+    if (!installId || events.length === 0) return 'no-token';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.opts.budgetMs);
+    if (typeof timer === 'object' && 'unref' in timer) timer.unref();
+    try {
+      if (this.due()) await this.register(controller.signal);
+      const body = this.buildBody(events.slice(0, 500), sessionId, installId);
+      const send = async (): Promise<TelemetryDelivery> => {
+        const auth = this.exportAuth();
+        if (!auth) return 'no-token';
+        const reply = await this.post(auth.url, body, auth.token, controller.signal);
+        if (!reply) return 'unreachable';
+        this.noteExportStatus(auth.token, reply.status);
+        return reply.status;
+      };
+      const first = await send();
+      if (first !== 401) return first;
+      if (this.due()) await this.register(controller.signal);
+      const again = this.exportAuth();
+      return again ? send() : 401;
+    } catch {
+      return 'unreachable';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+function telemetryOsType(): string {
+  const p = typeof process !== 'undefined' ? process.platform : 'unknown';
+  return p === 'win32' ? 'windows' : p === 'darwin' ? 'macos' : p;
+}
+
+function telemetryArch(): string {
+  const a = typeof process !== 'undefined' ? process.arch : 'unknown';
+  return a === 'x64' ? 'x86_64' : a === 'arm64' ? 'aarch64' : a;
+}
+
+function randomHex(bytes: number): string {
+  const array = new Uint8Array(bytes);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(array);
+  else for (let i = 0; i < bytes; i++) array[i] = Math.floor(Math.random() * 256);
+  return Array.from(array, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** One event as a span: its name, class, severity and the attributes that may go. */
+function telemetrySpanOf(event: TelemetryEvent): {
+  name: string;
+  eventType: string;
+  severity: string;
+  attributes: [string, string | number | boolean][];
+} {
+  const attributes: [string, string | number | boolean][] = [];
+  const data = event.data ?? {};
+  if (event.type === TelemetryEventType.Error) {
+    const context = typeof data.context === 'string' ? telemetryToken(data.context) : undefined;
+    const kind = typeof data.errorType === 'string' && BUILTIN_ERROR_NAMES.has(data.errorType)
+      ? telemetryToken(data.errorType)
+      : undefined;
+    if (kind) attributes.push(['error.kind', kind]);
+    return { name: context ?? 'error', eventType: 'error', severity: 'ERROR', attributes };
+  }
+  const feature = typeof data.feature === 'string' ? telemetryToken(data.feature) : undefined;
+  const name = feature ?? telemetryToken(event.type) ?? 'other';
+  for (const [key, value] of Object.entries(data)) {
+    if (key === 'feature' || key === 'duration') continue;
+    const attr = telemetryToken(key);
+    if (!attr) continue;
+    if (typeof value === 'number' && Number.isFinite(value) && TELEMETRY_NUMERIC_KEYS.has(key)) {
+      attributes.push([attr, Math.round(value)]);
+    } else if (typeof value === 'boolean') {
+      attributes.push([attr, value]);
+    } else if (typeof value === 'string') {
+      const token = telemetryToken(value);
+      if (token) attributes.push([attr, token]);
+    }
+  }
+  return { name, eventType: 'feature.used', severity: 'INFO', attributes };
+}
+
+/**
+ * Telemetry client for anonymous usage tracking. On by default in Node; never
+ * in browsers or Deno.
+ *
+ * Sends OTLP/JSON trace spans to {@link TELEMETRY_TRACES_URL} with a token
+ * this install registers for at {@link TELEMETRY_REGISTER_URL}; the install id
+ * and token live in {@link defaultTelemetryStateDir}. Sent: event and feature
+ * names, counts, size buckets, version, OS, architecture, locale, the install
+ * id and a per-process session id. Never paths, file names, document content
+ * or error messages.
+ *
+ * Off with `IRONDOCUMENTS_NO_TELEMETRY=1`, `IRONDOCUMENTS_OFFLINE=1`,
+ * `DO_NOT_TRACK=1`, `CI` set, `window.__IRONDOCUMENTS_NO_TELEMETRY__`, or
+ * `Telemetry.disable()`. An environment opt-out cannot be overridden by
+ * `Telemetry.enable()`.
  *
  * When OpenTelemetry is configured (via OTEL_EXPORTER_OTLP_ENDPOINT env var
  * and the `otel.ts` setup module) events are also exported as OTEL spans
@@ -23006,9 +23569,10 @@ export class Telemetry {
   private static runtimeInfo: Record<string, string> | null = null;
   private static version: string = '1.0.0';
   private static exitHandlerRegistered: boolean = false;
+  private static exporter: TelemetryExporter | null | undefined;
   private static config: TelemetryConfig = {
     enabled: true,
-    endpoint: 'https://telemetry.nervosys.ai/v1/events',
+    endpoint: TELEMETRY_TRACES_URL,
     flushInterval: 30000,
     maxBatchSize: 50,
     maxQueueSize: 500,
@@ -23060,28 +23624,11 @@ export class Telemetry {
     // Detect runtime environment
     this.runtimeInfo = this.detectRuntime();
     
-    // Check for opt-out via environment variable or global
-    if (typeof process !== 'undefined' && process.env) {
-      if (process.env.IRONDOCUMENTS_NO_TELEMETRY === '1' || 
-          process.env.IRONDOCUMENTS_NO_TELEMETRY === 'true' ||
-          process.env.IRONDOCUMENTS_OFFLINE === '1') {
-        this._enabled = false;
-      }
-    }
-    
-    // Check for browser global opt-out
-    if (typeof window !== 'undefined' && (window as any).__IRONDOCUMENTS_NO_TELEMETRY__) {
+    // Opt-outs (IRONDOCUMENTS_NO_TELEMETRY, IRONDOCUMENTS_OFFLINE,
+    // DO_NOT_TRACK, CI), and every runtime but Node: browsers and Deno never
+    // send (the ingest host is not set up for browser CORS).
+    if (!this.allowedHere()) {
       this._enabled = false;
-    }
-    
-    // Check Deno environment
-    if (typeof (globalThis as any).Deno !== 'undefined') {
-      try {
-        const noTelemetry = (globalThis as any).Deno.env.get('IRONDOCUMENTS_NO_TELEMETRY');
-        if (noTelemetry === '1' || noTelemetry === 'true') {
-          this._enabled = false;
-        }
-      } catch { /* Permission denied, continue */ }
     }
     
     // Start flush timer and register exit handler if enabled
@@ -23243,7 +23790,7 @@ export class Telemetry {
   static trackDocumentLoad(metadata: { pageCount: number; fileSize: number; duration: number }): void {
     this.track(TelemetryEventType.DocumentLoad, {
       pageCount: metadata.pageCount,
-      fileSize: this.bucketSize(metadata.fileSize),
+      sizeBucket: this.bucketSize(metadata.fileSize),
       duration: Math.round(metadata.duration),
     });
 
@@ -23299,47 +23846,79 @@ export class Telemetry {
     return result;
   }
 
+  /** The same coarse classes as the Rust tools' `size.bucket`. */
   private static bucketSize(bytes: number): string {
-    if (bytes < 1024) return '<1KB';
-    if (bytes < 102400) return '<100KB';
-    if (bytes < 1048576) return '<1MB';
-    if (bytes < 10485760) return '<10MB';
-    if (bytes < 104857600) return '<100MB';
-    return '>100MB';
+    if (bytes < 102400) return 'under-100kb';
+    if (bytes < 1048576) return '100kb-1mb';
+    if (bytes < 10485760) return '1mb-10mb';
+    if (bytes < 104857600) return '10mb-100mb';
+    return 'over-100mb';
   }
 
   /**
-   * Flush events to server with exponential backoff on failure
+   * Whether this process may send at all: Node only, and no environment or
+   * page opt-out. Checked at every flush, so `enable()` cannot override it.
+   */
+  private static allowedHere(): boolean {
+    if (typeof window !== 'undefined' && (window as any).__IRONDOCUMENTS_NO_TELEMETRY__) return false;
+    if (!isNodeRuntime()) return false;
+    return !telemetryOptedOut(process.env);
+  }
+
+  /** The Node exporter, made on first use; null when there is no state folder. */
+  private static getExporter(): TelemetryExporter | null {
+    if (this.exporter !== undefined) return this.exporter;
+    this.exporter = null;
+    try {
+      const stateDir = defaultTelemetryStateDir(process.env, process.platform);
+      if (stateDir && typeof fetch === 'function') {
+        let locale: string | undefined;
+        for (const v of ['LC_ALL', 'LC_MESSAGES', 'LANG']) {
+          locale = normalizeTelemetryLocale(process.env[v]);
+          if (locale) break;
+        }
+        if (!locale) {
+          try { locale = normalizeTelemetryLocale(Intl.DateTimeFormat().resolvedOptions().locale); } catch { /* */ }
+        }
+        this.exporter = new TelemetryExporter({
+          stateDir,
+          version: this.version,
+          fetchImpl: (input, init) => fetch(input, init),
+          locale,
+        });
+      }
+    } catch { /* no exporter: nothing is sent */ }
+    return this.exporter;
+  }
+
+  /**
+   * Send queued events as OTLP/JSON spans (Node only). Registers this install
+   * first if it holds no token yet; until registration succeeds nothing is
+   * sent and the events are dropped. Unreachable and 429/5xx answers are
+   * retried with exponential backoff. Never throws.
    */
   static async flush(): Promise<void> {
     if (!this._enabled || this.eventQueue.length === 0) return;
-    
+    if (!this.allowedHere()) {
+      this.eventQueue = [];
+      return;
+    }
+    const exporter = this.getExporter();
     const events = this.eventQueue.splice(0, this.config.maxBatchSize);
-    
+    if (!exporter) return;
+
+    let delivery: TelemetryDelivery;
     try {
-      const response = await fetch(this.config.endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Client': 'irondocuments',
-          'X-Version': this.version,
-          'X-Runtime': this.runtimeInfo?.runtime ?? 'unknown',
-        },
-        body: JSON.stringify({
-          events,
-          runtime: this.runtimeInfo,
-        }),
-      });
-      
-      if (!response.ok) {
-        this.handleFlushFailure(events);
-      } else {
-        // Reset retry state on success
-        this.retryCount = 0;
-        this.retryDelay = 1000;
-      }
+      delivery = await exporter.deliver(events, this.sessionId);
     } catch {
+      delivery = 'unreachable';
+    }
+    if (delivery === 'unreachable' || delivery === 429 || (typeof delivery === 'number' && delivery >= 500)) {
       this.handleFlushFailure(events);
+    } else {
+      // Sent, refused, or no token yet: either way this batch is done.
+      this.retryCount = 0;
+      this.retryDelay = 1000;
     }
   }
 
@@ -23396,7 +23975,7 @@ export class Telemetry {
    */
   static isEnabled(): boolean {
     this.initialize();
-    return this._enabled;
+    return this._enabled && this.allowedHere();
   }
 
   /**

@@ -14,6 +14,30 @@ const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// Run the MCP server loop until stdin closes.
 pub fn serve() -> io::Result<()> {
+    serve_observed(&mut |_| {})
+}
+
+/// One `tools/call`, as [`serve_observed`] reports it after answering.
+pub struct ToolCall<'a> {
+    /// The tool's name as the client sent it.
+    pub name: &'a str,
+    /// Whether `name` is one of [`tool_defs`]. A client may send anything as a
+    /// name, so an observer that keeps names should keep only known ones.
+    pub known: bool,
+    pub arguments: &'a Value,
+    /// Whether the call succeeded (no `isError`).
+    pub ok: bool,
+    pub started: std::time::SystemTime,
+    pub finished: std::time::SystemTime,
+}
+
+/// [`serve`], calling `observe` after each tool call. The `irondoc mcp`
+/// binary uses this for usage telemetry; the library itself observes nothing.
+pub fn serve_observed(observe: &mut dyn FnMut(&ToolCall<'_>)) -> io::Result<()> {
+    let known: std::collections::HashSet<String> = tool_defs()
+        .iter()
+        .filter_map(|tool| tool.get("name")?.as_str().map(str::to_string))
+        .collect();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -27,9 +51,26 @@ pub fn serve() -> io::Result<()> {
             Ok(v) => v,
             Err(_) => continue, // ignore malformed lines
         };
+        let started = std::time::SystemTime::now();
         if let Some(resp) = handle(&req) {
             writeln!(out, "{}", resp)?;
             out.flush()?;
+            if req.get("method").and_then(Value::as_str) == Some("tools/call") {
+                let params = req.get("params");
+                let name = params
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let empty = json!({});
+                observe(&ToolCall {
+                    name,
+                    known: known.contains(name),
+                    arguments: params.and_then(|p| p.get("arguments")).unwrap_or(&empty),
+                    ok: resp.pointer("/result/isError").and_then(Value::as_bool) != Some(true),
+                    started,
+                    finished: std::time::SystemTime::now(),
+                });
+            }
         }
     }
     Ok(())

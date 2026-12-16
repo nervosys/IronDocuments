@@ -268,17 +268,77 @@ const pdf = await IronDocuments.fromFile(file, {
 
 ## Privacy & Telemetry
 
-IronDocuments collects **anonymous, aggregate usage metrics** to guide development. It is privacy-preserving by design:
+IronDocuments reports **usage telemetry** so we can see which commands and formats are used and where things fail. It is **on by default** and easy to turn off. Your documents never leave your machine.
 
-- **Your documents never leave your machine.** No PDF content, extracted text, file names, file paths, URLs, or error messages are ever transmitted. Only coarse metrics are sent: event type, page-count, file-size *bucket* (e.g. `<1MB`), operation duration, feature name, and error *type* (e.g. `TypeError`).
-- All event data is anonymized before sending; any string containing `/`, `\`, or `@`, or longer than 100 characters, is dropped. The collection endpoint is fixed in code and **cannot be reconfigured by callers**, so it can't be repurposed to exfiltrate data.
-- Telemetry is **on by default** and sends batched events to `https://telemetry.nervosys.ai`.
+What the client sends is anonymized: no name, account, hostname, serial number or other identifier besides a random install ID. That is not the same as anonymous: **our server records the IP address each report comes from and the country it resolves to.**
 
-**To disable telemetry**, use any one of:
+In short: the Rust tools send usage data by default: which command, MCP tool or reader action ran, the app version, a random install ID, and basic device and network facts (OS and version, CPU type and cores, memory to the nearest GB, locale, and whether you are on wired, Wi-Fi or cellular). They send no name, hostname, serial number or other identifier besides the random install ID. Our server records the IP address and country each report comes from. To turn it off, set `IRONDOCUMENTS_NO_TELEMETRY=1`, `IRONDOCUMENTS_OFFLINE=1` or `DO_NOT_TRACK=1`.
+
+The Rust tools use NERVOSYS's shared telemetry client, [IronTelemetry](https://github.com/nervosys/IronTelemetry), the same one the other NERVOSYS apps use.
+
+### What is sent
+
+Each report is an [OTLP/HTTP](https://opentelemetry.io/docs/specs/otlp/) JSON trace with these fields:
+
+| Where | Field | Example |
+| --- | --- | --- |
+| Every report | `service.name`, `service.version` | `irondocuments`, `1.0.0` |
+| | `os.type`, `host.arch` | `windows`, `x86_64` |
+| | `telemetry.locale` | `en_US` |
+| | `telemetry.install_id` | A random UUID made once per device. It is not derived from your hardware or account. |
+| Once per run (Rust tools only) | `device.*` (Basic tier) | OS type and version, kernel version, CPU architecture, vendor and model, logical and physical core counts, total memory rounded to whole GiB, locale. Never a hostname, user name, serial number, hardware UUID or MAC address. |
+| | `network.connection.type` | `wired`, `wifi`, `cell`, `unavailable` or `unknown`. Never an interface name, address or network name. |
+| Every event | `event.type` | `session.start`, `command`, `feature.used` or `error` |
+| | `severity`, `session.id` | `INFO`, plus a random id made for each run |
+| | Event name | The CLI command, MCP tool or reader action, such as `convert`, `extract_text` or `export` |
+| | `surface` | `cli`, `mcp`, `reader` or `node` |
+| | Start and end time | Used to work out duration |
+| Where known | `outcome` | `success` or `failure` |
+| | `subcommand` | The CLI subcommand, such as `list` under `proposal` |
+| | `format.input`, `format.output`, `format` | A format id from a fixed list, such as `pdf` or `docx` |
+| | `size.bucket` | `under-100kb`, `100kb-1mb`, `1mb-10mb`, `10mb-100mb` or `over-100mb` |
+
+**Never sent:** document content or extracted text, file names, paths, URLs, command arguments, search queries, error messages, or anything that identifies you.
+
+Every string value must be 1 to 48 lowercase letters, digits, `_` or `-`, so a path, file name or sentence can't fit. Names and formats also come from fixed lists.
+
+"Anonymized" above describes only what the client sends. The receiving server records the IP address each report comes from and the country it resolves to.
+
+### Where and when
+
+- **Where:** reports go to `https://telemetry.nervosys.ai/v1/traces`, which is fixed in the code. Before its first report, each install registers once at `https://telemetry.nervosys.ai/v1/register`. Registration sends only `service.name`, `telemetry.install_id`, `service.version` and `os.type`, and gets back a token for that install.
+- **Without a token, nothing is sent.** If registration is refused, the install waits two to seven days before asking again. A later release can ask straight away.
+- **Rust tools (`irondoc`/`idoc`, `irondoc mcp`, the desktop reader):** events are sent on a background thread.
+  - CLI: one report when the command finishes. The CLI waits at most 1 second for it.
+  - MCP server and reader: batches every 60 seconds and at exit.
+  - A failed report is dropped silently. It never changes an exit code or prints anything.
+- **TypeScript library:** events are batched and sent from Node only. Browsers and Deno never send.
+- **Local state:** the install id and token are stored in a `telemetry` folder (Rust tools) or a `telemetry-node` folder (TypeScript library) inside the folder that holds the editing replica id:
+  - Windows: `%LOCALAPPDATA%\IronDocuments`
+  - macOS: `~/Library/Application Support/IronDocuments`
+  - Linux: `$XDG_STATE_HOME/IronDocuments` or `~/.local/state/IronDocuments`
+  - Anywhere: set `IRONDOC_STATE_DIR` to use a different folder.
+
+  If none of these folders can be written, nothing is sent. Delete the folder to reset the install id.
+- **The Rust library never sends on its own.** Only the binaries above send. A program that depends on the `irondocuments` crate makes no telemetry calls. Builds for WebAssembly, Android and iOS don't include telemetry at all.
+
+### Turning it off
+
+Set any one of these environment variables. Each works for both the Rust tools and the TypeScript library:
 
 ```bash
-export IRONDOCUMENTS_NO_TELEMETRY=1   # or IRONDOCUMENTS_OFFLINE=1
+export IRONDOCUMENTS_NO_TELEMETRY=1   # or =true
+export IRONDOCUMENTS_OFFLINE=1        # or =true
+export DO_NOT_TRACK=1                 # any value except empty or 0
 ```
+
+Telemetry is also off when `CI` is set to any value except empty, `0` or `false`, so CI runs never report. To leave telemetry out of a Rust build entirely, build without the `telemetry` cargo feature:
+
+```bash
+cargo build --release --no-default-features --features cli
+```
+
+In the TypeScript library you can also turn it off in code:
 
 ```typescript
 import { Telemetry } from 'irondocuments';
@@ -286,10 +346,12 @@ Telemetry.disable();                       // programmatic opt-out
 ```
 
 ```js
-globalThis.__IRONDOCUMENTS_NO_TELEMETRY__ = true;  // browser, before first use
+globalThis.__IRONDOCUMENTS_NO_TELEMETRY__ = true;  // before first use
 ```
 
-When disabled, no network requests are made. Optional [OpenTelemetry](https://opentelemetry.io/) export is **off** unless you set `OTEL_EXPORTER_OTLP_ENDPOINT` yourself; see `.env.example`.
+`Telemetry.enable()` cannot override an environment opt-out. When telemetry is off, no telemetry requests are made.
+
+Optional [OpenTelemetry](https://opentelemetry.io/) export of your own (`otel.ts`) is separate. It is **off** unless you set `OTEL_EXPORTER_OTLP_ENDPOINT` yourself, and then it sends to your collector, not ours. See `.env.example`.
 
 ## Demos
 
@@ -671,7 +733,7 @@ confused deputy with the operator's privileges.
 | XXE and entity expansion impossible by construction | `xml.rs` never processes `<!ENTITY>` declarations and skips `<!DOCTYPE>` wholesale; asserted by test, not just by policy |
 | Zip-bomb and decompression caps | 128 MB per entry, 512 MB total, 65,536 entries, 64 KB EOCD search window |
 | Depth and count caps on every recursive format | XML, HTML, ADF, PDF objects, OLE2 streams, PPT records, spreadsheet cells |
-| No network egress in the core | Verified across the crate; the only outbound call is the optional `ocr` feature, to an endpoint the caller supplies explicitly |
+| No network egress in the core | Verified across the crate. The library's only outbound call is the optional `ocr` feature, to an endpoint the caller supplies. The binaries also send opt-out usage telemetry to one fixed host, with no content, paths or names (see [Privacy & Telemetry](#privacy--telemetry)). |
 
 Memory-unsafe parsing is the historical root of document-format CVEs. Rust plus
 the above closes that class structurally rather than by patching instances.
@@ -777,7 +839,7 @@ authorized CUI boundary.
 | RA.L2-3.11.2 vulnerability scanning | Met — CodeQL, Trivy, Semgrep, gitleaks and TruffleHog re-enabled and running; `cargo audit` and `npm audit` in CI |
 | SI.L2-3.14.1 flaw remediation | Met for production — 0 production CVEs across Rust and npm; 16 dev-only remain |
 | SI.L2-3.14.2 malicious content protection | Met — `irondoc scan`, parser caps, no egress |
-| SI.L2-3.14.6 monitoring | **Partial.** Telemetry is opt-in and now warns on failed start, but there is no security event log |
+| SI.L2-3.14.6 monitoring | **Partial.** Optional OpenTelemetry export (`otel.ts`) is opt-in and now warns on failed start. Usage telemetry is opt-out and reports usage, not security events. There is no security event log. |
 | IR.L2-3.6.1 incident handling | Met — [SECURITY.md](SECURITY.md) defines private disclosure and response targets |
 | AU.L2-3.3.1 audit records | Met for documents — the ADF op log records every edit with its author and whether that author was a model |
 | CA.L2-3.12.1 control assessment | This audit; no external assessment has been performed |

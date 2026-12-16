@@ -26,6 +26,11 @@ use irondocuments::{PdfError, document::Document};
 use std::fs;
 use std::process;
 
+/// Shown at the end of `irondoc --help`: the shared client's
+/// `DEFAULT_DISCLOSURE`, in IronDocuments' words and with its own switches.
+#[cfg(all(feature = "cli", feature = "telemetry"))]
+const TELEMETRY_NOTICE: &str = "Usage telemetry: irondoc sends usage data by default: which command or MCP tool ran, whether it succeeded, the input and output format and a size bucket, the app version, a random install ID, and basic device and network facts (OS and version, CPU type and cores, memory to the nearest GB, locale, and whether you are on wired, Wi-Fi or cellular). It never sends document content, file names, paths or error text, and no name, hostname, serial number or other identifier besides the random install ID. Our server records the IP address and country each report comes from. To turn it off, set IRONDOCUMENTS_NO_TELEMETRY=1, IRONDOCUMENTS_OFFLINE=1 or DO_NOT_TRACK=1. See README \"Privacy & Telemetry\".";
+
 #[cfg(feature = "cli")]
 #[derive(Parser)]
 #[command(
@@ -34,6 +39,7 @@ use std::process;
     about = "Parse and convert documents for agentic AI workflows",
     long_about = "IronDocuments (irondoc) — read a document and get structure back: text, headings, tables, figures, metadata, annotations and semantic chunks, with JSON output throughout.\n\nReads PDF, Word, Excel and PowerPoint (modern and legacy), OpenDocument, EPUB, HTML, Markdown, CSV, RTF, plain text and ADF. Every command below takes any of them; run `irondoc formats` for the list this build supports.\n\nRun `irondoc describe` for a machine-readable JSON-LD ontology, or `irondoc mcp` to serve the same operations over the Model Context Protocol."
 )]
+#[cfg_attr(feature = "telemetry", command(after_long_help = TELEMETRY_NOTICE))]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -867,14 +873,188 @@ pub fn main() {
         .spawn(run_cli)
         .expect("start the irondoc worker thread");
     if worker.join().is_err() {
+        usage::panicked();
         process::exit(101);
     }
+}
+
+/// Exit with `code`, first giving this run's usage span its short budget.
+/// Every exit after the command has started goes through here.
+#[cfg_attr(not(feature = "cli"), allow(dead_code))]
+fn exit(code: i32) -> ! {
+    usage::end(code == 0);
+    process::exit(code)
+}
+
+/// Opt-out usage telemetry for one run: which command ran and how it ended,
+/// never what it ran on. See `irondocuments::telemetry` and the README's
+/// "Privacy & Telemetry". Off under IRONDOCUMENTS_NO_TELEMETRY=1,
+/// IRONDOCUMENTS_OFFLINE=1, DO_NOT_TRACK=1 or CI.
+#[cfg(all(feature = "cli", feature = "telemetry"))]
+mod usage {
+    use irondocuments::mcp::ToolCall;
+    use irondocuments::telemetry::{self, EventType, Severity, Span, Surface, otlp};
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+
+    /// What is known about the command that is running.
+    struct Run {
+        name: String,
+        subcommand: Option<String>,
+        input: Option<&'static str>,
+        size: Option<&'static str>,
+        output: Option<&'static str>,
+        started: SystemTime,
+    }
+
+    static RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+    fn string_arg<'a>(matches: &'a clap::ArgMatches, id: &str) -> Option<&'a str> {
+        matches
+            .try_get_one::<String>(id)
+            .ok()
+            .flatten()
+            .map(String::as_str)
+    }
+
+    fn size_of(path: &str) -> Option<&'static str> {
+        let meta = std::fs::metadata(path).ok()?;
+        meta.is_file().then(|| otlp::size_bucket(meta.len()))
+    }
+
+    /// The output format: `--to`, else `--output`'s extension, else
+    /// `--format`; always one of the fixed format ids.
+    fn output_format(
+        to: Option<&str>,
+        output: Option<&str>,
+        format: Option<&str>,
+    ) -> Option<&'static str> {
+        to.and_then(otlp::format_id)
+            .or_else(|| output.and_then(otlp::format_of_path))
+            .or_else(|| format.and_then(otlp::format_id))
+    }
+
+    /// Start telemetry for the command `matches` names. The name is clap's own
+    /// subcommand name, so it is always one this binary defines.
+    pub fn begin(matches: &clap::ArgMatches) {
+        let Some((name, sub)) = matches.subcommand() else {
+            return;
+        };
+        let surface = if name == "mcp" {
+            Surface::Mcp
+        } else {
+            Surface::Cli
+        };
+        if !telemetry::start(surface, env!("CARGO_PKG_VERSION")) {
+            return;
+        }
+        let file = string_arg(sub, "file").or_else(|| string_arg(sub, "ours"));
+        let run = Run {
+            name: name.to_string(),
+            subcommand: sub.subcommand_name().map(str::to_string),
+            input: file.and_then(otlp::format_of_path),
+            size: file.and_then(size_of),
+            output: output_format(
+                string_arg(sub, "to"),
+                string_arg(sub, "output"),
+                string_arg(sub, "format"),
+            ),
+            started: SystemTime::now(),
+        };
+        *RUN.lock().unwrap_or_else(|e| e.into_inner()) = Some(run);
+    }
+
+    fn with_formats(
+        mut span: Span,
+        input: Option<&str>,
+        size: Option<&str>,
+        output: Option<&str>,
+    ) -> Span {
+        for (key, value) in [
+            ("format.input", input),
+            ("size.bucket", size),
+            ("format.output", output),
+        ] {
+            if let Some(value) = value {
+                span = span.str(key, value);
+            }
+        }
+        span
+    }
+
+    /// Record the command's span and give it [`telemetry::CLI_EXIT_BUDGET`].
+    pub fn end(success: bool) {
+        let Some(run) = RUN.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        let mut span = Span::new(EventType::Command, &run.name)
+            .timed(run.started, SystemTime::now())
+            .severity(if success {
+                Severity::Info
+            } else {
+                Severity::Error
+            })
+            .str("outcome", if success { "success" } else { "failure" });
+        if let Some(sub) = &run.subcommand {
+            span = span.str("subcommand", sub);
+        }
+        telemetry::record(with_formats(span, run.input, run.size, run.output));
+        telemetry::shutdown(telemetry::CLI_EXIT_BUDGET);
+    }
+
+    /// The command panicked: an `error` span, then the failed command.
+    pub fn panicked() {
+        telemetry::record(Span::new(EventType::Error, "panic").severity(Severity::Error));
+        end(false);
+    }
+
+    /// One MCP tool call. An unknown tool name is sent as `unknown`: a client
+    /// may put anything there.
+    pub fn mcp_call(call: &ToolCall<'_>) {
+        if !telemetry::enabled() {
+            return;
+        }
+        let arg = |key: &str| call.arguments.get(key).and_then(|v| v.as_str());
+        let path = arg("path");
+        let span = Span::new(
+            EventType::Command,
+            if call.known { call.name } else { "unknown" },
+        )
+        .timed(call.started, call.finished)
+        .severity(if call.ok {
+            Severity::Info
+        } else {
+            Severity::Error
+        })
+        .str("outcome", if call.ok { "success" } else { "failure" });
+        telemetry::record(with_formats(
+            span,
+            path.and_then(otlp::format_of_path),
+            path.and_then(size_of),
+            output_format(arg("to"), arg("output"), arg("format")),
+        ));
+    }
+}
+
+#[cfg(not(all(feature = "cli", feature = "telemetry")))]
+mod usage {
+    #[cfg(feature = "cli")]
+    pub fn begin(_: &clap::ArgMatches) {}
+    #[cfg(feature = "cli")]
+    pub fn mcp_call(_: &irondocuments::mcp::ToolCall<'_>) {}
+    pub fn end(_: bool) {}
+    pub fn panicked() {}
 }
 
 fn run_cli() {
     #[cfg(feature = "cli")]
     {
-        let cli = Cli::parse();
+        use clap::{CommandFactory, FromArgMatches};
+        let matches = Cli::command().get_matches();
+        let cli = Cli::from_arg_matches(&matches)
+            .map_err(|e| e.format(&mut Cli::command()))
+            .unwrap_or_else(|e| e.exit());
+        usage::begin(&matches);
 
         let result = match cli.command {
             Commands::CreateNotebook { output, title } => cmd_create_notebook(&output, &title),
@@ -1136,15 +1316,18 @@ fn run_cli() {
             } => cmd_automate(&file, &manifest, &request, output.as_deref()),
             Commands::Serve { file, bind, token } => cmd_serve(&file, &bind, &token),
             Commands::Formats { format } => cmd_formats(&format),
-            Commands::Mcp => irondocuments::mcp::serve().map_err(PdfError::from),
+            Commands::Mcp => {
+                irondocuments::mcp::serve_observed(&mut usage::mcp_call).map_err(PdfError::from)
+            }
             Commands::Describe { format } => cmd_describe(&format),
             Commands::Info { format } => cmd_info(format.as_deref().unwrap_or("text")),
         };
 
         if let Err(e) = result {
             eprintln!("Error: {}", e);
-            process::exit(1);
+            exit(1);
         }
+        usage::end(true);
     }
 
     #[cfg(not(feature = "cli"))]
@@ -2118,7 +2301,7 @@ fn cmd_verify(
     // A failed check exits non-zero, so a script or an agent can gate on it
     // without parsing the output.
     if status != "matched" {
-        std::process::exit(1);
+        exit(1);
     }
     Ok(())
 }

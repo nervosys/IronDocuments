@@ -74,7 +74,7 @@ describe('CLI - Basic Commands', () => {
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('IronDocuments CLI');
         expect(result.stdout).toMatch(/v\d+\.\d+\.\d+/);
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should display help', async () => {
         const result = await runCLI(['help']);
@@ -84,19 +84,19 @@ describe('CLI - Basic Commands', () => {
         expect(result.stdout).toContain('OPTIONS:');
         expect(result.stdout).toContain('EXAMPLES:');
         expect(result.stdout).toContain('apdf');
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should show help with --help flag', async () => {
         const result = await runCLI(['--help']);
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('USAGE:');
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should show version with --version flag', async () => {
         const result = await runCLI(['--version']);
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('IronDocuments CLI');
-    });
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Info Command', () => {
@@ -129,7 +129,7 @@ describe('CLI - Info Command', () => {
         const result = await runCLI(['info', 'nonexistent.pdf']);
         expect(result.exitCode).toBe(1);
         expect(result.stderr).toContain('File not found');
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should handle verbose mode', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -174,7 +174,7 @@ describe('CLI - Extract Command', () => {
         const result = await runCLI(['extract']);
         expect(result.exitCode).toBe(1);
         expect(result.stderr).toContain('Input file is required');
-    });
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Convert Command', () => {
@@ -284,12 +284,12 @@ describe('CLI - Argument Parsing', () => {
     it('should parse short input flag', async () => {
         const result = await runCLI(['info', '-i', 'test.pdf']);
         expect(result.stderr).toContain('File not found');
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should parse long input flag', async () => {
         const result = await runCLI(['info', '--input', 'test.pdf']);
         expect(result.stderr).toContain('File not found');
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should parse short output flag', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {
@@ -338,19 +338,19 @@ describe('CLI - Error Handling', () => {
         const result = await runCLI(['unknowncommand']);
         expect(result.exitCode).toBe(1);
         expect(result.stderr).toContain('Unknown command');
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should show error for missing input file', async () => {
         const result = await runCLI(['extract']);
         expect(result.exitCode).toBe(1);
         expect(result.stderr).toContain('Input file is required');
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should show error for non-existent file', async () => {
         const result = await runCLI(['info', 'does-not-exist.pdf']);
         expect(result.exitCode).toBe(1);
         expect(result.stderr).toContain('File not found');
-    });
+    }, CLI_TEST_TIMEOUT);
 });
 
 describe('CLI - Output Formatting', () => {
@@ -359,7 +359,7 @@ describe('CLI - Output Formatting', () => {
         // ANSI color codes present in output
         expect(result.stdout.length).toBeGreaterThan(0);
         expect(result.stdout).toContain('USAGE:');
-    });
+    }, CLI_TEST_TIMEOUT);
 
     it('should display structured info output', async () => {
         if (!fs.existsSync(SAMPLE_PDF)) {

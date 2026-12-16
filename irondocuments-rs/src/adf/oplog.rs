@@ -881,6 +881,80 @@ impl OpLog {
         })
     }
 
+    /// What a promoted list or table held when it was promoted: the children
+    /// its promotion inserts name, in their original order, as block content
+    /// (a list of those items or a table of those rows; nothing else in it is
+    /// meaningful), with the id of the lowest promotion insert. Where two
+    /// replicas promoted it, the duplicates are left out. `None` when `block`
+    /// is not promoted.
+    pub fn promotion_base(&self, block: OpId) -> Option<(OpId, Block)> {
+        let aliases = self.item_aliases();
+        let mut first: Option<OpId> = None;
+        let mut items: BTreeMap<u32, ListItem> = BTreeMap::new();
+        let mut rows: BTreeMap<u32, OpId> = BTreeMap::new();
+        let mut cells: HashMap<OpId, BTreeMap<u32, Cell>> = HashMap::new();
+        for op in self.ops.values() {
+            if aliases.contains_key(&op.id) {
+                continue;
+            }
+            match &op.change {
+                Change::InsertItem {
+                    parent,
+                    item,
+                    base: Some(base),
+                    ..
+                } if *parent == block => {
+                    first.get_or_insert(op.id);
+                    items.entry(*base).or_insert_with(|| item.clone());
+                }
+                Change::InsertRow {
+                    parent,
+                    base: Some(base),
+                    ..
+                } if *parent == block => {
+                    first.get_or_insert(op.id);
+                    rows.entry(*base).or_insert(op.id);
+                }
+                Change::InsertCell {
+                    parent,
+                    cell,
+                    base: Some(base),
+                    ..
+                } => {
+                    cells
+                        .entry(canonical(&aliases, *parent))
+                        .or_default()
+                        .entry(*base)
+                        .or_insert_with(|| cell.clone());
+                }
+                _ => {}
+            }
+        }
+        let first = first?;
+        let content = if rows.is_empty() {
+            Block::List(crate::doc::List {
+                ordered: false,
+                start: 1,
+                items: items.into_values().collect(),
+            })
+        } else {
+            Block::Table(crate::doc::Table {
+                rows: rows
+                    .into_values()
+                    .map(|row| Row {
+                        cells: cells
+                            .remove(&row)
+                            .unwrap_or_default()
+                            .into_values()
+                            .collect(),
+                    })
+                    .collect(),
+                ..crate::doc::Table::default()
+            })
+        };
+        Some((first, content))
+    }
+
     /// Whether the log holds table rows or cells, which a reader before ADF 1.23
     /// would replay as the table's stale content.
     pub fn has_table_cells(&self) -> bool {

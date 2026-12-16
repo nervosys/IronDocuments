@@ -313,13 +313,17 @@ enum TargetKey {
 fn target_key(
     op: &Op,
     aliases: &HashMap<OpId, OpId>,
-    items: &BTreeSet<OpId>,
+    (items, rows, cells): (&BTreeSet<OpId>, &BTreeSet<OpId>, &BTreeSet<OpId>),
 ) -> Option<(TargetKey, ConflictKind, String)> {
     match &op.change {
         Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
             let target = aliases.get(target).copied().unwrap_or(*target);
             let noun = if items.contains(&target) {
                 "list item"
+            } else if rows.contains(&target) {
+                "table row"
+            } else if cells.contains(&target) {
+                "table cell"
             } else {
                 "block"
             };
@@ -568,7 +572,13 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
     let mut asset_nodes: BTreeSet<OpId> = BTreeSet::new();
     let mut frame_nodes: BTreeSet<OpId> = BTreeSet::new();
     let mut items: BTreeSet<OpId> = BTreeSet::new();
-    let aliases = if ours.has_list_items() || incoming.has_list_items() {
+    let mut rows: BTreeSet<OpId> = BTreeSet::new();
+    let mut cells: BTreeSet<OpId> = BTreeSet::new();
+    let aliases = if ours.has_list_items()
+        || incoming.has_list_items()
+        || ours.has_table_cells()
+        || incoming.has_table_cells()
+    {
         let mut both = ours.clone();
         both.merge(incoming);
         both.item_aliases()
@@ -580,6 +590,15 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
             Change::InsertItem { item, .. } => {
                 items.insert(op.id);
                 if item.blocks.iter().any(block_has_asset) {
+                    asset_nodes.insert(op.id);
+                }
+            }
+            Change::InsertRow { .. } => {
+                rows.insert(op.id);
+            }
+            Change::InsertCell { cell, .. } => {
+                cells.insert(op.id);
+                if cell.blocks.iter().any(block_has_asset) {
                     asset_nodes.insert(op.id);
                 }
             }
@@ -613,7 +632,7 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
         if let Change::SetStyle { sheet, scope, .. } = &op.change {
             ours_styles.push((op, *sheet, scope));
         }
-        if let Some((key, kind, label)) = target_key(op, &aliases, &items) {
+        if let Some((key, kind, label)) = target_key(op, &aliases, (&items, &rows, &cells)) {
             match ours_latest.get(&key) {
                 Some((prev, _, _)) if prev.id >= op.id => {}
                 _ => {
@@ -632,7 +651,7 @@ fn detect_conflicts(ours: &OpLog, incoming: &OpLog) -> Vec<MergeConflict> {
         if let Change::SetStyle { sheet, scope, .. } = &op.change {
             incoming_styles.push((op, *sheet, scope));
         }
-        if let Some((key, kind, label)) = target_key(op, &aliases, &items) {
+        if let Some((key, kind, label)) = target_key(op, &aliases, (&items, &rows, &cells)) {
             match incoming_latest.get(&key) {
                 Some((prev, _, _)) if prev.id >= op.id => {}
                 _ => {

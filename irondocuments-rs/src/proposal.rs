@@ -648,7 +648,8 @@ fn command_rebase_target(command: &Command) -> Option<RebaseTarget> {
         | Command::DeleteListItem { target, .. }
         | Command::EditNestedBlock { target, .. }
         | Command::EditInlineRun { target, .. }
-        | Command::SetBlockStyle { target, .. } => Some(RebaseTarget::Block(*target)),
+        | Command::SetBlockStyle { target, .. }
+        | Command::SetTableAttributes { target, .. } => Some(RebaseTarget::Block(*target)),
         Command::SetCell { sheet, cell } => Some(RebaseTarget::Cell(*sheet, cell.row, cell.column)),
         Command::ClearCell { sheet, row, column } => {
             Some(RebaseTarget::Cell(*sheet, *row, *column))
@@ -676,12 +677,15 @@ fn command_rebase_target(command: &Command) -> Option<RebaseTarget> {
     }
 }
 
-/// An edit to a list item touches its list: proposal commands address a
-/// list's items by position, so any item edit can move what they name.
+/// An edit to a list item touches its list, and one to a table row or cell its
+/// table: proposal commands address them by position, so any such edit can
+/// move what they name.
 fn op_rebase_target(log: &OpLog, op: &Op) -> Option<RebaseTarget> {
     match &op.change {
         Change::Insert { left, .. } => left.map(RebaseTarget::Block),
-        Change::InsertItem { parent, .. } => Some(RebaseTarget::Block(*parent)),
+        Change::InsertItem { parent, .. }
+        | Change::InsertRow { parent, .. }
+        | Change::InsertCell { parent, .. } => Some(RebaseTarget::Block(log.owning_block(*parent))),
         Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
             Some(RebaseTarget::Block(log.owning_block(*target)))
         }

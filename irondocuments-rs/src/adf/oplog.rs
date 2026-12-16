@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{Block, ListItem};
+use crate::doc::{Block, Cell, ListItem, Row};
 
 use super::AdfError;
 use super::codec;
@@ -91,6 +91,30 @@ pub enum Change {
         parent: OpId,
         left: Option<OpId>,
         item: ListItem,
+        base: Option<u32>,
+    },
+    /// Insert one row of the table block `parent`, after the row `left` (or
+    /// first). A table with any row insert is promoted, as a list is by
+    /// [`Change::InsertItem`]: its rows are its live row nodes, each holding its
+    /// live cell nodes, and the rows its own content carries are ignored; its
+    /// caption, header rows and column widths stay its own. A row has no content
+    /// of its own; it is deleted and restored like a block, its cells with it.
+    /// `base` names the row's position in the table's content when the insert
+    /// promotes it; promotion inserts with the same table and base name one row.
+    /// Added in ADF 1.23 as tag 26.
+    InsertRow {
+        parent: OpId,
+        left: Option<OpId>,
+        base: Option<u32>,
+    },
+    /// Insert one cell of the row `parent`, after the cell `left` (or first). A
+    /// cell is edited by [`Change::Replace`] with [`cell_block`] as the content.
+    /// Promotion inserts with the same row, base and cell name one cell. Added
+    /// in ADF 1.23 as tag 27.
+    InsertCell {
+        parent: OpId,
+        left: Option<OpId>,
+        cell: Cell,
         base: Option<u32>,
     },
     /// Tombstone a node. Its children go with it.
@@ -401,6 +425,10 @@ const TAG_PDF_ANNOTATION: u8 = 23;
 const TAG_COMMENT: u8 = 24;
 /// One item of a promoted list (ADF 1.22).
 const TAG_INSERT_ITEM: u8 = 25;
+/// One row of a promoted table (ADF 1.23).
+const TAG_INSERT_ROW: u8 = 26;
+/// One cell of a promoted table's row (ADF 1.23).
+const TAG_INSERT_CELL: u8 = 27;
 
 /// The id of the style-base marker. Operation ids count from 1, and section
 /// parents are `{counter 0, actor n}` for small `n`, so the largest actor id
@@ -658,13 +686,33 @@ impl OpLog {
         }
     }
 
-    /// The block a node belongs to: the list of a list item, otherwise the node
-    /// itself.
+    /// The block a node belongs to: the list of a list item, the table of a
+    /// table row or cell, otherwise the node itself.
     pub fn owning_block(&self, node: OpId) -> OpId {
         match self.ops.get(&node).map(|op| &op.change) {
-            Some(Change::InsertItem { parent, .. }) => *parent,
+            Some(Change::InsertItem { parent, .. } | Change::InsertRow { parent, .. }) => *parent,
+            Some(Change::InsertCell { parent, .. }) => self.owning_block(*parent),
             _ => node,
         }
+    }
+
+    /// The node a child node hangs under: a list item's list, a row's table, a
+    /// cell's row. `None` for any other node.
+    pub fn child_parent(&self, node: OpId) -> Option<OpId> {
+        match &self.ops.get(&node)?.change {
+            Change::InsertItem { parent, .. }
+            | Change::InsertRow { parent, .. }
+            | Change::InsertCell { parent, .. } => Some(*parent),
+            _ => None,
+        }
+    }
+
+    /// Whether `node` is a child node: a list item, a table row or a table cell.
+    pub fn is_child(&self, node: OpId) -> bool {
+        matches!(
+            self.ops.get(&node).map(|op| &op.change),
+            Some(Change::InsertItem { .. } | Change::InsertRow { .. } | Change::InsertCell { .. })
+        )
     }
 
     /// Whether section `section` can take edits through this log. Section 0
@@ -740,33 +788,53 @@ impl OpLog {
         deleted
     }
 
-    /// The duplicate promotion inserts of list items, each mapped to the insert
-    /// that names the item: the lowest id among promotion inserts with the same
-    /// list, base position and item. Empty for a log without list items.
+    /// The duplicate promotion inserts of child nodes, each mapped to the insert
+    /// that names the child: the lowest id among promotion inserts with the same
+    /// parent, base position and content (a row's content is its position). A
+    /// cell's parent is taken as the row its row duplicates, so the cells of two
+    /// promotions of one row pair up. Empty for a log without child nodes.
     pub(crate) fn item_aliases(&self) -> HashMap<OpId, OpId> {
-        let mut aliases = HashMap::new();
-        let mut first: HashMap<(OpId, u32, Vec<u8>), OpId> = HashMap::new();
-        // Id order, so the first insert seen for a key is the lowest.
+        let mut aliases: HashMap<OpId, OpId> = HashMap::new();
+        let mut first: HashMap<(u8, OpId, u32, Vec<u8>), OpId> = HashMap::new();
+        // Id order, so the first insert seen for a key is the lowest, and a row
+        // is seen before its cells, which were inserted after it.
         for op in self.ops.values() {
-            if let Change::InsertItem {
-                parent,
-                item,
-                base: Some(base),
-                ..
-            } = &op.change
-            {
-                let key = (
+            let key = match &op.change {
+                Change::InsertItem {
+                    parent,
+                    item,
+                    base: Some(base),
+                    ..
+                } => (
+                    TAG_INSERT_ITEM,
                     *parent,
                     *base,
                     serde_json::to_vec(item).expect("list items serialize"),
-                );
-                match first.entry(key) {
-                    std::collections::hash_map::Entry::Occupied(named) => {
-                        aliases.insert(op.id, *named.get());
-                    }
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert(op.id);
-                    }
+                ),
+                Change::InsertRow {
+                    parent,
+                    base: Some(base),
+                    ..
+                } => (TAG_INSERT_ROW, *parent, *base, Vec::new()),
+                Change::InsertCell {
+                    parent,
+                    cell,
+                    base: Some(base),
+                    ..
+                } => (
+                    TAG_INSERT_CELL,
+                    canonical(&aliases, *parent),
+                    *base,
+                    serde_json::to_vec(cell).expect("table cells serialize"),
+                ),
+                _ => continue,
+            };
+            match first.entry(key) {
+                std::collections::hash_map::Entry::Occupied(named) => {
+                    aliases.insert(op.id, *named.get());
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(op.id);
                 }
             }
         }
@@ -781,11 +849,16 @@ impl OpLog {
         let latest = self.latest_replaces_with(&aliases);
         let mut inserts: HashMap<OpId, Vec<(&OpId, Option<OpId>)>> = HashMap::new();
         for op in self.ops.values() {
-            if let Change::InsertItem { parent, left, .. } = &op.change
+            if let Change::InsertItem { parent, left, .. }
+            | Change::InsertRow { parent, left, .. }
+            | Change::InsertCell { parent, left, .. } = &op.change
                 && !aliases.contains_key(&op.id)
             {
                 let left = left.map(|left| canonical(&aliases, left));
-                inserts.entry(*parent).or_default().push((&op.id, left));
+                inserts
+                    .entry(canonical(&aliases, *parent))
+                    .or_default()
+                    .push((&op.id, left));
             }
         }
         let items = inserts
@@ -800,11 +873,113 @@ impl OpLog {
         }
     }
 
-    /// Whether `list` is promoted: whether any item insert hangs under it.
-    pub fn is_promoted(&self, list: OpId) -> bool {
-        self.ops
-            .values()
-            .any(|op| matches!(op.change, Change::InsertItem { parent, .. } if parent == list))
+    /// Whether a list or table is promoted: whether any item or row insert
+    /// hangs under it.
+    pub fn is_promoted(&self, block: OpId) -> bool {
+        self.ops.values().any(|op| {
+            matches!(op.change, Change::InsertItem { parent, .. } | Change::InsertRow { parent, .. } if parent == block)
+        })
+    }
+
+    /// Whether the log holds table rows or cells, which a reader before ADF 1.23
+    /// would replay as the table's stale content.
+    pub fn has_table_cells(&self) -> bool {
+        self.ops.values().any(|op| {
+            matches!(
+                op.change,
+                Change::InsertRow { .. } | Change::InsertCell { .. }
+            )
+        })
+    }
+
+    /// The live rows of a promoted table, in order, each with its node id and
+    /// its live cells with theirs. `None` when `table` is not promoted.
+    pub fn table_rows(&self, table: OpId) -> Option<Vec<TableRow>> {
+        let view = self.view();
+        let rows = view.items.get(&table)?;
+        Some(
+            rows.iter()
+                .map(|row| (*row, self.row_cells(*row, &view)))
+                .collect(),
+        )
+    }
+
+    /// A child node's content now, as block content: a list item as
+    /// [`item_block`], a cell as [`cell_block`], a row as a one-row table of its
+    /// live cells. With the top-level block it belongs to. `None` when `id` is
+    /// not a child node; whether it is deleted is [`OpLog::deleted`]'s answer.
+    pub fn child_block(&self, id: OpId) -> Option<(OpId, Block)> {
+        let view = self.view();
+        let id = canonical(&view.aliases, id);
+        let block = match &self.ops.get(&id)?.change {
+            Change::InsertItem { .. } => item_block(self.item_content(id, &view)?),
+            Change::InsertCell { .. } => cell_block(self.cell_content(id, &view)?),
+            Change::InsertRow { .. } => row_block(
+                self.row_cells(id, &view)
+                    .into_iter()
+                    .map(|(_, cell)| cell)
+                    .collect(),
+            ),
+            _ => return None,
+        };
+        Some((self.owning_block(id), block))
+    }
+
+    /// Whether a child node and every node above it are live: not deleted, up
+    /// to its top-level block, which the caller checks.
+    pub fn child_is_live(&self, id: OpId) -> bool {
+        let deleted = self.deleted();
+        let mut node = id;
+        while self.is_child(node) {
+            if deleted.contains(&node) {
+                return false;
+            }
+            node = match &self.ops[&node].change {
+                Change::InsertItem { parent, .. }
+                | Change::InsertRow { parent, .. }
+                | Change::InsertCell { parent, .. } => *parent,
+                _ => unreachable!("is_child"),
+            };
+        }
+        true
+    }
+
+    /// What a child node held before the transaction that promoted its block,
+    /// as [`OpLog::child_block`] gives it: the content its promotion insert
+    /// carries, a promoted row's promoted cells. `None` for a child that was not
+    /// promoted, which did not exist then.
+    pub fn promoted_child_block(&self, id: OpId) -> Option<(OpId, Block)> {
+        let block = match &self.ops.get(&id)?.change {
+            Change::InsertItem {
+                item,
+                base: Some(_),
+                ..
+            } => item_block(item.clone()),
+            Change::InsertCell {
+                cell,
+                base: Some(_),
+                ..
+            } => cell_block(cell.clone()),
+            Change::InsertRow { base: Some(_), .. } => {
+                let mut cells: Vec<(u32, Cell)> = self
+                    .ops
+                    .values()
+                    .filter_map(|op| match &op.change {
+                        Change::InsertCell {
+                            parent,
+                            cell,
+                            base: Some(base),
+                            ..
+                        } if *parent == id => Some((*base, cell.clone())),
+                        _ => None,
+                    })
+                    .collect();
+                cells.sort_by_key(|(base, _)| *base);
+                row_block(cells.into_iter().map(|(_, cell)| cell).collect())
+            }
+            _ => return None,
+        };
+        Some((self.owning_block(id), block))
     }
 
     /// Whether the log holds list items, which a reader before ADF 1.22 would
@@ -837,20 +1012,6 @@ impl OpLog {
             return None;
         };
         Some((*parent, self.item_content(item, &view)?))
-    }
-
-    /// What a promotion insert holds: its list and the item it promoted, as the
-    /// list's content had it. `None` for any other operation.
-    pub fn promoted_item(&self, id: OpId) -> Option<(OpId, ListItem)> {
-        match &self.ops.get(&id)?.change {
-            Change::InsertItem {
-                parent,
-                item,
-                base: Some(_),
-                ..
-            } => Some((*parent, item.clone())),
-            _ => None,
-        }
     }
 
     /// The item a node id names: itself, or the item a duplicate promotion
@@ -927,13 +1088,52 @@ impl OpLog {
     /// A promoted list carries its live items rather than its own.
     fn resolve(&self, node: OpId, view: &View<'_>) -> Option<Block> {
         let mut block = self.content_with(node, &view.latest)?;
-        if let (Block::List(list), Some(items)) = (&mut block, view.items.get(&node)) {
-            list.items = items
-                .iter()
-                .filter_map(|id| self.item_content(*id, view))
-                .collect();
+        match (&mut block, view.items.get(&node)) {
+            (Block::List(list), Some(items)) => {
+                list.items = items
+                    .iter()
+                    .filter_map(|id| self.item_content(*id, view))
+                    .collect();
+            }
+            (Block::Table(table), Some(rows)) => {
+                table.rows = rows
+                    .iter()
+                    .map(|row| Row {
+                        cells: self
+                            .row_cells(*row, view)
+                            .into_iter()
+                            .map(|(_, cell)| cell)
+                            .collect(),
+                    })
+                    .collect();
+            }
+            _ => {}
         }
         Some(block)
+    }
+
+    /// The live cells of a row node, in order.
+    fn row_cells(&self, row: OpId, view: &View<'_>) -> Vec<(OpId, Cell)> {
+        view.items.get(&row).map_or_else(Vec::new, |cells| {
+            cells
+                .iter()
+                .filter_map(|id| self.cell_content(*id, view).map(|cell| (*id, cell)))
+                .collect()
+        })
+    }
+
+    /// A table cell's content under its winning operation, as for an item.
+    fn cell_content(&self, cell: OpId, view: &View<'_>) -> Option<Cell> {
+        let insert = self.ops.get(&cell)?;
+        let winner = match view.latest.get(&cell) {
+            Some(replace) if replace.id > insert.id => replace,
+            _ => insert,
+        };
+        match &winner.change {
+            Change::InsertCell { cell, .. } => Some(cell.clone()),
+            Change::Replace { block, .. } => block_cell(block).cloned(),
+            _ => None,
+        }
     }
 
     /// A list item's content under its winning operation: its insert, unless a
@@ -1589,6 +1789,32 @@ fn encode_op(out: &mut Writer, op: &Op, stamped: bool, blocks: &mut codec::Stand
             });
             out.option(*base, |w, base| w.u32(base));
             out.bytes_with_len(blocks.encode(&item_block(item.clone())));
+        }
+        Change::InsertRow { parent, left, base } => {
+            out.u8(TAG_INSERT_ROW);
+            out.u64(parent.counter);
+            out.u64(parent.actor);
+            out.option(*left, |w, id| {
+                w.u64(id.counter);
+                w.u64(id.actor);
+            });
+            out.option(*base, |w, base| w.u32(base));
+        }
+        Change::InsertCell {
+            parent,
+            left,
+            cell,
+            base,
+        } => {
+            out.u8(TAG_INSERT_CELL);
+            out.u64(parent.counter);
+            out.u64(parent.actor);
+            out.option(*left, |w, id| {
+                w.u64(id.counter);
+                w.u64(id.actor);
+            });
+            out.option(*base, |w, base| w.u32(base));
+            out.bytes_with_len(blocks.encode(&cell_block(cell.clone())));
         }
         Change::Delete { target } => {
             out.u8(TAG_DELETE);
@@ -2288,6 +2514,33 @@ fn decode_op_upto(reader: &mut Reader<'_>, ceiling: u8) -> Result<Op, AdfError> 
                 base,
             }
         }
+        tag @ (TAG_INSERT_ROW | TAG_INSERT_CELL) => {
+            let parent = OpId {
+                counter: reader.u64()?,
+                actor: reader.u64()?,
+            };
+            let left = reader.option(|r| {
+                Ok(OpId {
+                    counter: r.u64()?,
+                    actor: r.u64()?,
+                })
+            })?;
+            let base = reader.option(|r| r.u32())?;
+            if tag == TAG_INSERT_ROW {
+                Change::InsertRow { parent, left, base }
+            } else {
+                let block = codec::decode_block_standalone(reader.bytes_with_len()?)?;
+                let cell = block_cell(&block).cloned().ok_or(AdfError::Malformed(
+                    "a table cell operation holds no single cell",
+                ))?;
+                Change::InsertCell {
+                    parent,
+                    left,
+                    cell,
+                    base,
+                }
+            }
+        }
         TAG_SET_STYLE => {
             let sheet = reader.u32()?;
             let scope = read_scope(reader)?;
@@ -2349,6 +2602,9 @@ pub fn section_of_parent(parent: OpId) -> Option<u32> {
     u32::try_from(parent.actor).ok()
 }
 
+/// A promoted table row: its node id, and its live cells with theirs.
+pub type TableRow = (OpId, Vec<(OpId, Cell)>);
+
 /// What [`OpLog::view`] computes once for a materialization.
 struct View<'a> {
     /// The greatest replace of each node, keyed by the item a duplicate
@@ -2372,6 +2628,30 @@ pub fn item_block(item: ListItem) -> Block {
         start: 1,
         items: vec![item],
     })
+}
+
+/// A table cell as block content: a table of one row of one cell. Cell
+/// replaces carry it, and the codec stores cells in it.
+pub fn cell_block(cell: Cell) -> Block {
+    row_block(vec![cell])
+}
+
+/// A row's cells as block content: a table of that one row.
+pub fn row_block(cells: Vec<Cell>) -> Block {
+    Block::Table(crate::doc::Table {
+        rows: vec![Row { cells }],
+        ..crate::doc::Table::default()
+    })
+}
+
+/// The cell in [`cell_block`] content, or `None` for any other block.
+pub fn block_cell(block: &Block) -> Option<&Cell> {
+    match block {
+        Block::Table(table) if table.rows.len() == 1 && table.rows[0].cells.len() == 1 => {
+            table.rows[0].cells.first()
+        }
+        _ => None,
+    }
 }
 
 /// The item in [`item_block`] content, or `None` for any other block.
@@ -2879,6 +3159,156 @@ mod tests {
         // Deleting through the duplicate deletes the item.
         one.push(9, 4, Change::Delete { target: right_item });
         assert_eq!(text(&one), "A b");
+    }
+
+    fn table(cells: &[&[&str]]) -> Block {
+        Block::Table(crate::doc::Table {
+            rows: cells
+                .iter()
+                .map(|row| Row {
+                    cells: row.iter().map(|text| Cell::text(*text)).collect(),
+                })
+                .collect(),
+            ..crate::doc::Table::default()
+        })
+    }
+
+    /// Promote `cells` as `actor` would, returning each row with its cells.
+    fn promote_table(
+        log: &mut OpLog,
+        actor: u64,
+        table: OpId,
+        cells: &[&[&str]],
+    ) -> Vec<(OpId, Vec<OpId>)> {
+        let mut left_row = None;
+        cells
+            .iter()
+            .enumerate()
+            .map(|(r, row)| {
+                let id = log.push(
+                    actor,
+                    2,
+                    Change::InsertRow {
+                        parent: table,
+                        left: left_row,
+                        base: Some(r as u32),
+                    },
+                );
+                left_row = Some(id);
+                let mut left = None;
+                let cells = row
+                    .iter()
+                    .enumerate()
+                    .map(|(c, text)| {
+                        let cell = log.push(
+                            actor,
+                            2,
+                            Change::InsertCell {
+                                parent: id,
+                                left,
+                                cell: Cell::text(*text),
+                                base: Some(c as u32),
+                            },
+                        );
+                        left = Some(cell);
+                        cell
+                    })
+                    .collect();
+                (id, cells)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn table_rows_and_cells_round_trip_and_a_minor_22_reader_refuses_them() {
+        let mut log = OpLog::new();
+        let id = log.push(
+            1,
+            1,
+            Change::Insert {
+                parent: OpId::ROOT,
+                left: None,
+                block: table(&[&["a", "b"]]),
+            },
+        );
+        promote_table(&mut log, 1, id, &[&["a", "b"]]);
+        assert!(log.has_table_cells() && log.is_promoted(id));
+        let bytes = log.encode();
+        assert!(bytes.contains(&TAG_INSERT_ROW) && bytes.contains(&TAG_INSERT_CELL));
+        assert_eq!(OpLog::parse(&bytes).unwrap().encode(), bytes);
+        // A minor 22 reader knows tags up to 25 and refuses tags 26 and 27.
+        let refused = OpLog::parse_upto(&bytes, TAG_INSERT_ITEM).unwrap_err();
+        assert!(
+            matches!(refused, AdfError::Malformed("unknown operation tag")),
+            "{refused:?}"
+        );
+    }
+
+    /// Two replicas promote one table and edit a cell each in the same row, one
+    /// through its duplicate row and cell. The merge has two rows of two cells,
+    /// not four rows, and both edits.
+    #[test]
+    fn duplicate_table_promotions_name_the_same_rows_and_cells() {
+        let cells: &[&[&str]] = &[&["a", "b"], &["c", "d"]];
+        let mut base = OpLog::new();
+        let id = base.push(
+            1,
+            1,
+            Change::Insert {
+                parent: OpId::ROOT,
+                left: None,
+                block: table(cells),
+            },
+        );
+        let edit = |actor: u64, column: usize, text: &str| {
+            let mut log = base.clone();
+            let rows = promote_table(&mut log, actor, id, cells);
+            log.push(
+                actor,
+                3,
+                Change::Replace {
+                    target: rows[1].1[column],
+                    block: cell_block(Cell::text(text)),
+                },
+            );
+            (log, rows)
+        };
+        let (left, _) = edit(5, 0, "C");
+        let (right, right_rows) = edit(9, 1, "D");
+        let (mut one, mut two) = (left.clone(), right.clone());
+        one.merge(&right);
+        two.merge(&left);
+        let text = |log: &OpLog| {
+            let Block::Table(table) = &log.materialize(OpId::ROOT)[0] else {
+                panic!("a table");
+            };
+            table
+                .rows
+                .iter()
+                .map(|row| {
+                    row.cells
+                        .iter()
+                        .map(|cell| {
+                            let mut out = String::new();
+                            crate::doc::block_text_into(&cell.blocks[0], &mut out);
+                            out.trim().to_string()
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(text(&one), ["a b", "C D"]);
+        assert_eq!(text(&two), text(&one));
+        // Deleting the right replica's duplicate row deletes the row.
+        one.push(
+            9,
+            4,
+            Change::Delete {
+                target: right_rows[0].0,
+            },
+        );
+        assert_eq!(text(&one), ["C D"]);
     }
 
     #[test]

@@ -168,10 +168,16 @@ pub const VERSION_MAJOR: u16 = 1;
 // whose items have been edited carries them as child nodes, so edits to two
 // different items merge. A minor 21 reader meets an unknown operation tag and
 // refuses the file rather than show the list's stale items.
-pub const VERSION_MINOR: u16 = 22;
+// Minor 23 adds table row and cell nodes (`Change::InsertRow` and
+// `Change::InsertCell`, tags 26 and 27), so edits to two different cells of one
+// table merge. A file whose only promoted blocks are lists stays at 22.
+pub const VERSION_MINOR: u16 = 23;
 
 /// The minor that first supports list item nodes.
 pub const MINOR_WITH_LIST_ITEMS: u16 = 22;
+
+/// The minor that first supports table row and cell nodes.
+pub const MINOR_WITH_TABLE_CELLS: u16 = 23;
 
 /// The minor that first supports anchored comment threads.
 pub const MINOR_WITH_COMMENTS: u16 = 21;

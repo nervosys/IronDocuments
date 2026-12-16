@@ -289,7 +289,10 @@ pub enum Touch {
 
 fn touch(id: NodeId, change: &Change) -> Option<Touch> {
     match change {
-        Change::Insert { .. } | Change::InsertItem { .. } => Some(Touch::Block(id)),
+        Change::Insert { .. }
+        | Change::InsertItem { .. }
+        | Change::InsertRow { .. }
+        | Change::InsertCell { .. } => Some(Touch::Block(id)),
         Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
             Some(Touch::Block(*target))
         }
@@ -336,6 +339,7 @@ fn command_touch(command: &Command) -> Option<Touch> {
         | Command::EditNestedBlock { target, .. }
         | Command::EditInlineRun { target, .. }
         | Command::SetBlockStyle { target, .. }
+        | Command::SetTableAttributes { target, .. }
         | Command::DeleteBlock { target }
         | Command::RestoreBlock { target } => Some(Touch::Block(*target)),
         Command::SetCell { sheet, cell } => Some(Touch::Cell(*sheet, cell.row, cell.column)),
@@ -760,27 +764,26 @@ pub(crate) fn fingerprint_with_pending_cells(
         .filter_map(|op| touch(op.id, &op.change))
         .collect();
     let mut blocks = log.live_blocks();
-    // A list item is fingerprinted by its content, or by its absence when it or
-    // its list is deleted.
-    let deleted = log.deleted();
+    // A list item, table row or cell is fingerprinted by its content (a row by
+    // its live cells), or by its absence when it or what holds it is deleted.
     for key in &keys {
         let Touch::Block(id) = key else { continue };
-        if reference.owning_block(*id) == *id {
+        if !reference.is_child(*id) {
             continue;
         }
-        let item = match log.list_item(*id) {
-            Some((list, item)) => (!deleted.contains(id)
-                && blocks.iter().any(|(node, _)| *node == list))
-            .then_some(item),
-            // Before the transaction that promoted its list, a promoted item
+        let content = match log.child_block(*id) {
+            Some((block, content)) => (log.child_is_live(*id)
+                && blocks.iter().any(|(node, _)| *node == block))
+            .then_some(content),
+            // Before the transaction that promoted its block, a promoted child
             // was already there, holding what its promotion insert holds.
             None => reference
-                .promoted_item(*id)
-                .filter(|(list, _)| blocks.iter().any(|(node, _)| node == list))
-                .map(|(_, item)| item),
+                .promoted_child_block(*id)
+                .filter(|(block, _)| blocks.iter().any(|(node, _)| node == block))
+                .map(|(_, content)| content),
         };
-        if let Some(item) = item {
-            blocks.push((*id, crate::adf::oplog::item_block(item)));
+        if let Some(content) = content {
+            blocks.push((*id, content));
         }
     }
     // A slide edit is fingerprinted by the whole slide list, because a move or

@@ -35,7 +35,7 @@ of both sides (`IRON_REAL_DUMP`).
 message when `IRON_REAL_DOCS` is unset:
 
 ```text
-IRON_REAL_DOCS=C:/Users/adamm/dev/nervosys/ai/IronDocuments/irondocuments-rs/tests/fixtures/real \
+IRON_REAL_DOCS=<repo>/irondocuments-rs/tests/fixtures/real \
   cargo test --test real_documents -- --ignored --nocapture
 ```
 

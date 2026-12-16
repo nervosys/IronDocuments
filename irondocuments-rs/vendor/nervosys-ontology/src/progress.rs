@@ -15,7 +15,7 @@
 //! EXAMPLE-ONTO-000 are.
 //!
 //! What they share is the graph. A [`Programme`] emits into the same company
-//! IRIs as a [`crate::Manifest`], so one query reaches both: *which projects
+//! IRIs as a [`crate::ontology::ns_onto::Manifest`], so one query reaches both: *which projects
 //! have an unaudited capability and an in-progress milestone that claims to fix
 //! it* is a join, not a meeting.
 //!
@@ -50,16 +50,16 @@
 // the program, which is not a thing a caller can supply.
 use serde::Serialize;
 
-use crate::capability::Evidence;
-use crate::iri::{core_terms, rdf, xsd, Iri};
-use crate::term::{Literal, Quad};
+use crate::ontology::ns_onto::capability::Evidence;
+use crate::ontology::ns_onto::iri::{core_terms, rdf, xsd, Iri};
+use crate::ontology::ns_onto::term::{Literal, Quad};
 
 /// The short name of this specification.
 pub const NAME: &str = "NS-PROG-001";
 
 /// The revision this copy implements.
 ///
-/// Versioned separately from [`crate::spec::REVISION`] on purpose: a change to
+/// Versioned separately from [`crate::ontology::ns_onto::spec::REVISION`] on purpose: a change to
 /// how capabilities are described should not invalidate every project's
 /// milestones, and vice versa. Two subjects, two clocks.
 pub const REVISION: &str = "2026-09-02";
@@ -68,7 +68,7 @@ pub const REVISION: &str = "2026-09-02";
 ///
 /// A closed set, so a query can filter on it and a dashboard cannot invent a
 /// column. Two of the variants carry a reason, for the same rule that makes
-/// [`crate::Refusal::because`] mandatory: the states that stop work are exactly
+/// [`crate::ontology::ns_onto::Refusal::because`] mandatory: the states that stop work are exactly
 /// the ones where "why" is the only useful part.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "stage", rename_all = "kebab-case")]
@@ -295,7 +295,7 @@ impl Milestone {
 /// What a project is working on, as a whole.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Programme {
-    /// The same base IRI the product's [`crate::Manifest`] uses, so goals and
+    /// The same base IRI the product's [`crate::ontology::ns_onto::Manifest`] uses, so goals and
     /// capabilities hang off one entity rather than two that look alike.
     pub base: Iri,
     pub goals: Vec<Goal>,
@@ -398,7 +398,7 @@ fn base_of(base: &Iri) -> &str {
 
 /// Emit one milestone beneath `base`.
 ///
-/// The single place NS-PROG-001's projection is written. `crate::progress`
+/// The single place NS-PROG-001's projection is written. `crate::ontology::ns_onto::progress`
 /// calls it for declared milestones and the hub calls it for observed ones, so
 /// a change to the projection reaches both by construction.
 pub fn milestone_quads(base: &Iri, m: &MilestoneView<'_>) -> Vec<Quad> {
@@ -455,7 +455,7 @@ pub fn milestone_quads(base: &Iri, m: &MilestoneView<'_>) -> Vec<Quad> {
         let gi = Iri::parse(format!("{}/goal/{}", base_of(base), goal)).expect("valid");
         out.push(Quad::new(mi.clone(), core_terms::ADVANCES_GOAL.clone(), gi));
     }
-    // Minted the way `crate::emit` mints it, so the two specifications
+    // Minted the way `crate::ontology::ns_onto::emit` mints it, so the two specifications
     // reference one node rather than two strings that happen to match.
     if let Some(cap) = m.addresses {
         let ci = Iri::parse(format!("{}/capability/{}", base_of(base), cap)).expect("valid");
@@ -648,7 +648,7 @@ mod tests {
                 because: "Property.unit is still the product's own enum",
             },
         )]);
-        let nq = crate::emit::to_nquads(&to_quads(&p));
+        let nq = crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p));
         assert!(nq.contains("blockedBecause"));
         assert!(nq.contains("Property.unit is still"));
     }
@@ -658,7 +658,7 @@ mod tests {
         // Absence stays absent: an empty reason would make "blocked with no
         // stated cause" unspellable and every consumer learn to ignore "".
         let p = programme(vec![Milestone::declared("m1", "x", Stage::InProgress)]);
-        let nq = crate::emit::to_nquads(&to_quads(&p));
+        let nq = crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p));
         assert!(!nq.contains("blockedBecause"));
     }
 
@@ -668,7 +668,7 @@ mod tests {
             Milestone::declared("m1", "x", Stage::Done),
             Milestone::observed("m2", "y", Stage::Done, "github", "2026-09-02T00:00:00Z"),
         ] {
-            let nq = crate::emit::to_nquads(&to_quads(&programme(vec![m])));
+            let nq = crate::ontology::ns_onto::emit::to_nquads(&to_quads(&programme(vec![m])));
             assert!(
                 nq.contains("provenance"),
                 "every milestone must say how it is known"
@@ -685,7 +685,7 @@ mod tests {
             "github",
             "2026-09-02T14:02:00Z",
         )]);
-        let nq = crate::emit::to_nquads(&to_quads(&p));
+        let nq = crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p));
         assert!(nq.contains("observedAt"));
         assert!(
             nq.contains("XMLSchema#dateTime"),
@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn a_declaration_emits_no_observation_time() {
         let p = programme(vec![Milestone::declared("m1", "x", Stage::Done)]);
-        assert!(!crate::emit::to_nquads(&to_quads(&p)).contains("observedAt"));
+        assert!(!crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p)).contains("observedAt"));
     }
 
     #[test]
@@ -745,7 +745,7 @@ mod tests {
         let p = programme(vec![
             Milestone::declared("m1", "a", Stage::Done).advancing("g1")
         ]);
-        let nq = crate::emit::to_nquads(&to_quads(&p));
+        let nq = crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p));
         assert!(nq.contains("pursuesGoal"));
         assert!(nq.contains("hasMilestone"));
         assert!(nq.contains("advancesGoal"));
@@ -763,18 +763,18 @@ mod tests {
             milestones: vec![Milestone::declared("m1", "fix it", Stage::InProgress)
                 .addressing("artifact.submit")],
         };
-        let nq = crate::emit::to_nquads(&to_quads(&p));
+        let nq = crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p));
         assert!(nq.contains(&format!("<{base}/capability/artifact.submit>")));
 
-        // And it is the IRI `crate::emit` would mint for that capability.
-        let mut m = crate::test_support::manifest(vec![crate::Capability::read(
+        // And it is the IRI `crate::ontology::ns_onto::emit` would mint for that capability.
+        let mut m = crate::ontology::ns_onto::test_support::manifest(vec![crate::ontology::ns_onto::Capability::read(
             "artifact.submit",
             "POST",
             "/submit",
             "p",
         )]);
         m.base = Iri::parse(base).unwrap();
-        let cap_nq = crate::emit::to_nquads(&crate::emit::to_quads(&m));
+        let cap_nq = crate::ontology::ns_onto::emit::to_nquads(&crate::ontology::ns_onto::emit::to_quads(&m));
         assert!(cap_nq.contains(&format!("<{base}/capability/artifact.submit>")));
     }
 
@@ -791,7 +791,7 @@ mod tests {
                 Milestone::declared("m1", "x", Stage::InProgress).tracked_as("issue-14")
             ],
         };
-        let nq = crate::emit::to_nquads(&to_quads(&p));
+        let nq = crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p));
         assert!(nq.contains("trackedAs"));
         assert!(nq.contains(&format!("<{base}/milestone/issue-14>")));
     }
@@ -799,13 +799,13 @@ mod tests {
     #[test]
     fn an_untracked_milestone_emits_no_tracking_link() {
         let p = programme(vec![Milestone::declared("m1", "x", Stage::Done)]);
-        assert!(!crate::emit::to_nquads(&to_quads(&p)).contains("trackedAs"));
+        assert!(!crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p)).contains("trackedAs"));
     }
 
     #[test]
     fn a_milestone_addressing_nothing_emits_no_link() {
         let p = programme(vec![Milestone::declared("m1", "x", Stage::Done)]);
-        assert!(!crate::emit::to_nquads(&to_quads(&p)).contains("addresses"));
+        assert!(!crate::ontology::ns_onto::emit::to_nquads(&to_quads(&p)).contains("addresses"));
     }
 
     #[test]
@@ -813,12 +813,12 @@ mod tests {
         let a = programme(vec![Milestone::declared("m1", "a", Stage::InProgress)]);
         let b = programme(vec![Milestone::declared("m1", "a", Stage::Done)]);
         assert_eq!(
-            crate::emit::to_nquads(&to_quads(&a)),
-            crate::emit::to_nquads(&to_quads(&a))
+            crate::ontology::ns_onto::emit::to_nquads(&to_quads(&a)),
+            crate::ontology::ns_onto::emit::to_nquads(&to_quads(&a))
         );
         assert_ne!(
-            crate::fingerprint::fingerprint(&to_quads(&a)),
-            crate::fingerprint::fingerprint(&to_quads(&b)),
+            crate::ontology::ns_onto::fingerprint::fingerprint(&to_quads(&a)),
+            crate::ontology::ns_onto::fingerprint::fingerprint(&to_quads(&b)),
             "moving a card must change the graph"
         );
     }
@@ -828,13 +828,13 @@ mod tests {
         let p = programme(Vec::new());
         let quads = to_quads(&p);
         assert!(!quads.is_empty(), "the goal is still emitted");
-        assert!(!crate::emit::to_nquads(&quads).contains("Milestone"));
+        assert!(!crate::ontology::ns_onto::emit::to_nquads(&quads).contains("Milestone"));
     }
 }
 
 /// SHACL shapes for the graph [`to_quads`] produces.
 ///
-/// Separate from [`crate::shapes::shapes`] on purpose. Those describe
+/// Separate from [`crate::ontology::ns_onto::shapes::shapes`] on purpose. Those describe
 /// NS-ONTO-001, and folding these in would make every change to how milestones
 /// are described bump the capability specification's revision — two subjects
 /// sharing one clock, which is the thing this module exists to avoid.
@@ -842,7 +842,7 @@ mod tests {
 /// A graph may of course carry both. SHACL targets by class, so the two shape
 /// graphs compose without interfering: concatenate them and check once.
 pub fn shapes() -> Vec<Quad> {
-    use crate::shapes::{node_shape, PropertyShape};
+    use crate::ontology::ns_onto::shapes::{node_shape, PropertyShape};
 
     let mut out = Vec::new();
 
@@ -901,7 +901,7 @@ pub fn shapes() -> Vec<Quad> {
 #[cfg(test)]
 mod shape_tests {
     use super::*;
-    use crate::term::{Subject, Term};
+    use crate::ontology::ns_onto::term::{Subject, Term};
 
     fn sample() -> Programme {
         Programme {
@@ -939,7 +939,7 @@ mod shape_tests {
     fn every_emitted_predicate_is_constrained_or_structural() {
         let constrained: Vec<String> = shapes()
             .iter()
-            .filter(|q| q.predicate == crate::shapes::sh("path"))
+            .filter(|q| q.predicate == crate::ontology::ns_onto::shapes::sh("path"))
             .filter_map(|q| q.object.as_iri().map(|i| i.as_str().to_string()))
             .collect();
 
@@ -968,7 +968,7 @@ mod shape_tests {
             .map(|q| q.predicate.as_str().to_string())
             .collect();
         for q in shapes() {
-            if q.predicate == crate::shapes::sh("path") {
+            if q.predicate == crate::ontology::ns_onto::shapes::sh("path") {
                 if let Some(path) = q.object.as_iri() {
                     assert!(
                         emitted.contains(&path.as_str().to_string()),
@@ -981,7 +981,7 @@ mod shape_tests {
 
     #[test]
     fn the_emitted_graph_conforms_to_its_own_shapes() {
-        let report = crate::conform::check(&shapes(), &to_quads(&sample()));
+        let report = crate::ontology::ns_onto::conform::check(&shapes(), &to_quads(&sample()));
         assert!(report.conforms(), "{}", report.summary());
         assert!(
             !report.vacuous(),
@@ -996,7 +996,7 @@ mod shape_tests {
         // Strip provenance from every milestone -- the one thing NS-PROG-001
         // will not represent.
         quads.retain(|q| q.predicate != *core_terms::PROVENANCE);
-        let report = crate::conform::check(&shapes(), &quads);
+        let report = crate::ontology::ns_onto::conform::check(&shapes(), &quads);
         assert!(
             !report.conforms(),
             "a milestone with no provenance must not conform"
@@ -1007,14 +1007,14 @@ mod shape_tests {
     fn the_two_shape_graphs_compose_without_interfering() {
         // A project emits capabilities and milestones into one document, so the
         // combined shape graph must accept the combined data graph.
-        let m = crate::test_support::manifest(vec![crate::Capability::read("x", "GET", "/x", "p")]);
-        let mut both = crate::emit::to_quads(&m);
+        let m = crate::ontology::ns_onto::test_support::manifest(vec![crate::ontology::ns_onto::Capability::read("x", "GET", "/x", "p")]);
+        let mut both = crate::ontology::ns_onto::emit::to_quads(&m);
         both.extend(to_quads(&sample()));
 
-        let mut all_shapes = crate::shapes::shapes();
+        let mut all_shapes = crate::ontology::ns_onto::shapes::shapes();
         all_shapes.extend(shapes());
 
-        let report = crate::conform::check(&all_shapes, &both);
+        let report = crate::ontology::ns_onto::conform::check(&all_shapes, &both);
         assert!(report.conforms(), "{}", report.summary());
         assert!(report.evaluated > 0);
     }

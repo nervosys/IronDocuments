@@ -14,7 +14,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Concept, Invariant, Property};
+use crate::ontology::ns_onto::{Concept, Invariant, Property};
 
 /// One thing that did not hold.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -276,7 +276,7 @@ fn as_plain_string(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Concept, Property, UnitRef};
+    use crate::ontology::ns_onto::{Concept, Property, UnitRef};
     use serde_json::json;
 
     fn artifact() -> Vec<Concept> {

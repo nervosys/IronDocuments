@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "irondoc-reader"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "arboard",
  "deweygui",
@@ -2138,7 +2138,7 @@ dependencies = [
 
 [[package]]
 name = "irondocuments"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "cfb",
  "clap",
@@ -2147,7 +2147,6 @@ dependencies = [
  "image",
  "irontelemetry",
  "miniz_oxide",
- "nervosys-ontology",
  "serde",
  "serde_json",
  "sha2",
@@ -2159,7 +2158,8 @@ dependencies = [
 [[package]]
 name = "irontelemetry"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronTelemetry?rev=bc78e26a45412b998c778f88c2b65f275d6c6cca#bc78e26a45412b998c778f88c2b65f275d6c6cca"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84bf450b25ab8501a709c216aac2005c07693e491b2eaaf17d3dd3e2913af85e"
 dependencies = [
  "ic-core",
  "ic-hash",
@@ -2541,15 +2541,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
-]
-
-[[package]]
-name = "nervosys-ontology"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -3031,9 +3022,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"

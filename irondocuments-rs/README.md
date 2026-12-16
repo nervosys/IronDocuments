@@ -40,8 +40,10 @@ inside the plain-text family, where the bytes genuinely are ambiguous.
 `irondoc describe` includes the same data as JSON for agent discovery.
 
 **Every format the engine detects, it can also parse** — the compiler enforces
-that, since the format dispatch has no catch-all arm. Writing is deliberately
-narrower: ADF, Markdown, HTML, text and JSON. There are no OOXML or ODF writers,
+that, since the format dispatch has no catch-all arm. Writing is narrower:
+`irondoc convert` writes ADF, PDF, Word (`.docx`), Excel (`.xlsx`), PowerPoint
+(`.pptx`), OpenDocument (`.odt`, `.ods`, `.odp`), Markdown, HTML, CSV, Typst,
+LaTeX, text and JSON. It does not write the 97-2003 binary formats, EPUB or RTF,
 and the ontology says so rather than letting an agent attempt a save that cannot
 work.
 

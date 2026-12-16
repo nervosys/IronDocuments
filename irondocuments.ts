@@ -2715,7 +2715,7 @@ export class IronDocuments {
       '@context': 'https://schema.org',
       '@type': 'SoftwareApplication',
       name: 'IronDocuments',
-      version: '1.0.0',
+      version: '2.0.0',
       license: 'AGPL-3.0-or-later',
       description: 'Zero-dependency TypeScript PDF processing library with streaming-first architecture, semantic chunking, and built-in AI integration for agentic workflows.',
       concepts: IronDocuments._getConcepts(),
@@ -4641,7 +4641,7 @@ export class IronDocuments {
 
     return {
       name: 'irondocuments',
-      version: '1.0.0',
+      version: '2.0.0',
       description: 'PDF processing server with text extraction, AI analysis, image extraction, form handling, and semantic chunking.',
       protocol: '2025-01-01',
       tools: tools.map(tool => ({
@@ -6311,7 +6311,7 @@ export class IronDocuments {
       metadata: {
         component: {
           name: 'irondocuments',
-          version: '1.0.0',
+          version: '2.0.0',
           type: 'library',
           license: 'AGPL-3.0-or-later'
         },
@@ -6320,10 +6320,10 @@ export class IronDocuments {
       components: [
         {
           name: 'irondocuments',
-          version: '1.0.0',
+          version: '2.0.0',
           license: 'AGPL-3.0-or-later',
           type: 'library',
-          purl: 'pkg:npm/irondocuments@1.0.0',
+          purl: 'pkg:npm/irondocuments@2.0.0',
           supplier: 'NERVOSYS, LLC'
         }
         // Zero external runtime dependencies — single-file architecture
@@ -21044,7 +21044,7 @@ class APDFMetadataGenerator {
       display: this.buildDisplayHints(ai, firstPage, textContent),
       provenance: {
         generator: 'IronDocuments',
-        generatorVersion: '1.0.0',
+        generatorVersion: '2.0.0',
         generatedAt: new Date().toISOString(),
         pipeline,
         parserWarnings: warnings.length ? warnings : undefined,
@@ -23567,7 +23567,7 @@ export class Telemetry {
   private static retryCount: number = 0;
   private static retryDelay: number = 1000;
   private static runtimeInfo: Record<string, string> | null = null;
-  private static version: string = '1.0.0';
+  private static version: string = '2.0.0';
   private static exitHandlerRegistered: boolean = false;
   private static exporter: TelemetryExporter | null | undefined;
   private static config: TelemetryConfig = {

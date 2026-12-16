@@ -7,6 +7,235 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-16
+
+### Breaking changes
+
+- Public Rust enums gained variants and public structs gained fields, and none
+  is marked `#[non_exhaustive]`, so exhaustive `match` expressions and struct
+  literals written against earlier source need updating. The enums are
+  `adf::oplog::Change` and `command::Command`, which gained the comment, list
+  item, table row and table cell operations and commands. The structs are
+  `command::Transaction`, `command::ChangeSet`, `history::Entry`,
+  `history::Item`, `proposal::Acceptance`, `sheet::Workbook` and
+  `adf::oplog::CompactionRecord`.
+- `sheet::Sheet::cells` is now a `CellStore` instead of a `Vec<Cell>`. It can be
+  indexed, iterated and built from a `Vec<Cell>`, but has no `Vec` methods such
+  as `push`, `retain` or `sort`.
+- A file that holds a comment is written as ADF 1.21, one in which a list's
+  items have been edited as 1.22, and one in which a table's rows or cells have
+  been edited as 1.23. Ordinary edits reach these versions. Earlier builds
+  refuse to open such files ("unknown operation tag").
+- A workbook on the 1904 date system carries a flag that earlier builds do not
+  read. They open the file without warning and show its dates on the 1900
+  system, about four years off.
+- CLI, MCP and reader edits are recorded under an actor for each device instead
+  of the fixed actors 1 and 2, so workspace policies keyed by actor 1 or 2 no
+  longer match them. When no local state folder can be found, CLI and MCP edits
+  are refused and the desktop reader does not start.
+- Merging two copies that use one operation id for different edits is now
+  refused. Such merges used to succeed and silently lose one copy's edits.
+- When a copy from an earlier build replaces a whole list or table that the
+  other copy has split into items, the merge now reports a conflict where it
+  used to report none.
+
+### Merging copies and comment threads (ADF 1.21)
+
+- Merge two copies of the same document with `irondoc merge`, the MCP
+  `merge_documents` tool or the library. Edits made apart are combined, and
+  edits that collide are reported. The merged file is always a new file.
+- A merge report names what collided: a block, a cell, a delete against an
+  edit, a style, a formula, a picture or a moved slide frame. Each conflict
+  names the person or agent whose edit was kept and whose was overridden.
+  Copies of different documents are refused.
+- Each device now edits under its own identity, so copies edited on two
+  machines merge with both sets of edits. The CLI and MCP keep this identity in
+  the local, non-roaming state folder; `IRONDOC_STATE_DIR` moves that folder and
+  `IRONDOC_REPLICA` pins the identity. The desktop, browser and Android readers
+  keep their own. Reading a document never creates the file.
+- Comment threads can be attached to a block, a cell range, a PDF region or the
+  whole document, with replies, `@mentions`, citations and a link to a proposal.
+  A thread whose block is deleted is marked orphaned. Use `irondoc comments`,
+  the MCP `list_comments`, `add_comment`, `reply_comment` and `resolve_comment`
+  tools, or the reader. Comments do not change the document's revision, and
+  they survive compaction and merges.
+- **Compatibility:** a file that holds a comment is stamped ADF 1.21. Earlier
+  builds refuse to open it ("unknown operation tag"). Other files are written
+  as before.
+
+### Item-level editing of lists and tables (ADF 1.22, 1.23)
+
+- New transaction commands edit inside a block: `edit_table_cell`,
+  `insert_table_row`, `delete_table_row`, `edit_list_item`, `insert_list_item`,
+  `delete_list_item`, `edit_nested_block` (quotes and frames), `edit_inline_run`
+  and `set_block_style`. Each is undoable.
+- The first edit to a list's items, or to a table's rows or cells, gives each
+  item, row and cell an identity of its own. Two people editing different items
+  or different cells, even in the same row, now merge with no conflict. Edits
+  to the same item or cell still conflict, and the report names it.
+- Undo works per item and per cell, and is not blocked by a later edit to a
+  different one. Sending a whole list or table still changes only what
+  differs.
+- `set_table_attributes` sets a table's caption, header-row count and column
+  widths without touching its cells. `set_block_style` sets a list's numbering
+  and start number.
+- Editor state lists the ids of items, rows and cells. `verify --node`, the MCP
+  `verify` tool and comments accept them, so an agent can cite a single cell. A
+  citation survives rows inserted above it and reports that the cell moved.
+- When a copy edited by an earlier build replaces a whole list or table that
+  the other copy has already split into items, the merge reports a conflict
+  instead of dropping the older edit silently.
+- **Compatibility:** a file in which a list's items have been edited is stamped
+  ADF 1.22, and one in which a table's rows or cells have been edited is
+  stamped 1.23. Earlier builds refuse to open them ("unknown operation tag").
+  Lists and tables nobody edits keep the file's earlier version.
+
+### Live sync relay
+
+- `irondoc serve <FILE>` runs a relay on the local network (127.0.0.1:4180 by
+  default). Connected peers exchange edits, which are checked before they are
+  passed on, and refused if they belong to a different document.
+- With `--token`, peers must present the pairing token, and others are refused
+  with 401.
+- Presence, and requests to cancel a running agent task, are relayed in memory
+  only and never change the file. The browser reader shows who is present and
+  offers a one-tap Cancel for an agent at work.
+
+### Reviewing agent proposals
+
+- Accept only some of a proposal's changes: the browser reader shows a
+  checkbox per change, and the reader's `accept_proposal` takes
+  `selected_commands`. The chosen changes apply as one undoable transaction.
+- A proposal made against an older revision is still refused by default.
+  `repreview_stale_proposal` (MCP and reader) shows whether later edits touched
+  the same content and gives a fresh before/after. A reviewer can then accept it
+  against the current revision; it is refused again if another edit landed in
+  between.
+- Transactions and proposals can carry a rationale. `transaction --rationale`
+  and `style --rationale` no longer require `--propose`, and the rationale is
+  kept in history and shown in receipts.
+
+### Agent roles, safer queries and automation
+
+- Workspace policies give agents a role (viewer, reviewer, research, drafting
+  or formatting agent) limited to named sections, sheets and commands. The
+  library enforces a policy on execute and propose. `irondoc policy`, the MCP
+  `evaluate_policy` tool and the reader report what a role may do. Running
+  macros is refused for every role.
+- `search`, `chunk`, `text` and `markdown` (and the matching MCP tools) take a
+  visibility policy:
+  `visible` (the default) leaves out hidden text, hidden sheets, rows and
+  columns, and off-page PDF text. `hidden` and `forensic` include them and mark
+  the result as untrusted document data.
+- `irondoc macros` and `irondoc links` (MCP and reader `inspect_macros` and
+  `inspect_links`) list a file's macros, scripts and PDF actions, and its
+  external links. Nothing is run and no link is fetched.
+- Search, chunk and `state` results can be paged with `offset` and `limit` (at
+  most 500 per page). Given an expected revision, search, chunk and verify
+  explain why a result is stale: which transactions changed it, who made them,
+  and whether the block moved.
+- `irondoc automate` and the MCP `run_automation` tool run a plugin request
+  against a versioned (1.0) manifest. A plugin is confined to the capabilities
+  it declares, the workspace policy and the host's resource limits, and each
+  request is audited.
+- Library callers can set resource limits per call (input size, archive
+  entries, pages, commands per transaction, export size), with a strict preset
+  for untrusted uploads. A failed write when the disk is full leaves no
+  partial file behind.
+- `irondoc describe --format` also writes the capability description as
+  N-Quads, as JSON-LD or as a short descriptor.
+
+### Citations and receipts
+
+- `verify --doc-id` (and `doc_id` on MCP and the reader) refuses a citation
+  checked against a different document.
+- The library reports a node's original imported text alongside its current
+  text, whether it has been edited since import, who last edited it and how
+  many times, including for deleted nodes.
+- Transaction receipts say what an edit invalidated (sections, sheets, slides,
+  pages, layout, search index) and what recalculation did.
+- Library callers can cancel a running transaction, preview, recalculation or
+  export; a cancelled call changes nothing.
+
+### Templates
+
+- Seven built-in templates: executive brief, technical spec, meeting notes,
+  budget model, KPI tracker, pitch deck and research notebook. Spreadsheet
+  templates arrive with working formulas, names, styles and frozen headers.
+- `irondoc templates` lists them and `irondoc new --template <id> --output
+  <path> [--param KEY=VALUE]` creates a document, never overwriting an existing
+  file. MCP offers `list_templates` and `create_from_template`, and the browser
+  reader has a template gallery.
+
+### PDF, ODT and ODP export
+
+- `convert --to pdf`, MCP `convert` and the reader write PDF 1.7 with
+  searchable text, vector graphics, JPEG and PNG pictures, links and document
+  information. The PDF is untagged, and text outside the Western (WinAnsi)
+  character set is written as `?`.
+- `convert --to odt` and `--to odp`, MCP `convert` and the reader write
+  OpenDocument text and presentations: formatted text, links, headings,
+  nested and task lists, tables with merged cells, pictures with alt text,
+  footnotes, slide frames and speaker notes.
+- Before exporting, the reader's `preview_export` lists what each format will
+  drop or refuse, and the export dialog shows these as warnings or blockers.
+  Export responses carry the same list.
+
+### Spreadsheet depth
+
+- `irondoc structural_edit` and the MCP `structural_edit` tool insert or delete
+  rows and columns. Formula references, merges, names, frozen panes, sizes,
+  hidden flags and styles follow. `--preview` and `--propose` work as for
+  other edits.
+- Recalculation after an edit only reevaluates the formulas that depend on
+  it. Large sheets edit much faster: on a million-cell sheet, 10,000 scattered
+  cell writes take tens of milliseconds instead of about a minute.
+- New functions: `ERROR.TYPE`, `NORMSDIST` and `NORM.S.DIST`.
+- The 1904 date system is read from XLSX, XLS and ODS workbooks and kept in
+  XLSX, ODS and ADF. Date functions and displayed dates follow it.
+- **Compatibility:** earlier builds open a 1904-date ADF workbook but show its
+  dates on the 1900 system, about four years off.
+- The desktop grid draws font sizes, indents, vertical alignment and the
+  standard indexed colors, and the status strip notes anything lost on import.
+
+### Accessibility
+
+- High Contrast Light and High Contrast Dark themes (7:1 contrast or better) on
+  the desktop and in the browser. The browser also follows the system's
+  contrast, forced-colors and reduced-motion settings.
+- Screen readers can read the page text on the desktop and in the browser, and
+  hear page, zoom and theme changes.
+- The browser reader adds a Readable text view (Alt+R) that reflows the
+  document, Read Aloud (Alt+S) with speed control, text scaling up to 175%,
+  wider text spacing, a skip link and labeled landmarks.
+
+### Browser workspace
+
+- Open several documents in tabs, with a prompt before closing unsaved work,
+  a recent-documents list and multi-file drag and drop.
+- Ctrl/Cmd+K opens a command palette and Ctrl/Cmd+P a print preview. The edit
+  history is shown as a timeline, and views adapt to the document: page,
+  readable, outline, cells, slides and PDF inspector.
+- A refreshed toolbar with a light/dark switch, a welcome page, a two-column
+  editor and review queue, and an export dialog. The desktop reader's status
+  bar shows unsaved changes and the number of pending proposals.
+- Reader capabilities now report a runtime interface version (1.0).
+
+### Android reader
+
+- Opening and rendering pages no longer block the screen; a 17 MB PDF opens
+  without freezing the app.
+- The reader opens files shared from other apps, such as "Open with" from the
+  Files app.
+
+### History compaction
+
+- Compact a document's history from the desktop File menu. The compacted copy
+  is written beside the document, which is left unchanged.
+- After compaction, `verify --node` reports a node deleted before the
+  compaction as deleted, and similarity search keeps the vectors of chunks
+  whose text did not change.
+
 ### Usage telemetry now reaches the server
 
 - Usage telemetry now works. Before this release, the TypeScript library posted
@@ -43,6 +272,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   telemetry. See README "Privacy & Telemetry".
 - `SECURITY_AUDIT.md` called telemetry opt-in and off by default. That was wrong
   and is now corrected.
+
+### Fixed
+
+- Merging two copies that reused the same operation ids for different edits
+  lost one copy's edits without reporting a conflict. Such merges are now
+  refused with a message naming the reused id.
+- The relay's refusals (401 for a missing token, 413 for an oversized body)
+  now reach the client instead of a connection reset on Windows.
+- In the desktop reader, a heading, style or insert button could act on the
+  wrong block after an agent inserted a block above the selection. The
+  selection now follows its block, and acts on nothing if the block is gone.
+- PDF figure and table captions are read with their whole number (`Figure 2-1`,
+  `Table 2.1`, `Table 20a`), so tables in one chapter no longer collide.
+  Sentences that mention a figure are no longer taken for its caption.
+- Spreadsheet cells with built-in date or number formats showed raw serial
+  numbers in the reader. They now show formatted values.
+- Android's next and previous page buttons always went to page 2 or page 1.
+- In the browser, an unsaved tab's label overflowed narrow windows at large
+  text sizes.
+
+### Maintenance
+
+- ADF backward-compatibility fixtures, written by the command-line tool of each
+  format version's own era, check that every version still reads as it did,
+  saves cleanly and takes an edit.
+- New end-to-end tests drive an agent through MCP and the CLI across prose,
+  spreadsheets and slides, and check that merges converge in either order.
+- Faster single-cell transactions and history compaction on large workbooks;
+  native builds use RustCrypto SHA-256. The reader caps its page-image cache
+  at 64 MiB.
+- Updated `serde_json` to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650) and
+  pinned patched `glob` and `minimatch` versions; `npm audit` reports none.
+- Moved to Jest 30 and ESLint 9 with a flat config.
+- A self-hosted CI runner runs the Rust and Node checks; CodeQL findings in
+  the local development servers were fixed; the dependency security workflow
+  installs packages before auditing them; a timing test allows for
+  unoptimized builds.
+- Dependency updates: actions/checkout 7, actions/setup-node 7,
+  actions/upload-artifact 7, gitleaks-action 3, trufflehog 3.97.1 and
+  protobufjs 7.6.6.
+- The NS-ONTO-001 vocabulary is compiled into the `irondocuments` crate as
+  `ontology::ns_onto` instead of being a separate package reached by a path
+  dependency. The public path is unchanged.
+- The CLI's `--version` and `info`, the `describe` output and the MCP server
+  report the crate's own version instead of a fixed `1.0.0`.
+
 
 ### Reader polish and parity
 
@@ -281,9 +556,10 @@ should are three stated facts rather than three inferences from a command name.
   failing tests here, which is the earliest they can be learned without
   watching the hub. A path dependency on a sibling checkout was tried and
   removed — CI checks out this repository alone, so it built on a developer's
-  machine and nowhere else. `vendor/` is excluded from the workspace, so
-  `--workspace` does not lint or test a copy this project is held to rather
-  than maintains.
+  machine and nowhere else. The copy is compiled into this crate as the module
+  `ontology::ns_onto`, because crates.io refuses path dependencies;
+  `scripts/revendor-ontology.sh` re-vendors it, and its own tests run with the
+  crate's.
 - **A conformance test** (`tests/ontology.rs`) holding the declaration to the
   running product in both directions: every declared invocation must be
   reachable on the surface it claims, and every entry point the engine serves
@@ -493,7 +769,30 @@ unaffected: `Painter::fill_path` / `stroke_path` / `draw_image` (with an
 `ImageData` type), and `Model::execute_action`, which lets an agent *act* on an
 application rather than only inspect it.
 
+### Native desktop recovery checkpoints
 
+- Checkpoint dirty desktop revisions separately from confirmed saves, using bounded atomic native records and cooperative store locking.
+- Restore latest or selected records explicitly with checksum/history validation; retain dirty state and independent-window checkpoints.
+- Expose native recovery listing, selection and discard; preserve prior records on lock/budget/write refusal and report failures in desktop status.
+
+### Mobile save delivery lifecycle
+
+- Keep mobile edits dirty until a completed host write is acknowledged; expose token-bearing delivery through JNI, C, Swift and Kotlin adapters.
+- Guard unsaved mobile opens, refuse malformed parameters, and freeze compatibility size/fill save bytes without acknowledging persistence.
+- Write Android app-private copies atomically with sync/read-back checks, and iOS app Documents copies atomically before separate sharing.
+
+### Mobile persistent recovery
+
+- Persist dirty mobile drafts through the shared bounded atomic native recovery store without acknowledging document saves.
+- Configure app-private recovery from JNI/C platform entry points; expose checkpoint status, listing, explicit restore/discard and background flush hooks.
+- Preserve previous records and pending edits on storage refusal; keep independent session checkpoints and clear only owned records after confirmed saves.
+- Keep unreadable checkpoint headers visible by ID for explicit discard while refusing untrusted checkpoint size accounting.
+
+### Browser human block editor and review
+
+- Add new-document and Markdown block drafting with read-only previews, explicit apply/discard, stale-revision refusal and undo/redo.
+- Route human and agent clients through one executor while preserving host-selected user/agent attribution and exact reviewed retryable requests.
+- Protect pending drafts during lifecycle replacement, show safe before/after summaries, and reject unsupported browser identifier ranges.
 
 ## [1.0.0] - 2026-04-01
 
@@ -640,28 +939,3 @@ Three comprehensive security audit passes (25+ total fixes):
 ---
 
 For more details about any release, please see the [GitHub releases page](https://github.com/nervosys/IronDocuments/releases).
-
-### Native desktop recovery checkpoints
-
-- Checkpoint dirty desktop revisions separately from confirmed saves, using bounded atomic native records and cooperative store locking.
-- Restore latest or selected records explicitly with checksum/history validation; retain dirty state and independent-window checkpoints.
-- Expose native recovery listing, selection and discard; preserve prior records on lock/budget/write refusal and report failures in desktop status.
-
-### Mobile save delivery lifecycle
-
-- Keep mobile edits dirty until a completed host write is acknowledged; expose token-bearing delivery through JNI, C, Swift and Kotlin adapters.
-- Guard unsaved mobile opens, refuse malformed parameters, and freeze compatibility size/fill save bytes without acknowledging persistence.
-- Write Android app-private copies atomically with sync/read-back checks, and iOS app Documents copies atomically before separate sharing.
-
-### Mobile persistent recovery
-
-- Persist dirty mobile drafts through the shared bounded atomic native recovery store without acknowledging document saves.
-- Configure app-private recovery from JNI/C platform entry points; expose checkpoint status, listing, explicit restore/discard and background flush hooks.
-- Preserve previous records and pending edits on storage refusal; keep independent session checkpoints and clear only owned records after confirmed saves.
-- Keep unreadable checkpoint headers visible by ID for explicit discard while refusing untrusted checkpoint size accounting.
-
-### Browser human block editor and review
-
-- Add new-document and Markdown block drafting with read-only previews, explicit apply/discard, stale-revision refusal and undo/redo.
-- Route human and agent clients through one executor while preserving host-selected user/agent attribution and exact reviewed retryable requests.
-- Protect pending drafts during lifecycle replacement, show safe before/after summaries, and reject unsupported browser identifier ranges.

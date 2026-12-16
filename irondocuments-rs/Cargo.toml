@@ -1,13 +1,23 @@
 [package]
 name = "irondocuments"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2024"
+# File::try_lock (src/file_io.rs) is stable from 1.89; let chains need 1.88.
+# Clippy's incompatible_msrv finds no newer std API, and no dependency in
+# Cargo.lock declares a newer rust-version.
+rust-version = "1.89"
 authors = ["NERVOSYS, LLC"]
 license = "AGPL-3.0-or-later"
-description = "High-performance PDF processing CLI and WASM library for agentic AI workflows"
+description = "Read, edit and convert PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, HTML and Markdown for AI agents, as a library, CLI, MCP server or WASM"
+readme = "README.md"
 repository = "https://github.com/nervosys/IronDocuments"
-keywords = ["pdf", "ai", "wasm", "cli", "agentic"]
+documentation = "https://docs.rs/irondocuments"
+keywords = ["pdf", "docx", "xlsx", "mcp", "agentic"]
 categories = ["command-line-utilities", "wasm", "parser-implementations"]
+# The published crate is the library, CLI and MCP server. Tests, their
+# fixtures (real Office files and format-compatibility snapshots that carry
+# authoring metadata) and the JS render harness stay in the repository.
+exclude = ["tests/", "render/", "*.cjs", "demo.html", ".cargo/"]
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
@@ -25,14 +35,15 @@ name = "idoc"
 path = "src/idoc.rs"
 
 [dependencies]
-# The company ontology vocabulary, vendored under `vendor/`. NS-ONTO-001 §7.1
-# has the obligations travel with the copy, so re-vendoring delivers new ones as
-# failing tests. A path dependency on a sibling checkout was tried and removed:
-# CI checks out this repository alone, so it built here and nowhere else.
-nervosys-ontology = { path = "vendor/nervosys-ontology" }
 wasm-bindgen = { version = "0.2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# The company ontology vocabulary is vendored under `vendor/nervosys-ontology`
+# and compiled as the module `ontology::ns_onto`, not as a separate package:
+# crates.io refuses path dependencies. serde, serde_json and sha2 are its
+# dependencies as well as ours, which is why sha2 is needed on wasm32 too.
+# Re-vendor with scripts/revendor-ontology.sh; see VENDORED.md there.
+sha2 = "0.10"
 miniz_oxide = "0.8"
 # Legacy Office (.doc/.xls/.ppt) live in OLE2 compound files and predate
 # Unicode, so they need a container reader and the Windows code pages.
@@ -48,12 +59,11 @@ fax = { version = "0.2.7", optional = true }
 ureq = { version = "2", optional = true, default-features = false }
 # Optional: the shared NERVOSYS usage-telemetry client behind the `telemetry`
 # feature (OTLP/JSON over HTTPS, per-install registration, Basic device tier).
-# Pinned by revision; see src/telemetry for the adapter.
-irontelemetry = { git = "https://github.com/nervosys/IronTelemetry", rev = "bc78e26a45412b998c778f88c2b65f275d6c6cca", optional = true }
+# See src/telemetry for the adapter.
+irontelemetry = { version = "=0.1.0", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 clap = { version = "4", features = ["derive"] }
-sha2 = "0.10"
 
 [dev-dependencies]
 wasm-bindgen-test = "0.3"
@@ -85,6 +95,3 @@ strip = true
 
 [workspace]
 members = ["apps/reader"]
-# Vendored, not ours: excluded so `--workspace` does not lint or test a copy
-# whose obligations this project is meant to be held to, not to maintain.
-exclude = ["vendor/nervosys-ontology"]

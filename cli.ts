@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 // CLI version
-const CLI_VERSION = '1.0.0';
+const CLI_VERSION = '2.0.0';
 
 // Configuration constants
 const MAX_CHUNK_SIZE = 10000;

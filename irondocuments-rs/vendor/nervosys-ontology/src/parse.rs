@@ -7,7 +7,7 @@
 //!
 //! # Honest about its limits
 //!
-//! This handles the profile [`crate::emit::to_nquads`] produces and the common
+//! This handles the profile [`crate::ontology::ns_onto::emit::to_nquads`] produces and the common
 //! subset beyond it: IRIs, blank nodes, plain literals, typed literals,
 //! language-tagged literals, an optional graph name, and comments. It does
 //! **not** implement every escape sequence in the RDF 1.1 grammar.
@@ -18,8 +18,8 @@
 //! is the same failure as a validator that cannot fail, arriving one layer
 //! earlier.
 
-use crate::iri::Iri;
-use crate::term::{BlankNode, Literal, Quad, Subject, Term};
+use crate::ontology::ns_onto::iri::Iri;
+use crate::ontology::ns_onto::term::{BlankNode, Literal, Quad, Subject, Term};
 
 /// Why a line could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,8 +200,8 @@ fn take_quoted(s: &str) -> Result<(String, &str), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emit::to_nquads;
-    use crate::iri::{xsd, CORE};
+    use crate::ontology::ns_onto::emit::to_nquads;
+    use crate::ontology::ns_onto::iri::{xsd, CORE};
 
     fn iri(s: &str) -> Iri {
         Iri::parse(s).unwrap()
@@ -246,16 +246,16 @@ mod tests {
 
     #[test]
     fn a_real_emitted_manifest_round_trips() {
-        let m = crate::test_support::manifest(vec![crate::Capability::read(
+        let m = crate::ontology::ns_onto::test_support::manifest(vec![crate::ontology::ns_onto::Capability::read(
             "x.get", "GET", "/x", "read",
         )]);
-        let quads = crate::emit::to_quads(&m);
+        let quads = crate::ontology::ns_onto::emit::to_quads(&m);
         let parsed = parse_nquads(&to_nquads(&quads)).expect("parses");
         assert_eq!(parsed.len(), quads.len());
         // And the fingerprint agrees, which is the check the hub actually runs.
         assert_eq!(
-            crate::fingerprint::fingerprint(&quads),
-            crate::fingerprint::fingerprint(&parsed)
+            crate::ontology::ns_onto::fingerprint::fingerprint(&quads),
+            crate::ontology::ns_onto::fingerprint::fingerprint(&parsed)
         );
     }
 

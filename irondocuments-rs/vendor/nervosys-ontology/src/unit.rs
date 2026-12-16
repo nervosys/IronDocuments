@@ -21,7 +21,7 @@ pub trait UnitKind: Copy {
     /// Whether values carrying this unit are numbers.
     ///
     /// Range and ordering invariants are only meaningful when this is true;
-    /// [`crate::check`] skips them rather than failing when it is not.
+    /// [`crate::ontology::ns_onto::check`] skips them rather than failing when it is not.
     fn is_numeric(self) -> bool;
     /// Whether a negative value is legitimate.
     ///

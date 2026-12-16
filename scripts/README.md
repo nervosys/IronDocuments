@@ -74,6 +74,17 @@ Validates GitHub Actions workflow files for syntax and best practices.
 node scripts/validate-workflows.cjs
 ```
 
+#### `revendor-ontology.sh`
+Copies the NS-ONTO-001 vocabulary from an Ontology checkout into
+`irondocuments-rs/vendor/nervosys-ontology/src`, rewriting its `crate::` paths so
+it compiles as `irondocuments::ontology::ns_onto`. `--check` changes nothing and
+fails if the committed copy has drifted. See `VENDORED.md` in that folder.
+
+**Usage:**
+```bash
+bash scripts/revendor-ontology.sh [--check] [path/to/Ontology] [revision]
+```
+
 ## 🚀 Quick Start
 
 ### Run All Examples

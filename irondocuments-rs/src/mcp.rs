@@ -97,7 +97,7 @@ fn handle(req: &Value) -> Option<Value> {
                 json!({
                     "protocolVersion": pv,
                     "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "irondocuments", "version": "1.0.0" }
+                    "serverInfo": { "name": "irondocuments", "version": env!("CARGO_PKG_VERSION") }
                 }),
             ))
         }

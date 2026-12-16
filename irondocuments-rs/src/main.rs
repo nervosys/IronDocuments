@@ -35,7 +35,7 @@ const TELEMETRY_NOTICE: &str = "Usage telemetry: irondoc sends usage data by def
 #[derive(Parser)]
 #[command(
     name = "irondoc",
-    version = "1.0.0",
+    version,
     about = "Parse and convert documents for agentic AI workflows",
     long_about = "IronDocuments (irondoc) — read a document and get structure back: text, headings, tables, figures, metadata, annotations and semantic chunks, with JSON output throughout.\n\nReads PDF, Word, Excel and PowerPoint (modern and legacy), OpenDocument, EPUB, HTML, Markdown, CSV, RTF, plain text and ADF. Every command below takes any of them; run `irondoc formats` for the list this build supports.\n\nRun `irondoc describe` for a machine-readable JSON-LD ontology, or `irondoc mcp` to serve the same operations over the Model Context Protocol."
 )]
@@ -3799,7 +3799,7 @@ fn cmd_info(format: &str) -> Result<(), PdfError> {
         "json" => {
             let info = serde_json::json!({
                 "name": "irondoc",
-                "version": "1.0.0",
+                "version": env!("CARGO_PKG_VERSION"),
                 "description": "High-performance PDF processing CLI for agentic AI workflows",
                 "license": "AGPL-3.0-or-later",
                 "source": "https://github.com/nervosys/IronDocuments",
@@ -3843,7 +3843,7 @@ fn cmd_info(format: &str) -> Result<(), PdfError> {
             );
         }
         _ => {
-            println!("IronDocuments CLI v1.0.0");
+            println!("IronDocuments CLI v{}", env!("CARGO_PKG_VERSION"));
             println!("=====================");
             println!("High-performance PDF processing for agentic AI workflows.");
             println!();

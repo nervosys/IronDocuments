@@ -168,7 +168,7 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "verify",
-            "description": "Check a quotation against a document's recorded provenance. By position (section, block, as imported) returns matched, drifted or unrecorded, and names the node. By node ({counter, actor}) it checks the document as it stands now and survives insertions above the block. Pass optional expected_revision to receive explicit stale-citation explanations. ADF only.",
+            "description": "Check a quotation against a document's recorded provenance. By position (section, block, as imported) returns matched, drifted or unrecorded, and names the node. By node ({counter, actor}) it checks the document as it stands now and survives insertions above the block; the node may be a list item, table row or table cell id from the editor state's children, answered with its place (within) and whether it changed since its list or table was promoted. Pass optional expected_revision to receive explicit stale-citation explanations. ADF only.",
             "inputSchema": path_schema(json!({
                 "text": { "type": "string", "description": "The text being attributed to the document" },
                 "section": { "type": "integer", "description": "Section index the text is claimed to come from (import-time position)" },

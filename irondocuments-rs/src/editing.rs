@@ -295,6 +295,7 @@ impl Editor {
             None => (0, Vec::new()),
         };
         let returned = slice.len();
+        let children = crate::command::child_ids(&self.log, &slice);
         let next_offset =
             (offset.saturating_add(returned) < total).then_some(offset.saturating_add(returned));
         serde_json::json!({
@@ -309,6 +310,7 @@ impl Editor {
             "has_more": next_offset.is_some(),
             "next_offset": next_offset,
             "blocks": slice,
+            "children": children,
             "content_trust": "untrusted_document_data",
         })
     }
@@ -356,6 +358,15 @@ impl Editor {
                     serde_json::json!("set_note_task"),
                 ]);
             }
+        }
+        // Child ids are listed only once a list or table is promoted, so a
+        // document without one reports exactly the state it always did.
+        if self.log.has_list_items() || self.log.has_table_cells() {
+            let children = crate::command::child_ids(
+                &self.log,
+                sections.iter().flat_map(|section| &section.blocks),
+            );
+            state["children"] = serde_json::json!(children);
         }
         // The review queue is listed only once a proposal exists, so a document
         // without one reports exactly the state it always did.

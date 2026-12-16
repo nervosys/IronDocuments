@@ -650,6 +650,42 @@ pub struct SectionBlocks {
     pub blocks: Vec<(NodeId, Block)>,
 }
 
+/// The node ids of the live items, rows and cells of the promoted lists and
+/// tables among `blocks`, so an agent can cite, comment on or edit one of them
+/// by id: `{"block", "items"}` for a list, `{"block", "rows": [{"row",
+/// "cells"}]}` for a table, in document order. A list or table that was never
+/// promoted has no child ids and is not listed; its items and cells are
+/// addressed by position.
+pub fn child_ids<'a>(
+    log: &OpLog,
+    blocks: impl IntoIterator<Item = &'a (NodeId, Block)>,
+) -> Vec<serde_json::Value> {
+    blocks
+        .into_iter()
+        .filter_map(|(id, block)| match block {
+            Block::List(_) => log.list_items(*id).map(|items| {
+                serde_json::json!({
+                    "block": id,
+                    "items": items.into_iter().map(|(item, _)| item).collect::<Vec<_>>(),
+                })
+            }),
+            Block::Table(_) => log.table_rows(*id).map(|rows| {
+                let rows: Vec<_> = rows
+                    .into_iter()
+                    .map(|(row, cells)| {
+                        serde_json::json!({
+                            "row": row,
+                            "cells": cells.into_iter().map(|(cell, _)| cell).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                serde_json::json!({ "block": id, "rows": rows })
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Every prose section's live blocks, in section order. Section 0 is always first.
 pub fn section_views(log: &OpLog) -> Vec<SectionBlocks> {
     let mut views: BTreeMap<u32, Vec<(NodeId, Block)>> =

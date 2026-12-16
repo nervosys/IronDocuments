@@ -138,7 +138,8 @@ As built, beyond the proposal:
 
 - Citations (`verify --node`, `evidence`) and comment anchors take an item,
   row or cell id, which the editor state lists under `children`.
+- Backward-compatibility fixtures for minors 22 (`m22_list_items.adf`) and 23
+  (`m23_table_cells.adf`) are recorded in `tests/adf_compat/`.
 
 Remaining: the reader's selection still names the whole list or table, not an
-item or cell; quotes and frames (phase 3) wait for a use; compatibility
-fixtures for minors 22 and 23 follow #45.
+item or cell; quotes and frames (phase 3) wait for a use.

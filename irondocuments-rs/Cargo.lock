@@ -2158,7 +2158,8 @@ dependencies = [
 [[package]]
 name = "irontelemetry"
 version = "0.1.0"
-source = "git+https://github.com/nervosys/IronTelemetry?rev=bc78e26a45412b998c778f88c2b65f275d6c6cca#bc78e26a45412b998c778f88c2b65f275d6c6cca"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84bf450b25ab8501a709c216aac2005c07693e491b2eaaf17d3dd3e2913af85e"
 dependencies = [
  "ic-core",
  "ic-hash",

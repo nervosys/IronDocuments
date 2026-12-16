@@ -118,14 +118,70 @@ export class BlockEditor {
     const state = this.act("get_blocks");
     if (state.error) { this.say(state.error); return; }
     const safeId = (id) => Number.isSafeInteger(id?.counter) && Number.isSafeInteger(id?.actor);
+    const unsafeChildren = (children) => {
+      if (!children) return false;
+      if (children.kind === "list") return (children.items || []).some((item) => !safeId(item.id));
+      if (children.kind === "table") {
+        return (children.rows || []).some((row) => !safeId(row.id) || (row.cells || []).some((cell) => !safeId(cell.id)));
+      }
+      return false;
+    };
     // Read-only sections list their blocks without ids, so only ids that are present are checked.
-    const unsafe = (state.sections || []).some((section) => section.blocks.some((block) => block.id && !safeId(block.id)));
+    const unsafe = (state.sections || []).some((section) =>
+      section.blocks.some((block) => (block.id && !safeId(block.id)) || unsafeChildren(block.children)),
+    );
     if (unsafe || (state.revision && (!safeId(state.revision.head) || state.revision.head.counter > Number.MAX_SAFE_INTEGER - 257))) {
       this.state = null; this.invalidate();
       this.say("This document uses identifiers beyond this browser's editing range."); return;
     }
     this.state = state; this.invalidate(); this.populate();
     this.onRefresh();
+  }
+  childEntries(section, block) {
+    const out = [];
+    if (block.children?.kind === "list") {
+      for (const item of block.children.items || []) {
+        out.push({
+          kind: "list_item",
+          section: section.section,
+          blockIndex: block.index,
+          index: item.index,
+          id: item.id,
+          text: item.text || "",
+          label: `${block.index + 1}.${item.index + 1} · ${(item.text || "").slice(0, 90) || "Empty item"}`,
+        });
+      }
+    } else if (block.children?.kind === "table") {
+      for (const row of block.children.rows || []) {
+        for (const cell of row.cells || []) {
+          out.push({
+            kind: "table_cell",
+            section: section.section,
+            blockIndex: block.index,
+            row: cell.row,
+            column: cell.column,
+            id: cell.id,
+            text: cell.text || "",
+            label: `${block.index + 1} [R${cell.row + 1}C${cell.column + 1}] · ${(cell.text || "").slice(0, 80) || "Empty cell"}`,
+          });
+        }
+      }
+    }
+    return out;
+  }
+  findTarget(serialized) {
+    if (!serialized || serialized === "null") return null;
+    for (const section of this.state?.sections || []) {
+      for (const block of section.blocks) {
+        if (block.id && JSON.stringify(block.id) === serialized) {
+          return { kind: "block", section: section.section, blockIndex: block.index, id: block.id, text: block.text || "" };
+        }
+        for (const child of this.childEntries(section, block)) {
+          if (JSON.stringify(child.id) === serialized) return child;
+        }
+      }
+    }
+    return null;
   }
   // Editable sections only: a read-only section has no ids to target.
   populate() {
@@ -147,6 +203,14 @@ export class BlockEditor {
         option.value = JSON.stringify(block.id);
         option.textContent = `${block.index + 1}. ${block.text.slice(0, 100) || "Non-text block"}`;
         options.push(option);
+        if (!inserting) {
+          for (const child of this.childEntries(section, block)) {
+            const childOption = document.createElement("option");
+            childOption.value = JSON.stringify(child.id);
+            childOption.textContent = child.label;
+            options.push(childOption);
+          }
+        }
       }
       all.push(...options);
       groups.push({ section: section.section, options });
@@ -201,6 +265,23 @@ export class BlockEditor {
         } else {
           item.textContent = label;
         }
+        const nested = this.childEntries(section, block);
+        if (nested.length) {
+          const childList = document.createElement("ul");
+          childList.className = "childList";
+          for (const child of nested) {
+            const childItem = document.createElement("li");
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = child.label;
+            button.dataset.id = JSON.stringify(child.id);
+            button.dataset.childKind = child.kind;
+            button.onclick = () => this.chooseChild(section.section, child);
+            childItem.append(button);
+            childList.append(childItem);
+          }
+          item.append(childList);
+        }
         list.append(item);
       }
       region.append(list);
@@ -213,10 +294,21 @@ export class BlockEditor {
     this.invalidate(); this.showCurrent();
     this.say(`Selected block ${block.index + 1} in section ${section + 1}.`);
   }
+  chooseChild(section, child) {
+    if (this.operation.value === "insert") {
+      this.operation.value = "replace";
+      this.populate();
+    }
+    this.target.value = JSON.stringify(child.id);
+    this.invalidate(); this.showCurrent();
+    const label = child.kind === "list_item"
+      ? `list item ${child.index + 1}`
+      : `table cell R${child.row + 1}C${child.column + 1}`;
+    this.say(`Selected ${label} of block ${child.blockIndex + 1} in section ${section + 1}.`);
+  }
   showCurrent() {
-    const block = (this.state?.sections || []).flatMap((section) => section.blocks)
-      .find((block) => block.id && JSON.stringify(block.id) === this.target.value);
-    this.current.textContent = block?.text || "";
+    const selected = this.findTarget(this.target.value);
+    this.current.textContent = selected?.text || "";
     for (const button of this.list.querySelectorAll("button[data-id]")) {
       button.setAttribute("aria-pressed", String(button.dataset.id === this.target.value));
     }
@@ -241,8 +333,13 @@ export class BlockEditor {
     this.pending = result.request;
     this.review.hidden = false;
     if (this.operation.value === "replace") {
+      const chosen = this.findTarget(this.target.value);
       const note = document.createElement("p");
-      note.textContent = "This replaces the entire block, including its formatting and embedded content. Compare both sides before applying.";
+      note.textContent = chosen?.kind === "list_item"
+        ? "This replaces only the selected list item, leaving sibling items untouched. Compare both sides before applying."
+        : chosen?.kind === "table_cell"
+          ? "This replaces only the selected table cell, leaving sibling cells untouched. Compare both sides before applying."
+          : "This replaces the entire block, including its formatting and embedded content. Compare both sides before applying.";
       this.review.append(note);
     }
     appendDiff(this.review, result.preview.diff);

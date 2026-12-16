@@ -15,7 +15,7 @@ found. Several rows no longer hold. Checked against the code on this date:
 | Sheet add/remove/rename/move/hide/resize | positional, untracked | `SheetEdit` (`src/sheet_edit.rs`) rewrites formulas, defined names and sheet-qualified references as part of the edit, and undo restores them. |
 | `DefinedName.refers_to` "not rewritten on insert" | breaks | Rewritten (`rewrite_defined_name`). |
 | Sections beyond the first | no ids | Every prose section's blocks have node ids; `verify --node` and search hits name them (roadmap 2a, 2026-11-04). |
-| Reader block selection | `selected: Option<usize>` | Keyed on `NodeId` since 2026-12-11 (`Tab::selected: Option<OpId>`, desktop reader); the outline row is derived when drawn. The 2026-12-05 note here ("cleared by edits that would move it") was wrong: only the person's own delete, undo and section change cleared it, so an agent's insert above the selection made the next style or insert button act on the agent's block. Now the selection follows its block, and a deleted block selects nothing. The web editor already keyed its target on node ids. |
+| Reader block selection | `selected: Option<usize>` | Keyed on `NodeId` since 2026-12-11 (`Tab::selected: Option<OpId>`, desktop reader), extended 2026-12-16 to promoted list items and table cells (`selected_within` in automation state); the outline row is derived when drawn. The selection follows its block, item or cell across inserts above it, and a deleted node (or a cell whose row or table is deleted) selects nothing. The web editor keys both top-level blocks and promoted child targets on node ids. |
 
 Still positional, and unchanged: `RetrievalChunk { section, blocks }`
 (`src/adf/index.rs`), provenance rows (`src/adf/provenance.rs`, fixed 64-byte

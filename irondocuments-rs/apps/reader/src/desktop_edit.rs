@@ -16,6 +16,12 @@ enum Target {
         after: Option<OpId>,
         block: Block,
     },
+    /// A promoted list item or table cell edited in place by node id.
+    Child {
+        node: OpId,
+        kind: irondocuments::adf::oplog::ChildKind,
+        block: Block,
+    },
     Cell {
         sheet: usize,
         cell: Cell,
@@ -116,6 +122,18 @@ impl Draft {
             } => "Edit source".into(),
             Target::Block { node: Some(_), .. } => "Edit text".into(),
             Target::Block { .. } => "Add paragraph".into(),
+            Target::Child {
+                kind: irondocuments::adf::oplog::ChildKind::ListItem,
+                ..
+            } => "Edit list item".into(),
+            Target::Child {
+                kind: irondocuments::adf::oplog::ChildKind::TableCell,
+                ..
+            } => "Edit table cell".into(),
+            Target::Child {
+                kind: irondocuments::adf::oplog::ChildKind::TableRow,
+                ..
+            } => "Edit table row".into(),
             Target::Cell { cell, .. } => format!("Edit {}", cell.reference()),
             Target::Calculator { .. } => "Formula calculator".into(),
             Target::WorkbookCommands => "Workbook commands (JSON)".into(),
@@ -343,10 +361,36 @@ impl Draft {
     }
 
     pub(super) fn edited_block(&self) -> Option<Block> {
-        let Target::Block { block, .. } = &self.target else {
-            return None;
+        let mut block = match &self.target {
+            Target::Block { block, .. } => block.clone(),
+            Target::Child { block, .. } => {
+                let mut block = block.clone();
+                let blocks = match &mut block {
+                    Block::List(list) if list.items.len() == 1 => &mut list.items[0].blocks,
+                    Block::Table(table)
+                        if table.rows.len() == 1 && table.rows[0].cells.len() == 1 =>
+                    {
+                        &mut table.rows[0].cells[0].blocks
+                    }
+                    _ => return None,
+                };
+                if blocks.is_empty() {
+                    blocks.push(Block::paragraph(&self.text));
+                } else if blocks.len() == 1 {
+                    match &mut blocks[0] {
+                        Block::Code { text, .. } => text.clone_from(&self.text),
+                        Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                            replace_runs(content, &self.original, &self.text);
+                        }
+                        _ => return None,
+                    }
+                } else {
+                    return None;
+                }
+                return Some(block);
+            }
+            _ => return None,
         };
-        let mut block = block.clone();
         match &mut block {
             Block::Code { text, .. } => text.clone_from(&self.text),
             Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
@@ -379,6 +423,13 @@ impl Draft {
                         block,
                         section: Some(*section),
                     },
+                })
+            }
+            Target::Child { node, .. } => {
+                let block = self.edited_block()?;
+                Some(Command::ReplaceBlock {
+                    target: *node,
+                    block,
                 })
             }
             Target::Cell { sheet, cell } => {
@@ -695,6 +746,17 @@ impl Draft {
                 };
                 (vec![command], "Text updated.".into(), false)
             }
+            Target::Child { kind, .. } => {
+                let Some(command) = self.command() else {
+                    return Ok("No changes.".into());
+                };
+                let label = match kind {
+                    irondocuments::adf::oplog::ChildKind::ListItem => "List item updated.",
+                    irondocuments::adf::oplog::ChildKind::TableCell => "Table cell updated.",
+                    irondocuments::adf::oplog::ChildKind::TableRow => "Table row updated.",
+                };
+                (vec![command], label.into(), false)
+            }
             Target::Cell { cell, .. } => {
                 let Some(command) = self.command() else {
                     return Ok("No changes.".into());
@@ -766,6 +828,21 @@ fn editable_text(block: &Block) -> Option<String> {
                 _ => None,
             })
             .collect::<Option<String>>(),
+        _ => None,
+    }
+}
+
+fn editable_child_text(block: &Block) -> Option<String> {
+    let blocks = match block {
+        Block::List(list) if list.items.len() == 1 => &list.items[0].blocks,
+        Block::Table(table) if table.rows.len() == 1 && table.rows[0].cells.len() == 1 => {
+            &table.rows[0].cells[0].blocks
+        }
+        _ => return None,
+    };
+    match blocks.as_slice() {
+        [] => Some(String::new()),
+        [single] => editable_text(single),
         _ => None,
     }
 }
@@ -867,14 +944,16 @@ impl App {
             self.status = "This section has no editable text blocks.".into();
             return;
         };
-        let selected = self.selected().and_then(|index| blocks.get(index));
         let (target, text) = if insert {
             let block = Block::Paragraph {
                 content: Vec::new(),
                 align: Default::default(),
                 indent: 0.0,
             };
-            let after = selected.or_else(|| blocks.last()).map(|(id, _)| *id);
+            let after = self
+                .selected_owning_block()
+                .map(|(id, _)| id)
+                .or_else(|| blocks.last().map(|(id, _)| *id));
             (
                 Target::Block {
                     section,
@@ -884,24 +963,40 @@ impl App {
                 },
                 String::new(),
             )
-        } else {
-            let Some((id, block)) = selected else {
-                self.status = "Select a text block in the outline.".into();
+        } else if let Some((id, place, block)) = self.selected_child() {
+            let Some(text) = editable_child_text(&block) else {
+                self.status = "This item contains mixed formatting or multiple blocks.".into();
                 return;
             };
-            let Some(text) = editable_text(block) else {
+            (
+                Target::Child {
+                    node: id,
+                    kind: place.kind,
+                    block,
+                },
+                text,
+            )
+        } else if let Some((id, block)) = self.selected_block() {
+            let Some(text) = editable_text(&block) else {
                 self.status = "This block contains mixed formatting or embedded content. You can add a paragraph beside it.".into();
                 return;
             };
             (
                 Target::Block {
                     section,
-                    node: Some(*id),
+                    node: Some(id),
                     after: None,
-                    block: block.clone(),
+                    block,
                 },
                 text,
             )
+        } else {
+            self.status = if self.selected_node().is_some() {
+                "Edit text: the selected block is gone.".into()
+            } else {
+                "Select a text block in the outline.".into()
+            };
+            return;
         };
         self.draft = Some(Draft::new(target, command::revision(session.log()), text));
     }
@@ -1237,7 +1332,7 @@ impl App {
 
     /// Commit the find and replace dialog for one match, from the selection on.
     pub(super) fn replace_one(&mut self) {
-        let from = self.selected_block().map(|(id, _)| id);
+        let from = self.selected_owning_block().map(|(id, _)| id);
         if let Some(draft) = &mut self.draft
             && matches!(draft.target, Target::FindReplace { .. })
         {

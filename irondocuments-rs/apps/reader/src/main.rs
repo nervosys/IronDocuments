@@ -56,6 +56,18 @@ mod desktop_sheet;
 const OUTLINE_ROW_HEIGHT: f32 = 24.0;
 const OUTLINE_INDENT: f32 = 16.0;
 
+/// One selectable row in the desktop outline: either a top-level block, or a
+/// promoted list item / table cell nested under its owning block.
+#[derive(Debug, Clone)]
+struct OutlineEntry {
+    id: irondocuments::id::NodeId,
+    block_index: usize,
+    depth: usize,
+    heading: bool,
+    text: String,
+    child: Option<irondocuments::adf::oplog::ChildPlace>,
+}
+
 /// One outline row per block: how deep it sits, whether it is a heading, and its
 /// text. A heading sits one step inside the nearest shallower heading, so a
 /// skipped level does not leave a gap; other blocks sit under the current one.
@@ -542,21 +554,141 @@ impl App {
         self.tabs.active_mut().and_then(Tab::session_mut)
     }
 
-    /// The selected block of the active tab's outline, by node id.
+    /// The selected block, promoted list item, or promoted table cell of the
+    /// active tab's outline, by node id.
     fn selected_node(&self) -> Option<irondocuments::id::NodeId> {
-        self.tabs.active().and_then(|tab| tab.selected)
+        let id = self.tabs.active().and_then(|tab| tab.selected)?;
+        Some(
+            self.session()
+                .map_or(id, |session| session.log().canonical_child(id)),
+        )
     }
 
-    /// The outline row the selected block is in now, if it is still there.
-    fn selected(&self) -> Option<usize> {
+    /// Outline rows for `section`, expanding promoted lists into their live
+    /// items and promoted tables into their live cells so each child can be
+    /// selected by its own node id. Unpromoted lists and tables stay one row.
+    fn outline_entries(&self, section: u32) -> Vec<OutlineEntry> {
+        let Some(session) = self.session() else {
+            return Vec::new();
+        };
+        let Some(blocks) = session.editable_blocks(section) else {
+            return Vec::new();
+        };
+        let rows = outline_rows(blocks.iter().map(|(_, block)| block));
+        let mut entries = Vec::with_capacity(blocks.len());
+        let blocks_text = |items: &[irondocuments::doc::Block]| {
+            let mut text = String::new();
+            for block in items {
+                irondocuments::doc::block_text_into(block, &mut text);
+            }
+            text.trim().to_string()
+        };
+        for (block_index, ((block_id, block), (depth, heading, text))) in
+            blocks.into_iter().zip(rows).enumerate()
+        {
+            entries.push(OutlineEntry {
+                id: block_id,
+                block_index,
+                depth,
+                heading,
+                text,
+                child: None,
+            });
+            match block {
+                irondocuments::doc::Block::List(list) => {
+                    if let Some(items) = session.log().list_items(block_id) {
+                        for (item_index, (item_id, item)) in items.into_iter().enumerate() {
+                            let prefix = if list.ordered {
+                                format!("{}. ", list.start + item_index as u64)
+                            } else {
+                                "• ".to_string()
+                            };
+                            let check = match item.checked {
+                                Some(true) => "[x] ",
+                                Some(false) => "[ ] ",
+                                None => "",
+                            };
+                            let body = blocks_text(&item.blocks);
+                            entries.push(OutlineEntry {
+                                id: item_id,
+                                block_index,
+                                depth: depth + 1,
+                                heading: false,
+                                text: truncate(&format!("{prefix}{check}{body}"), 80),
+                                child: session.log().child_place(item_id),
+                            });
+                        }
+                    }
+                }
+                irondocuments::doc::Block::Table(_) => {
+                    if let Some(table_rows) = session.log().table_rows(block_id) {
+                        for (row_index, (_, cells)) in table_rows.into_iter().enumerate() {
+                            for (col_index, (cell_id, cell)) in cells.into_iter().enumerate() {
+                                let body = blocks_text(&cell.blocks);
+                                entries.push(OutlineEntry {
+                                    id: cell_id,
+                                    block_index,
+                                    depth: depth + 1,
+                                    heading: false,
+                                    text: truncate(
+                                        &format!("R{}C{}: {body}", row_index + 1, col_index + 1),
+                                        80,
+                                    ),
+                                    child: session.log().child_place(cell_id),
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        entries
+    }
+
+    /// The active outline row and entry for the current selection, if still live.
+    fn selected_entry(&self) -> Option<(usize, OutlineEntry)> {
         let id = self.selected_node()?;
-        self.session()?
-            .editable_blocks(self.prose_section())?
-            .iter()
-            .position(|(node, _)| *node == id)
+        self.outline_entries(self.prose_section())
+            .into_iter()
+            .enumerate()
+            .find(|(_, entry)| entry.id == id)
     }
 
-    /// The selected block as it stands now, with its node id.
+    /// The outline row the selected block or child is in now, if it is still there.
+    fn selected(&self) -> Option<usize> {
+        self.selected_entry().map(|(row, _)| row)
+    }
+
+    /// Where the selected child sits inside its owning list or table, matching
+    /// `verify --node`'s `within` shape. `None` for top-level blocks or a
+    /// deleted selection.
+    fn selected_within(&self) -> Option<serde_json::Value> {
+        let (_, entry) = self.selected_entry()?;
+        let place = entry.child?;
+        let index = place.index?;
+        Some(match place.kind {
+            irondocuments::adf::oplog::ChildKind::ListItem => serde_json::json!({
+                "block": place.block,
+                "kind": "list_item",
+                "item": index,
+            }),
+            irondocuments::adf::oplog::ChildKind::TableRow => serde_json::json!({
+                "block": place.block,
+                "kind": "table_row",
+                "row": index,
+            }),
+            irondocuments::adf::oplog::ChildKind::TableCell => serde_json::json!({
+                "block": place.block,
+                "kind": "table_cell",
+                "row": index,
+                "column": place.column?,
+            }),
+        })
+    }
+
+    /// The selected top-level block as it stands now, with its node id.
+    /// Returns `None` when a child node is selected or the block was deleted.
     fn selected_block(&self) -> Option<(irondocuments::id::NodeId, irondocuments::doc::Block)> {
         let id = self.selected_node()?;
         self.session()?
@@ -565,7 +697,50 @@ impl App {
             .find(|(node, _)| *node == id)
     }
 
-    /// The node id of outline row `index` of prose section `section`.
+    /// The selected promoted list item or table cell as it stands now, if still
+    /// live in the active prose section.
+    fn selected_child(
+        &self,
+    ) -> Option<(
+        irondocuments::id::NodeId,
+        irondocuments::adf::oplog::ChildPlace,
+        irondocuments::doc::Block,
+    )> {
+        let id = self.selected_node()?;
+        let session = self.session()?;
+        let place = session.log().child_place(id)?;
+        place.index?;
+        // Ensure the owning top-level block is live in the active prose section.
+        session
+            .editable_blocks(self.prose_section())?
+            .iter()
+            .any(|(node, _)| *node == place.block)
+            .then_some(())?;
+        let (_, content) = session.log().child_block(place.node)?;
+        Some((place.node, place, content))
+    }
+
+    /// The top-level block for the current selection — either the selected block
+    /// itself, or the owning list/table when a child item or cell is selected.
+    fn selected_owning_block(
+        &self,
+    ) -> Option<(irondocuments::id::NodeId, irondocuments::doc::Block)> {
+        let id = self.selected_node()?;
+        let session = self.session()?;
+        let owning = session.log().owning_block(id);
+        let target = if session.log().is_child(id) {
+            session.log().child_place(id)?.index?;
+            owning
+        } else {
+            id
+        };
+        session
+            .editable_blocks(self.prose_section())?
+            .into_iter()
+            .find(|(node, _)| *node == target)
+    }
+
+    /// The node id of top-level block `index` of prose section `section`.
     fn block_id_at(&self, section: u32, index: usize) -> Option<irondocuments::id::NodeId> {
         self.session()?
             .editable_blocks(section)?
@@ -1572,24 +1747,26 @@ impl Model for App {
                 }
             }
             Msg::SelectBlock(index) => {
-                // The row is resolved to its block once, here, against the
-                // outline as drawn; from then on the selection is the block.
-                let id = self.block_id_at(self.prose_section(), index);
+                // The outline row is resolved to its block or promoted child
+                // once, here, against the outline as drawn; from then on the
+                // selection is that node id.
+                let entry = self
+                    .outline_entries(self.prose_section())
+                    .into_iter()
+                    .nth(index);
                 if let Some(tab) = self.tabs.active_mut() {
-                    tab.selected = id;
+                    tab.selected = entry.as_ref().map(|entry| entry.id);
                     let section = tab.prose_section;
-                    if let Some(session) = tab.session_mut()
-                        && let Some(page) = session.page_of_block(section, index)
+                    if let Some(entry) = entry
+                        && let Some(session) = tab.session_mut()
+                        && let Some(page) = session.page_of_block(section, entry.block_index)
                     {
                         session.go_to_page(page);
                     }
                 }
             }
             Msg::OutlineScroll(by) => {
-                let rows = self
-                    .session()
-                    .and_then(|session| session.editable_blocks(self.prose_section()))
-                    .map_or(0, |blocks| blocks.len());
+                let rows = self.outline_entries(self.prose_section()).len();
                 if let Some(tab) = self.tabs.active_mut() {
                     tab.outline_scroll = tab
                         .outline_scroll
@@ -1675,24 +1852,84 @@ impl Model for App {
             Msg::CancelDraft if self.inline_active() => self.cancel_inline(),
             Msg::CancelDraft => self.draft = None,
             Msg::DeleteSelected => {
-                if let Some(tab) = self.tabs.active_mut()
+                if let Some((id, place, _)) = self.selected_child() {
+                    if let Some(tab) = self.tabs.active_mut()
+                        && let Some(session) = tab.session_mut()
+                        && !session.is_pdf()
+                        && session.typesetting_source().is_none()
+                    {
+                        let last_child = match place.kind {
+                            irondocuments::adf::oplog::ChildKind::ListItem => session
+                                .log()
+                                .list_items(place.block)
+                                .is_some_and(|items| items.len() <= 1)
+                                .then_some(
+                                    "Cannot delete the last item of a list; delete the list block instead.",
+                                ),
+                            irondocuments::adf::oplog::ChildKind::TableCell => session
+                                .log()
+                                .table_rows(place.block)
+                                .and_then(|rows| {
+                                    place
+                                        .index
+                                        .and_then(|row| rows.get(row))
+                                        .map(|(_, cells)| cells.len() <= 1)
+                                })
+                                .unwrap_or(false)
+                                .then_some(
+                                    "Cannot delete the last cell of a row; delete the table block instead.",
+                                ),
+                            irondocuments::adf::oplog::ChildKind::TableRow => session
+                                .log()
+                                .table_rows(place.block)
+                                .is_some_and(|rows| rows.len() <= 1)
+                                .then_some(
+                                    "Cannot delete the last row of a table; delete the table block instead.",
+                                ),
+                        };
+                        if let Some(reason) = last_child {
+                            self.status = reason.into();
+                        } else {
+                            match session.delete_block(session::person(), id) {
+                                Ok(_) => {
+                                    self.status = match place.kind {
+                                        irondocuments::adf::oplog::ChildKind::ListItem => {
+                                            "Deleted a list item."
+                                        }
+                                        irondocuments::adf::oplog::ChildKind::TableCell => {
+                                            "Deleted a table cell."
+                                        }
+                                        irondocuments::adf::oplog::ChildKind::TableRow => {
+                                            "Deleted a table row."
+                                        }
+                                    }
+                                    .into();
+                                    tab.selected = None;
+                                }
+                                Err(refusal) => self.status = refusal.because,
+                            }
+                        }
+                    }
+                } else if let Some(tab) = self.tabs.active_mut()
                     && let Some(id) = tab.selected
                     && let section = tab.prose_section
                     && let Some(session) = tab.session_mut()
                     && !session.is_pdf()
                     && session.typesetting_source().is_none()
-                    && session
+                {
+                    if session
                         .editable_blocks(section)
                         .is_some_and(|blocks| blocks.iter().any(|(node, _)| *node == id))
-                {
-                    match session.delete_block(session::person(), id) {
-                        Ok(_) => {
-                            self.status = "Deleted a block.".into();
-                            if let Some(tab) = self.tabs.active_mut() {
+                    {
+                        match session.delete_block(session::person(), id) {
+                            Ok(_) => {
+                                self.status = "Deleted a block.".into();
                                 tab.selected = None;
                             }
+                            Err(refusal) => self.status = refusal.because,
                         }
-                        Err(refusal) => self.status = refusal.because,
+                    } else {
+                        self.status = "Delete: the selected block is gone.".into();
                     }
                 }
             }
@@ -3207,17 +3444,24 @@ impl App {
         }
     }
 
-    /// Restyle the outline's selected block, as Normal or a heading, through
-    /// `replace_block`, as the person.
+    /// Restyle the outline's selected block or promoted child, as Normal or a
+    /// heading, through `replace_block`, as the person.
     fn set_block_style(&mut self, label: &str, level: usize) {
         if self.selected_node().is_none() {
             self.status = format!("{label}: select a block in the outline first.");
             return;
         }
-        let Some((id, block)) = self.selected_block().filter(|_| {
-            self.session()
-                .is_some_and(|session| !session.is_pdf() && session.typesetting_source().is_none())
-        }) else {
+        let editable = self
+            .session()
+            .is_some_and(|session| !session.is_pdf() && session.typesetting_source().is_none());
+        let target = if !editable {
+            None
+        } else if let Some((id, _, block)) = self.selected_child() {
+            Some((id, block))
+        } else {
+            self.selected_block()
+        };
+        let Some((id, block)) = target else {
             self.status = format!("{label}: the selected block is gone.");
             return;
         };
@@ -3237,11 +3481,12 @@ impl App {
         self.status = outcome(&result, format!("{label} applied to the selected block."));
     }
 
-    /// Insert a typed block after the selected block, or at the start when
-    /// nothing is selected, as the person.
+    /// Insert a typed block after the selected block (or after the owning block
+    /// when a list item or table cell is selected), or at the start when nothing
+    /// is selected, as the person.
     fn insert_typed_block(&mut self, label: &str, block: serde_json::Value) {
         let after = self
-            .selected_block()
+            .selected_owning_block()
             .map(|(id, _)| serde_json::json!({"counter": id.counter, "actor": id.actor}));
         let result = self.run_for_person(
             "insert_block",
@@ -4659,8 +4904,22 @@ impl App {
             frame,
         );
 
-        let selection = match self.selected() {
-            Some(index) => format!("  block {index} selected"),
+        let selection = match self.selected_entry() {
+            Some((_, entry)) => match entry.child {
+                Some(place) => match (place.kind, place.index, place.column) {
+                    (irondocuments::adf::oplog::ChildKind::ListItem, Some(item), _) => {
+                        format!("  list item {} selected", item + 1)
+                    }
+                    (irondocuments::adf::oplog::ChildKind::TableCell, Some(row), Some(col)) => {
+                        format!("  table R{}C{} selected", row + 1, col + 1)
+                    }
+                    (irondocuments::adf::oplog::ChildKind::TableRow, Some(row), _) => {
+                        format!("  table row {} selected", row + 1)
+                    }
+                    _ => format!("  block {} selected", entry.block_index),
+                },
+                None => format!("  block {} selected", entry.block_index),
+            },
             None => "  select a block to edit it".to_string(),
         };
         Label::new(selection)
@@ -4738,18 +4997,15 @@ impl App {
         // toolbar buttons are.
         *self.outline_rect.borrow_mut() = area;
 
-        let blocks = session.editable_blocks(section).unwrap_or_default();
+        let entries = self.outline_entries(section);
         frame.painter().fill_rect(area, palette.panel, 0.0);
-        let rows = outline_rows(blocks.iter().map(|(_, block)| block));
         let first = self
             .tabs
             .active()
             .map_or(0, |tab| tab.outline_scroll)
-            .min(rows.len().saturating_sub(1));
+            .min(entries.len().saturating_sub(1));
         let selected = self.selected();
-        for (line, (index, (depth, heading, text))) in
-            rows.into_iter().enumerate().skip(first).enumerate()
-        {
+        for (line, (index, entry)) in entries.into_iter().enumerate().skip(first).enumerate() {
             let y = area.y + line as f32 * OUTLINE_ROW_HEIGHT;
             if y + OUTLINE_ROW_HEIGHT > area.bottom() {
                 break;
@@ -4771,15 +5027,15 @@ impl App {
             );
             // Attribution in the outline, because "who wrote this" is the
             // question a document edited by agents raises constantly.
-            let text = match session.attribution(blocks[index].0) {
-                Some((who, true, _)) => format!("[{who}] {text}"),
-                _ => text,
+            let text = match session.attribution(entry.id) {
+                Some((who, true, _)) => format!("[{who}] {}", entry.text),
+                _ => entry.text,
             };
-            let indent = 4.0 + depth.min(6) as f32 * OUTLINE_INDENT;
+            let indent = 4.0 + entry.depth.min(6) as f32 * OUTLINE_INDENT;
             let width = (area.width - indent - 4.0).max(0.0);
             let text = fit_title(frame.painter(), &text, width);
             Label::new(text)
-                .fg(if heading {
+                .fg(if entry.heading {
                     palette.text
                 } else {
                     palette.text_muted
@@ -8387,6 +8643,335 @@ mod interaction_tests {
                 .iter()
                 .all(|(_, block)| !matches!(block, Block::Heading { .. })),
             "the block that slid into the row was restyled: {blocks:?}"
+        );
+    }
+
+    /// Selecting a promoted table cell keys the selection on that cell's node
+    /// id: when an agent inserts a row above it, the selection follows the cell,
+    /// automation reports its new row/column, and Edit text edits only that cell.
+    #[test]
+    fn a_selected_table_cell_follows_its_cell_when_an_agent_inserts_a_row_above_it() {
+        let mut w = window();
+        w.app.open_session(
+            Session::open_with_hint(
+                b"Plan.\n\n| Region | Lead |\n|---|---|\n| north | Ana |\n| south | Bo |\n"
+                    .to_vec(),
+                Some("plan.md"),
+            )
+            .unwrap(),
+        );
+        // Unpromoted table is a single outline row (2 rows total: paragraph + table).
+        assert_eq!(w.app.outline_entries(0).len(), 2);
+
+        // Promote the table by editing Ana's cell as an agent.
+        let base = w.app.base_revision().unwrap();
+        let table_id = w.app.session().unwrap().blocks()[1].0;
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let promoted = actions::execute(
+            &mut slot,
+            "execute_transaction",
+            &serde_json::json!({
+                "base_revision": base,
+                "commands": [{
+                    "command": "edit_table_cell",
+                    "target": {"counter": table_id.counter, "actor": table_id.actor},
+                    "row": 1,
+                    "column": 1,
+                    "blocks": [Block::paragraph("Ana Diaz")]
+                }]
+            }),
+        );
+        tab.put_session(slot);
+        assert!(promoted.get("error").is_none(), "{promoted}");
+
+        // Outline now lists 2 top-level blocks + 6 promoted cells = 8 rows.
+        let entries = w.app.outline_entries(0);
+        assert_eq!(entries.len(), 8);
+        let bo_row = entries
+            .iter()
+            .position(|entry| entry.child.is_some() && entry.text.contains("Bo"))
+            .expect("Bo cell in outline");
+        let bo_id = entries[bo_row].id;
+
+        let _ = w.app.update(Msg::SelectBlock(bo_row));
+        assert_eq!(w.app.selected_node(), Some(bo_id));
+        assert_eq!(w.app.selected(), Some(bo_row));
+        assert_eq!(
+            w.app.selected_within(),
+            Some(serde_json::json!({
+                "block": table_id,
+                "kind": "table_cell",
+                "row": 2,
+                "column": 1,
+            }))
+        );
+
+        // Agent inserts a new row above Bo's row.
+        let base = w.app.base_revision().unwrap();
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let inserted = actions::execute(
+            &mut slot,
+            "execute_transaction",
+            &serde_json::json!({
+                "base_revision": base,
+                "commands": [{
+                    "command": "insert_table_row",
+                    "target": {"counter": table_id.counter, "actor": table_id.actor},
+                    "at": 1,
+                    "cells": [[Block::paragraph("east")], [Block::paragraph("Cy")]]
+                }]
+            }),
+        );
+        tab.put_session(slot);
+        assert!(inserted.get("error").is_none(), "{inserted}");
+
+        // Selection stayed on Bo's cell id, shifted down by 2 cell rows, and
+        // reports its new row=3, column=1 in automation state.
+        assert_eq!(w.app.selected_node(), Some(bo_id));
+        assert_eq!(w.app.selected(), Some(bo_row + 2));
+        let auto = w.app.automation_state();
+        assert_eq!(auto["selected"], serde_json::json!(bo_row + 2));
+        assert_eq!(auto["selected_node"], serde_json::json!(bo_id));
+        assert_eq!(
+            auto["selected_within"],
+            serde_json::json!({
+                "block": table_id,
+                "kind": "table_cell",
+                "row": 3,
+                "column": 1,
+            })
+        );
+
+        // Editing the selected cell pre-populates its text and changes only Bo,
+        // leaving Cy and Ana untouched.
+        let _ = w.app.update(Msg::EditBlock(false));
+        assert_eq!(
+            w.app.draft.as_ref().map(|draft| draft.inline_text()),
+            Some("Bo"),
+            "{}",
+            w.app.status
+        );
+        let _ = w.app.update(Msg::DraftText("Bo Li".into()));
+        let _ = w.app.update(Msg::CommitDraft);
+        assert_eq!(w.app.status, "Table cell updated.");
+        let Block::Table(table) = &w.app.session().unwrap().blocks()[1].1 else {
+            panic!("expected table");
+        };
+        let cell_text = |r: usize, c: usize| {
+            let mut out = String::new();
+            for b in &table.rows[r].cells[c].blocks {
+                irondocuments::doc::block_text_into(b, &mut out);
+            }
+            out.trim().to_string()
+        };
+        assert_eq!(cell_text(1, 1), "Cy");
+        assert_eq!(cell_text(2, 1), "Ana Diaz");
+        assert_eq!(cell_text(3, 1), "Bo Li");
+
+        // Details attribution reports the cell's own last editor.
+        let details = w.app.attribution_rows(w.app.session().unwrap());
+        assert_eq!(details[0].0, "Cell last changed by");
+    }
+
+    /// Deleting the row that holds a selected table cell leaves nothing
+    /// selected so Edit text and Delete refuse rather than hitting a sibling.
+    #[test]
+    fn a_selected_table_cell_whose_row_an_agent_deletes_selects_nothing() {
+        let mut w = window();
+        w.app.open_session(
+            Session::open_with_hint(
+                b"Plan.\n\n| Region | Lead |\n|---|---|\n| north | Ana |\n| south | Bo |\n"
+                    .to_vec(),
+                Some("plan.md"),
+            )
+            .unwrap(),
+        );
+        let base = w.app.base_revision().unwrap();
+        let table_id = w.app.session().unwrap().blocks()[1].0;
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let promoted = actions::execute(
+            &mut slot,
+            "execute_transaction",
+            &serde_json::json!({
+                "base_revision": base,
+                "commands": [{
+                    "command": "edit_table_cell",
+                    "target": {"counter": table_id.counter, "actor": table_id.actor},
+                    "row": 2,
+                    "column": 1,
+                    "blocks": [Block::paragraph("Bo Li")]
+                }]
+            }),
+        );
+        tab.put_session(slot);
+        assert!(promoted.get("error").is_none(), "{promoted}");
+
+        let bo_row = w
+            .app
+            .outline_entries(0)
+            .iter()
+            .position(|entry| entry.child.is_some() && entry.text.contains("Bo Li"))
+            .unwrap();
+        let _ = w.app.update(Msg::SelectBlock(bo_row));
+        assert!(w.app.selected_child().is_some());
+
+        // Agent deletes row 2 (holding Bo Li).
+        let base = w.app.base_revision().unwrap();
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let deleted = actions::execute(
+            &mut slot,
+            "execute_transaction",
+            &serde_json::json!({
+                "base_revision": base,
+                "commands": [{
+                    "command": "delete_table_row",
+                    "target": {"counter": table_id.counter, "actor": table_id.actor},
+                    "row": 2
+                }]
+            }),
+        );
+        tab.put_session(slot);
+        assert!(deleted.get("error").is_none(), "{deleted}");
+
+        assert_eq!(w.app.selected(), None);
+        assert_eq!(w.app.selected_within(), None);
+        assert!(w.app.selected_child().is_none());
+
+        let _ = w.app.update(Msg::EditBlock(false));
+        assert!(w.app.draft.is_none());
+        assert_eq!(w.app.status, "Edit text: the selected block is gone.");
+
+        let _ = w.app.update(Msg::DeleteSelected);
+        assert_eq!(w.app.status, "Delete: the selected block is gone.");
+        let Block::Table(table) = &w.app.session().unwrap().blocks()[1].1 else {
+            panic!("expected table");
+        };
+        assert_eq!(table.rows.len(), 2, "neighboring rows stay intact");
+    }
+
+    /// Selecting a promoted list item follows inserts above it, edits only that
+    /// item, deletes only that item, and refuses deleting the last item.
+    #[test]
+    fn a_selected_list_item_follows_inserts_and_can_be_edited_and_deleted() {
+        let mut w = window();
+        w.app.open_session(
+            Session::open_with_hint(b"Groceries.\n\n- milk\n- eggs\n".to_vec(), Some("list.md"))
+                .unwrap(),
+        );
+        let base = w.app.base_revision().unwrap();
+        let list_id = w.app.session().unwrap().blocks()[1].0;
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let promoted = actions::execute(
+            &mut slot,
+            "execute_transaction",
+            &serde_json::json!({
+                "base_revision": base,
+                "commands": [{
+                    "command": "edit_list_item",
+                    "target": {"counter": list_id.counter, "actor": list_id.actor},
+                    "item": 0,
+                    "blocks": [Block::paragraph("oat milk")]
+                }]
+            }),
+        );
+        tab.put_session(slot);
+        assert!(promoted.get("error").is_none(), "{promoted}");
+
+        let entries = w.app.outline_entries(0);
+        assert_eq!(entries.len(), 4);
+        let eggs_row = entries
+            .iter()
+            .position(|entry| entry.child.is_some() && entry.text.contains("eggs"))
+            .unwrap();
+        let eggs_id = entries[eggs_row].id;
+        let _ = w.app.update(Msg::SelectBlock(eggs_row));
+        assert_eq!(w.app.selected_node(), Some(eggs_id));
+        assert_eq!(w.app.selected(), Some(eggs_row));
+        assert_eq!(
+            w.app.selected_within(),
+            Some(serde_json::json!({
+                "block": list_id,
+                "kind": "list_item",
+                "item": 1,
+            }))
+        );
+
+        // Agent inserts a new item at index 0.
+        let base = w.app.base_revision().unwrap();
+        let tab = w.app.tabs.active_mut().unwrap();
+        let mut slot = tab.take_session();
+        let inserted = actions::execute(
+            &mut slot,
+            "execute_transaction",
+            &serde_json::json!({
+                "base_revision": base,
+                "commands": [{
+                    "command": "insert_list_item",
+                    "target": {"counter": list_id.counter, "actor": list_id.actor},
+                    "at": 0,
+                    "blocks": [Block::paragraph("butter")]
+                }]
+            }),
+        );
+        tab.put_session(slot);
+        assert!(inserted.get("error").is_none(), "{inserted}");
+
+        // Selection follows eggs to item index 2.
+        assert_eq!(w.app.selected(), Some(eggs_row + 1));
+        assert_eq!(
+            w.app.selected_within(),
+            Some(serde_json::json!({
+                "block": list_id,
+                "kind": "list_item",
+                "item": 2,
+            }))
+        );
+
+        // Edit eggs -> eggs (organic), then delete it.
+        let _ = w.app.update(Msg::EditBlock(false));
+        assert_eq!(
+            w.app.draft.as_ref().map(|draft| draft.inline_text()),
+            Some("eggs"),
+            "{}",
+            w.app.status
+        );
+        let _ = w.app.update(Msg::DraftText("eggs (organic)".into()));
+        let _ = w.app.update(Msg::CommitDraft);
+        assert_eq!(w.app.status, "List item updated.");
+        assert!(
+            w.app
+                .session()
+                .unwrap()
+                .export("text")
+                .unwrap()
+                .contains("eggs (organic)")
+        );
+
+        let _ = w.app.update(Msg::DeleteSelected);
+        assert_eq!(w.app.status, "Deleted a list item.");
+        assert_eq!(w.app.selected(), None);
+        let Block::List(list) = &w.app.session().unwrap().blocks()[1].1 else {
+            panic!("expected list");
+        };
+        assert_eq!(list.items.len(), 2);
+
+        // Delete down to one item, then verify deleting the last item is refused.
+        assert!(w.app.outline_entries(0)[2].child.is_some());
+        let _ = w.app.update(Msg::SelectBlock(2));
+        let _ = w.app.update(Msg::DeleteSelected);
+        assert_eq!(w.app.status, "Deleted a list item.");
+        assert!(w.app.outline_entries(0)[2].child.is_some());
+        let _ = w.app.update(Msg::SelectBlock(2));
+        let _ = w.app.update(Msg::DeleteSelected);
+        assert!(
+            w.app.status.contains("last item"),
+            "last item delete should be refused: {}",
+            w.app.status
         );
     }
 

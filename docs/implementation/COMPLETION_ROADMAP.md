@@ -140,8 +140,18 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       Promoted blocks are never demoted.
       *Partial (2026-12-11, child citations):* editor state lists promoted
       children's ids; `verify --node`, `evidence` and comment anchors take an
-      item, row or cell id (`tests/child_citations.rs`). Remaining: the reader's
-      selection naming an item or a cell; quotes and frames.
+      item, row or cell id (`tests/child_citations.rs`).
+      *Partial (2026-12-16, reader child selection):* both readers address
+      promoted list items and table cells by stable child node id: `get_blocks`
+      exposes top-level `children` and per-block `children` for promoted blocks
+      while leaving unpromoted blocks unchanged, `preview_block_edit` and
+      `replace_block` edit a promoted item or cell directly (preserving list
+      checkboxes and cell spans, refusing table rows), the desktop outline
+      expands promoted lists and tables into selectable child rows with
+      per-child attribution and survives concurrent inserts/deletes
+      (`apps/reader/src/main.rs`), and the web editor lists selectable child
+      buttons and targets for preview, replace, delete, and comment anchors
+      (`apps/reader/web/test-child-selection.mjs`). Remaining: quotes and frames.
 - [ ] Reordering and row/column insertion keep references to existing objects.
 - [x] Scope ids to document lineage so copies cannot verify each other's citations.
       *Met (2026-12-09):* `AdfDoc::doc_id_hex()`, `Editor::doc_id()`, and `Session::doc_id()`
@@ -222,8 +232,16 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       before the change); a deleted selection now selects nothing
       (`a_selection_whose_block_an_agent_deletes_selects_nothing`). Automation
       `state` reports `selected` (the row) and `selected_node`. The web editor
-      already named its target by node id. Still positional by decision: chunks,
-      provenance rows, sheet addresses (2026-12-05 above).
+      already named its target by node id.
+      *Extended (2026-12-16, promoted child selection):* desktop and web readers
+      now select, edit, delete, attribute, and anchor comments on promoted list
+      items and table cells by child node id (`selected_within` reported in
+      desktop automation state; desktop tests
+      `a_selected_table_cell_follows_its_cell_when_an_agent_inserts_a_row_above_it`,
+      `a_selected_table_cell_whose_row_an_agent_deletes_selects_nothing`,
+      `a_selected_list_item_follows_inserts_and_can_be_edited_and_deleted`;
+      browser test `apps/reader/web/test-child-selection.mjs`). Still positional
+      by decision: chunks, provenance rows, sheet addresses (2026-12-05 above).
 
 ### 2b. One mutation path (ORI phase 2, ICP §2)
 - [ ] Extend the existing executor past the first section: nested blocks, runs,

@@ -161,6 +161,17 @@ impl App {
                 ("Last changed by", author),
             ];
         }
+        if let Some((id, place, _)) = self.selected_child() {
+            let label = match place.kind {
+                irondocuments::adf::oplog::ChildKind::ListItem => "Item last changed by",
+                irondocuments::adf::oplog::ChildKind::TableCell => "Cell last changed by",
+                irondocuments::adf::oplog::ChildKind::TableRow => "Row last changed by",
+            };
+            return session
+                .attribution(id)
+                .map(|(name, agent, at)| vec![(label, who(name, agent, at))])
+                .unwrap_or_default();
+        }
         let block = self.selected_block();
         block
             .and_then(|(id, _)| session.attribution(id))

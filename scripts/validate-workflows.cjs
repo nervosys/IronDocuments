@@ -57,7 +57,7 @@ function validateWorkflow(filePath) {
 }
 
 // Validate all workflow files
-const workflowDir = path.join(__dirname, '.github', 'workflows');
+const workflowDir = path.join(__dirname, '..', '.github', 'workflows');
 const workflowFiles = fs.readdirSync(workflowDir)
     .filter(file => file.endsWith('.yml') || file.endsWith('.yaml'))
     .map(file => path.join(workflowDir, file));

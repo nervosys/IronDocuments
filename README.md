@@ -26,7 +26,7 @@ ships a CLI and an MCP server built for agents. See
 - **Complete Extraction** — Text, images, forms, annotations, and metadata
 - **Zero Dependencies** — Single TypeScript file (`irondocuments.ts`), no runtime deps
 - **Seventeen Formats** *(Rust engine)* — PDF, Word, Excel and PowerPoint (modern and legacy), OpenDocument, EPUB, HTML, Markdown, CSV, RTF, text and ADF, all reaching the same structured model
-- **Agent-Native CLI** *(Rust engine)* — `idoc` with JSON output throughout, a JSON-LD ontology for discovery, and an MCP server
+- **Agent-Native CLI** *(Rust engine)* — `irondoc` (`idoc` alias) with JSON output throughout, a JSON-LD ontology for discovery, and an MCP server
 - **Memory Efficient** — Configurable limits, lazy loading, and automatic cleanup
 - **Universal** — Works in browsers and Node.js
 - **Theme Support** — Dark/light mode rendering for viewer UIs
@@ -40,7 +40,7 @@ npm install irondocuments
 ### Single File
 
 ```bash
-curl -O https://raw.githubusercontent.com/nervosys/irondocuments/main/irondocuments.ts
+curl -O https://raw.githubusercontent.com/nervosys/IronDocuments/master/irondocuments.ts
 ```
 
 ### Browser (CDN)
@@ -716,7 +716,7 @@ including what remains open. Report vulnerabilities per
 | Mutable GitHub Action refs | **Fixed** — pinned to commit SHAs |
 | Workflows taking default token scope | **Fixed** — `contents: read` |
 | No branch protection on `master` | **Open** — repository setting, not a code change |
-| Dev-only dependency CVEs | **Open** — 16, none reachable at runtime |
+| Dev-only dependency CVEs | **Fixed** — 0 remaining (`npm audit` clean across root and `website/`) |
 
 ### Threat model
 
@@ -798,7 +798,7 @@ traversal and symlinks planted inside a root are both refused; writes
 canonicalize the parent and re-check any pre-existing target, which may itself
 be a symlink pointing out.
 
-**The CLI is deliberately not confined.** A person running `idoc` already has a
+**The CLI is deliberately not confined.** A person running `irondoc` already has a
 shell, so `irondoc text /etc/passwd` grants nothing `cat` does not. The boundary
 exists only where a model picks the path.
 
@@ -811,18 +811,16 @@ Scope matters more than the totals; the engine and the GUI differ sharply.
 | **Rust core library** (`irondocuments`, 53 crates) | **Zero advisories** (`cargo audit`) |
 | Rust reader app (desktop GUI) | 2 high (`quick-xml` RUSTSEC-2026-0194/0195, DoS) via `accesskit_unix` → **Linux desktop only**, absent on Windows, macOS, wasm and mobile; 2 unmaintained (`paste`, `ttf-parser`) via egui |
 | **npm, production** | **Zero** (was 26, 1 critical) |
-| npm, including dev | 16 (was 42) — build tooling only, none reachable at runtime |
+| **npm, including dev** | **Zero** (was 42; root and `website/` both clean) |
 
 Production findings were all in the OpenTelemetry tree, including the critical
 `protobufjs` arbitrary code execution (GHSA-xq3m-2v4x-88gg). Upgrading the SDK
-from 0.57/1.30 to 0.221/2.10 cleared them. SDK 2.x replaced the `Resource`
-class with `resourceFromAttributes`; both spellings are accepted, and a failed
-OTEL start now warns rather than silently falling back to no-op — silence is
-how such a break disables audit records unnoticed.
-
-The remaining 16 are dev-only (`ts-jest` → `handlebars`, `jsdom` → `undici`,
-`@typescript-eslint`), reached only when building or testing this repository,
-never by a consumer of the package.
+from 0.57/1.30 to 0.221/2.10 cleared them, and subsequent upgrades (Jest 30,
+ESLint 9, patched `glob`/`minimatch`/`semver`) cleared the remaining dev-only
+findings as well. SDK 2.x replaced the `Resource` class with
+`resourceFromAttributes`; both spellings are accepted, and a failed OTEL start
+now warns rather than silently falling back to no-op — silence is how such a
+break disables audit records unnoticed.
 
 ### CMMC 2.0 Level 2 posture
 
@@ -837,7 +835,7 @@ authorized CUI boundary.
 | CM.L2-3.4.1 baseline config | Met — pinned toolchains, committed lockfiles, Dewey pinned by commit rev rather than a mutable branch |
 | CM.L2-3.4.9 third-party software | Met — all GitHub Actions pinned to commit SHAs |
 | RA.L2-3.11.2 vulnerability scanning | Met — CodeQL, Trivy, Semgrep, gitleaks and TruffleHog re-enabled and running; `cargo audit` and `npm audit` in CI |
-| SI.L2-3.14.1 flaw remediation | Met for production — 0 production CVEs across Rust and npm; 16 dev-only remain |
+| SI.L2-3.14.1 flaw remediation | Met — 0 npm CVEs (production and dev); 0 Rust core library CVEs |
 | SI.L2-3.14.2 malicious content protection | Met — `irondoc scan`, parser caps, no egress |
 | SI.L2-3.14.6 monitoring | **Partial.** Optional OpenTelemetry export (`otel.ts`) is opt-in and now warns on failed start. Usage telemetry is opt-out and reports usage, not security events. There is no security event log. |
 | IR.L2-3.6.1 incident handling | Met — [SECURITY.md](SECURITY.md) defines private disclosure and response targets |
@@ -851,8 +849,7 @@ authorized CUI boundary.
    This is a repository setting rather than a code change.
 2. **Signing the ADF chunk table.** Provenance is now tamper *evidence*; a
    signature would make it hold against someone who can rewrite the whole file.
-3. **16 dev-only dependency CVEs**, none reachable by a consumer.
-4. **Two Rust advisories in the Linux desktop GUI only** (`quick-xml` via
+3. **Two Rust advisories in the Linux desktop GUI only** (`quick-xml` via
    `accesskit_unix`), which upstream `egui`/`accesskit` must move.
 
 ## License

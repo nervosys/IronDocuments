@@ -116,6 +116,8 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
 ### 2a. Stable identity (ORI phase 1)
 - [ ] `src/id.rs` with `NodeId`; consume `materialize_with_ids` in the model.
 - [ ] IDs on sections, nested blocks, tables, assets, slides, shapes, sheets, rows, columns.
+      *Design (2026-12-11):* [NESTED_IDENTITY.md](NESTED_IDENTITY.md): the
+      nested-block gap demonstrated, child nodes with lazy promotion chosen.
       *Partial (2026-12-11, phase 0 of the nested-identity design: replica actors):*
       the CLI and MCP edit as a per-device replica actor (`src/replica.rs`,
       `(replica << 2) | role`, replica 0 = the old ids 1 and 2), so operation ids no

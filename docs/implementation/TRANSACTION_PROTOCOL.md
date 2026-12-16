@@ -160,7 +160,17 @@ Staging uses one disposable log/workbook copy for either path. Previews return t
 
 ### Nested prose and inline style commands
 
-Targeted prose commands (`edit_table_cell`, `insert_table_row`, `delete_table_row`, `edit_list_item`, `insert_list_item`, `delete_list_item`, `edit_nested_block` on `Quote`/`Frame`, `edit_inline_run`, and `set_block_style`) mutate live top-level blocks in place as `Change::Replace` operations without an ADF minor version bump. They preserve table cell spans, sibling list/quote/frame children, frame coordinates, undo/redo, conflict checks, and proposals.
+Targeted prose commands (`edit_table_cell`, `insert_table_row`, `delete_table_row`, `edit_nested_block` on `Quote`/`Frame`, `edit_inline_run`, and `set_block_style`) mutate live top-level blocks in place as `Change::Replace` operations without an ADF minor version bump. They preserve table cell spans, sibling quote/frame children, frame coordinates, undo/redo, conflict checks, and proposals. `set_block_style` also takes a list's `ordered` and `start`.
+
+### List items (ADF minor 22)
+
+A list's items are nodes once they have been edited (phase 1 of [nested identity](NESTED_IDENTITY.md)). Until then a list is one node, and an edit that leaves its items alone (another block, or its numbering) keeps it so: untouched lists cost nothing, and a file whose lists were never edited keeps its minor.
+
+The first change to a list's items **promotes** it: the same transaction inserts each item as a node under the list (`Change::InsertItem`, tag 25), naming the item's position in the list's content (`base`), and then makes the change to the items. From then on the list's items are its live item nodes in order, and the items its own content holds are ignored. Promotion changes no content, so its inserts take no part in undo. Every change to a list's items goes this way, whatever command makes it: `edit_list_item`, `insert_list_item`, `delete_list_item`, `set_note_task`, and `replace_block` of the whole list, which is diffed against the list by a longest common subsequence of items, so a client that sends the whole list (the web editor) still changes only the items it changed. An item is replaced, deleted and restored as a node, by `replace_block` (with a one-item list as the block), `delete_block` and `restore_block` on its id; undo and redo use those. A change to the numbering is a change to the list node, undone by `set_block_style`.
+
+Two replicas can promote the same list without seeing each other. Promotion inserts with the same list, `base` and item content name one item, the one with the lowest id, and operations on the others apply to it, so after a merge the list has its items once. Edits to different items merge with no conflict; concurrent inserts both survive where they were made; edits to the same item are a `Block` conflict naming the `list item`. A proposal's list commands still address items by position, so any later item edit counts as touching the list when a proposal is checked for staleness.
+
+An item is the unit: the blocks inside one item (a second paragraph, a nested list) are replaced together. Compaction keeps every item insert and every operation on an item, whatever its age. A reader before minor 22 meets tag 25 and refuses the file rather than show the list's stale items. Tests: `tests/list_item_nodes.rs`.
 
 ### Agentic templates and pre-flight export loss preview
 

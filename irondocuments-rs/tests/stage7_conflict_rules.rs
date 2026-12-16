@@ -104,6 +104,8 @@ fn conflict_rules_classify_delete_style_formula_asset_and_shape_move_with_full_a
                 align: Some(Align::Center),
                 indent: None,
                 heading_level: None,
+                ordered: None,
+                start: None,
             },
         ],
     );
@@ -124,6 +126,8 @@ fn conflict_rules_classify_delete_style_formula_asset_and_shape_move_with_full_a
                 align: Some(Align::Right),
                 indent: None,
                 heading_level: None,
+                ordered: None,
+                start: None,
             },
         ],
     );

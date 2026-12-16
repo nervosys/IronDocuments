@@ -289,7 +289,7 @@ pub enum Touch {
 
 fn touch(id: NodeId, change: &Change) -> Option<Touch> {
     match change {
-        Change::Insert { .. } => Some(Touch::Block(id)),
+        Change::Insert { .. } | Change::InsertItem { .. } => Some(Touch::Block(id)),
         Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
             Some(Touch::Block(*target))
         }
@@ -759,7 +759,30 @@ pub(crate) fn fingerprint_with_pending_cells(
         .filter(|op| wanted.contains(&op.id))
         .filter_map(|op| touch(op.id, &op.change))
         .collect();
-    let blocks = log.live_blocks();
+    let mut blocks = log.live_blocks();
+    // A list item is fingerprinted by its content, or by its absence when it or
+    // its list is deleted.
+    let deleted = log.deleted();
+    for key in &keys {
+        let Touch::Block(id) = key else { continue };
+        if reference.owning_block(*id) == *id {
+            continue;
+        }
+        let item = match log.list_item(*id) {
+            Some((list, item)) => (!deleted.contains(id)
+                && blocks.iter().any(|(node, _)| *node == list))
+            .then_some(item),
+            // Before the transaction that promoted its list, a promoted item
+            // was already there, holding what its promotion insert holds.
+            None => reference
+                .promoted_item(*id)
+                .filter(|(list, _)| blocks.iter().any(|(node, _)| node == list))
+                .map(|(_, item)| item),
+        };
+        if let Some(item) = item {
+            blocks.push((*id, crate::adf::oplog::item_block(item)));
+        }
+    }
     // A slide edit is fingerprinted by the whole slide list, because a move or
     // a removal shifts every position. Nothing else changes for a log without
     // one, so its digest keeps its bytes.

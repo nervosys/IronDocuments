@@ -25,7 +25,9 @@ use super::{
     chunk_flags,
 };
 
-/// The minor a file needs for `log`: 18 when it holds a slide frame, 17 when it moves, hides or resizes a
+/// The minor a file needs for `log`: 22 when it holds list item nodes, 21 when
+/// it holds comments, 20 when it holds PDF annotations, 19 for notebook
+/// structure, 18 when it holds a slide frame, 17 when it moves, hides or resizes a
 /// worksheet, 16 when it edits slides, 15 when it holds the style base marker, 14
 /// when the log adds, removes or renames a worksheet, 13 when it holds a
 /// compaction record, 12 when it holds an undo
@@ -34,6 +36,7 @@ use super::{
 /// reader would replay wrongly), and 8 otherwise, so most files keep their bytes.
 fn minor_for(log: Option<&OpLog>) -> u16 {
     match log {
+        Some(log) if log.has_list_items() => super::MINOR_WITH_LIST_ITEMS,
         Some(log) if log.has_comments() => super::MINOR_WITH_COMMENTS,
         Some(log) if log.has_pdf_annotations() => super::MINOR_WITH_PDF_OVERLAY,
         Some(log) if log.has_notebook_structure() => super::MINOR_WITH_NOTEBOOKS,

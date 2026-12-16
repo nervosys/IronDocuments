@@ -123,8 +123,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         style: Option<crate::doc::TextStyle>,
     },
-    /// Update paragraph alignment/indent or heading level (`1..=6`) without
-    /// resending block content.
+    /// Update paragraph alignment/indent, heading level (`1..=6`), or a list's
+    /// numbering (`ordered`, and `start` for the first number) without resending
+    /// block content.
     SetBlockStyle {
         target: NodeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,6 +134,10 @@ pub enum Command {
         indent: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         heading_level: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ordered: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u64>,
     },
     SetCell {
         sheet: u32,
@@ -1280,6 +1285,212 @@ fn validate_rationale(raw: Option<String>) -> Result<Option<String>, Refusal> {
     Ok(Some(text))
 }
 
+/// Whether two lists hold the same items.
+fn same_items(a: &[crate::doc::ListItem], b: &[crate::doc::ListItem]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| serde_json::to_value(a).ok() == serde_json::to_value(b).ok())
+}
+
+/// Make the change from list `old` to list `new` as edits to its items, each
+/// with its undo and redo: a numbering change to the list itself, then a
+/// replace of each changed item, an insert of each new one and a delete of each
+/// removed one, matched by a longest common subsequence so an item inserted or
+/// removed in the middle leaves the others untouched.
+///
+/// A list that is not promoted is promoted first: an insert of each of its
+/// items, under the list, naming its position in `old`. Those inserts change no
+/// content, so they take no part in undo, and two replicas promoting the same
+/// list name the same items (see [`Change::InsertItem`]).
+fn lower_list(
+    staged: &mut OpLog,
+    list: NodeId,
+    old: &crate::doc::List,
+    new: &crate::doc::List,
+    (actor, timestamp): (u64, u64),
+    invalidated: &mut Invalidation,
+) -> Vec<(NodeId, Command, Command)> {
+    use crate::adf::oplog::item_block;
+    let push = |staged: &mut OpLog, change: Change, invalidated: &mut Invalidation| {
+        record_invalidation(staged, &change, None, false, invalidated);
+        staged.push(actor, timestamp, change)
+    };
+    let numbering = |list: &crate::doc::List| Command::SetBlockStyle {
+        target: NodeId::ROOT,
+        align: None,
+        indent: None,
+        heading_level: None,
+        ordered: Some(list.ordered),
+        start: Some(list.start),
+    };
+    let with_target = |command: Command, target: NodeId| match command {
+        Command::SetBlockStyle {
+            align,
+            indent,
+            heading_level,
+            ordered,
+            start,
+            ..
+        } => Command::SetBlockStyle {
+            target,
+            align,
+            indent,
+            heading_level,
+            ordered,
+            start,
+        },
+        other => other,
+    };
+    let mut steps = Vec::new();
+    if old.ordered != new.ordered || old.start != new.start {
+        // The items a promoted list's own content carries are ignored.
+        let block = Block::List(crate::doc::List {
+            ordered: new.ordered,
+            start: new.start,
+            items: Vec::new(),
+        });
+        let operation = push(
+            staged,
+            Change::Replace {
+                target: list,
+                block,
+            },
+            invalidated,
+        );
+        steps.push((
+            operation,
+            with_target(numbering(old), list),
+            with_target(numbering(new), list),
+        ));
+    }
+    let ids: Vec<NodeId> = match staged.list_items(list) {
+        Some(items) => items.into_iter().map(|(id, _)| id).collect(),
+        None => {
+            let mut left = None;
+            let mut ids = Vec::with_capacity(old.items.len());
+            for (base, item) in old.items.iter().enumerate() {
+                let id = push(
+                    staged,
+                    Change::InsertItem {
+                        parent: list,
+                        left,
+                        item: item.clone(),
+                        base: Some(base as u32),
+                    },
+                    invalidated,
+                );
+                left = Some(id);
+                ids.push(id);
+            }
+            ids
+        }
+    };
+    debug_assert_eq!(ids.len(), old.items.len());
+    let (mut i, mut j) = (0, 0);
+    let mut last: Option<NodeId> = None;
+    let mut matches = common_items(&old.items, &new.items).into_iter();
+    loop {
+        let (to_i, to_j) = matches.next().unwrap_or((old.items.len(), new.items.len()));
+        // The gap before the next match: replace pairwise, then delete what old
+        // has left or insert what new has left.
+        while i < to_i && j < to_j {
+            let target = ids[i];
+            let operation = push(
+                staged,
+                Change::Replace {
+                    target,
+                    block: item_block(new.items[j].clone()),
+                },
+                invalidated,
+            );
+            steps.push((
+                operation,
+                Command::ReplaceBlock {
+                    target,
+                    block: item_block(old.items[i].clone()),
+                },
+                Command::ReplaceBlock {
+                    target,
+                    block: item_block(new.items[j].clone()),
+                },
+            ));
+            last = Some(target);
+            i += 1;
+            j += 1;
+        }
+        while i < to_i {
+            let target = ids[i];
+            let operation = push(staged, Change::Delete { target }, invalidated);
+            steps.push((
+                operation,
+                Command::RestoreBlock { target },
+                Command::DeleteBlock { target },
+            ));
+            i += 1;
+        }
+        while j < to_j {
+            let operation = push(
+                staged,
+                Change::InsertItem {
+                    parent: list,
+                    left: last,
+                    item: new.items[j].clone(),
+                    base: None,
+                },
+                invalidated,
+            );
+            steps.push((
+                operation,
+                Command::DeleteBlock { target: operation },
+                Command::RestoreBlock { target: operation },
+            ));
+            last = Some(operation);
+            j += 1;
+        }
+        if to_i == old.items.len() && to_j == new.items.len() {
+            break;
+        }
+        last = Some(ids[to_i]);
+        i = to_i + 1;
+        j = to_j + 1;
+    }
+    steps
+}
+
+/// The positions of a longest common subsequence of equal items, in order.
+/// Positional (no matches) for lists too long to compare in quadratic time.
+fn common_items(a: &[crate::doc::ListItem], b: &[crate::doc::ListItem]) -> Vec<(usize, usize)> {
+    if a.len().saturating_mul(b.len()) > 4_000_000 {
+        return Vec::new();
+    }
+    let key = |item: &crate::doc::ListItem| serde_json::to_vec(item).unwrap_or_default();
+    let (a, b): (Vec<_>, Vec<_>) = (a.iter().map(key).collect(), b.iter().map(key).collect());
+    let mut table = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            table[i][j] = if a[i] == b[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            out.push((i, j));
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
 fn record_invalidation(
     log: &OpLog,
     change: &Change,
@@ -1301,8 +1512,16 @@ fn record_invalidation(
             invalidated.layout = true;
             invalidated.index = true;
         }
+        Change::InsertItem { parent, .. } => {
+            if let Some(section) = log.parent_of(*parent).and_then(section_of_parent) {
+                record_section(section, invalidated);
+            }
+            invalidated.layout = true;
+            invalidated.index = true;
+        }
         Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
-            if let Some(section) = log.parent_of(*target).and_then(section_of_parent) {
+            let block = log.owning_block(*target);
+            if let Some(section) = log.parent_of(block).and_then(section_of_parent) {
                 record_section(section, invalidated);
             }
             invalidated.layout = true;
@@ -1728,6 +1947,7 @@ pub(crate) fn stage_cancellable_with_calc(
             Command::InsertBlock { .. }
                 | Command::ReplaceBlock { .. }
                 | Command::DeleteBlock { .. }
+                | Command::RestoreBlock { .. }
                 | Command::PlaceFrame { .. }
                 | Command::SetNoteTask { .. }
                 | Command::EditTableCell { .. }
@@ -1762,6 +1982,13 @@ pub(crate) fn stage_cancellable_with_calc(
             live
         };
         let exists = |id: NodeId| live.iter().any(|(node, _)| *node == id);
+        // A list item node, of a list that is live: undo and redo address items
+        // by id, and so can an agent that read them.
+        let is_item = |id: NodeId| staged.owning_block(id) != id;
+        let live_item = |id: NodeId| {
+            let (list, item) = staged.list_item(id)?;
+            (exists(list) && !staged.deleted().contains(&id)).then_some(item)
+        };
         let is_layout_only = matches!(
             command,
             Command::PlaceFrame { .. }
@@ -2297,6 +2524,14 @@ pub(crate) fn stage_cancellable_with_calc(
                 redo = slide_command(edit.clone());
                 (Change::SlideStructure { edit }, None)
             }
+            Command::RestoreBlock { target } if is_item(target) => {
+                let list = staged.owning_block(target);
+                if !staged.deleted().contains(&target) || !exists(list) {
+                    return Err(refuse("the restore target is not a deleted list item"));
+                }
+                inverse = Some(Command::DeleteBlock { target });
+                (Change::Restore { target }, Some(target))
+            }
             Command::RestoreBlock { target } => {
                 if !staged.deleted().contains(&target)
                     || !staged.parent_of(target).is_some_and(|parent| {
@@ -2387,6 +2622,33 @@ pub(crate) fn stage_cancellable_with_calc(
                     },
                     None,
                 )
+            }
+            Command::ReplaceBlock { target, block } if is_item(target) => {
+                let Some(old) = live_item(target) else {
+                    return Err(refuse("the replacement target is absent or deleted"));
+                };
+                let Some(item) = crate::adf::oplog::block_item(&block) else {
+                    return Err(refuse(
+                        "a list item is replaced by a list holding exactly one item",
+                    ));
+                };
+                if crate::doc::holds_frame(&item.blocks) {
+                    return Err(refuse(
+                        "a frame is placed directly on a slide, not inside another block",
+                    ));
+                }
+                inverse = Some(Command::ReplaceBlock {
+                    target,
+                    block: crate::adf::oplog::item_block(old),
+                });
+                (Change::Replace { target, block }, Some(target))
+            }
+            Command::DeleteBlock { target } if is_item(target) => {
+                if live_item(target).is_none() {
+                    return Err(refuse("the deletion target is absent or deleted"));
+                }
+                inverse = Some(Command::RestoreBlock { target });
+                (Change::Delete { target }, Some(target))
             }
             Command::ReplaceBlock { target, block } => {
                 if !exists(target) {
@@ -2730,11 +2992,24 @@ pub(crate) fn stage_cancellable_with_calc(
                 align,
                 indent,
                 heading_level,
+                ordered,
+                start,
             } => {
-                if align.is_none() && indent.is_none() && heading_level.is_none() {
+                if align.is_none()
+                    && indent.is_none()
+                    && heading_level.is_none()
+                    && ordered.is_none()
+                    && start.is_none()
+                {
                     return Err(refuse(
-                        "set_block_style requires align, indent, or heading_level",
+                        "set_block_style requires align, indent, heading_level, ordered, or start",
                     ));
+                }
+                let is_list = live
+                    .iter()
+                    .any(|(id, block)| *id == target && matches!(block, Block::List(_)));
+                if (ordered.is_some() || start.is_some()) && !is_list {
+                    return Err(refuse("ordered and start apply only to list blocks"));
                 }
                 let Some((_, old)) = live.iter().find(|(id, _)| *id == target) else {
                     return Err(refuse("the target block is absent or deleted"));
@@ -2763,6 +3038,19 @@ pub(crate) fn stage_cancellable_with_calc(
                             *cur_indent = new_indent;
                         }
                     }
+                    Block::List(list) => {
+                        if align.is_some() || indent.is_some() || heading_level.is_some() {
+                            return Err(refuse(
+                                "align, indent and heading_level do not apply to list blocks",
+                            ));
+                        }
+                        if let Some(ordered) = ordered {
+                            list.ordered = ordered;
+                        }
+                        if let Some(start) = start {
+                            list.start = start;
+                        }
+                    }
                     Block::Heading { level, .. } => {
                         if align.is_some() || indent.is_some() {
                             return Err(refuse("align and indent apply only to paragraph blocks"));
@@ -2775,7 +3063,7 @@ pub(crate) fn stage_cancellable_with_calc(
                     }
                     _ => {
                         return Err(refuse(
-                            "block styles apply only to paragraph or heading blocks",
+                            "block styles apply only to paragraph, heading or list blocks",
                         ));
                     }
                 }
@@ -2803,6 +3091,35 @@ pub(crate) fn stage_cancellable_with_calc(
                 (Change::Delete { target }, Some(target))
             }
         };
+        // A change to a list's items is made to the items themselves, so edits to
+        // different items on two replicas merge. The list is promoted first if
+        // it is not yet; see `lower_list`.
+        if let Change::Replace {
+            target: list,
+            block: Block::List(new),
+        } = &change
+            && let Some((_, Block::List(old))) = live.iter().find(|(id, _)| id == list)
+            && (staged.is_promoted(*list) || !same_items(&old.items, &new.items))
+        {
+            let list = *list;
+            let steps = lower_list(
+                &mut staged,
+                list,
+                old,
+                new,
+                (transaction.actor, transaction.timestamp),
+                &mut invalidated,
+            );
+            for (operation, undo, again) in steps {
+                history.undo.push(undo);
+                history.redo.push(again);
+                result.operations.push(operation);
+            }
+            if !result.changed_nodes.contains(&list) {
+                result.changed_nodes.push(list);
+            }
+            continue;
+        }
         record_invalidation(
             &staged,
             &change,
@@ -2830,7 +3147,7 @@ pub(crate) fn stage_cancellable_with_calc(
             .undo
             .push(inverse.expect("every staged edit has an inverse"));
         history.redo.push(redo);
-        let changed = target.unwrap_or(operation);
+        let changed = staged.owning_block(target.unwrap_or(operation));
         result.operations.push(operation);
         if !is_cell && !result.changed_nodes.contains(&changed) {
             result.changed_nodes.push(changed);

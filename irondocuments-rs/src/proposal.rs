@@ -676,11 +676,14 @@ fn command_rebase_target(command: &Command) -> Option<RebaseTarget> {
     }
 }
 
-fn op_rebase_target(op: &Op) -> Option<RebaseTarget> {
+/// An edit to a list item touches its list: proposal commands address a
+/// list's items by position, so any item edit can move what they name.
+fn op_rebase_target(log: &OpLog, op: &Op) -> Option<RebaseTarget> {
     match &op.change {
         Change::Insert { left, .. } => left.map(RebaseTarget::Block),
+        Change::InsertItem { parent, .. } => Some(RebaseTarget::Block(*parent)),
         Change::Replace { target, .. } | Change::Delete { target } | Change::Restore { target } => {
-            Some(RebaseTarget::Block(*target))
+            Some(RebaseTarget::Block(log.owning_block(*target)))
         }
         Change::SetCell { sheet, cell, .. } => {
             Some(RebaseTarget::Cell(*sheet, cell.row, cell.column))
@@ -733,7 +736,7 @@ fn intervening_conflicts(
         if op.change.is_outside_revision() {
             continue;
         }
-        let Some(touched) = op_rebase_target(op) else {
+        let Some(touched) = op_rebase_target(log, op) else {
             continue;
         };
         if wanted.iter().any(|w| w.overlaps(touched)) {

@@ -231,7 +231,21 @@ document must actually take one. An agent has no way to tell a stale description
 from an accurate one, so the description is tested rather than maintained.
 
 
-- [ ] Table reconstruction beyond bordered tables.
+- [x] Table reconstruction beyond bordered tables. Ported `run_content`'s
+      exact text-matrix advancement, `TextState` (`Tc`/`Tw`/`Tz`), measured
+      glyph widths, and `TJ` column-gap splitting (`>= 1 em`) into PDF text
+      extraction (`engine.rs`); hardened `columns_from_vlines` to require
+      vertical rule height coverage (`>= 65%`) so single-cell highlight fills
+      never corrupt booktabs columns; and added whitespace-aligned borderless
+      and semi-bordered table reconstruction (`tables.rs`) handling fully
+      borderless tables, single header-underline tables, shaded-header-bar
+      tables, spanning super-headers, and tables embedded inside one column of
+      a two-column page while rejecting two-column prose, bulleted/numbered
+      lists, pseudocode line numbers, dot-leader TOCs, author/affiliation
+      blocks, and displayed math equations. Measured on `demos/sample.pdf`
+      (5/5 tables, 0 false positives — up from 3/5 with mangled columns) and
+      `shannon1948.pdf` (5/5 tables across 54 pages including 3 borderless
+      tables, 0 equation false positives).
 - [x] Figure and caption linking. PDF pages link captions to images by
       position (`figures.rs`); the caption reader keeps chapter numbers
       (`Figure 2-1`, `Table 2.1`), reads Springer's unpunctuated bold labels

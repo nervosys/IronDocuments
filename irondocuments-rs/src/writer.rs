@@ -66,22 +66,41 @@ fn push_loss(
     });
 }
 
+fn docx_image_supported(doc: &crate::doc::SemanticDoc, asset_id: &str) -> bool {
+    doc.asset(asset_id).is_some_and(|asset| {
+        matches!(
+            asset.media_type.as_str(),
+            "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/bmp" | "image/tiff"
+        )
+    })
+}
+
 fn inspect_docx_blocks(
+    doc: &crate::doc::SemanticDoc,
     blocks: &[crate::doc::Block],
     unsupported: &mut usize,
     task_lists: &mut usize,
     vertical_merges: &mut usize,
     frames: &mut usize,
 ) {
-    use crate::doc::Block;
+    use crate::doc::{Block, Inline};
     for block in blocks {
         match block {
-            Block::Quote { .. } | Block::Figure { .. } | Block::Divider => {
+            Block::Divider => {
                 *unsupported += 1;
+            }
+            Block::Figure { image, .. } => {
+                if !docx_image_supported(doc, &image.asset_id) {
+                    *unsupported += 1;
+                }
+            }
+            Block::Quote { blocks: inner } => {
+                inspect_docx_blocks(doc, inner, unsupported, task_lists, vertical_merges, frames);
             }
             Block::Frame(frame) => {
                 *frames += 1;
                 inspect_docx_blocks(
+                    doc,
                     &frame.blocks,
                     unsupported,
                     task_lists,
@@ -103,6 +122,7 @@ fn inspect_docx_blocks(
                             *vertical_merges += 1;
                         }
                         inspect_docx_blocks(
+                            doc,
                             &cell.blocks,
                             unsupported,
                             task_lists,
@@ -112,10 +132,16 @@ fn inspect_docx_blocks(
                     }
                 }
             }
-            Block::Heading { .. }
-            | Block::Paragraph { .. }
-            | Block::Code { .. }
-            | Block::PageBreak => {}
+            Block::Heading { content, .. } | Block::Paragraph { content, .. } => {
+                for inline in content {
+                    if let Inline::Image(image) = inline
+                        && !docx_image_supported(doc, &image.asset_id)
+                    {
+                        *unsupported += 1;
+                    }
+                }
+            }
+            Block::Code { .. } | Block::PageBreak => {}
         }
     }
 }
@@ -402,6 +428,7 @@ pub fn preview_export(
                         page_geom += 1;
                     }
                     inspect_docx_blocks(
+                        doc,
                         &section.blocks,
                         &mut unsupported,
                         &mut task_lists,
@@ -437,7 +464,7 @@ pub fn preview_export(
                         "docx_unsupported_block",
                         ExportSeverity::Blocking,
                         format!(
-                            "{unsupported} quote, figure, or divider block(s) are not supported by the DOCX writer; export will be refused."
+                            "{unsupported} divider or unsupported image block(s) are not supported by the DOCX writer; export will be refused."
                         ),
                         None,
                         Some(unsupported),
@@ -483,7 +510,7 @@ pub fn preview_export(
                     &mut losses,
                     "modeled_content_only",
                     ExportSeverity::Info,
-                    "Exports modeled prose runs, headings, lists, and tables; original source package parts are omitted.",
+                    "Exports modeled prose runs, headings, quotes, lists, tables with captions, and embedded figures; original source package parts are omitted.",
                     None,
                     None,
                 );
@@ -527,7 +554,7 @@ pub fn preview_export(
                     &mut losses,
                     "modeled_content_only",
                     ExportSeverity::Info,
-                    "PPTX exports slide titles, text, pictures, positioned frames, and speaker notes; unmodeled animations/masters are omitted.",
+                    "PPTX exports slide titles, text, tables, pictures with captions, positioned frames, and speaker notes; unmodeled animations/masters are omitted.",
                     None,
                     None,
                 );

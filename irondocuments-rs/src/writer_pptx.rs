@@ -7,6 +7,7 @@
 //! that flows (an imported deck keeps no positions) is stacked from the top of
 //! the slide's content area, at an estimated height per line.
 use crate::{PdfError, doc::*};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -107,8 +108,18 @@ impl<'a> Part<'a> {
     /// A shape holding `paragraphs`: a placeholder of the given type, or a
     /// plain text box.
     fn text_shape(&mut self, placeholder: Option<&str>, area: Option<Area>, paragraphs: &str) {
+        self.named_text_shape(placeholder, None, area, paragraphs);
+    }
+
+    fn named_text_shape(
+        &mut self,
+        placeholder: Option<&str>,
+        custom_name: Option<&str>,
+        area: Option<Area>,
+        paragraphs: &str,
+    ) {
         let id = self.next_shape();
-        let (name, locks, role) = match placeholder {
+        let (default_name, locks, role) = match placeholder {
             Some(kind) => (
                 "Placeholder",
                 "<p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr>",
@@ -119,6 +130,7 @@ impl<'a> Part<'a> {
             ),
             None => ("Text Box", "<p:cNvSpPr txBox=\"1\"/>", ""),
         };
+        let name = custom_name.unwrap_or(default_name);
         let properties = area.map_or_else(
             || "<p:spPr/>".to_string(),
             |area| {
@@ -138,6 +150,285 @@ impl<'a> Part<'a> {
             "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name} {id}\"/>{locks}<p:nvPr>{role}</p:nvPr></p:nvSpPr>{properties}<p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:noAutofit/></a:bodyPr><a:lstStyle/>{paragraphs}</p:txBody></p:sp>"
         )
         .unwrap();
+    }
+
+    fn caption_shape(
+        &mut self,
+        role_name: &str,
+        area: Area,
+        caption: &str,
+    ) -> Result<(), PdfError> {
+        let mut paragraph = String::new();
+        let content = [Inline::Run(Run::styled(
+            caption,
+            TextStyle {
+                italic: true,
+                ..TextStyle::default()
+            },
+        ))];
+        self.paragraph(
+            &content,
+            "<a:pPr algn=\"ctr\"><a:buNone/></a:pPr>",
+            BODY_SIZE - 1.0,
+            false,
+            &mut paragraph,
+        )?;
+        self.named_text_shape(None, Some(role_name), Some(area), &paragraph);
+        Ok(())
+    }
+
+    fn cell_blocks(
+        &mut self,
+        blocks: &[Block],
+        bold: bool,
+        width: f64,
+        out: &mut String,
+    ) -> Result<f64, PdfError> {
+        let mut height = 0.0;
+        for block in blocks {
+            match block {
+                Block::Paragraph {
+                    content,
+                    align,
+                    indent,
+                } => {
+                    if !indent.is_finite() || !(0.0..=4000.0).contains(indent) {
+                        return Err(fail("PPTX paragraph indent is outside supported bounds"));
+                    }
+                    let align = match align {
+                        Align::Left => "l",
+                        Align::Center => "ctr",
+                        Align::Right => "r",
+                        Align::Justify => "just",
+                    };
+                    let properties = format!(
+                        "<a:pPr marL=\"{}\" indent=\"0\" algn=\"{align}\"><a:buNone/></a:pPr>",
+                        emu(*indent)
+                    );
+                    self.paragraph(content, &properties, BODY_SIZE, bold, out)?;
+                    height += lines(&inline_text(content), BODY_SIZE, (width - indent).max(24.0))
+                        * BODY_SIZE
+                        * 1.4;
+                }
+                Block::Heading { level, content } => {
+                    let size = HEADING_SIZES[usize::from((*level).clamp(1, 6)) - 1].min(14.0);
+                    self.paragraph(content, "<a:pPr><a:buNone/></a:pPr>", size, true, out)?;
+                    height += lines(&inline_text(content), size, width.max(24.0)) * size * 1.4;
+                }
+                Block::Code { text, .. } => {
+                    let content = [Inline::Run(Run::styled(
+                        text.trim_end(),
+                        TextStyle {
+                            code: true,
+                            ..TextStyle::default()
+                        },
+                    ))];
+                    self.paragraph(&content, "<a:pPr><a:buNone/></a:pPr>", CODE_SIZE, bold, out)?;
+                    height += lines(text, CODE_SIZE, width.max(24.0)) * CODE_SIZE * 1.4;
+                }
+                Block::List(list) => {
+                    self.list(list, 0, out)?;
+                    height += (list.items.len().max(1) as f64) * BODY_SIZE * 1.5;
+                }
+                _ => {
+                    return Err(fail(
+                        "PPTX table cells hold paragraphs, headings, lists, and code only",
+                    ));
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push_str("<a:p/>");
+        }
+        Ok(height.max(BODY_SIZE * 1.6))
+    }
+
+    /// Emit a native DrawingML `<a:tbl>` inside `<p:graphicFrame>`, returning
+    /// its total height in points.
+    fn table_frame(&mut self, table: &Table, area: Area) -> Result<f64, PdfError> {
+        if table.rows.is_empty() {
+            return Err(fail("PPTX table must have at least one row"));
+        }
+        if table.header_rows > table.rows.len() {
+            return Err(fail("PPTX table header row count exceeds table size"));
+        }
+        // First pass: measure grid column count accounting for col_span and row_span.
+        let mut measure_covered: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+        let mut columns = table.column_widths.len();
+        for (r_idx, row) in table.rows.iter().enumerate() {
+            let mut cursor = 0usize;
+            for cell in &row.cells {
+                while measure_covered.contains_key(&(r_idx, cursor)) {
+                    cursor += 1;
+                }
+                if cell.col_span == 0
+                    || cell.col_span > 256
+                    || cell.row_span == 0
+                    || cell.row_span > 256
+                {
+                    return Err(fail("PPTX table cell span is outside supported bounds"));
+                }
+                for dr in 0..cell.row_span {
+                    for dc in 0..cell.col_span {
+                        if dr == 0 && dc == 0 {
+                            continue;
+                        }
+                        if measure_covered
+                            .insert((r_idx + dr, cursor + dc), true)
+                            .is_some()
+                        {
+                            return Err(fail("PPTX table spans overlap"));
+                        }
+                    }
+                }
+                cursor += cell.col_span;
+            }
+            while measure_covered.contains_key(&(r_idx, cursor)) {
+                cursor += 1;
+            }
+            columns = columns.max(cursor);
+        }
+        if columns == 0 || columns > 256 {
+            return Err(fail("PPTX table column count is outside supported bounds"));
+        }
+
+        let col_widths: Vec<f64> = if table.column_widths.len() == columns
+            && table
+                .column_widths
+                .iter()
+                .all(|w| w.is_finite() && *w > 0.0)
+        {
+            let total: f64 = table.column_widths.iter().sum();
+            if total > area.width && total > 0.0 {
+                let scale = area.width / total;
+                table.column_widths.iter().map(|w| w * scale).collect()
+            } else {
+                table.column_widths.clone()
+            }
+        } else {
+            vec![area.width / columns as f64; columns]
+        };
+
+        let mut grid_xml = String::from("<a:tblGrid>");
+        for w in &col_widths {
+            write!(grid_xml, "<a:gridCol w=\"{}\"/>", emu(*w).max(12_700)).unwrap();
+        }
+        grid_xml.push_str("</a:tblGrid>");
+
+        // Second pass: emit rows and exact `columns` `<a:tc>` slots per row.
+        let mut covered: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+        let mut rows_xml = String::new();
+        let mut total_height = 0.0;
+
+        for (r_idx, row) in table.rows.iter().enumerate() {
+            let is_header = r_idx < table.header_rows;
+            let mut row_cells_xml = String::new();
+            let mut row_height: f64 = 24.0;
+            let mut cursor = 0usize;
+
+            for cell in &row.cells {
+                while let Some(&is_vmerge) = covered.get(&(r_idx, cursor)) {
+                    let attr = if is_vmerge {
+                        "vMerge=\"1\""
+                    } else {
+                        "hMerge=\"1\""
+                    };
+                    write!(
+                        row_cells_xml,
+                        "<a:tc {attr}><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc>"
+                    )
+                    .unwrap();
+                    cursor += 1;
+                }
+                let cs = cell.col_span.max(1);
+                let rs = cell.row_span.max(1);
+                if cursor + cs > columns {
+                    return Err(fail("PPTX table row exceeds grid column count"));
+                }
+                let span_width: f64 = col_widths[cursor..cursor + cs].iter().sum();
+                let mut cell_paras = String::new();
+                let cell_h =
+                    self.cell_blocks(&cell.blocks, is_header, span_width, &mut cell_paras)?;
+                row_height = row_height.max(cell_h + 8.0);
+
+                let mut attrs = String::new();
+                if cs > 1 {
+                    write!(attrs, " gridSpan=\"{cs}\"").unwrap();
+                }
+                if rs > 1 {
+                    write!(attrs, " rowSpan=\"{rs}\"").unwrap();
+                }
+                write!(
+                    row_cells_xml,
+                    "<a:tc{attrs}><a:txBody><a:bodyPr/><a:lstStyle/>{cell_paras}</a:txBody><a:tcPr/></a:tc>"
+                )
+                .unwrap();
+
+                for dr in 0..rs {
+                    for dc in 0..cs {
+                        if dr == 0 && dc == 0 {
+                            continue;
+                        }
+                        // Vertical continuations (`dr > 0`) use `vMerge`, same-row continuations use `hMerge`.
+                        covered.insert((r_idx + dr, cursor + dc), dr > 0);
+                    }
+                }
+                for dc in 1..cs {
+                    let _ = dc;
+                    row_cells_xml.push_str(
+                        "<a:tc hMerge=\"1\"><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc>",
+                    );
+                }
+                cursor += cs;
+            }
+            while cursor < columns {
+                if let Some(&is_vmerge) = covered.get(&(r_idx, cursor)) {
+                    let attr = if is_vmerge {
+                        "vMerge=\"1\""
+                    } else {
+                        "hMerge=\"1\""
+                    };
+                    write!(
+                        row_cells_xml,
+                        "<a:tc {attr}><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc>"
+                    )
+                    .unwrap();
+                } else {
+                    row_cells_xml.push_str(
+                        "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc>",
+                    );
+                }
+                cursor += 1;
+            }
+            write!(
+                rows_xml,
+                "<a:tr h=\"{}\">{row_cells_xml}</a:tr>",
+                emu(row_height).max(12_700)
+            )
+            .unwrap();
+            total_height += row_height;
+        }
+
+        let frame_height = if area.height > 0.0 {
+            area.height.max(total_height)
+        } else {
+            total_height
+        };
+        let table_area = Area {
+            x: area.x,
+            y: area.y,
+            width: col_widths.iter().sum::<f64>().max(24.0),
+            height: frame_height,
+        };
+        let first_row = if table.header_rows > 0 { "1" } else { "0" };
+        let id = self.next_shape();
+        write!(
+            self.shapes,
+            "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"{id}\" name=\"Table {id}\"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>{}<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr firstRow=\"{first_row}\" bandRow=\"1\"/>{grid_xml}{rows_xml}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>",
+            table_area.transform("p:xfrm")
+        )
+        .unwrap();
+        Ok(frame_height)
     }
 
     fn run(
@@ -353,7 +644,7 @@ impl<'a> Part<'a> {
                 }
                 Ok(lines(text.trim_end(), BODY_SIZE, width - LIST_INDENT) * BODY_SIZE * 1.5)
             }
-            Block::Table(_) => Err(fail("PPTX export does not write tables yet")),
+            Block::Table(_) => Err(fail("PPTX export cannot put a table inside a text box")),
             Block::Quote { .. } => Err(fail("PPTX export does not write block quotes")),
             Block::Divider => Err(fail("PPTX export does not write dividers")),
             Block::PageBreak => Err(fail("PPTX export does not write page breaks")),
@@ -444,17 +735,69 @@ impl<'a> Part<'a> {
         };
         match frame.blocks.as_slice() {
             [Block::Figure { image, caption }] => {
-                if caption.is_some() {
-                    return Err(fail("PPTX export does not write picture captions"));
+                let caption = caption.as_deref().map(str::trim).filter(|c| !c.is_empty());
+                if let Some(caption) = caption {
+                    let cap_h = (lines(caption, BODY_SIZE - 1.0, area.width) * BODY_SIZE * 1.4)
+                        .min(area.height * 0.35)
+                        .max(14.0);
+                    let pic_h = (area.height - cap_h - 4.0).max(12.0);
+                    self.picture(
+                        image,
+                        Area {
+                            x: area.x,
+                            y: area.y,
+                            width: area.width,
+                            height: pic_h,
+                        },
+                        media,
+                    )?;
+                    self.caption_shape(
+                        "Figure Caption",
+                        Area {
+                            x: area.x,
+                            y: area.y + pic_h + 4.0,
+                            width: area.width,
+                            height: cap_h,
+                        },
+                        caption,
+                    )
+                } else {
+                    self.picture(image, area, media)
                 }
-                self.picture(image, area, media)
+            }
+            [Block::Table(table)] => {
+                let mut table_area = area;
+                if let Some(caption) = table
+                    .caption
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                {
+                    let cap_h = (lines(caption, BODY_SIZE - 1.0, area.width) * BODY_SIZE * 1.4)
+                        .min(area.height * 0.3)
+                        .max(14.0);
+                    self.caption_shape(
+                        "Table Caption",
+                        Area {
+                            x: area.x,
+                            y: area.y,
+                            width: area.width,
+                            height: cap_h,
+                        },
+                        caption,
+                    )?;
+                    table_area.y += cap_h + 4.0;
+                    table_area.height = (area.height - cap_h - 4.0).max(24.0);
+                }
+                self.table_frame(table, table_area)?;
+                Ok(())
             }
             blocks => {
                 let mut paragraphs = String::new();
                 for block in blocks {
-                    if matches!(block, Block::Figure { .. }) {
+                    if matches!(block, Block::Figure { .. } | Block::Table(_)) {
                         return Err(fail(
-                            "a PPTX frame holds either text or one picture, not both",
+                            "a PPTX frame holds text, one picture, or one table, not a mix",
                         ));
                     }
                     self.text(block, area.width, &mut paragraphs)?;
@@ -496,16 +839,57 @@ impl<'a> Part<'a> {
             top += height + BODY_SIZE;
         }
 
-        // Flowing content: runs of text share a box, each picture has its own.
+        // Flowing content: runs of text share a box; pictures and tables get their own frames.
         let mut paragraphs = String::new();
         let mut text_height = 0.0;
         for block in &section.blocks {
             match block {
                 Block::Frame(_) => {}
-                Block::Figure { image, caption } => {
-                    if caption.is_some() {
-                        return Err(fail("PPTX export does not write picture captions"));
+                Block::Table(table) => {
+                    if !paragraphs.is_empty() {
+                        let area = Area {
+                            x: page.margin_left,
+                            y: top,
+                            width,
+                            height: text_height,
+                        };
+                        self.text_shape(None, Some(area), &paragraphs);
+                        top += text_height + BODY_SIZE * 0.4;
+                        paragraphs.clear();
+                        text_height = 0.0;
                     }
+                    if let Some(caption) = table
+                        .caption
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                    {
+                        let cap_h =
+                            (lines(caption, BODY_SIZE - 1.0, width) * BODY_SIZE * 1.4).max(16.0);
+                        self.caption_shape(
+                            "Table Caption",
+                            Area {
+                                x: page.margin_left,
+                                y: top,
+                                width,
+                                height: cap_h,
+                            },
+                            caption,
+                        )?;
+                        top += cap_h + 4.0;
+                    }
+                    let used = self.table_frame(
+                        table,
+                        Area {
+                            x: page.margin_left,
+                            y: top,
+                            width,
+                            height: 0.0,
+                        },
+                    )?;
+                    top += used + BODY_SIZE * 0.5;
+                }
+                Block::Figure { image, caption } => {
                     if !paragraphs.is_empty() {
                         let area = Area {
                             x: page.margin_left,
@@ -526,7 +910,25 @@ impl<'a> Part<'a> {
                         height: high,
                     };
                     self.picture(image, area, media)?;
-                    top += high + BODY_SIZE * 0.5;
+                    top += high + 4.0;
+                    if let Some(caption) =
+                        caption.as_deref().map(str::trim).filter(|c| !c.is_empty())
+                    {
+                        let cap_h =
+                            (lines(caption, BODY_SIZE - 1.0, width) * BODY_SIZE * 1.4).max(16.0);
+                        self.caption_shape(
+                            "Figure Caption",
+                            Area {
+                                x: page.margin_left,
+                                y: top,
+                                width: wide.max(width * 0.5),
+                                height: cap_h,
+                            },
+                            caption,
+                        )?;
+                        top += cap_h;
+                    }
+                    top += BODY_SIZE * 0.5;
                 }
                 other => text_height += self.text(other, width, &mut paragraphs)?,
             }

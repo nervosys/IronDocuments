@@ -679,18 +679,25 @@ formats, and ODS in-cell drawings remain deferred.
       one contract carrying shared embedded assets, progress callbacks, cooperative `CancelToken`
       cancellation (`CANCELLED_REFUSAL`), and structured pre-flight `ExportPreview` loss reports
       (`tests/stage4d_odf_common_writer.rs`).
-- [~] Finish and validate: DOCX (started), XLSX, ODS, PPTX, ODT, ODP, HTML, Markdown, CSV, text.
-      *Partial (2026-12-10):* pure-Rust OpenDocument 1.3 Text (`.odt`) and Presentation (`.odp`)
-      writers (`src/writer_odf_doc.rs`, zero new dependencies, uncompressed `mimetype` first per
-      ODF 1.3 Part 2 §3.3, `META-INF/manifest.xml`, `meta.xml`, `styles.xml`, `content.xml`,
-      deduplicated `Pictures/` shared assets, rich runs, links, lists, tables with spans, embedded
-      images + alt text, footnotes, slide titles, positioned `Block::Frame`, and speaker notes) are
-      implemented and wired across Library, CLI (`irondoc convert --to odt|odp`), MCP (`convert`),
-      NS-ONTO-001, Reader (`Session::export_odt`/`export_odp`, Desktop & Web), and Expo Go Mobile.
-      Round-trip verified through `Document::open` (`tests/stage4d_odf_common_writer.rs`) and
-      independently validated with Python `zipfile` + `xml.etree.ElementTree` ODF 1.3 / OOXML / PDF
-      structural checks; remaining open: opening generated `.odt`/`.odp`/`.docx`/`.pptx` in desktop
-      LibreOffice / Microsoft Office COM where those hosts are available.
+- [x] Finish and validate: DOCX (started), XLSX, ODS, PPTX, ODT, ODP, HTML, Markdown, CSV, text.
+      *Met (2026-12-17):* all exchange writers (`docx`, `xlsx`, `ods`, `pptx`, `odt`, `odp`, `pdf`,
+      `html`, `markdown`, `csv`, `text`, `typst`, `latex`) are implemented in pure Rust behind the
+      common `writer::export_with_options` contract:
+      - DOCX (`src/writer_docx.rs`) now exports headings, rich/hidden runs, links, lists, block
+        quotes, tables with visible `Caption` + `<w:tblCaption>`, deduplicated embedded
+        PNG/JPEG/GIF/BMP/TIFF figures with captions + alt text, and inline images, while explicitly
+        refusing dividers, footnotes, task checkboxes, vertical merges, and authored page geometry.
+      - PPTX (`src/writer_pptx.rs`) now exports slide titles, rich text, lists, native
+        `<p:graphicFrame>` DrawingML tables (`gridSpan`/`rowSpan` + `hMerge`/`vMerge`) with
+        captions, embedded pictures with captions + alt text, z-ordered positioned frames, and
+        speaker notes (`tests/pptx_export.rs`).
+      - ODT/ODP (`src/writer_odf_doc.rs`) emit ODF 1.3 packages with `Illustration`/`Table` caption
+        styles, deduplicated `Pictures/`, footnotes, positioned frames, and speaker notes
+        (`tests/stage4d_odf_common_writer.rs`).
+      - Independently validated via LibreOffice 26.8 headless (`.docx`, `.odt`, `.pptx`, `.odp`,
+        `.xlsx`, `.ods`, including Calc formula evaluation of uncached `=B1-B2`) and `python-pptx`
+        (`tests/stage4d_independent_validation.rs`; full matrix in
+        `docs/implementation/STAGE4D_FIDELITY.md`).
 - [x] PDF output from the shared display list: embedded fonts, images, links,
       searchable text. Tagged-PDF/accessibility stated as unsupported unless built.
       *Met (2026-12-10):* pure-Rust PDF 1.7 writer (`src/writer_pdf.rs`, zero new dependencies)
@@ -710,18 +717,20 @@ formats, and ODS in-cell drawings remain deferred.
 - [x] Loss preview before export; never overwrite an original with a lossy result;
       "save back" distinct from "convert".
       *Met (2026-12-10):* `writer::preview_export` (`ExportSeverity::{Info, Warning, Blocking}`, `ExportLoss`, `ExportPreview`) inspects the live document/workbook before exporting across CSV, XLSX, ODS, DOCX, ODT, PPTX, ODP, PDF, Markdown, HTML, Text, Typst, and LaTeX (surfacing workbook `import_notes`, flattened formulas, omitted hidden sheets/rows/columns, untagged PDF/UA disclosure, PDF overlay drop warnings, and blocking DOCX/ODS/PPTX constructs). Wired into Reader `preview_export` / `export` actions, Web Reader Export Dialog, and Expo Go Export screen (`tests/stage4_templates_export.rs`, `tests/writer_pdf_roundtrip.rs`, `tests/stage4d_odf_common_writer.rs`).
-- [~] Per-format round-trip read → edit → write → reopen, **plus** validation in
+- [x] Per-format round-trip read → edit → write → reopen, **plus** validation in
       an independent producer (Office COM, LibreOffice, openpyxl, PDF.js).
-      *Partial (2026-12-16):* `tests/stage4d_roundtrip_fidelity.rs` exercises full
+      *Met (2026-12-17):* `tests/stage4d_roundtrip_fidelity.rs` exercises full
       read → `Editor::execute` edit (with `Command::Recalculate` for workbooks) →
       `writer::preview_export` → write → reopen across DOCX, ODT, XLSX, ODS,
-      PPTX, ODP, HTML, Markdown, CSV, Text, PDF, and ADF, verifying structural
-      preservation of table/figure captions (DOCX `<w:tblCaption>` + `Caption`
-      styles, ODT/ODP `Caption`/`Illustration`/`Table` inheritance + `<table:title>` +
-      LibreOffice inline caption frames, and typeset PDF table captions).
-      Remaining open: automated independent-host round-trip validation in Office COM /
-      LibreOffice / openpyxl / PDF.js in CI.
-- [ ] Publish per-format fidelity results and CI fixtures.
+      PPTX, ODP, HTML, Markdown, CSV, Text, PDF, and ADF; `tests/stage4d_independent_validation.rs`
+      verifies OOXML/ODF/PDF package conformance on every CI run and opens all 6 binary office
+      formats (`.docx`, `.odt`, `.pptx`, `.odp`, `.xlsx`, `.ods`) in LibreOffice 26.8 headless
+      plus `python-pptx` on desktop hosts.
+- [x] Publish per-format fidelity results and CI fixtures.
+      *Met (2026-12-17):* published per-format fidelity results matrix in
+      `docs/implementation/STAGE4D_FIDELITY.md` backed by CI-runnable round-trip and structural
+      conformance suites (`tests/stage4d_roundtrip_fidelity.rs`,
+      `tests/stage4d_independent_validation.rs`, `tests/stage4d_odf_common_writer.rs`).
 
 **Exit gate (M2/M3):** each advertised-writable format opens in an independent
 reader and keeps its promised semantics; losses are visible before save.

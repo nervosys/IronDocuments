@@ -26,7 +26,7 @@ pub mod workbook;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::PdfError;
 use crate::container::zip::ZipArchive;
@@ -69,12 +69,18 @@ pub fn parse_with_limits(
     styles.read(&content);
 
     let mut document = read_metadata(&archive);
+    let page_surface = match format {
+        Format::Odt => styles.doc_page_fill.unwrap_or(Fill::Solid(PAPER)),
+        _ => Fill::Solid(PAPER),
+    };
     let mut package = Package {
         archive: &archive,
         styles,
         images: HashMap::new(),
         list_style: None,
         deferred: Vec::new(),
+        page_surface,
+        surface: Some(page_surface),
     };
 
     match format {
@@ -110,6 +116,94 @@ pub fn parse_with_limits(
     Ok(document)
 }
 
+/// White paper, the default surface of an unshaded document page or slide.
+const PAPER: [f64; 3] = [1.0, 1.0, 1.0];
+
+/// The painted surface behind an ODF style or container.
+///
+/// `Opaque` is kept distinct from `Transparent` so text painted over a gradient,
+/// bitmap, or hatch fill (common on presentation slides and callout shapes) is
+/// left unjudged rather than falsely compared against white paper.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fill {
+    /// Explicitly transparent (`transparent` / `draw:fill="none"`): lets the
+    /// enclosing surface show through.
+    Transparent,
+    /// Solid RGB colour in 0.0–1.0.
+    Solid([f64; 3]),
+    /// Non-solid fill (gradient, bitmap, hatch, background image) with no
+    /// single flat RGB colour.
+    Opaque,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawFillKind {
+    None,
+    Solid,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DrawFillProps {
+    kind: Option<DrawFillKind>,
+    color: Option<[f64; 3]>,
+    bg_color: Option<Fill>,
+}
+
+impl DrawFillProps {
+    fn layer(self, over: DrawFillProps) -> DrawFillProps {
+        DrawFillProps {
+            kind: over.kind.or(self.kind),
+            color: over.color.or(self.color),
+            bg_color: over.bg_color.or(self.bg_color),
+        }
+    }
+
+    fn resolve(self) -> Option<Fill> {
+        match self.kind {
+            Some(DrawFillKind::None) => Some(Fill::Transparent),
+            Some(DrawFillKind::Other) => Some(Fill::Opaque),
+            Some(DrawFillKind::Solid) => Some(self.color.map(Fill::Solid).unwrap_or(Fill::Opaque)),
+            None => self.bg_color,
+        }
+    }
+}
+
+fn overlay_fill(under: Option<Fill>, over: Option<Fill>) -> Option<Fill> {
+    match over {
+        None | Some(Fill::Transparent) => under,
+        Some(fill) => Some(fill),
+    }
+}
+
+fn parse_bg_attr(value: &str) -> Option<Fill> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("transparent") {
+        Some(Fill::Transparent)
+    } else {
+        parse_color(trimmed).map(Fill::Solid)
+    }
+}
+
+fn read_draw_fill_props(element: &Element, props: &mut DrawFillProps) {
+    if let Some(fill) = element.attr_local("fill") {
+        props.kind = Some(match fill.trim() {
+            "none" => DrawFillKind::None,
+            "solid" => DrawFillKind::Solid,
+            _ => DrawFillKind::Other,
+        });
+    }
+    if let Some(color) = element.attr_local("fill-color").and_then(parse_color) {
+        props.color = Some(color);
+    }
+    if let Some(bg) = element
+        .attr_local("background-color")
+        .and_then(parse_bg_attr)
+    {
+        props.bg_color = Some(bg);
+    }
+}
+
 /// The package a reader is working inside.
 pub struct Package<'a> {
     archive: &'a ZipArchive<'a>,
@@ -126,6 +220,12 @@ pub struct Package<'a> {
     /// after it. A text box is anchored inside a paragraph but is not part of
     /// the sentence, so its content cannot go inline and must not be lost.
     deferred: Vec<(Block, CaptionRole)>,
+    /// Page-level surface for footnotes anchored inside shaded cells.
+    page_surface: Fill,
+    /// Effective enclosing surface (page/slide → frame → table → row → cell),
+    /// or `None` while reading a templated table whose cell surface is resolved
+    /// once row counts are known.
+    surface: Option<Fill>,
 }
 
 impl Package<'_> {
@@ -185,6 +285,26 @@ fn read_metadata(archive: &ZipArchive) -> SemanticDoc {
 pub struct Styles {
     /// Character formatting by style name, for text and paragraph styles alike.
     text: HashMap<String, TextStyle>,
+    /// Explicit character background (`fo:background-color` on `<style:text-properties>`).
+    text_bg: HashMap<String, Fill>,
+    /// Paragraph background (`fo:background-color` on `<style:paragraph-properties>`).
+    para_bg: HashMap<String, Fill>,
+    /// Table-level background (`<style:table-properties>`).
+    table_bg: HashMap<String, Fill>,
+    /// Row-level background (`<style:table-row-properties>`).
+    row_bg: HashMap<String, Fill>,
+    /// Cell-level background (`<style:table-cell-properties>`, including `draw:fill` in `.odp`).
+    cell_bg: HashMap<String, DrawFillProps>,
+    /// Graphic/frame/shape fill (`<style:graphic-properties>`).
+    graphic_fill: HashMap<String, DrawFillProps>,
+    /// Slide / drawing-page fill (`<style:drawing-page-properties>`).
+    page_fill: HashMap<String, DrawFillProps>,
+    /// Master-page name → its `draw:style-name` for `.odp` slide background inheritance.
+    master_page_style: HashMap<String, String>,
+    /// Master pages that draw a direct background image (treat slide surface as opaque).
+    master_page_opaque: HashSet<String>,
+    /// Document page background from `<style:page-layout-properties>` (`.odt`).
+    doc_page_fill: Option<Fill>,
     /// Paragraph alignment by style name.
     align: HashMap<String, Align>,
     /// Heading level implied by a paragraph style's ancestry.
@@ -211,6 +331,10 @@ struct TableTemplate {
     last_row: Option<String>,
     first_column: Option<String>,
     last_column: Option<String>,
+    odd_rows: Option<String>,
+    even_rows: Option<String>,
+    odd_columns: Option<String>,
+    even_columns: Option<String>,
     body: Option<String>,
 }
 
@@ -221,17 +345,50 @@ struct TemplateParts {
     last_row: bool,
     first_column: bool,
     last_column: bool,
+    banding_rows: bool,
+    banding_columns: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum BgPropTarget {
+    PageLayout,
+    Paragraph,
+    Table,
+    Row,
+    Cell,
+    Graphic,
+    DrawingPage,
 }
 
 impl Styles {
-    /// Read every `<style:style>` and `<text:list-style>` in a part.
+    /// Read every `<style:style>`, `<style:master-page>`, `<style:page-layout>`,
+    /// `<table:table-template>` and `<text:list-style>` in a part.
     fn read(&mut self, xml_bytes: &[u8]) {
         let mut reader = Reader::new(xml_bytes);
         let mut current: Option<String> = None;
         let mut list_style: Option<String> = None;
         let mut template: Option<String> = None;
+        let mut master_page: Option<String> = None;
+        let mut bg_target: Option<BgPropTarget> = None;
 
         while let Some(event) = reader.read_event() {
+            match event {
+                Event::End(name) => {
+                    if name.ends_with("master-page") {
+                        master_page = None;
+                    } else if name.ends_with("style") {
+                        current = None;
+                        bg_target = None;
+                    } else if name.ends_with("-properties") {
+                        bg_target = None;
+                    } else if name.ends_with("table-template") {
+                        template = None;
+                    }
+                    continue;
+                }
+                Event::Start(_) => {}
+                _ => continue,
+            }
             let Event::Start(element) = event else {
                 continue;
             };
@@ -266,28 +423,152 @@ impl Styles {
                     }
                     current = Some(name);
                 }
+                (ns::ODF_STYLE, "master-page") => {
+                    let name = element.attr_local("name").unwrap_or_default().to_string();
+                    if !name.is_empty() {
+                        if let Some(style_name) = element.attr_local("style-name")
+                            && !style_name.is_empty()
+                        {
+                            self.master_page_style
+                                .insert(name.clone(), style_name.to_string());
+                        }
+                        master_page = Some(name);
+                    }
+                }
+                (ns::ODF_DRAW, "image") if master_page.is_some() => {
+                    if let Some(mp) = &master_page {
+                        self.master_page_opaque.insert(mp.clone());
+                    }
+                }
+                (ns::ODF_STYLE, "page-layout-properties") => {
+                    bg_target = Some(BgPropTarget::PageLayout);
+                    if let Some(fill) = element
+                        .attr_local("background-color")
+                        .and_then(parse_bg_attr)
+                        && fill != Fill::Transparent
+                    {
+                        self.doc_page_fill = Some(fill);
+                    }
+                }
                 (ns::ODF_STYLE, "text-properties") => {
                     if let Some(name) = &current {
                         let entry = self.text.entry(name.clone()).or_default();
                         apply_text_properties(&element, entry);
+                        if let Some(bg) = element
+                            .attr_local("background-color")
+                            .and_then(parse_bg_attr)
+                        {
+                            self.text_bg.insert(name.clone(), bg);
+                        }
                     }
                 }
                 (ns::ODF_STYLE, "paragraph-properties") => {
+                    bg_target = Some(BgPropTarget::Paragraph);
+                    if let Some(name) = &current {
+                        if let Some(value) = element.attr_local("text-align") {
+                            self.align.insert(name.clone(), parse_align(value));
+                        }
+                        if let Some(bg) = element
+                            .attr_local("background-color")
+                            .and_then(parse_bg_attr)
+                        {
+                            self.para_bg.insert(name.clone(), bg);
+                        }
+                    }
+                }
+                (ns::ODF_STYLE, "table-properties") => {
+                    bg_target = Some(BgPropTarget::Table);
                     if let Some(name) = &current
-                        && let Some(value) = element.attr_local("text-align")
+                        && let Some(bg) = element
+                            .attr_local("background-color")
+                            .and_then(parse_bg_attr)
                     {
-                        self.align.insert(name.clone(), parse_align(value));
+                        self.table_bg.insert(name.clone(), bg);
+                    }
+                }
+                (ns::ODF_STYLE, "table-row-properties") => {
+                    bg_target = Some(BgPropTarget::Row);
+                    if let Some(name) = &current
+                        && let Some(bg) = element
+                            .attr_local("background-color")
+                            .and_then(parse_bg_attr)
+                    {
+                        self.row_bg.insert(name.clone(), bg);
+                    }
+                }
+                (ns::ODF_STYLE, "table-cell-properties") => {
+                    bg_target = Some(BgPropTarget::Cell);
+                    if let Some(name) = &current {
+                        let entry = self.cell_bg.entry(name.clone()).or_default();
+                        read_draw_fill_props(&element, entry);
+                    }
+                }
+                (ns::ODF_STYLE, "graphic-properties") => {
+                    bg_target = Some(BgPropTarget::Graphic);
+                    if let Some(name) = &current {
+                        let entry = self.graphic_fill.entry(name.clone()).or_default();
+                        read_draw_fill_props(&element, entry);
+                    }
+                }
+                (ns::ODF_STYLE, "drawing-page-properties") => {
+                    bg_target = Some(BgPropTarget::DrawingPage);
+                    if let Some(name) = &current {
+                        let entry = self.page_fill.entry(name.clone()).or_default();
+                        read_draw_fill_props(&element, entry);
+                    }
+                }
+                // A non-empty `<style:background-image xlink:href="..."/>` paints
+                // a picture behind the container; an empty tag carries no image.
+                (ns::ODF_STYLE, "background-image")
+                    if element
+                        .attr_local("href")
+                        .is_some_and(|h| !h.trim().is_empty()) =>
+                {
+                    match bg_target {
+                        Some(BgPropTarget::PageLayout) => self.doc_page_fill = Some(Fill::Opaque),
+                        Some(BgPropTarget::Paragraph) => {
+                            if let Some(name) = &current {
+                                self.para_bg.insert(name.clone(), Fill::Opaque);
+                            }
+                        }
+                        Some(BgPropTarget::Table) => {
+                            if let Some(name) = &current {
+                                self.table_bg.insert(name.clone(), Fill::Opaque);
+                            }
+                        }
+                        Some(BgPropTarget::Row) => {
+                            if let Some(name) = &current {
+                                self.row_bg.insert(name.clone(), Fill::Opaque);
+                            }
+                        }
+                        Some(BgPropTarget::Cell) => {
+                            if let Some(name) = &current {
+                                self.cell_bg.entry(name.clone()).or_default().bg_color =
+                                    Some(Fill::Opaque);
+                            }
+                        }
+                        Some(BgPropTarget::Graphic) => {
+                            if let Some(name) = &current {
+                                self.graphic_fill.entry(name.clone()).or_default().bg_color =
+                                    Some(Fill::Opaque);
+                            }
+                        }
+                        Some(BgPropTarget::DrawingPage) => {
+                            if let Some(name) = &current {
+                                self.page_fill.entry(name.clone()).or_default().bg_color =
+                                    Some(Fill::Opaque);
+                            }
+                        }
+                        None => {}
                     }
                 }
                 (ns::ODF_TABLE, "table-template") => {
                     template = element.attr_local("name").map(str::to_string);
                 }
-                // The parts are the template's own children, each naming a
-                // cell style. Banding and the corner cells are not read: they
-                // state fills, which have nowhere to go in this model.
                 (
                     ns::ODF_TABLE,
-                    "first-row" | "last-row" | "first-column" | "last-column" | "body",
+                    "first-row" | "last-row" | "first-column" | "last-column" | "odd-rows"
+                    | "even-rows" | "odd-columns" | "even-columns" | "body",
                 ) => {
                     if let Some(name) = &template
                         && let Some(style) = element.attr_local("style-name")
@@ -299,6 +580,10 @@ impl Styles {
                             "last-row" => &mut entry.last_row,
                             "first-column" => &mut entry.first_column,
                             "last-column" => &mut entry.last_column,
+                            "odd-rows" => &mut entry.odd_rows,
+                            "even-rows" => &mut entry.even_rows,
+                            "odd-columns" => &mut entry.odd_columns,
+                            "even-columns" => &mut entry.even_columns,
                             _ => &mut entry.body,
                         };
                         *slot = Some(style.to_string());
@@ -323,8 +608,7 @@ impl Styles {
         }
     }
 
-    /// Character formatting for a style, following its parent chain.
-    fn text_style(&self, name: &str) -> TextStyle {
+    fn style_chain(&self, name: &str) -> Vec<String> {
         let mut chain = Vec::new();
         let mut current = Some(name.to_string());
         let mut guard = 0;
@@ -336,6 +620,72 @@ impl Styles {
             chain.push(step.clone());
             current = self.parents.get(&step).cloned();
         }
+        chain
+    }
+
+    fn resolve_fill(&self, map: &HashMap<String, Fill>, name: &str) -> Option<Fill> {
+        let mut out = None;
+        for step in self.style_chain(name).iter().rev() {
+            if let Some(&fill) = map.get(step) {
+                out = Some(fill);
+            }
+        }
+        out
+    }
+
+    fn resolve_draw_fill(&self, map: &HashMap<String, DrawFillProps>, name: &str) -> Option<Fill> {
+        let mut acc = DrawFillProps::default();
+        for step in self.style_chain(name).iter().rev() {
+            if let Some(&props) = map.get(step) {
+                acc = acc.layer(props);
+            }
+        }
+        acc.resolve()
+    }
+
+    fn text_bg(&self, name: &str) -> Option<Fill> {
+        self.resolve_fill(&self.text_bg, name)
+    }
+
+    fn para_bg(&self, name: &str) -> Option<Fill> {
+        self.resolve_fill(&self.para_bg, name)
+    }
+
+    fn table_bg(&self, name: &str) -> Option<Fill> {
+        self.resolve_fill(&self.table_bg, name)
+    }
+
+    fn row_bg(&self, name: &str) -> Option<Fill> {
+        self.resolve_fill(&self.row_bg, name)
+    }
+
+    fn cell_bg(&self, name: &str) -> Option<Fill> {
+        self.resolve_draw_fill(&self.cell_bg, name)
+    }
+
+    fn graphic_fill(&self, name: &str) -> Option<Fill> {
+        self.resolve_draw_fill(&self.graphic_fill, name)
+    }
+
+    fn slide_fill(&self, page_style: Option<&str>, master_name: Option<&str>) -> Fill {
+        let master_fill = master_name.and_then(|name| {
+            if self.master_page_opaque.contains(name) {
+                return Some(Fill::Opaque);
+            }
+            let style = self.master_page_style.get(name)?;
+            self.resolve_draw_fill(&self.page_fill, style)
+        });
+        let direct_fill = page_style.and_then(|s| self.resolve_draw_fill(&self.page_fill, s));
+        overlay_fill(
+            overlay_fill(Some(Fill::Solid(PAPER)), master_fill),
+            direct_fill,
+        )
+        .unwrap_or(Fill::Solid(PAPER))
+    }
+
+    /// Character formatting for a style, following its parent chain.
+    fn text_style(&self, name: &str) -> TextStyle {
+        let chain = self.style_chain(name);
 
         // Nearest style wins, so apply from the far end of the chain inwards.
         let mut style = TextStyle::default();
@@ -453,6 +803,9 @@ fn merge(into: &mut TextStyle, from: &TextStyle) {
     }
     if from.color.is_some() {
         into.color = from.color;
+    }
+    if from.background.is_some() {
+        into.background = from.background;
     }
 }
 
@@ -798,17 +1151,35 @@ fn read_table(
     depth: usize,
 ) -> Option<Table> {
     let mut rows: Vec<Row> = Vec::new();
+    let mut cell_fills: Vec<Vec<Option<Fill>>> = Vec::new();
     let mut caption: Option<String> = None;
     let mut header_rows = 0usize;
     let mut in_header = false;
     let mut nesting = 1usize;
 
     let template = start.attr_local("template-name").map(str::to_string);
+    let resolved_template = template
+        .as_deref()
+        .and_then(|name| package.styles.templates.get(name).cloned());
     let parts = TemplateParts {
         first_row: uses(start, "use-first-row-styles"),
         last_row: uses(start, "use-last-row-styles"),
         first_column: uses(start, "use-first-column-styles"),
         last_column: uses(start, "use-last-column-styles"),
+        banding_rows: uses(start, "use-banding-rows-styles"),
+        banding_columns: uses(start, "use-banding-columns-styles"),
+    };
+
+    let outer_surface = package.surface;
+    let table_fill = start
+        .attr_local("style-name")
+        .and_then(|name| package.styles.table_bg(name));
+    let table_surface = overlay_fill(outer_surface, table_fill);
+    // When a table template applies, defer stamping the enclosing surface until
+    // `apply_table_template` layers the template's row/column cell fills first.
+    package.surface = match resolved_template.is_some() {
+        true => None,
+        false => table_surface,
     };
 
     while let Some(event) = reader.read_event() {
@@ -833,12 +1204,13 @@ fn read_table(
                     // flagging each one.
                     "table-header-rows" => in_header = true,
                     "table-row" => {
-                        let row = read_row(reader, &element, package, document, depth);
+                        let (row, row_fills) = read_row(reader, &element, package, document, depth);
                         if !row.cells.is_empty() {
                             if in_header && header_rows == rows.len() {
                                 header_rows += 1;
                             }
                             rows.push(row);
+                            cell_fills.push(row_fills);
                         }
                     }
                     _ => {}
@@ -847,6 +1219,7 @@ fn read_table(
             _ => {}
         }
     }
+    package.surface = outer_surface;
 
     if rows.is_empty() {
         return None;
@@ -862,8 +1235,15 @@ fn read_table(
         rows,
         column_widths: Vec::new(),
     };
-    if let Some(template) = template.and_then(|name| package.styles.templates.get(&name).cloned()) {
-        apply_table_template(&mut table, &template, parts, &package.styles);
+    if let Some(template) = resolved_template {
+        apply_table_template(
+            &mut table,
+            &template,
+            parts,
+            &package.styles,
+            table_surface,
+            &cell_fills,
+        );
     }
     Some(table)
 }
@@ -873,7 +1253,8 @@ fn uses(element: &Element, attribute: &str) -> bool {
     matches!(element.attr_local(attribute), Some("true") | Some("1"))
 }
 
-/// Lay a template's formatting under the runs a table already holds.
+/// Lay a template's formatting and cell background under the runs a table
+/// already holds.
 ///
 /// Applied once the table is built rather than while reading it, because the
 /// last row is not knowable until the rows have been counted.
@@ -882,16 +1263,46 @@ fn apply_table_template(
     template: &TableTemplate,
     parts: TemplateParts,
     styles: &Styles,
+    table_surface: Option<Fill>,
+    cell_fills: &[Vec<Option<Fill>>],
 ) {
     let resolve = |name: &Option<String>| name.as_ref().map(|name| styles.text_style(name));
+    let resolve_bg = |name: &Option<String>| name.as_deref().and_then(|n| styles.cell_bg(n));
     let rows = table.rows.len();
 
     for (row_index, row) in table.rows.iter_mut().enumerate() {
         let columns = row.cells.len();
         for (column, cell) in row.cells.iter_mut().enumerate() {
             let mut base = resolve(&template.body).unwrap_or_default();
-            // Weakest first, so a header row beats the column it crosses.
+            let mut surface = overlay_fill(table_surface, resolve_bg(&template.body));
+            let body_row_idx = if parts.first_row {
+                row_index.saturating_sub(1)
+            } else {
+                row_index
+            };
+            let body_col_idx = if parts.first_column {
+                column.saturating_sub(1)
+            } else {
+                column
+            };
+            // Weakest first, so a header row beats banding and the column it crosses.
             for (applies, layer) in [
+                (
+                    parts.banding_rows && body_row_idx % 2 == 0,
+                    &template.odd_rows,
+                ),
+                (
+                    parts.banding_rows && body_row_idx % 2 == 1,
+                    &template.even_rows,
+                ),
+                (
+                    parts.banding_columns && body_col_idx % 2 == 0,
+                    &template.odd_columns,
+                ),
+                (
+                    parts.banding_columns && body_col_idx % 2 == 1,
+                    &template.even_columns,
+                ),
                 (parts.first_column && column == 0, &template.first_column),
                 (
                     parts.last_column && columns > 0 && column + 1 == columns,
@@ -903,12 +1314,28 @@ fn apply_table_template(
                     &template.last_row,
                 ),
             ] {
-                if applies && let Some(layer) = resolve(layer) {
-                    base = crate::doc::layer_style(&base, &layer);
+                if applies {
+                    if let Some(layer_style) = resolve(layer) {
+                        base = crate::doc::layer_style(&base, &layer_style);
+                    }
+                    surface = overlay_fill(surface, resolve_bg(layer));
                 }
             }
+            let explicit_cell = cell_fills
+                .get(row_index)
+                .and_then(|r| r.get(column))
+                .copied()
+                .flatten();
+            surface = overlay_fill(surface, explicit_cell);
+
             crate::doc::walk_runs_mut(&mut cell.blocks, &mut |run| {
                 run.style = crate::doc::layer_style(&base, &run.style);
+                if run.style.color.is_some()
+                    && run.style.background.is_none()
+                    && let Some(Fill::Solid(rgb)) = surface
+                {
+                    run.style.background = Some(rgb);
+                }
             });
         }
     }
@@ -920,8 +1347,14 @@ fn read_row(
     package: &mut Package,
     document: &mut SemanticDoc,
     depth: usize,
-) -> Row {
+) -> (Row, Vec<Option<Fill>>) {
     let mut cells = Vec::new();
+    let mut fills = Vec::new();
+    let row_fill = start
+        .attr_local("style-name")
+        .and_then(|name| package.styles.row_bg(name));
+    let outer_surface = package.surface;
+    let row_surface = overlay_fill(outer_surface, row_fill);
 
     while let Some(event) = reader.read_event() {
         match event {
@@ -937,6 +1370,14 @@ fn read_row(
                     .and_then(|value| value.parse::<usize>().ok())
                     .unwrap_or(1)
                     .clamp(1, 1000);
+                let cell_fill = element
+                    .attr_local("style-name")
+                    .and_then(|name| package.styles.cell_bg(name));
+                let local_cell_fill = overlay_fill(row_fill, cell_fill);
+                package.surface = match outer_surface {
+                    Some(_) => overlay_fill(row_surface, cell_fill),
+                    None => local_cell_fill,
+                };
                 let blocks = unwrap_lone_list(read_blocks(
                     reader,
                     &element.qname,
@@ -952,6 +1393,7 @@ fn read_row(
                         col_span: span,
                         row_span: 1,
                     });
+                    fills.push(local_cell_fill);
                 }
             }
             // A covered cell is the continuation of a span; it holds nothing.
@@ -959,8 +1401,9 @@ fn read_row(
             _ => {}
         }
     }
+    package.surface = outer_surface;
 
-    Row { cells }
+    (Row { cells }, fills)
 }
 
 /// Read the inline content of a paragraph or heading.
@@ -970,15 +1413,19 @@ fn read_inlines(
     package: &mut Package,
     document: &mut SemanticDoc,
 ) -> Vec<Inline> {
-    let base = start
-        .attr_local("style-name")
+    let style_name = start.attr_local("style-name");
+    let base = style_name
         .map(|name| package.styles.text_style(name))
         .unwrap_or_default();
+    let para_fill = style_name
+        .and_then(|name| overlay_fill(package.styles.para_bg(name), package.styles.text_bg(name)));
+    let surface = overlay_fill(package.surface, para_fill);
     let mut content = Vec::new();
     read_inline_run(
         reader,
         &start.qname,
         &base,
+        surface,
         package,
         document,
         &mut content,
@@ -987,12 +1434,25 @@ fn read_inlines(
     content
 }
 
-/// Read inline content until `closer`, carrying `inherited` formatting down.
+fn finalize_run_style(base: &TextStyle, surface: Option<Fill>) -> TextStyle {
+    let mut style = base.clone();
+    if style.color.is_some()
+        && style.background.is_none()
+        && let Some(Fill::Solid(rgb)) = surface
+    {
+        style.background = Some(rgb);
+    }
+    style
+}
+
+/// Read inline content until `closer`, carrying `inherited` formatting and
+/// enclosing surface fill down.
 #[allow(clippy::too_many_arguments)]
 fn read_inline_run(
     reader: &mut Reader,
     closer: &str,
     inherited: &TextStyle,
+    surface: Option<Fill>,
     package: &mut Package,
     document: &mut SemanticDoc,
     into: &mut Vec<Inline>,
@@ -1007,19 +1467,25 @@ fn read_inline_run(
             Event::End(name) if name == closer => break,
             Event::Text(text) => {
                 if !text.is_empty() {
-                    push_run(into, Run::styled(text, inherited.clone()));
+                    push_run(
+                        into,
+                        Run::styled(text, finalize_run_style(inherited, surface)),
+                    );
                 }
             }
             Event::Start(element) => match (element.ns.as_str(), element.local.as_str()) {
                 (ns::ODF_TEXT, "span") => {
                     let mut style = inherited.clone();
+                    let mut span_surface = surface;
                     if let Some(name) = element.attr_local("style-name") {
                         merge(&mut style, &package.styles.text_style(name));
+                        span_surface = overlay_fill(surface, package.styles.text_bg(name));
                     }
                     read_inline_run(
                         reader,
                         &element.qname,
                         &style,
+                        span_surface,
                         package,
                         document,
                         into,
@@ -1033,6 +1499,7 @@ fn read_inline_run(
                         reader,
                         &element.qname,
                         inherited,
+                        surface,
                         package,
                         document,
                         &mut inner,
@@ -1062,9 +1529,15 @@ fn read_inline_run(
                         .and_then(|value| value.parse::<usize>().ok())
                         .unwrap_or(1)
                         .clamp(1, 4096);
-                    push_run(into, Run::styled(" ".repeat(count), inherited.clone()));
+                    push_run(
+                        into,
+                        Run::styled(" ".repeat(count), finalize_run_style(inherited, surface)),
+                    );
                 }
-                (ns::ODF_TEXT, "tab") => push_run(into, Run::styled("\t", inherited.clone())),
+                (ns::ODF_TEXT, "tab") => push_run(
+                    into,
+                    Run::styled("\t", finalize_run_style(inherited, surface)),
+                ),
                 (ns::ODF_TEXT, "line-break") => into.push(Inline::Break),
                 // A frame anchored inside a paragraph wraps a picture or a
                 // text box. The picture belongs in the sentence; the text box
@@ -1076,8 +1549,14 @@ fn read_inline_run(
                 // the heading -- so the box's text arrived spliced into the
                 // title, which is neither where nor what it is.
                 (ns::ODF_DRAW, "custom-shape") => {
+                    let outer_surface = package.surface;
+                    let shape_fill = element
+                        .attr_local("style-name")
+                        .and_then(|name| package.styles.graphic_fill(name));
+                    package.surface = overlay_fill(outer_surface, shape_fill);
                     let blocks =
                         read_blocks_tagged(reader, &element.qname, package, document, 1, &mut None);
+                    package.surface = outer_surface;
                     package.deferred.extend(blocks);
                 }
                 (ns::ODF_DRAW, "frame") => {
@@ -1126,6 +1605,10 @@ fn read_note(
     let mut label: Option<String> = None;
     let mut blocks: Vec<Block> = Vec::new();
     let mut nesting = 1usize;
+    let outer_surface = package.surface;
+    // Footnotes render on the document page, not on the shading of a table cell
+    // that happened to contain the footnote reference.
+    package.surface = Some(package.page_surface);
 
     while let Some(event) = reader.read_event() {
         match event {
@@ -1146,6 +1629,7 @@ fn read_note(
             _ => {}
         }
     }
+    package.surface = outer_surface;
 
     if blocks.is_empty() {
         return None;
@@ -1197,7 +1681,14 @@ fn read_slides(content: &[u8], package: &mut Package, document: &mut SemanticDoc
             .map(str::trim)
             .filter(|value| !value.is_empty() && !is_generated_name(value))
             .map(str::to_string);
+        let slide_surface = package.styles.slide_fill(
+            element.attr_local("style-name"),
+            element.attr_local("master-page-name"),
+        );
+        let outer_surface = package.surface;
+        package.surface = Some(slide_surface);
         let (title, blocks, notes) = read_slide(&mut reader, &element, package, document);
+        package.surface = outer_surface;
 
         document.sections.push(Section {
             kind: SectionKind::Slide,
@@ -1330,10 +1821,32 @@ fn read_slide(
             // them. Read as plain blocks, each slide's notes ended with the
             // literal text `<number>`, which is not what anybody wrote.
             Event::Start(element) if element.is(ns::ODF_PRESENTATION, "notes") => {
+                let outer_surface = package.surface;
+                let notes_surface = package
+                    .styles
+                    .slide_fill(element.attr_local("style-name"), None);
+                package.surface = Some(notes_surface);
                 notes = read_page_frames(reader, &element.qname, package, document, &mut None);
+                package.surface = outer_surface;
             }
             Event::Start(element) if element.is(ns::ODF_DRAW, "frame") => {
                 blocks.extend(read_frame(reader, &element, package, document, &mut title));
+            }
+            Event::Start(element) if element.is(ns::ODF_DRAW, "custom-shape") => {
+                let outer_surface = package.surface;
+                let shape_fill = element
+                    .attr_local("style-name")
+                    .and_then(|name| package.styles.graphic_fill(name));
+                package.surface = overlay_fill(outer_surface, shape_fill);
+                blocks.extend(read_blocks_tagged(
+                    reader,
+                    &element.qname,
+                    package,
+                    document,
+                    1,
+                    &mut None,
+                ));
+                package.surface = outer_surface;
             }
             _ => {}
         }
@@ -1360,6 +1873,21 @@ fn read_frame_blocks(
     // The table is the content and the picture is a rendering of it, so
     // finding one discards the other.
     let mut has_table = false;
+    let outer_surface = package.surface;
+    // Presentation placeholders may style their fill via `presentation:style-name`
+    // and override it with `draw:style-name`.
+    let pres_fill = start
+        .attr("presentation:style-name")
+        .and_then(|name| package.styles.graphic_fill(name));
+    let draw_fill = start
+        .attr("draw:style-name")
+        .or_else(|| {
+            start
+                .attr_local("style-name")
+                .filter(|&n| start.attr("presentation:style-name") != Some(n))
+        })
+        .and_then(|name| package.styles.graphic_fill(name));
+    package.surface = overlay_fill(overlay_fill(outer_surface, pres_fill), draw_fill);
 
     while let Some(event) = reader.read_event() {
         match event {
@@ -1435,6 +1963,7 @@ fn read_frame_blocks(
         ));
     }
 
+    package.surface = outer_surface;
     blocks
 }
 

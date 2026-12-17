@@ -110,11 +110,10 @@ pub fn parse_workbook_with_limits(
 /// of the report: it is painted on the fill the header states, and differs
 /// from it.
 ///
-/// Only where a reader states the background, which today means `.docx` and
-/// HTML. The others say nothing about shading, and a reader that cannot see a
-/// fill must not conclude there is none -- so their colours are not judged at
-/// all, exactly as before. Each is a separate piece of work, and the sound
-/// order is one format at a time rather than one rule for all of them.
+/// Only where a reader states the background: `.docx`, HTML, `.odt`, `.odp`,
+/// `.rtf`, and `.doc`. Any reader (or element over an unknown gradient/image
+/// fill) that cannot determine the background leaves it `None` so colours over
+/// unknown fills are never falsely flagged.
 fn flag_unreadable_text(document: &mut SemanticDoc) {
     /// Points at or below which text cannot be read at all.
     const UNREADABLE: f64 = 1.0;
@@ -124,12 +123,10 @@ fn flag_unreadable_text(document: &mut SemanticDoc) {
     const SAME: f64 = 0.04;
 
     let invisible = |style: &crate::doc::TextStyle| {
-        // Both, or neither. An absent background is not "the page": it is a
-        // reader that does not report shading, and treating the two the same
-        // called every white table header an injection -- in the .odt, .rtf,
-        // .doc and .odp of the very documents whose .docx it had just got
-        // right. A reader opts in by saying what the text sits on, including
-        // saying it is the page.
+        // Both, or neither. An absent background is not "the page": it means
+        // the reader could not determine what sits behind the run (for example
+        // a gradient, bitmap, or unparsed shape fill). A reader opts in by
+        // saying what the text sits on, including saying it is the page.
         let (Some(color), Some(background)) = (style.color, style.background) else {
             return false;
         };
@@ -139,14 +136,17 @@ fn flag_unreadable_text(document: &mut SemanticDoc) {
             .all(|(a, b)| (a - b).abs() <= SAME)
     };
 
+    let mut flag = |run: &mut crate::doc::Run| {
+        if run.style.size.is_some_and(|size| size <= UNREADABLE) || invisible(&run.style) {
+            run.style.hidden = true;
+        }
+    };
     for section in &mut document.sections {
-        let mut flag = |run: &mut crate::doc::Run| {
-            if run.style.size.is_some_and(|size| size <= UNREADABLE) || invisible(&run.style) {
-                run.style.hidden = true;
-            }
-        };
         crate::doc::walk_runs_mut(&mut section.blocks, &mut flag);
         crate::doc::walk_runs_mut(&mut section.notes, &mut flag);
+    }
+    for footnote in &mut document.footnotes {
+        crate::doc::walk_runs_mut(&mut footnote.blocks, &mut flag);
     }
 }
 

@@ -31,6 +31,29 @@ use crate::doc::{
 /// Maximum group nesting, mirroring the XML reader's cap.
 const MAX_DEPTH: usize = 256;
 
+/// White paper, the default surface of an unshaded RTF page.
+const PAPER: [f64; 3] = [1.0, 1.0, 1.0];
+
+/// Resolve RTF shading `(cbpat, cfpat, shdng)` into a single background RGB.
+///
+/// `shdng` is in hundredths of a percent (`10000` = 100% solid foreground
+/// `cfpat`; `0` = clear background `cbpat`).
+fn resolve_shading(
+    cbpat: Option<[f64; 3]>,
+    cfpat: Option<[f64; 3]>,
+    shdng: i32,
+) -> Option<[f64; 3]> {
+    if shdng >= 10_000 {
+        cfpat.or(cbpat)
+    } else if cbpat.is_some() {
+        cbpat
+    } else if shdng > 0 {
+        cfpat
+    } else {
+        None
+    }
+}
+
 /// Parse an RTF document into the semantic model.
 pub fn parse_rtf(data: &[u8]) -> SemanticDoc {
     let mut parser = Parser::new(data);
@@ -46,6 +69,16 @@ pub fn parse_rtf(data: &[u8]) -> SemanticDoc {
 #[derive(Debug, Clone, Default)]
 struct State {
     style: TextStyle,
+    /// Character shading (`\chcbpat` / `\cb`, `\chcfpat`, `\chshdng`) and
+    /// highlight (`\highlight`), reset by `\plain`.
+    char_cbpat: Option<[f64; 3]>,
+    char_cfpat: Option<[f64; 3]>,
+    char_shdng: i32,
+    highlight: Option<[f64; 3]>,
+    /// Paragraph shading (`\cbpat`, `\cfpat`, `\shading`), reset by `\pard`.
+    para_cbpat: Option<[f64; 3]>,
+    para_cfpat: Option<[f64; 3]>,
+    para_shdng: i32,
     /// Heading level from `\outlinelvl`, 0-8 as written.
     outline_level: Option<u8>,
     /// Paragraph style number from `\sN`, resolved against the stylesheet when
@@ -137,8 +170,23 @@ struct Parser<'a> {
     /// of the table being built.
     row_edges: Vec<i32>,
     row_edges_by_row: Vec<Vec<i32>>,
+    /// Cell background fills gathered from `\clcbpat`/`\clcfpat`/`\clshdng`
+    /// before each `\cellx` of the row being read.
+    row_cell_bgs: Vec<Option<[f64; 3]>>,
+    pending_cell_cbpat: Option<[f64; 3]>,
+    pending_cell_cfpat: Option<[f64; 3]>,
+    pending_cell_shdng: i32,
     /// `\trleft`: the row's left margin, which is the first edge.
     row_left: i32,
+    /// Set when the document states an explicit `{\*\background ...}` page
+    /// surface whose fill colour we do not decode, so white text on a dark
+    /// page background is left unjudged.
+    has_page_background: bool,
+    /// Paragraph/character shading attached to stylesheet entries (`\sN`).
+    style_bgs: HashMap<i64, [f64; 3]>,
+    style_cbpat: Option<[f64; 3]>,
+    style_cfpat: Option<[f64; 3]>,
+    style_shdng: i32,
     /// The picture being read, if any.
     picture: Option<Picture>,
     /// The instruction of the field being read, if any.
@@ -203,7 +251,16 @@ impl<'a> Parser<'a> {
             deferred: Vec::new(),
             row_edges: Vec::new(),
             row_edges_by_row: Vec::new(),
+            row_cell_bgs: Vec::new(),
+            pending_cell_cbpat: None,
+            pending_cell_cfpat: None,
+            pending_cell_shdng: 0,
             row_left: 0,
+            has_page_background: false,
+            style_bgs: HashMap::new(),
+            style_cbpat: None,
+            style_cfpat: None,
+            style_shdng: 0,
             picture: None,
             break_run: false,
             field_instruction: String::new(),
@@ -292,7 +349,55 @@ impl<'a> Parser<'a> {
         self.blocks.extend(deferred);
         let blocks = std::mem::take(&mut self.blocks);
         self.document.body().blocks = blocks;
+        if !self.has_page_background {
+            let mut paper_behind = |run: &mut Run| {
+                if run.style.color.is_some() && run.style.background.is_none() {
+                    run.style.background = Some(PAPER);
+                }
+            };
+            for section in &mut self.document.sections {
+                crate::doc::walk_runs_mut(&mut section.blocks, &mut paper_behind);
+                crate::doc::walk_runs_mut(&mut section.notes, &mut paper_behind);
+            }
+            for footnote in &mut self.document.footnotes {
+                crate::doc::walk_runs_mut(&mut footnote.blocks, &mut paper_behind);
+            }
+        }
         self.document
+    }
+
+    /// Look up a 1-based `\colortbl` entry (`0` or out-of-range is automatic / none).
+    fn color_at(&self, parameter: Option<i32>) -> Option<[f64; 3]> {
+        parameter
+            .filter(|index| *index > 0)
+            .and_then(|index| self.colors.get(index as usize).copied())
+            .flatten()
+    }
+
+    /// Resolve the active character, paragraph, or paragraph-style background
+    /// (excluding cell shading, which is layered at `end_row`).
+    fn effective_background(&self) -> Option<[f64; 3]> {
+        self.state
+            .highlight
+            .or_else(|| {
+                resolve_shading(
+                    self.state.char_cbpat,
+                    self.state.char_cfpat,
+                    self.state.char_shdng,
+                )
+            })
+            .or_else(|| {
+                resolve_shading(
+                    self.state.para_cbpat,
+                    self.state.para_cfpat,
+                    self.state.para_shdng,
+                )
+            })
+            .or_else(|| {
+                self.state
+                    .style_ref
+                    .and_then(|number| self.style_bgs.get(&number).copied())
+            })
     }
 
     // ------------------------------------------------------------------
@@ -381,6 +486,10 @@ impl<'a> Parser<'a> {
 
         match word {
             // -- Destinations ------------------------------------------
+            "background" => {
+                self.has_page_background = true;
+                self.state.destination = Destination::Discard;
+            }
             "listtable" | "listoverridetable" | "object"
             | "themedata" | "datastore" | "generator" | "xmlnstbl" | "latentstyles" | "rsidtbl"
             // The group holding what a reader that cannot manage nested
@@ -524,10 +633,46 @@ impl<'a> Parser<'a> {
             // `\cf0` is "automatic", which is to say the reader's default
             // rather than a colour the document states.
             "cf" => {
-                self.state.style.color = parameter
-                    .filter(|index| *index > 0)
-                    .and_then(|index| self.colors.get(index as usize).copied())
-                    .flatten();
+                self.state.style.color = self.color_at(parameter);
+            }
+            // Character background / highlight shading.
+            "chcbpat" | "cb" => {
+                self.state.char_cbpat = self.color_at(parameter);
+            }
+            "chcfpat" => {
+                self.state.char_cfpat = self.color_at(parameter);
+            }
+            "chshdng" => {
+                self.state.char_shdng = parameter.unwrap_or(0);
+            }
+            "highlight" => {
+                self.state.highlight = self.color_at(parameter);
+            }
+            // Paragraph shading (`\cbpat`, `\cfpat`, `\shading`), also recorded
+            // inside `\stylesheet` definitions.
+            "cbpat" => {
+                let color = self.color_at(parameter);
+                if self.state.destination == Destination::StyleSheet {
+                    self.style_cbpat = color;
+                } else {
+                    self.state.para_cbpat = color;
+                }
+            }
+            "cfpat" => {
+                let color = self.color_at(parameter);
+                if self.state.destination == Destination::StyleSheet {
+                    self.style_cfpat = color;
+                } else {
+                    self.state.para_cfpat = color;
+                }
+            }
+            "shading" => {
+                let value = parameter.unwrap_or(0);
+                if self.state.destination == Destination::StyleSheet {
+                    self.style_shdng = value;
+                } else {
+                    self.state.para_shdng = value;
+                }
             }
             // Read rather than skipped: this is where Word records which style
             // numbers are headings.
@@ -559,6 +704,9 @@ impl<'a> Parser<'a> {
                 self.state.indent = 0;
                 self.state.list_level = None;
                 self.state.in_table = false;
+                self.state.para_cbpat = None;
+                self.state.para_cfpat = None;
+                self.state.para_shdng = 0;
             }
             // Inside `\stylesheet` this numbers the style being defined;
             // elsewhere it applies that style to the paragraph.
@@ -572,6 +720,10 @@ impl<'a> Parser<'a> {
             }
             "plain" => {
                 self.state.style = TextStyle::default();
+                self.state.char_cbpat = None;
+                self.state.char_cfpat = None;
+                self.state.char_shdng = 0;
+                self.state.highlight = None;
                 self.state.deleted = false;
             }
             "line" => self.runs.push(Inline::Break),
@@ -628,9 +780,22 @@ impl<'a> Parser<'a> {
             "trowd" => {
                 self.state.in_table = true;
                 self.row_edges.clear();
+                self.row_cell_bgs.clear();
+                self.pending_cell_cbpat = None;
+                self.pending_cell_cfpat = None;
+                self.pending_cell_shdng = 0;
                 self.row_left = 0;
             }
             "trleft" => self.row_left = parameter.unwrap_or(0),
+            "clcbpat" | "clcbpatraw" => {
+                self.pending_cell_cbpat = self.color_at(parameter);
+            }
+            "clcfpat" | "clcfpatraw" => {
+                self.pending_cell_cfpat = self.color_at(parameter);
+            }
+            "clshdng" | "clshdngraw" => {
+                self.pending_cell_shdng = parameter.unwrap_or(0);
+            }
             // `\cellx` gives a cell's right edge, and is the only thing an
             // RTF row says about merging: a merged pair is simply one wider
             // cell. Without the edges a row came out short and the writer
@@ -639,6 +804,12 @@ impl<'a> Parser<'a> {
             "cellx" => {
                 if let Some(edge) = parameter {
                     self.row_edges.push(edge);
+                    let bg = resolve_shading(
+                        self.pending_cell_cbpat.take(),
+                        self.pending_cell_cfpat.take(),
+                        std::mem::take(&mut self.pending_cell_shdng),
+                    );
+                    self.row_cell_bgs.push(bg);
                 }
             }
             "cell" => self.end_cell(),
@@ -747,6 +918,8 @@ impl<'a> Parser<'a> {
             Destination::Company => push_meta(&mut self.document.creator, ch),
             Destination::Body if self.state.deleted => {}
             Destination::Body => {
+                let mut style = self.state.style.clone();
+                style.background = self.effective_background();
                 // Taken before the test below, not inside it: as one of the
                 // conditions it was left set whenever an earlier one
                 // short-circuited, and then broke the run one character late --
@@ -757,15 +930,13 @@ impl<'a> Parser<'a> {
                 // paragraph does not become one run per character.
                 if !force_break
                     && let Some(Inline::Run(run)) = self.runs.last_mut()
-                    && run.style == self.state.style
+                    && run.style == style
                 {
                     run.text.push(ch);
                     return;
                 }
-                self.runs.push(Inline::Run(Run::styled(
-                    ch.to_string(),
-                    self.state.style.clone(),
-                )));
+                self.runs
+                    .push(Inline::Run(Run::styled(ch.to_string(), style)));
             }
         }
     }
@@ -927,6 +1098,9 @@ impl<'a> Parser<'a> {
         self.style_number = None;
         self.style_outline = None;
         self.style_name.clear();
+        self.style_cbpat = None;
+        self.style_cfpat = None;
+        self.style_shdng = 0;
     }
 
     /// File the style definition just read, if it names a heading.
@@ -967,6 +1141,13 @@ impl<'a> Parser<'a> {
 
         if let Some(level) = crate::formats::list_style_level(&compact) {
             self.list_styles.insert(number, level);
+        }
+        if let Some(bg) = resolve_shading(
+            self.style_cbpat.take(),
+            self.style_cfpat.take(),
+            std::mem::take(&mut self.style_shdng),
+        ) {
+            self.style_bgs.insert(number, bg);
         }
     }
 
@@ -1085,7 +1266,17 @@ impl<'a> Parser<'a> {
         if self.row.is_empty() {
             return;
         }
-        let cells = std::mem::take(&mut self.row);
+        let mut cells = std::mem::take(&mut self.row);
+        let cell_bgs = std::mem::take(&mut self.row_cell_bgs);
+        for (cell, bg) in cells.iter_mut().zip(cell_bgs.iter()) {
+            if let Some(fill) = *bg {
+                crate::doc::walk_runs_mut(&mut cell.blocks, &mut |run| {
+                    if run.style.background.is_none() {
+                        run.style.background = Some(fill);
+                    }
+                });
+            }
+        }
         // The edges are written after the row's text, as the row terminator's
         // own properties, so what is on hand here belongs to this row. The
         // first edge is the row's left margin, which `\cellx` does not state.

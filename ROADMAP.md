@@ -232,15 +232,18 @@ from an accurate one, so the description is tested rather than maintained.
 
 
 - [ ] Table reconstruction beyond bordered tables.
-- [ ] Figure and caption linking. PDF pages link captions to images by
-      position (`figures.rs`); the caption reader now keeps chapter numbers
+- [x] Figure and caption linking. PDF pages link captions to images by
+      position (`figures.rs`); the caption reader keeps chapter numbers
       (`Figure 2-1`, `Table 2.1`), reads Springer's unpunctuated bold labels
       and Wiley's `FIGURE 1 |`, and refuses sentences that mention a figure.
       Across the 540 PDFs here, images with a caption went from 1,167 to
       1,535 and labels repeated within a document from 1,696 to 695.
-      **Not done:** Word and OpenDocument readers never attach a caption to a
-      figure or table (`Block::Figure { caption: None }`); captions there are
-      a `Caption`-styled paragraph beside the picture or above the table.
+      Word (`.docx`) and OpenDocument (`.odt`/`.odp`) readers now link
+      `Caption`-family paragraphs (including `basedOn` / `parent-style-name`
+      inheritance, LibreOffice's `Illustration`/`Table` styles and native
+      inline caption frames, `<w:tblCaption>`, and `<table:title>`) onto
+      `Block::Figure { caption }` and `Table.caption`, and the typesetter
+      renders both figure and table captions.
 - [ ] Optional OCR behind a feature flag, keeping the default build pure Rust
       with no heavy ML dependency.
 - [ ] Prompt-injection filtering of hidden and off-page text — the scan exists;

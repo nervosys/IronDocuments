@@ -231,7 +231,8 @@ impl Writer {
                         return Err(fail("table header row count exceeds table size"));
                     }
                     self.body.push_str("<w:tbl><w:tblPr>");
-                    if let Some(caption) = &table.caption {
+                    if let Some(caption) = table.caption.as_deref().filter(|c| !c.trim().is_empty())
+                    {
                         write!(self.body, "<w:tblCaption w:val=\"{}\"/>", xml(caption)?).unwrap();
                     }
                     self.body.push_str("</w:tblPr><w:tblGrid>");
@@ -459,6 +460,7 @@ mod tests {
             ],
         }));
         doc.push(Block::Table(Table {
+            caption: Some("Financial Summary".into()),
             header_rows: 1,
             rows: vec![
                 Row {
@@ -493,12 +495,11 @@ mod tests {
                 .iter()
                 .any(|b| matches!(b,Block::List(l) if l.ordered && l.items.len()==2))
         );
-        assert!(
-            semantic.sections[0]
-                .blocks
-                .iter()
-                .any(|b| matches!(b,Block::Table(t) if t.rows.len()==2))
-        );
+        assert!(semantic.sections[0].blocks.iter().any(|b| matches!(
+            b,
+            Block::Table(t)
+                if t.rows.len() == 2 && t.caption.as_deref() == Some("Financial Summary")
+        )));
         if let Ok(path) = std::env::var("IRONDOCUMENTS_DOCX_FIXTURE") {
             std::fs::write(path, bytes).unwrap();
         }

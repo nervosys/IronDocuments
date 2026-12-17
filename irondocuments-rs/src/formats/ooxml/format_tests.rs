@@ -628,6 +628,207 @@ fn docx_registers_embedded_images() {
     assert!(markdown.contains("![a chart](asset1)"), "{markdown}");
 }
 
+#[test]
+fn docx_reads_table_caption_from_tbl_caption_property() {
+    let zip = docx(
+        r#"<w:tbl>
+             <w:tblPr><w:tblCaption w:val="Quarterly Revenue"/></w:tblPr>
+             <w:tr><w:tc><w:p><w:r><w:t>Region</w:t></w:r></w:p></w:tc>
+                   <w:tc><w:p><w:r><w:t>ARR</w:t></w:r></w:p></w:tc></w:tr>
+             <w:tr><w:tc><w:p><w:r><w:t>NA</w:t></w:r></w:p></w:tc>
+                   <w:tc><w:p><w:r><w:t>$6.8M</w:t></w:r></w:p></w:tc></w:tr>
+           </w:tbl>"#,
+    );
+    let document = open(&zip, Format::Docx);
+    let Block::Table(table) = &document.sections[0].blocks[0] else {
+        panic!("expected a table");
+    };
+    assert_eq!(table.caption.as_deref(), Some("Quarterly Revenue"));
+    let markdown = to_markdown(&document);
+    assert!(
+        markdown.starts_with("**Quarterly Revenue**\n\n"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn docx_links_caption_paragraphs_above_and_below_tables_and_keeps_orphans() {
+    let styles =
+        br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/></w:style>
+      </w:styles>"#;
+    let body = r#"
+        <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>Table 1: Above caption</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>Body divider.</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>Table 2: Below caption</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Another paragraph.</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>Orphan caption stays visible.</w:t></w:r></w:p>
+    "#;
+    let zip = docx_with_parts(body, &[("word/styles.xml", styles, true)]);
+    let document = open(&zip, Format::Docx);
+    let blocks = &document.sections[0].blocks;
+    assert_eq!(blocks.len(), 5, "{blocks:?}");
+    assert!(matches!(
+        &blocks[0],
+        Block::Table(t) if t.caption.as_deref() == Some("Table 1: Above caption")
+    ));
+    assert!(matches!(
+        &blocks[2],
+        Block::Table(t) if t.caption.as_deref() == Some("Table 2: Below caption")
+    ));
+    assert!(
+        matches!(&blocks[4], Block::Paragraph { content, .. } if crate::doc::inline_text(content).trim() == "Orphan caption stays visible."),
+        "orphan caption must not be dropped: {blocks:?}"
+    );
+}
+
+#[test]
+fn docx_links_caption_paragraphs_to_pictures_and_promotes_to_figure() {
+    let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/chart.png"/>
+      </Relationships>"#;
+    let styles = br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/></w:style>
+        <w:style w:type="paragraph" w:styleId="FigNote"><w:name w:val="Figure Note"/><w:basedOn w:val="Caption"/></w:style>
+      </w:styles>"#;
+    let image = png_header(400, 300);
+    let zip = docx_with_parts(
+        r#"<w:p><w:r><w:drawing><wp:inline>
+             <wp:extent cx="1828800" cy="1371600"/>
+             <wp:docPr id="1" name="Picture 1" descr="System chart"/>
+             <a:graphic><a:graphicData><a:blip r:embed="rId9"/></a:graphicData></a:graphic>
+           </wp:inline></w:drawing></w:r></w:p>
+           <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr>
+             <w:r><w:t>Figure 1: Pipeline overview.</w:t></w:r></w:p>
+           <w:p><w:r><w:t>Intervening prose.</w:t></w:r></w:p>
+           <w:p><w:pPr><w:pStyle w:val="FigNote"/></w:pPr>
+             <w:r><w:t>Figure 2: Above-captioned chart.</w:t></w:r></w:p>
+           <w:p><w:r><w:drawing><wp:inline>
+             <wp:extent cx="914400" cy="914400"/>
+             <wp:docPr id="2" name="Picture 2"/>
+             <a:graphic><a:graphicData><a:blip r:embed="rId9"/></a:graphicData></a:graphic>
+           </wp:inline></w:drawing></w:r></w:p>"#,
+        &[
+            ("word/_rels/document.xml.rels", rels, true),
+            ("word/styles.xml", styles, true),
+            ("word/media/chart.png", &image, true),
+        ],
+    );
+    let document = open(&zip, Format::Docx);
+    let blocks = &document.sections[0].blocks;
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    let Block::Figure { image, caption } = &blocks[0] else {
+        panic!("expected Figure for picture + below caption: {blocks:?}");
+    };
+    assert_eq!(caption.as_deref(), Some("Figure 1: Pipeline overview."));
+    assert_eq!(image.alt.as_deref(), Some("System chart"));
+
+    let Block::Figure { caption, .. } = &blocks[2] else {
+        panic!("expected Figure for basedOn caption above picture: {blocks:?}");
+    };
+    assert_eq!(caption.as_deref(), Some("Figure 2: Above-captioned chart."));
+
+    let markdown = to_markdown(&document);
+    assert!(
+        markdown.contains("![System chart](asset1)\n*Figure 1: Pipeline overview.*"),
+        "{markdown}"
+    );
+}
+
+#[test]
+fn docx_disambiguates_captions_between_adjacent_figure_and_table() {
+    let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/chart.png"/>
+      </Relationships>"#;
+    let styles =
+        br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:style w:type="paragraph" w:styleId="S1"><w:name w:val="Beschriftung"/></w:style>
+      </w:styles>"#;
+    let image = png_header(100, 100);
+    let zip = docx_with_parts(
+        r#"<w:p><w:r><w:drawing><wp:inline>
+             <wp:docPr id="1" name="Picture 1"/>
+             <a:graphic><a:graphicData><a:blip r:embed="rId9"/></a:graphicData></a:graphic>
+           </wp:inline></w:drawing></w:r></w:p>
+           <w:p><w:pPr><w:pStyle w:val="S1"/></w:pPr><w:r><w:t>Table 1: Quarterly metrics</w:t></w:r></w:p>
+           <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Q1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+           <w:p><w:r><w:t>Break</w:t></w:r></w:p>
+           <w:p><w:r><w:drawing><wp:inline>
+             <wp:docPr id="2" name="Picture 2"/>
+             <a:graphic><a:graphicData><a:blip r:embed="rId9"/></a:graphicData></a:graphic>
+           </wp:inline></w:drawing></w:r></w:p>
+           <w:p><w:pPr><w:pStyle w:val="S1"/></w:pPr><w:r><w:t>Figure 1: Trend</w:t></w:r></w:p>
+           <w:p><w:pPr><w:pStyle w:val="S1"/></w:pPr><w:r><w:t>Table 2: Details</w:t></w:r></w:p>
+           <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Q2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        &[
+            ("word/_rels/document.xml.rels", rels, true),
+            ("word/styles.xml", styles, true),
+            ("word/media/chart.png", &image, true),
+        ],
+    );
+    let document = open(&zip, Format::Docx);
+    let blocks = &document.sections[0].blocks;
+    assert_eq!(blocks.len(), 5, "{blocks:?}");
+    // Uncaptioned image remains intact; Table 1 takes the localized caption.
+    assert!(matches!(&blocks[0], Block::Paragraph { .. }));
+    assert!(matches!(
+        &blocks[1],
+        Block::Table(t) if t.caption.as_deref() == Some("Table 1: Quarterly metrics")
+    ));
+    // Adjacent Figure caption + Table caption bind to their own targets.
+    assert!(matches!(
+        &blocks[3],
+        Block::Figure { caption: Some(c), .. } if c == "Figure 1: Trend"
+    ));
+    assert!(matches!(
+        &blocks[4],
+        Block::Table(t) if t.caption.as_deref() == Some("Table 2: Details")
+    ));
+}
+
+#[test]
+fn docx_preserves_grouped_textbox_order_and_links_framed_captions() {
+    let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/chart.png"/>
+      </Relationships>"#;
+    let styles =
+        br#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/></w:style>
+      </w:styles>"#;
+    let image = png_header(100, 100);
+    let zip = docx_with_parts(
+        r#"<w:p><w:r><w:drawing>
+             <w:txbxContent><w:p><w:r><w:t>FirstState</w:t></w:r></w:p></w:txbxContent>
+             <w:txbxContent><w:p><w:r><w:t>SecondState</w:t></w:r></w:p></w:txbxContent>
+             <w:txbxContent>
+               <w:p><w:r><w:drawing><wp:inline>
+                 <wp:docPr id="3" name="Picture 3"/>
+                 <a:graphic><a:graphicData><a:blip r:embed="rId9"/></a:graphicData></a:graphic>
+               </wp:inline></w:drawing></w:r></w:p>
+               <w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>Figure 3: Framed</w:t></w:r></w:p>
+             </w:txbxContent>
+           </w:drawing></w:r></w:p>"#,
+        &[
+            ("word/_rels/document.xml.rels", rels, true),
+            ("word/styles.xml", styles, true),
+            ("word/media/chart.png", &image, true),
+        ],
+    );
+    let document = open(&zip, Format::Docx);
+    let blocks = &document.sections[0].blocks;
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert_eq!(
+        document.text().lines().collect::<Vec<_>>(),
+        vec!["FirstState", "SecondState", "Figure 3: Framed",]
+    );
+    assert!(matches!(
+        &blocks[2],
+        Block::Figure { caption: Some(c), .. } if c == "Figure 3: Framed"
+    ));
+}
+
 /// Text too small to read is text put in a document to be extracted.
 ///
 /// The same trick as `font-size:0` in HTML, which this reader has always

@@ -166,8 +166,17 @@ pub fn odp(doc: &SemanticDoc) -> Result<Vec<u8>, PdfError> {
         }
 
         for table in standalone_tables {
+            if let Some(caption) = table.caption.as_deref().filter(|c| !c.trim().is_empty()) {
+                let _ = write!(
+                    slides_xml,
+                    "<draw:frame svg:x=\"{margin_x:.2}pt\" svg:y=\"{cursor_y:.2}pt\" svg:width=\"{content_w:.2}pt\" svg:height=\"22pt\"><draw:text-box><text:p text:style-name=\"Table\">"
+                );
+                push_xml_text(&mut slides_xml, caption);
+                slides_xml.push_str("</text:p></draw:text-box></draw:frame>");
+                cursor_y += 26.0;
+            }
             let mut tbl_xml = String::new();
-            emit_table(table, &mut ctx, &mut tbl_xml, 0)?;
+            emit_table(table, &mut ctx, &mut tbl_xml, 0, false)?;
             let tbl_h = (h - cursor_y - 24.0).max(72.0);
             let _ = write!(
                 slides_xml,
@@ -488,7 +497,7 @@ fn emit_block(
             emit_list(list, ctx, out, depth)?;
         }
         Block::Table(table) => {
-            emit_table(table, ctx, out, depth)?;
+            emit_table(table, ctx, out, depth, true)?;
         }
         Block::Quote { blocks } => {
             for child in blocks {
@@ -596,9 +605,12 @@ fn emit_table(
     ctx: &mut OdfBuild<'_>,
     out: &mut String,
     depth: usize,
+    emit_caption_paragraph: bool,
 ) -> Result<(), PdfError> {
-    if let Some(caption) = table.caption.as_deref().filter(|c| !c.trim().is_empty()) {
-        out.push_str("<text:p text:style-name=\"Caption\">");
+    if emit_caption_paragraph
+        && let Some(caption) = table.caption.as_deref().filter(|c| !c.trim().is_empty())
+    {
+        out.push_str("<text:p text:style-name=\"Table\">");
         push_xml_text(out, caption);
         out.push_str("</text:p>");
     }
@@ -733,7 +745,7 @@ fn emit_figure_block(
         out.push_str("</text:p>");
     }
     if let Some(cap) = caption.filter(|c| !c.trim().is_empty()) {
-        out.push_str("<text:p text:style-name=\"Caption\">");
+        out.push_str("<text:p text:style-name=\"Illustration\">");
         push_xml_text(out, cap);
         out.push_str("</text:p>");
     }
@@ -777,7 +789,7 @@ fn emit_slide_image_frame(
         let cap_y = y + h + 6.0;
         let _ = write!(
             out,
-            "<draw:frame svg:x=\"{x:.2}pt\" svg:y=\"{cap_y:.2}pt\" svg:width=\"{max_w:.2}pt\" svg:height=\"24pt\"><draw:text-box><text:p text:style-name=\"Caption\">"
+            "<draw:frame svg:x=\"{x:.2}pt\" svg:y=\"{cap_y:.2}pt\" svg:width=\"{max_w:.2}pt\" svg:height=\"24pt\"><draw:text-box><text:p text:style-name=\"Illustration\">"
         );
         push_xml_text(out, cap);
         out.push_str("</text:p></draw:text-box></draw:frame>");
@@ -1022,6 +1034,8 @@ office:version=\"1.3\">\
 <style:style style:name=\"Quotations\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:margin-left=\"24pt\"/><style:text-properties fo:font-style=\"italic\"/></style:style>\
 <style:style style:name=\"Preformatted_20_Text\" style:display-name=\"Preformatted Text\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-family=\"Courier New\" style:font-pitch=\"fixed\" fo:font-size=\"10pt\"/></style:style>\
 <style:style style:name=\"Caption\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:text-properties fo:font-style=\"italic\" fo:font-size=\"10pt\"/></style:style>\
+<style:style style:name=\"Illustration\" style:family=\"paragraph\" style:parent-style-name=\"Caption\"/>\
+<style:style style:name=\"Table\" style:family=\"paragraph\" style:parent-style-name=\"Caption\"/>\
 <style:style style:name=\"Horizontal_20_Line\" style:display-name=\"Horizontal Line\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:border-bottom=\"0.75pt solid #888888\"/></style:style>\
 <text:list-style style:name=\"LBullet\"><text:list-level-style-bullet text:level=\"1\" text:bullet-char=\"•\"/><text:list-level-style-bullet text:level=\"2\" text:bullet-char=\"◦\"/></text:list-style>\
 <text:list-style style:name=\"LNumber\"><text:list-level-style-number text:level=\"1\" style:num-suffix=\".\" style:num-format=\"1\"/><text:list-level-style-number text:level=\"2\" style:num-suffix=\".\" style:num-format=\"a\"/></text:list-style>\

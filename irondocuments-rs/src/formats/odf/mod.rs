@@ -35,6 +35,10 @@ use crate::doc::{
     Align, Block, Cell, ImageRef, Inline, ListItem, PageSize, Row, Run, Section, SectionKind,
     SemanticDoc, Table, TextStyle, image_media_type, inline_text,
 };
+use crate::formats::{
+    CaptionRole, append_list_item_tagged, caption_descendant_hint, caption_style_role,
+    link_captions, link_captions_tagged,
+};
 use crate::xml::{self, Element, Event, Reader, ns};
 
 /// Cap on list and table nesting.
@@ -110,7 +114,7 @@ pub struct Package<'a> {
     /// Blocks a frame produced while a paragraph was being read, to be emitted
     /// after it. A text box is anchored inside a paragraph but is not part of
     /// the sentence, so its content cannot go inline and must not be lost.
-    deferred: Vec<Block>,
+    deferred: Vec<(Block, CaptionRole)>,
 }
 
 impl Package<'_> {
@@ -174,6 +178,8 @@ pub struct Styles {
     align: HashMap<String, Align>,
     /// Heading level implied by a paragraph style's ancestry.
     headings: HashMap<String, u8>,
+    /// Caption role declared by a paragraph style's name or display name.
+    captions: HashMap<String, CaptionRole>,
     /// Parent of each style, so properties can be inherited.
     parents: HashMap<String, String>,
     /// List style name → whether level 0 is numbered.
@@ -236,6 +242,16 @@ impl Styles {
                     }
                     if let Some(level) = heading_level(&name) {
                         self.headings.insert(name.clone(), level);
+                    }
+                    if matches!(element.attr_local("family"), None | Some("paragraph")) {
+                        let role = element
+                            .attr_local("display-name")
+                            .map(caption_style_role)
+                            .filter(|r| *r != CaptionRole::None)
+                            .unwrap_or_else(|| caption_style_role(&name));
+                        if role != CaptionRole::None {
+                            self.captions.insert(name.clone(), role);
+                        }
                     }
                     current = Some(name);
                 }
@@ -371,6 +387,42 @@ impl Styles {
         }
         false
     }
+
+    /// Whether a paragraph style is a caption style, following its ancestry.
+    ///
+    /// LibreOffice derives `Illustration`, `Table`, `Text`, and `Drawing`
+    /// caption styles from `Caption`, and wraps user-modified captions in
+    /// automatic styles (`P1`, `P2`, ...) whose `parent-style-name` points back
+    /// into that tree. Walking `parents` catches every derived caption without
+    /// misclassifying `Table_20_Contents` or `Table_20_Heading`, which descend
+    /// from `Standard`.
+    fn caption_role(&self, name: &str) -> CaptionRole {
+        let mut at = name;
+        let mut descendant_hint = CaptionRole::None;
+        // A cap rather than a visited set: a cycle is malformed input.
+        for _ in 0..8 {
+            let resolved = self
+                .captions
+                .get(at)
+                .copied()
+                .filter(|role| *role != CaptionRole::None)
+                .unwrap_or_else(|| caption_style_role(at));
+            if resolved != CaptionRole::None {
+                return match (resolved, descendant_hint) {
+                    (CaptionRole::Any, specific) if specific != CaptionRole::None => specific,
+                    (role, _) => role,
+                };
+            }
+            if descendant_hint == CaptionRole::None {
+                descendant_hint = caption_descendant_hint(at);
+            }
+            match self.parents.get(at) {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        CaptionRole::None
+    }
 }
 
 /// Overlay one style's stated properties onto another.
@@ -497,12 +549,7 @@ fn read_body(
     Vec::new()
 }
 
-/// Read block-level content until `closer` closes.
-///
-/// `list_level` reports the nesting level named by the style of the first
-/// paragraph read, for the one caller that needs it: a list item has to know
-/// its own depth, and the only place Word records it is that style's name. Every
-/// other caller passes `&mut None` and ignores it.
+/// Read block-level content until `closer` closes, stripping caption tags.
 fn read_blocks(
     reader: &mut Reader,
     closer: &str,
@@ -511,10 +558,33 @@ fn read_blocks(
     depth: usize,
     list_level: &mut Option<u8>,
 ) -> Vec<Block> {
-    let mut blocks = Vec::new();
+    read_blocks_tagged(reader, closer, package, document, depth, list_level)
+        .into_iter()
+        .map(|(block, _)| block)
+        .collect()
+}
+
+/// Read block-level content until `closer` closes, linking adjacent captions
+/// and preserving tags on any remaining orphan caption paragraphs for outer
+/// frame callers.
+///
+/// `list_level` reports the nesting level named by the style of the first
+/// paragraph read, for the one caller that needs it: a list item has to know
+/// its own depth, and the only place Word records it is that style's name. Every
+/// other caller passes `&mut None` and ignores it.
+fn read_blocks_tagged(
+    reader: &mut Reader,
+    closer: &str,
+    package: &mut Package,
+    document: &mut SemanticDoc,
+    depth: usize,
+    list_level: &mut Option<u8>,
+) -> Vec<(Block, CaptionRole)> {
+    let mut blocks: Vec<(Block, CaptionRole)> = Vec::new();
     if depth > MAX_DEPTH {
         return blocks;
     }
+    let outer_deferred = std::mem::take(&mut package.deferred);
 
     while let Some(event) = reader.read_event() {
         match event {
@@ -543,10 +613,13 @@ fn read_blocks(
                         .unwrap_or(1);
                     let content = read_inlines(reader, &element, package, document);
                     if !inline_text(&content).trim().is_empty() {
-                        blocks.push(Block::Heading {
-                            level: level.clamp(1, 6),
-                            content,
-                        });
+                        blocks.push((
+                            Block::Heading {
+                                level: level.clamp(1, 6),
+                                content,
+                            },
+                            CaptionRole::None,
+                        ));
                     }
                 }
                 (ns::ODF_TEXT, "p") => {
@@ -560,28 +633,36 @@ fn read_blocks(
                         list_level.get_or_insert(level);
                     }
                     let content = read_inlines(reader, &element, package, document);
-                    if crate::doc::inlines_are_empty(&content) {
-                        continue;
-                    }
-                    // A paragraph whose style descends from a heading style is
-                    // a heading, even though it is not a `<text:h>`.
-                    match package.styles.heading(&style) {
-                        Some(level) => blocks.push(Block::Heading {
-                            level: level.clamp(1, 6),
-                            content,
-                        }),
-                        None if package.styles.is_quote(&style) => blocks.push(Block::Quote {
-                            blocks: vec![Block::Paragraph {
-                                content,
-                                align: package.styles.alignment(&style),
-                                indent: 0.0,
-                            }],
-                        }),
-                        None => blocks.push(Block::Paragraph {
-                            content,
-                            align: package.styles.alignment(&style),
-                            indent: 0.0,
-                        }),
+                    if !crate::doc::inlines_are_empty(&content) {
+                        // A paragraph whose style descends from a heading style is
+                        // a heading, even though it is not a `<text:h>`.
+                        match package.styles.heading(&style) {
+                            Some(level) => blocks.push((
+                                Block::Heading {
+                                    level: level.clamp(1, 6),
+                                    content,
+                                },
+                                CaptionRole::None,
+                            )),
+                            None if package.styles.is_quote(&style) => blocks.push((
+                                Block::Quote {
+                                    blocks: vec![Block::Paragraph {
+                                        content,
+                                        align: package.styles.alignment(&style),
+                                        indent: 0.0,
+                                    }],
+                                },
+                                CaptionRole::None,
+                            )),
+                            None => blocks.push((
+                                Block::Paragraph {
+                                    content,
+                                    align: package.styles.alignment(&style),
+                                    indent: 0.0,
+                                },
+                                package.styles.caption_role(&style),
+                            )),
+                        }
                     }
                 }
                 (ns::ODF_TEXT, "list") => {
@@ -593,13 +674,13 @@ fn read_blocks(
                     let (ordered, items) =
                         read_list(reader, &element, package, document, depth + 1);
                     for (level, item) in items {
-                        crate::formats::append_list_item(&mut blocks, item, level, ordered, 1);
+                        append_list_item_tagged(&mut blocks, item, level, ordered, 1);
                     }
                 }
                 (ns::ODF_TABLE, "table") => {
                     if let Some(table) = read_table(reader, &element, package, document, depth + 1)
                     {
-                        blocks.push(Block::Table(table));
+                        blocks.push((Block::Table(table), CaptionRole::None));
                     }
                 }
                 // A frame at block level may wrap a picture *or* a text box —
@@ -620,7 +701,12 @@ fn read_blocks(
             blocks.extend(deferred);
         }
     }
-    blocks
+    if !package.deferred.is_empty() {
+        let deferred = std::mem::take(&mut package.deferred);
+        blocks.extend(deferred);
+    }
+    package.deferred = outer_deferred;
+    link_captions_tagged(blocks)
 }
 
 /// Read a `<text:list>`, returning its items paired with their nesting levels.
@@ -701,6 +787,7 @@ fn read_table(
     depth: usize,
 ) -> Option<Table> {
     let mut rows: Vec<Row> = Vec::new();
+    let mut caption: Option<String> = None;
     let mut header_rows = 0usize;
     let mut in_header = false;
     let mut nesting = 1usize;
@@ -725,6 +812,12 @@ fn read_table(
             Event::End(name) if name.ends_with("table-header-rows") => in_header = false,
             Event::Start(element) if element.in_ns(ns::ODF_TABLE) => {
                 match element.local.as_str() {
+                    "title" if nesting == 1 && caption.is_none() => {
+                        let text = xml::text_of(reader, &element.qname).trim().to_string();
+                        if !text.is_empty() {
+                            caption = Some(text);
+                        }
+                    }
                     // ODF marks header rows by wrapping them, rather than by
                     // flagging each one.
                     "table-header-rows" => in_header = true,
@@ -753,7 +846,7 @@ fn read_table(
         header_rows = 1;
     }
     let mut table = Table {
-        caption: None,
+        caption,
         header_rows,
         rows,
         column_widths: Vec::new(),
@@ -973,17 +1066,17 @@ fn read_inline_run(
                 // title, which is neither where nor what it is.
                 (ns::ODF_DRAW, "custom-shape") => {
                     let blocks =
-                        read_blocks(reader, &element.qname, package, document, 1, &mut None);
+                        read_blocks_tagged(reader, &element.qname, package, document, 1, &mut None);
                     package.deferred.extend(blocks);
                 }
                 (ns::ODF_DRAW, "frame") => {
-                    for block in read_frame_blocks(reader, &element, package, document) {
+                    for (block, role) in read_frame_blocks(reader, &element, package, document) {
                         match block {
                             Block::Figure {
                                 image,
                                 caption: None,
                             } => into.push(Inline::Image(image)),
-                            other => package.deferred.push(other),
+                            other => package.deferred.push((other, role)),
                         }
                     }
                 }
@@ -1150,7 +1243,7 @@ fn read_page_frames(
     document: &mut SemanticDoc,
     title: &mut Option<String>,
 ) -> Vec<Block> {
-    let mut blocks = Vec::new();
+    let mut blocks: Vec<(Block, CaptionRole)> = Vec::new();
     while let Some(event) = reader.read_event() {
         match event {
             Event::End(name) if name == closer => break,
@@ -1160,7 +1253,7 @@ fn read_page_frames(
             _ => {}
         }
     }
-    blocks
+    link_captions(blocks)
 }
 
 /// Read one frame, taking the title from it if that is the role it plays.
@@ -1173,7 +1266,7 @@ fn read_frame(
     package: &mut Package,
     document: &mut SemanticDoc,
     title: &mut Option<String>,
-) -> Vec<Block> {
+) -> Vec<(Block, CaptionRole)> {
     let class = element.attr_local("class").unwrap_or_default().to_string();
     let content = read_frame_blocks(reader, element, package, document);
 
@@ -1181,7 +1274,7 @@ fn read_frame(
         "title" | "subtitle" if title.is_none() => {
             let text = content
                 .iter()
-                .map(|block| {
+                .map(|(block, _)| {
                     let mut out = String::new();
                     crate::doc::block_text_into(block, &mut out);
                     out
@@ -1208,7 +1301,7 @@ fn read_slide(
     document: &mut SemanticDoc,
 ) -> (Option<String>, Vec<Block>, Vec<Block>) {
     let mut title: Option<String> = None;
-    let mut blocks: Vec<Block> = Vec::new();
+    let mut blocks: Vec<(Block, CaptionRole)> = Vec::new();
     let mut notes: Vec<Block> = Vec::new();
     let mut nesting = 1usize;
 
@@ -1235,7 +1328,7 @@ fn read_slide(
         }
     }
 
-    (title, blocks, notes)
+    (title, link_captions(blocks), notes)
 }
 
 /// Read a slide frame's content: either a text box or a picture.
@@ -1244,8 +1337,8 @@ fn read_frame_blocks(
     start: &Element,
     package: &mut Package,
     document: &mut SemanticDoc,
-) -> Vec<Block> {
-    let mut blocks = Vec::new();
+) -> Vec<(Block, CaptionRole)> {
+    let mut blocks: Vec<(Block, CaptionRole)> = Vec::new();
     let mut images: Vec<ImageRef> = Vec::new();
     // The description may follow the image inside the frame, so alt text is
     // collected across the whole frame and applied at the end.
@@ -1267,7 +1360,7 @@ fn read_frame_blocks(
             }
             Event::Start(element) if element.qname == start.qname => nesting += 1,
             Event::Start(element) if element.is(ns::ODF_DRAW, "text-box") => {
-                blocks.extend(read_blocks(
+                blocks.extend(read_blocks_tagged(
                     reader,
                     &element.qname,
                     package,
@@ -1279,7 +1372,7 @@ fn read_frame_blocks(
             Event::Start(element) if element.is(ns::ODF_TABLE, "table") => {
                 if let Some(table) = read_table(reader, &element, package, document, 1) {
                     has_table = true;
-                    blocks.push(Block::Table(table));
+                    blocks.push((Block::Table(table), CaptionRole::None));
                 }
             }
             Event::Start(element) if element.is(ns::ODF_DRAW, "image") => {
@@ -1322,10 +1415,13 @@ fn read_frame_blocks(
         false => usize::MAX,
     }) {
         image.alt = alt.clone().or_else(|| fallback.clone());
-        blocks.push(Block::Figure {
-            image,
-            caption: None,
-        });
+        blocks.push((
+            Block::Figure {
+                image,
+                caption: None,
+            },
+            CaptionRole::None,
+        ));
     }
 
     blocks

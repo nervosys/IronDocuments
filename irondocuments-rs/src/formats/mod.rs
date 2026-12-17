@@ -254,6 +254,44 @@ pub(crate) fn append_list_item(
     }));
 }
 
+/// Same as [`append_list_item`], for readers carrying per-block [`CaptionRole`] tags.
+pub(crate) fn append_list_item_tagged(
+    blocks: &mut Vec<(crate::doc::Block, CaptionRole)>,
+    item: crate::doc::ListItem,
+    level: u8,
+    ordered: bool,
+    start: u64,
+) {
+    use crate::doc::{Block, List};
+
+    if level > 0
+        && let Some((Block::List(list), _)) = blocks.last_mut()
+        && let Some(parent) = list.items.last_mut()
+    {
+        append_list_item(&mut parent.blocks, item, level - 1, ordered, start);
+        return;
+    }
+
+    if let Some((Block::List(list), _)) = blocks.last_mut()
+        && list.ordered == ordered
+    {
+        list.items.push(item);
+        return;
+    }
+
+    blocks.push((
+        Block::List(List {
+            ordered,
+            start: match ordered {
+                true => start,
+                false => 1,
+            },
+            items: vec![item],
+        }),
+        CaptionRole::None,
+    ));
+}
+
 /// Trim a sheet's empty edges and make it rectangular.
 ///
 /// Every spreadsheet reader produces a ragged grid and has to square it before
@@ -285,6 +323,382 @@ pub(crate) fn hyperlink_target(instruction: &str) -> Option<String> {
         true => None,
         false => Some(target.to_string()),
     }
+}
+
+/// Caption role carried by a paragraph style in WordprocessingML or OpenDocument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CaptionRole {
+    /// Ordinary paragraph (not a caption style).
+    #[default]
+    None,
+    /// Generic `Caption` style that may caption either a figure or a table.
+    Any,
+    /// Figure/illustration caption style (e.g. `Illustration`, `FigureCaption`).
+    Figure,
+    /// Table caption style (e.g. `TableCaption`, or `Table` inheriting from `Caption`).
+    Table,
+}
+
+/// Classify a paragraph style name as a caption role when its own name identifies it.
+///
+/// Generic names such as `Table` or `Text` deliberately return `CaptionRole::None`
+/// here so non-caption styles are never misclassified; callers that walk style
+/// inheritance chains (`basedOn` / `parent-style-name`) pair this with
+/// [`caption_descendant_hint`] once a `Caption` ancestor is confirmed.
+pub(crate) fn caption_style_role(name: &str) -> CaptionRole {
+    let decoded = name.replace("_20_", " ").to_lowercase();
+    let compact: String = decoded.chars().filter(|c| c.is_alphanumeric()).collect();
+    if compact.is_empty() {
+        return CaptionRole::None;
+    }
+
+    if matches!(
+        compact.as_str(),
+        "illustration"
+            | "figure"
+            | "figurecaption"
+            | "imagecaption"
+            | "illustrationcaption"
+            | "chartcaption"
+            | "bildunterschrift"
+            | "abbildungsbeschriftung"
+    ) {
+        return CaptionRole::Figure;
+    }
+
+    if matches!(compact.as_str(), "tablecaption" | "tabellenbeschriftung") {
+        return CaptionRole::Table;
+    }
+
+    if compact.contains("caption")
+        || matches!(
+            compact.as_str(),
+            "beschriftung" | "légende" | "legende" | "didascalia"
+        )
+    {
+        if compact.contains("table") || compact.contains("tabelle") {
+            return CaptionRole::Table;
+        }
+        if compact.contains("figure")
+            || compact.contains("fig")
+            || compact.contains("image")
+            || compact.contains("illustration")
+            || compact.contains("chart")
+            || compact.contains("bild")
+            || compact.contains("abbildung")
+        {
+            return CaptionRole::Figure;
+        }
+        return CaptionRole::Any;
+    }
+
+    CaptionRole::None
+}
+
+/// Narrow a generic inherited `Caption` style using a descendant style's name
+/// (for instance LibreOffice's built-in `Table` or `Drawing` styles, which
+/// inherit from `Caption`). Callers must only apply this after confirming a
+/// `Caption` ancestor.
+pub(crate) fn caption_descendant_hint(name: &str) -> CaptionRole {
+    let decoded = name.replace("_20_", " ").to_lowercase();
+    let compact: String = decoded.chars().filter(|c| c.is_alphanumeric()).collect();
+    match compact.as_str() {
+        "table" | "tabelle" | "tableau" | "tabla" | "tabella" => CaptionRole::Table,
+        "illustration" | "figure" | "drawing" | "image" | "chart" | "graph" | "bild"
+        | "abbildung" | "grafik" => CaptionRole::Figure,
+        _ => CaptionRole::None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CaptionTargetKind {
+    Figure,
+    Table,
+}
+
+/// Plain text of inline content excluding image alt text and footnote markers.
+///
+/// Image alt text (`ImageRef::alt`) must never be mistaken for authored caption
+/// text when checking whether a paragraph carries words of its own.
+fn non_image_inline_text(content: &[crate::doc::Inline]) -> String {
+    use crate::doc::Inline;
+
+    let mut out = String::new();
+    for item in content {
+        match item {
+            Inline::Run(run) => out.push_str(&run.text),
+            Inline::Link { runs, .. } => {
+                for run in runs {
+                    out.push_str(&run.text);
+                }
+            }
+            Inline::Break => out.push(' '),
+            Inline::Image(_) | Inline::FootnoteRef { .. } => {}
+        }
+    }
+    out
+}
+
+/// Extract the single image of a standalone-image paragraph (one `Inline::Image`
+/// and no non-whitespace text or footnote references).
+fn standalone_image(block: &crate::doc::Block) -> Option<&crate::doc::ImageRef> {
+    use crate::doc::{Block, Inline};
+
+    let Block::Paragraph { content, .. } = block else {
+        return None;
+    };
+    if !non_image_inline_text(content).trim().is_empty()
+        || content
+            .iter()
+            .any(|item| matches!(item, Inline::FootnoteRef { .. }))
+    {
+        return None;
+    }
+    let mut images = content.iter().filter_map(|item| match item {
+        Inline::Image(image) => Some(image),
+        _ => None,
+    });
+    let first = images.next()?;
+    match images.next() {
+        None => Some(first),
+        Some(_) => None,
+    }
+}
+
+/// If a `Caption`-styled paragraph holds both one image and caption text
+/// (LibreOffice Writer's native `<draw:text-box><text:p style="Illustration"><draw:frame>...</draw:frame>Figure 1: ...</text:p>`
+/// layout), turn it directly into a captioned `Block::Figure`.
+fn split_inline_captioned_figure(block: &crate::doc::Block) -> Option<crate::doc::Block> {
+    use crate::doc::{Block, Inline};
+
+    let Block::Paragraph { content, .. } = block else {
+        return None;
+    };
+    let mut images = content.iter().filter_map(|item| match item {
+        Inline::Image(image) => Some(image),
+        _ => None,
+    });
+    let image = images.next()?;
+    if images.next().is_some() {
+        return None;
+    }
+    let caption = non_image_inline_text(content).trim().to_string();
+    if caption.is_empty() {
+        return None;
+    }
+    Some(Block::Figure {
+        image: image.clone(),
+        caption: Some(caption),
+    })
+}
+
+fn uncaptioned_target_kind(block: &crate::doc::Block) -> Option<CaptionTargetKind> {
+    use crate::doc::Block;
+
+    match block {
+        Block::Table(table) if table.caption.as_deref().is_none_or(|c| c.trim().is_empty()) => {
+            Some(CaptionTargetKind::Table)
+        }
+        Block::Figure { caption, .. } if caption.as_deref().is_none_or(|c| c.trim().is_empty()) => {
+            Some(CaptionTargetKind::Figure)
+        }
+        other if standalone_image(other).is_some() => Some(CaptionTargetKind::Figure),
+        _ => None,
+    }
+}
+
+fn caption_text_hint(text: &str) -> Option<CaptionTargetKind> {
+    let word: String = text
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_alphabetic())
+        .flat_map(char::to_lowercase)
+        .collect();
+    match word.as_str() {
+        "table" | "tbl" | "tab" | "tabelle" | "tableau" | "tabla" | "tabella" => {
+            Some(CaptionTargetKind::Table)
+        }
+        "figure" | "fig" | "illustration" | "image" | "img" | "chart" | "graph" | "diagram"
+        | "plate" | "map" | "photo" | "abbildung" | "abb" | "bild" | "grafik" | "gráfico"
+        | "grafico" | "figura" | "schéma" | "schema" => Some(CaptionTargetKind::Figure),
+        _ => None,
+    }
+}
+
+fn attach_caption(block: &mut crate::doc::Block, caption_text: String) -> bool {
+    use crate::doc::Block;
+
+    match block {
+        Block::Table(table) if table.caption.as_deref().is_none_or(|c| c.trim().is_empty()) => {
+            table.caption = Some(caption_text);
+            true
+        }
+        Block::Figure { caption, .. } if caption.as_deref().is_none_or(|c| c.trim().is_empty()) => {
+            *caption = Some(caption_text);
+            true
+        }
+        other => {
+            let Some(image) = standalone_image(other).cloned() else {
+                return false;
+            };
+            *other = Block::Figure {
+                image,
+                caption: Some(caption_text),
+            };
+            true
+        }
+    }
+}
+
+fn duplicates_existing_table_caption(block: &crate::doc::Block, caption_text: &str) -> bool {
+    matches!(
+        block,
+        crate::doc::Block::Table(table)
+            if table
+                .caption
+                .as_deref()
+                .is_some_and(|existing| existing.trim() == caption_text)
+    )
+}
+
+/// Link `Caption`-styled paragraphs to adjacent uncaptioned figures and tables,
+/// preserving remaining caption tags on any unconsumed orphan caption paragraphs
+/// (so callers such as text-box or slide-frame readers can link across frame
+/// boundaries).
+pub(crate) fn link_captions_tagged(
+    items: Vec<(crate::doc::Block, CaptionRole)>,
+) -> Vec<(crate::doc::Block, CaptionRole)> {
+    use crate::doc::Block;
+
+    // Step 1: fold self-contained caption paragraphs that carry both a picture
+    // and caption text into `Block::Figure`, and strip mistaken caption tags
+    // from image-only paragraphs so they remain figure targets.
+    let normalized: Vec<(Block, CaptionRole)> = items
+        .into_iter()
+        .map(|(block, role)| {
+            if role != CaptionRole::None {
+                if let Some(figure) = split_inline_captioned_figure(&block) {
+                    return (figure, CaptionRole::None);
+                }
+                if standalone_image(&block).is_some() {
+                    return (block, CaptionRole::None);
+                }
+            }
+            (block, role)
+        })
+        .collect();
+
+    // Step 2: attach adjacent caption paragraphs to preceding or following
+    // uncaptioned figures and tables, never dropping unlinked caption text.
+    let mut out: Vec<(Block, CaptionRole)> = Vec::with_capacity(normalized.len());
+    let mut iter = normalized.into_iter().peekable();
+
+    while let Some((block, role)) = iter.next() {
+        if role == CaptionRole::None {
+            out.push((block, role));
+            continue;
+        }
+
+        let caption_text = match &block {
+            Block::Paragraph { content, .. } => {
+                let text = non_image_inline_text(content).trim().to_string();
+                if text.is_empty() {
+                    out.push((block, CaptionRole::None));
+                    continue;
+                }
+                text
+            }
+            _ => {
+                out.push((block, CaptionRole::None));
+                continue;
+            }
+        };
+
+        let prev_target = out.last().and_then(|(b, _)| uncaptioned_target_kind(b));
+        let next_target = iter.peek().and_then(|(b, _)| uncaptioned_target_kind(b));
+
+        // If a table already supplied the exact same caption (e.g. via
+        // `<w:tblCaption>`), avoid emitting a duplicate caption paragraph.
+        if prev_target.is_none()
+            && next_target.is_none()
+            && (out
+                .last()
+                .is_some_and(|(b, _)| duplicates_existing_table_caption(b, &caption_text))
+                || iter
+                    .peek()
+                    .is_some_and(|(b, _)| duplicates_existing_table_caption(b, &caption_text)))
+        {
+            continue;
+        }
+
+        enum Attach {
+            Prev,
+            Next,
+            Keep,
+        }
+
+        let decision = match (prev_target, next_target) {
+            (None, None) => Attach::Keep,
+            (Some(_), None) => Attach::Prev,
+            (None, Some(_)) => Attach::Next,
+            (Some(prev_kind), Some(next_kind)) => {
+                let style_hint = match role {
+                    CaptionRole::Figure => Some(CaptionTargetKind::Figure),
+                    CaptionRole::Table => Some(CaptionTargetKind::Table),
+                    CaptionRole::Any | CaptionRole::None => None,
+                };
+                let hint = style_hint.or_else(|| caption_text_hint(&caption_text));
+                if hint == Some(prev_kind) && hint != Some(next_kind) {
+                    Attach::Prev
+                } else if hint == Some(next_kind) && hint != Some(prev_kind) {
+                    Attach::Next
+                } else {
+                    match (prev_kind, next_kind) {
+                        // Figures conventionally take captions below; tables above.
+                        (CaptionTargetKind::Table, CaptionTargetKind::Table) => Attach::Next,
+                        _ => Attach::Prev,
+                    }
+                }
+            }
+        };
+
+        match decision {
+            Attach::Prev => {
+                if let Some((prev_block, prev_role)) = out.last_mut()
+                    && attach_caption(prev_block, caption_text)
+                {
+                    *prev_role = CaptionRole::None;
+                } else {
+                    out.push((block, role));
+                }
+            }
+            Attach::Next => {
+                if let Some((mut next_block, _)) = iter.next() {
+                    if attach_caption(&mut next_block, caption_text) {
+                        out.push((next_block, CaptionRole::None));
+                    } else {
+                        out.push((block, role));
+                        out.push((next_block, CaptionRole::None));
+                    }
+                } else {
+                    out.push((block, role));
+                }
+            }
+            Attach::Keep => out.push((block, role)),
+        }
+    }
+
+    out
+}
+
+/// Link `Caption`-styled paragraphs to adjacent uncaptioned figures and tables.
+pub(crate) fn link_captions(
+    items: Vec<(crate::doc::Block, CaptionRole)>,
+) -> Vec<crate::doc::Block> {
+    link_captions_tagged(items)
+        .into_iter()
+        .map(|(block, _)| block)
+        .collect()
 }
 
 #[cfg(test)]

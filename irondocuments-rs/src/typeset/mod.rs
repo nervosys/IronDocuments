@@ -490,6 +490,30 @@ impl<'a> Flow<'a> {
             }
             Block::Table(table) => {
                 if let Some(laid_out) = self.table(table, indent) {
+                    if let Some(caption) = table
+                        .caption
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|caption| !caption.is_empty())
+                    {
+                        let content = vec![Inline::Run(Run::styled(
+                            caption,
+                            TextStyle {
+                                bold: true,
+                                ..TextStyle::default()
+                            },
+                        ))];
+                        self.paragraph(
+                            &content,
+                            ParagraphStyle {
+                                size: BODY_SIZE - 0.5,
+                                ..ParagraphStyle::body()
+                            },
+                            indent,
+                            None,
+                        );
+                        self.gap(BODY_SIZE * 0.2);
+                    }
                     self.items.push(Item::Table(laid_out));
                     self.gap(BODY_SIZE * 0.5);
                 }

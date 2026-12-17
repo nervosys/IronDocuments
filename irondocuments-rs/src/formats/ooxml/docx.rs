@@ -25,9 +25,13 @@ use crate::PdfError;
 use crate::container::zip::ZipArchive;
 use crate::doc::{
     Align, Block, Cell, ImageRef, Inline, ListItem, Row, Run, SemanticDoc, Table, TextStyle,
-    image_media_type, inline_text,
+    image_media_type,
 };
 use crate::formats::ooxml::{Package, Rels, attr_i64, emu_to_points, is_on, resolve_path};
+use crate::formats::{
+    CaptionRole, append_list_item_tagged, caption_descendant_hint, caption_style_role,
+    link_captions, link_captions_tagged,
+};
 use crate::xml::{Element, Event, Reader, ns};
 
 /// Twips (1/20 point) per point, for indent measurements.
@@ -91,7 +95,7 @@ struct DocxReader<'a> {
     /// emitted after it. A text box is anchored inside a paragraph but is not
     /// part of the sentence, so its content cannot go inline and must not be
     /// lost.
-    deferred: Vec<Block>,
+    deferred: Vec<(Block, CaptionRole)>,
 }
 
 /// A note's identity: its number, and which of the two lists it is in.
@@ -137,7 +141,11 @@ impl DocxReader<'_> {
                 let Some(id) = attr_i64(&element, "id") else {
                     continue;
                 };
-                let blocks = self.read_nested_blocks(&mut reader, &element);
+                let blocks: Vec<Block> = self
+                    .read_nested_blocks(&mut reader, &element)
+                    .into_iter()
+                    .map(|(block, _)| block)
+                    .collect();
                 if !blocks.is_empty() {
                     self.notes.insert(NoteId { endnote, id }, blocks);
                 }
@@ -163,9 +171,14 @@ impl DocxReader<'_> {
     /// Read the blocks inside one element: paragraphs and tables like any others.
     ///
     /// Used for a note's body and for a text box's, which are the same shape.
-    fn read_nested_blocks(&mut self, reader: &mut Reader, start: &Element) -> Vec<Block> {
-        let mut blocks: Vec<Block> = Vec::new();
+    fn read_nested_blocks(
+        &mut self,
+        reader: &mut Reader,
+        start: &Element,
+    ) -> Vec<(Block, CaptionRole)> {
+        let mut blocks: Vec<(Block, CaptionRole)> = Vec::new();
         let mut depth = 1usize;
+        let outer_deferred = std::mem::take(&mut self.deferred);
 
         while let Some(event) = reader.read_event() {
             match event {
@@ -185,7 +198,7 @@ impl DocxReader<'_> {
                     }
                     "tbl" => {
                         if let Some(table) = self.read_table(reader, &element) {
-                            blocks.push(Block::Table(table));
+                            blocks.push((Block::Table(table), CaptionRole::None));
                         }
                     }
                     _ => {}
@@ -194,7 +207,9 @@ impl DocxReader<'_> {
             }
             self.drain_deferred(&mut blocks);
         }
-        blocks
+        self.drain_deferred(&mut blocks);
+        self.deferred = outer_deferred;
+        link_captions_tagged(blocks)
     }
 
     /// Add a note to the document's list the first time it is referenced.
@@ -218,7 +233,7 @@ impl DocxReader<'_> {
     /// Read `<w:body>` into blocks.
     fn read_body(&mut self, xml: &[u8]) -> Vec<Block> {
         let mut reader = Reader::new(xml);
-        let mut blocks: Vec<Block> = Vec::new();
+        let mut blocks: Vec<(Block, CaptionRole)> = Vec::new();
 
         while let Some(event) = reader.read_event() {
             let Event::Start(element) = event else {
@@ -238,21 +253,22 @@ impl DocxReader<'_> {
                 }
                 "tbl" => {
                     if let Some(table) = self.read_table(&mut reader, &element) {
-                        blocks.push(Block::Table(table));
+                        blocks.push((Block::Table(table), CaptionRole::None));
                     }
                 }
                 _ => {}
             }
             self.drain_deferred(&mut blocks);
         }
-        blocks
+        self.drain_deferred(&mut blocks);
+        link_captions(blocks)
     }
 
     /// Emit what a drawing produced, after the paragraph that anchored it.
     ///
     /// A text box is a box beside the text rather than a word in it, so
     /// splicing it into the sentence would read as part of it.
-    fn drain_deferred(&mut self, blocks: &mut Vec<Block>) {
+    fn drain_deferred(&mut self, blocks: &mut Vec<(Block, CaptionRole)>) {
         if !self.deferred.is_empty() {
             let deferred = std::mem::take(&mut self.deferred);
             blocks.extend(deferred);
@@ -347,6 +363,7 @@ impl DocxReader<'_> {
                         properties.style_id = id.to_string();
                         properties.heading = self.styles.heading_level(id);
                         properties.quote = self.styles.is_quote(id);
+                        properties.caption = self.styles.caption_role(id);
                         // Only where the paragraph has not said so itself. In a
                         // well-formed `<w:pPr>` the style comes first, so this
                         // is the inherited value and an inline `<w:numPr>`
@@ -610,6 +627,7 @@ impl DocxReader<'_> {
     fn read_table(&mut self, reader: &mut Reader, start: &Element) -> Option<Table> {
         let mut rows: Vec<Row> = Vec::new();
         let mut column_widths: Vec<f64> = Vec::new();
+        let mut caption: Option<String> = None;
         let mut header_rows = 0usize;
         let mut depth = 1usize;
         // Saved and restored so a table nested in a cell does not take the
@@ -628,6 +646,15 @@ impl DocxReader<'_> {
                 Event::Start(element) if element.in_ns(ns::W) => match element.local.as_str() {
                     "tblStyle" => {
                         self.table_style = element.attr_local("val").map(str::to_string);
+                    }
+                    "tblCaption" => {
+                        if depth == 1 && caption.is_none() {
+                            caption = element
+                                .attr_local("val")
+                                .map(str::trim)
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_string);
+                        }
                     }
                     "gridCol" => {
                         if let Some(width) = attr_i64(&element, "w") {
@@ -656,7 +683,7 @@ impl DocxReader<'_> {
             return None;
         }
         Some(Table {
-            caption: None,
+            caption,
             header_rows,
             rows,
             column_widths,
@@ -710,12 +737,13 @@ impl DocxReader<'_> {
         start: &Element,
         row_position: &CellPosition,
     ) -> Option<Cell> {
-        let mut blocks: Vec<Block> = Vec::new();
+        let mut blocks: Vec<(Block, CaptionRole)> = Vec::new();
         let mut col_span = 1usize;
         let mut vertical_merge: Option<bool> = None;
         let mut position = row_position.clone();
         let mut depth = 1usize;
         let outer_cell_style = self.cell_style.clone();
+        let outer_deferred = std::mem::take(&mut self.deferred);
         // Set before any content is read, so a cell that states no position of
         // its own still inherits its row's rather than the last cell's.
         self.cell_style = self.inherited_cell_style(&position);
@@ -759,21 +787,27 @@ impl DocxReader<'_> {
                     }
                     "tbl" => {
                         if let Some(table) = self.read_table(reader, &element) {
-                            blocks.push(Block::Table(table));
+                            blocks.push((Block::Table(table), CaptionRole::None));
                         }
                     }
                     _ => {}
                 },
                 _ => {}
             }
+            self.drain_deferred(&mut blocks);
         }
+
+        self.drain_deferred(&mut blocks);
+        self.deferred = outer_deferred;
+        self.cell_style = outer_cell_style;
+
+        let blocks = link_captions(blocks);
 
         // A continuation cell carries no content of its own.
         if vertical_merge == Some(false) && blocks.iter().all(Block::is_empty) {
             return None;
         }
 
-        self.cell_style = outer_cell_style;
         Some(Cell {
             blocks,
             col_span,
@@ -857,6 +891,7 @@ struct ParagraphProperties {
     align: Align,
     indent: f64,
     quote: bool,
+    caption: CaptionRole,
     page_break: bool,
     /// `<w:shd>` on the paragraph: what its runs are painted on, unless a run
     /// states its own.
@@ -872,24 +907,27 @@ struct NumberingRef {
 }
 
 /// Turn a paragraph into a block and file it, merging consecutive list items.
-fn push_paragraph(blocks: &mut Vec<Block>, paragraph: Paragraph) {
+fn push_paragraph(blocks: &mut Vec<(Block, CaptionRole)>, paragraph: Paragraph) {
     let Paragraph {
         content,
         properties,
     } = paragraph;
 
     if properties.page_break {
-        blocks.push(Block::PageBreak);
-        if inline_text(&content).trim().is_empty() {
+        blocks.push((Block::PageBreak, CaptionRole::None));
+        if crate::doc::inlines_are_empty(&content) {
             return;
         }
     }
 
     if let Some(level) = properties.heading {
-        blocks.push(Block::Heading {
-            level: level.clamp(1, 6),
-            content,
-        });
+        blocks.push((
+            Block::Heading {
+                level: level.clamp(1, 6),
+                content,
+            },
+            CaptionRole::None,
+        ));
         return;
     }
 
@@ -900,14 +938,17 @@ fn push_paragraph(blocks: &mut Vec<Block>, paragraph: Paragraph) {
     };
 
     if properties.quote {
-        blocks.push(Block::Quote {
-            blocks: vec![block],
-        });
+        blocks.push((
+            Block::Quote {
+                blocks: vec![block],
+            },
+            CaptionRole::None,
+        ));
         return;
     }
 
     let Some(reference) = properties.numbering else {
-        blocks.push(block);
+        blocks.push((block, properties.caption));
         return;
     };
 
@@ -917,7 +958,7 @@ fn push_paragraph(blocks: &mut Vec<Block>, paragraph: Paragraph) {
         blocks: vec![block],
         checked: None,
     };
-    crate::formats::append_list_item(blocks, item, reference.level, reference.ordered, 1);
+    append_list_item_tagged(blocks, item, reference.level, reference.ordered, 1);
 }
 
 /// Which of a table style's conditional formats apply to one cell.
@@ -990,6 +1031,8 @@ struct Styles {
     headings: HashMap<String, u8>,
     quotes: Vec<String>,
     code: Vec<String>,
+    /// Paragraph style id → caption role when classified from `styles.xml`.
+    captions: HashMap<String, CaptionRole>,
     /// Style id → the numbering the *style* declares, for producers that put it
     /// there rather than on the paragraph. Word does: a "List Bullet"
     /// paragraph carries `<w:pStyle w:val="ListBullet"/>` and nothing else,
@@ -1017,6 +1060,7 @@ impl Styles {
 
         let mut reader = Reader::new(&bytes);
         let mut current: Option<String> = None;
+        let mut is_paragraph_style = false;
         let mut conditional: Option<String> = None;
         while let Some(event) = reader.read_event() {
             let Event::Start(element) = event else {
@@ -1028,6 +1072,8 @@ impl Styles {
             match element.local.as_str() {
                 "style" => {
                     current = element.attr_local("styleId").map(str::to_string);
+                    is_paragraph_style =
+                        matches!(element.attr_local("type"), None | Some("paragraph"));
                     conditional = None;
                 }
                 // Everything after this within the style belongs to one
@@ -1079,7 +1125,7 @@ impl Styles {
                 // is localised by some producers ("berschrift1" in German Word).
                 "name" => {
                     if let (Some(id), Some(name)) = (&current, element.attr_local("val")) {
-                        styles.classify(id, name);
+                        styles.classify(id, name, is_paragraph_style);
                     }
                 }
                 _ => {}
@@ -1089,7 +1135,7 @@ impl Styles {
         styles
     }
 
-    fn classify(&mut self, id: &str, name: &str) {
+    fn classify(&mut self, id: &str, name: &str, is_paragraph_style: bool) {
         let lower = name.to_ascii_lowercase();
         let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
 
@@ -1118,6 +1164,13 @@ impl Styles {
         }
         if compact.contains("code") || compact.contains("htmlcode") {
             self.code.push(id.to_string());
+            return;
+        }
+        if is_paragraph_style {
+            let role = caption_style_role(name);
+            if role != CaptionRole::None {
+                self.captions.insert(id.to_string(), role);
+            }
         }
     }
 
@@ -1226,6 +1279,35 @@ impl Styles {
     fn is_code(&self, id: &str) -> bool {
         self.code.iter().any(|s| s == id)
             || matches!(id.to_ascii_lowercase().as_str(), "code" | "htmlcode")
+    }
+
+    /// Whether a paragraph style is a caption style, following `basedOn`.
+    fn caption_role(&self, id: &str) -> CaptionRole {
+        let mut at = id;
+        let mut descendant_hint = CaptionRole::None;
+        // A cap rather than a visited set: a cycle is malformed input.
+        for _ in 0..8 {
+            let resolved = self
+                .captions
+                .get(at)
+                .copied()
+                .filter(|role| *role != CaptionRole::None)
+                .unwrap_or_else(|| caption_style_role(at));
+            if resolved != CaptionRole::None {
+                return match (resolved, descendant_hint) {
+                    (CaptionRole::Any, specific) if specific != CaptionRole::None => specific,
+                    (role, _) => role,
+                };
+            }
+            if descendant_hint == CaptionRole::None {
+                descendant_hint = caption_descendant_hint(at);
+            }
+            match self.based_on.get(at) {
+                Some(parent) => at = parent,
+                None => break,
+            }
+        }
+        CaptionRole::None
     }
 }
 

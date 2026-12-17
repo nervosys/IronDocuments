@@ -103,6 +103,10 @@ fn docx_read_edit_write_reopen_preserves_edits_and_table_caption() {
     let mut doc = SemanticDoc::new();
     doc.title = Some("Q4 Operating Review".into());
     doc.author = Some("Nervosys".into());
+    let mut fig_img = doc.add_asset("image/png", sample_png());
+    fig_img.alt = Some("Operating chart".into());
+    fig_img.width = Some(160.0);
+    fig_img.height = Some(100.0);
     doc.push(Block::heading(1, "Operating Summary"));
     doc.push(Block::paragraph("Initial executive summary paragraph."));
     doc.push(Block::List(List {
@@ -132,6 +136,13 @@ fn docx_read_edit_write_reopen_preserves_edits_and_table_caption() {
             },
         ],
     }));
+    doc.push(Block::Quote {
+        blocks: vec![Block::paragraph("Formats are adapters, never truth.")],
+    });
+    doc.push(Block::Figure {
+        image: fig_img,
+        caption: Some("Figure 1: Revenue trend".into()),
+    });
 
     let initial = writer::docx(&doc).expect("initial DOCX write");
     let mut editor = Editor::open(&initial, Some("review.docx")).expect("open DOCX in Editor");
@@ -180,12 +191,17 @@ fn docx_read_edit_write_reopen_preserves_edits_and_table_caption() {
     let sem = reopened.semantic_view();
     assert_eq!(sem.title.as_deref(), Some("Q4 Operating Review"));
     assert_eq!(sem.author.as_deref(), Some("Nervosys"));
+    assert_eq!(sem.assets.len(), 1);
     let text = reopened.extract_text();
     assert!(
         text.contains("Revised executive summary after audit."),
         "{text}"
     );
     assert!(text.contains("$7.4M"), "{text}");
+    assert!(
+        text.contains("Formats are adapters, never truth."),
+        "{text}"
+    );
     assert!(!text.contains("Initial executive summary"), "{text}");
     assert!(
         sem.sections[0].blocks.iter().any(|b| matches!(
@@ -193,6 +209,16 @@ fn docx_read_edit_write_reopen_preserves_edits_and_table_caption() {
             Block::Table(t) if t.caption.as_deref() == Some("Revenue Breakdown")
         )),
         "table caption must survive DOCX read -> edit -> write -> reopen: {:?}",
+        sem.sections[0].blocks
+    );
+    assert!(
+        sem.sections[0].blocks.iter().any(|b| matches!(
+            b,
+            Block::Figure { image, caption: Some(cap) }
+                if cap == "Figure 1: Revenue trend"
+                    && image.alt.as_deref() == Some("Operating chart")
+        )),
+        "figure caption and alt text must survive DOCX read -> edit -> write -> reopen: {:?}",
         sem.sections[0].blocks
     );
 }
@@ -441,70 +467,58 @@ fn pptx_and_odp_read_edit_write_reopen_preserve_slides_notes_and_captions() {
         margin_top: 28.0,
         margin_bottom: 28.0,
     };
-    let make_deck = |include_table: bool| {
-        let mut slide2_blocks = Vec::new();
-        if include_table {
-            slide2_blocks.push(Block::Table(Table {
-                caption: Some("Release Milestones".into()),
-                header_rows: 1,
-                column_widths: Vec::new(),
-                rows: vec![
-                    Row {
-                        cells: vec![TableCell::text("Stage"), TableCell::text("Status")],
-                    },
-                    Row {
-                        cells: vec![TableCell::text("Stage 4d"), TableCell::text("Green")],
+    let deck = SemanticDoc {
+        title: Some("Launch Strategy".into()),
+        sections: vec![
+            Section {
+                kind: SectionKind::Slide,
+                title: Some("Original Slide Title".into()),
+                page_size: Some(slide_size),
+                blocks: vec![Block::paragraph("Deterministic document runtime.")],
+                notes: vec![Block::paragraph("Original speaker note.")],
+            },
+            Section {
+                kind: SectionKind::Slide,
+                title: Some("Architecture Visual".into()),
+                page_size: Some(slide_size),
+                blocks: vec![
+                    Block::Table(Table {
+                        caption: Some("Release Milestones".into()),
+                        header_rows: 1,
+                        column_widths: Vec::new(),
+                        rows: vec![
+                            Row {
+                                cells: vec![TableCell::text("Stage"), TableCell::text("Status")],
+                            },
+                            Row {
+                                cells: vec![TableCell::text("Stage 4d"), TableCell::text("Green")],
+                            },
+                        ],
+                    }),
+                    Block::Figure {
+                        image: ImageRef {
+                            asset_id: "diagram".into(),
+                            alt: Some("System diagram".into()),
+                            width: Some(240.0),
+                            height: Some(140.0),
+                        },
+                        caption: Some("Figure 1: Shared Rust core".into()),
                     },
                 ],
-            }));
-        } else {
-            slide2_blocks.push(Block::paragraph("Stage 4d release status: Green."));
-        }
-        slide2_blocks.push(Block::Figure {
-            image: ImageRef {
-                asset_id: "diagram".into(),
-                alt: Some("System diagram".into()),
-                width: Some(240.0),
-                height: Some(140.0),
+                notes: vec![Block::paragraph("Second slide note.")],
             },
-            caption: include_table.then(|| "Figure 1: Shared Rust core".into()),
-        });
-        SemanticDoc {
-            title: Some("Launch Strategy".into()),
-            sections: vec![
-                Section {
-                    kind: SectionKind::Slide,
-                    title: Some("Original Slide Title".into()),
-                    page_size: Some(slide_size),
-                    blocks: vec![Block::paragraph("Deterministic document runtime.")],
-                    notes: vec![Block::paragraph("Original speaker note.")],
-                },
-                Section {
-                    kind: SectionKind::Slide,
-                    title: Some("Architecture Visual".into()),
-                    page_size: Some(slide_size),
-                    blocks: slide2_blocks,
-                    notes: vec![Block::paragraph("Second slide note.")],
-                },
-            ],
-            assets: vec![Asset {
-                id: "diagram".into(),
-                media_type: "image/png".into(),
-                bytes: sample_png(),
-                width: 2,
-                height: 2,
-            }],
-            ..SemanticDoc::default()
-        }
+        ],
+        assets: vec![Asset {
+            id: "diagram".into(),
+            media_type: "image/png".into(),
+            bytes: sample_png(),
+            width: 2,
+            height: 2,
+        }],
+        ..SemanticDoc::default()
     };
 
-    // PPTX preview honestly flags slide tables as unsupported before writing.
-    let odp_deck = make_deck(true);
-    let pptx_table_preview = writer::preview_export(Some(&odp_deck), None, false, "pptx", None);
-    assert!(!pptx_table_preview.deliverable);
-
     for (fmt_name, format) in [("pptx", Format::Pptx), ("odp", Format::Odp)] {
-        let deck = make_deck(format == Format::Odp);
         let initial = match format {
             Format::Pptx => writer::pptx(&deck).expect("initial PPTX"),
             Format::Odp => writer::odp(&deck).expect("initial ODP"),
@@ -569,25 +583,23 @@ fn pptx_and_odp_read_edit_write_reopen_preserve_slides_notes_and_captions() {
         assert!(text.contains("Updated speaker note for Q4."), "{text}");
         assert!(text.contains("Stage 4d"), "{text}");
 
-        if format == Format::Odp {
-            let slide2 = &sem.sections[1].blocks;
-            assert!(
-                slide2.iter().any(|b| matches!(
-                    b,
-                    Block::Table(t) if t.caption.as_deref() == Some("Release Milestones")
-                )),
-                "ODP table caption must survive read -> edit -> write -> reopen: {slide2:?}"
-            );
-            assert!(
-                slide2.iter().any(|b| matches!(
-                    b,
-                    Block::Figure { image, caption: Some(c) }
-                        if c == "Figure 1: Shared Rust core"
-                            && image.alt.as_deref() == Some("System diagram")
-                )),
-                "ODP figure caption must survive read -> edit -> write -> reopen: {slide2:?}"
-            );
-        }
+        let slide2 = &sem.sections[1].blocks;
+        assert!(
+            slide2.iter().any(|b| matches!(
+                b,
+                Block::Table(t) if t.caption.as_deref() == Some("Release Milestones")
+            )),
+            "{fmt_name} table caption must survive read -> edit -> write -> reopen: {slide2:?}"
+        );
+        assert!(
+            slide2.iter().any(|b| matches!(
+                b,
+                Block::Figure { image, caption: Some(c) }
+                    if c == "Figure 1: Shared Rust core"
+                        && image.alt.as_deref() == Some("System diagram")
+            )),
+            "{fmt_name} figure caption must survive read -> edit -> write -> reopen: {slide2:?}"
+        );
     }
 }
 

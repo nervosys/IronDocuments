@@ -1,7 +1,9 @@
 //! PPTX export: what the crate's own PPTX reader gets back, where frames land in
 //! the parts, and what is refused.
 
-use irondocuments::doc::{Block, Frame, PageSize, Section, SectionKind, SemanticDoc, to_markdown};
+use irondocuments::doc::{
+    Block, Cell, Frame, PageSize, Row, Section, SectionKind, SemanticDoc, Table, to_markdown,
+};
 use irondocuments::document::Document;
 use irondocuments::writer;
 
@@ -134,6 +136,83 @@ fn a_framed_picture_is_stored_once_and_reads_back() {
         .filter(|b| matches!(b, Block::Figure { .. }))
         .count();
     assert_eq!(figures, 2);
+}
+
+#[test]
+fn slide_tables_spans_and_captions_round_trip() {
+    let mut document = deck(Vec::new());
+    let png: Vec<u8> = vec![
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240,
+        31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let mut image = document.add_asset("image/png", png);
+    image.alt = Some("Architecture overview".into());
+    image.width = Some(200.0);
+    image.height = Some(120.0);
+
+    let table = Table {
+        caption: Some("Table 1: Quarterly KPIs".into()),
+        header_rows: 1,
+        column_widths: vec![180.0, 120.0],
+        rows: vec![
+            Row {
+                cells: vec![Cell::text("Region"), Cell::text("ARR")],
+            },
+            Row {
+                cells: vec![Cell::text("NA"), Cell::text("$6.8M")],
+            },
+            Row {
+                cells: vec![Cell {
+                    blocks: vec![Block::paragraph("Total: $6.8M")],
+                    col_span: 2,
+                    row_span: 1,
+                }],
+            },
+        ],
+    };
+
+    document.sections = vec![slide(
+        "Metrics & Diagram",
+        vec![
+            Block::Table(table),
+            Block::Figure {
+                image,
+                caption: Some("Figure 1: Shared core".into()),
+            },
+        ],
+        "Walk through KPI table and figure.",
+    )];
+
+    let bytes = writer::pptx(&document).unwrap();
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<p:graphicFrame>"), "{xml}");
+    assert!(xml.contains("gridSpan=\"2\""), "{xml}");
+    assert!(xml.contains("hMerge=\"1\""), "{xml}");
+
+    let back = Document::open(&bytes).unwrap().semantic_view().into_owned();
+    let blocks = &back.sections[0].blocks;
+    assert!(
+        blocks.iter().any(|b| matches!(
+            b,
+            Block::Table(t)
+                if t.caption.as_deref() == Some("Table 1: Quarterly KPIs")
+                    && t.header_rows == 1
+                    && t.rows.len() == 3
+                    && t.rows[2].cells.len() == 1
+                    && t.rows[2].cells[0].col_span == 2
+        )),
+        "PPTX table with caption and col_span must round-trip: {blocks:?}"
+    );
+    assert!(
+        blocks.iter().any(|b| matches!(
+            b,
+            Block::Figure { image, caption: Some(cap) }
+                if cap == "Figure 1: Shared core"
+                    && image.alt.as_deref() == Some("Architecture overview")
+        )),
+        "PPTX figure with caption and alt text must round-trip: {blocks:?}"
+    );
 }
 
 #[test]

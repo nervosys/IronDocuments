@@ -32,6 +32,7 @@ use crate::doc::{
     SemanticDoc, Table, TextStyle, image_media_type, inline_text,
 };
 use crate::formats::ooxml::{Package, Rels, attr_i64, emu_to_points, rel_id};
+use crate::formats::{CaptionRole, caption_style_role, link_captions};
 use crate::xml::{Element, Event, Reader, ns};
 
 /// Cap on slides read, bounding a corrupt slide list.
@@ -290,7 +291,7 @@ impl SlideReader<'_> {
     fn read_slide(&mut self, xml: &[u8], notes: bool) -> (Option<String>, Vec<Block>) {
         let mut reader = Reader::new(xml);
         let mut title: Option<String> = None;
-        let mut blocks: Vec<Block> = Vec::new();
+        let mut blocks: Vec<(Block, CaptionRole)> = Vec::new();
         // A slide dropped from the show is still in the file, and everything on
         // it is still extractable. `<p:sld show="0">` is PowerPoint saying so.
         let mut slide_hidden = false;
@@ -332,27 +333,42 @@ impl SlideReader<'_> {
                             continue;
                         }
                     }
-                    blocks.extend(shape.blocks);
+                    let caption_role = if !shape.is_hidden && shape.blocks.len() == 1 {
+                        shape.caption
+                    } else {
+                        CaptionRole::None
+                    };
+                    for block in shape.blocks {
+                        let role = match &block {
+                            Block::Paragraph { .. } => caption_role,
+                            _ => CaptionRole::None,
+                        };
+                        blocks.push((block, role));
+                    }
                 }
                 // A table lives inside a `<p:graphicFrame>` rather than a
                 // shape, so a walk that knows only `<p:sp>` and `<p:pic>` drops
                 // it silently -- a slide of figures came back empty.
                 (ns::P, "graphicFrame") => {
                     if let Some(table) = self.read_graphic_frame(&mut reader, &element) {
-                        blocks.push(Block::Table(table));
+                        blocks.push((Block::Table(table), CaptionRole::None));
                     }
                 }
                 (ns::P, "pic") => {
                     if let Some(image) = self.read_picture(&mut reader, &element) {
-                        blocks.push(Block::Figure {
-                            image,
-                            caption: None,
-                        });
+                        blocks.push((
+                            Block::Figure {
+                                image,
+                                caption: None,
+                            },
+                            CaptionRole::None,
+                        ));
                     }
                 }
                 _ => {}
             }
         }
+        let mut blocks = link_captions(blocks);
         if slide_hidden {
             crate::doc::mark_hidden(&mut blocks);
         }
@@ -378,6 +394,9 @@ impl SlideReader<'_> {
                     // its text is as extractable as any other.
                     (ns::P, "cNvPr") => {
                         shape.is_hidden = element.attr_local("hidden").is_some_and(truthy);
+                        if let Some(name) = element.attr_local("name") {
+                            shape.caption = caption_style_role(name);
+                        }
                     }
                     // `<p:ph>` identifies what role this shape plays.
                     (ns::P, "ph") => match element.attr_local("type") {
@@ -470,7 +489,11 @@ impl SlideReader<'_> {
 
         // Widths that do not describe this table are worse than none: the
         // typesetter would lay out columns that are not there.
-        let columns = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
+        let columns = rows
+            .iter()
+            .map(|row| row.cells.iter().map(|cell| cell.col_span).sum::<usize>())
+            .max()
+            .unwrap_or(0);
         if widths.len() != columns {
             widths.clear();
         }
@@ -505,7 +528,9 @@ impl SlideReader<'_> {
                 }
                 Event::Start(element) if element.qname == start.qname => depth += 1,
                 Event::Start(element) if element.is(ns::A, "tc") => {
-                    cells.push(self.read_table_cell(reader, &element));
+                    if let Some(cell) = self.read_table_cell(reader, &element) {
+                        cells.push(cell);
+                    }
                 }
                 _ => {}
             }
@@ -514,9 +539,13 @@ impl SlideReader<'_> {
     }
 
     /// Read one `<a:tc>`: the same paragraphs a shape holds, without bullets.
-    fn read_table_cell(&mut self, reader: &mut Reader, start: &Element) -> Cell {
+    fn read_table_cell(&mut self, reader: &mut Reader, start: &Element) -> Option<Cell> {
         let mut blocks: Vec<Block> = Vec::new();
         let mut depth = 1usize;
+        let is_covered = start.attr_local("hMerge").is_some_and(truthy)
+            || start.attr_local("vMerge").is_some_and(truthy);
+        let col_span = attr_i64(start, "gridSpan").unwrap_or(1).clamp(1, 1000) as usize;
+        let row_span = attr_i64(start, "rowSpan").unwrap_or(1).clamp(1, 1000) as usize;
 
         while let Some(event) = reader.read_event() {
             match event {
@@ -538,10 +567,14 @@ impl SlideReader<'_> {
                 _ => {}
             }
         }
-        Cell {
-            blocks,
-            ..Cell::default()
+        if is_covered && blocks.iter().all(Block::is_empty) {
+            return None;
         }
+        Some(Cell {
+            blocks,
+            col_span,
+            row_span,
+        })
     }
 
     /// Read one DrawingML `<a:p>` paragraph.
@@ -714,6 +747,8 @@ struct Shape {
     /// A slide-number, date or footer placeholder: repeated page furniture
     /// rather than content.
     is_furniture: bool,
+    /// Caption role when the shape's name marks it as a figure/table caption.
+    caption: CaptionRole,
     blocks: Vec<Block>,
 }
 

@@ -67,11 +67,17 @@ const MAX_ROWS: usize = 65_536;
 
 /// Parse an Excel 97-2003 workbook.
 pub fn parse(data: &[u8]) -> Result<SemanticDoc, PdfError> {
-    let mut ole = Ole2::open(data)?;
+    parse_with_limits(data, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse an Excel 97-2003 workbook while enforcing [`crate::limits::ResourceLimits`].
+pub fn parse_with_limits(
+    data: &[u8],
+    limits: &crate::limits::ResourceLimits,
+) -> Result<SemanticDoc, PdfError> {
+    let mut ole = Ole2::open_with_limits(data, limits)?;
     // Excel 97+ calls it "Workbook"; Excel 5/95 called it "Book".
-    let stream = ole
-        .read_any(&["Workbook", "Book"])
-        .ok_or_else(|| PdfError::MissingPart("Workbook".into()))?;
+    let stream = ole.read_first(&["Workbook", "Book"])?;
 
     let records = Records::new(&stream);
     let mut sheets: Vec<SheetRef> = Vec::new();

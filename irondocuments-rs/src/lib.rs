@@ -233,6 +233,12 @@ impl PdfDocument {
         engine::parse_document(data)
     }
 
+    /// Parse a PDF document from raw bytes while failing fast if the page tree
+    /// exceeds `max_pages`.
+    pub fn from_bytes_with_max_pages(data: &[u8], max_pages: usize) -> Result<Self, PdfError> {
+        engine::parse_document_with_max_pages(data, Some(max_pages))
+    }
+
     /// Construct a document from already-extracted parts (used by the engine).
     pub fn from_parts(
         version: String,

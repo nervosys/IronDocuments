@@ -25,13 +25,24 @@ use crate::doc::SemanticDoc;
 /// the geometric path through [`crate::engine`] and has its structure inferred
 /// by [`crate::layout`] instead.
 pub fn parse(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
+    parse_with_limits(data, format, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse bytes of a known format into the semantic model while enforcing
+/// caller-configured [`crate::limits::ResourceLimits`] across container reading.
+pub fn parse_with_limits(
+    data: &[u8],
+    format: Format,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<SemanticDoc, PdfError> {
     let mut document = if format == Format::Ods {
-        match odf::workbook::parse(data) {
+        match odf::workbook::parse_with_limits(data, limits) {
             Ok((_, semantic)) => semantic,
-            Err(_) => read(data, format)?,
+            Err(PdfError::ResourceLimit(msg)) => return Err(PdfError::ResourceLimit(msg)),
+            Err(_) => read_with_limits(data, format, limits)?,
         }
     } else {
-        read(data, format)?
+        read_with_limits(data, format, limits)?
     };
     flag_unreadable_text(&mut document);
     Ok(document)
@@ -46,14 +57,24 @@ pub fn parse_workbook(
     data: &[u8],
     format: Format,
 ) -> Result<(crate::sheet::Workbook, SemanticDoc), PdfError> {
+    parse_workbook_with_limits(data, format, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse a spreadsheet into the cell model while enforcing caller-configured
+/// [`crate::limits::ResourceLimits`] across ZIP/OLE2 container reading.
+pub fn parse_workbook_with_limits(
+    data: &[u8],
+    format: Format,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<(crate::sheet::Workbook, SemanticDoc), PdfError> {
     match format {
-        Format::Xlsx => ooxml::parse_workbook(data, format),
-        Format::Ods => odf::workbook::parse(data),
+        Format::Xlsx => ooxml::parse_workbook_with_limits(data, format, limits),
+        Format::Ods => odf::workbook::parse_with_limits(data, limits),
         // The document view is the text reader's, as for every format; the
         // cells come from the typed reader.
         Format::Xls => Ok((
-            legacy::xls_cells::parse_workbook(data)?,
-            legacy::xls::parse(data)?,
+            legacy::xls_cells::parse_workbook_with_limits(data, limits)?,
+            legacy::xls::parse_with_limits(data, limits)?,
         )),
         other => Err(PdfError::Unsupported(format!(
             "{} has no cell model yet; read it as a document instead",
@@ -130,18 +151,24 @@ fn flag_unreadable_text(document: &mut SemanticDoc) {
 }
 
 /// Parse bytes of a known format, before the checks every format shares.
-fn read(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
+fn read_with_limits(
+    data: &[u8],
+    format: Format,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<SemanticDoc, PdfError> {
     match format {
         Format::Text => Ok(text::parse_text(data)),
         Format::Typst | Format::Latex => source::parse(data, format),
         Format::Csv => Ok(text::parse_csv(data, None)),
         Format::Markdown => Ok(text::parse_markdown(data)),
         Format::Html => Ok(html::parse_html(data)),
-        Format::Epub => epub::parse_epub(data),
+        Format::Epub => epub::parse_epub_with_limits(data, limits),
         Format::Rtf => Ok(rtf::parse_rtf(data)),
-        Format::Docx | Format::Xlsx | Format::Pptx => ooxml::parse(data, format),
-        Format::Odt | Format::Ods | Format::Odp => odf::parse(data, format),
-        Format::Doc | Format::Xls | Format::Ppt => legacy::parse(data, format),
+        Format::Docx | Format::Xlsx | Format::Pptx => {
+            ooxml::parse_with_limits(data, format, limits)
+        }
+        Format::Odt | Format::Ods | Format::Odp => odf::parse_with_limits(data, format, limits),
+        Format::Doc | Format::Xls | Format::Ppt => legacy::parse_with_limits(data, format, limits),
         Format::Adf => Ok(crate::adf::AdfDoc::open(data)?.to_semantic()?),
         Format::Pdf => Err(PdfError::Unsupported(
             "PDF is parsed by the engine, not the semantic pipeline".into(),

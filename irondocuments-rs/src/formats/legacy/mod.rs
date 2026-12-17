@@ -53,10 +53,19 @@ use crate::doc::SemanticDoc;
 
 /// Parse a legacy binary Office document.
 pub fn parse(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
+    parse_with_limits(data, format, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse a legacy binary Office document while enforcing [`crate::limits::ResourceLimits`].
+pub fn parse_with_limits(
+    data: &[u8],
+    format: Format,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<SemanticDoc, PdfError> {
     match format {
-        Format::Doc => doc::parse(data),
-        Format::Xls => xls::parse(data),
-        Format::Ppt => ppt::parse(data),
+        Format::Doc => doc::parse_with_limits(data, limits),
+        Format::Xls => xls::parse_with_limits(data, limits),
+        Format::Ppt => ppt::parse_with_limits(data, limits),
         other => Err(PdfError::Unsupported(format!(
             "{} is not a legacy binary Office format",
             other.label()

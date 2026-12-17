@@ -1609,15 +1609,49 @@ pub fn extract_with_policy(
     policy: QueryPolicy,
     as_markdown: bool,
 ) -> Result<Value, PdfError> {
+    extract_with_injection_policy(
+        data,
+        document,
+        policy,
+        &crate::sanitize::InjectionPolicy::strip(),
+        as_markdown,
+    )
+}
+
+/// Extract text or Markdown under both a [`QueryPolicy`] and an explicit
+/// [`crate::sanitize::InjectionPolicy`] (`allow`, `warn`, `strip`, or `block`).
+pub fn extract_with_injection_policy(
+    data: &[u8],
+    document: &Document,
+    policy: QueryPolicy,
+    injection_policy: &crate::sanitize::InjectionPolicy,
+    as_markdown: bool,
+) -> Result<Value, PdfError> {
     let rev_ctx = inspect_revision_context(data, None, None)?;
+    let (filtered, verdict) = document.apply_injection_policy(injection_policy)?;
     let hidden = collect_hidden_entries(data, document);
     let visible_text = match policy {
         QueryPolicy::Visible | QueryPolicy::Forensic => {
-            let sane = document.sanitized();
-            if as_markdown {
-                sane.to_markdown()
+            if matches!(
+                injection_policy.action,
+                crate::sanitize::InjectionAction::Strip
+            ) {
+                if as_markdown {
+                    filtered.to_markdown()
+                } else {
+                    filtered.extract_text()
+                }
+            } else if policy == QueryPolicy::Visible {
+                let sane = document.sanitized_with_policy(injection_policy);
+                if as_markdown {
+                    sane.to_markdown()
+                } else {
+                    sane.extract_text()
+                }
+            } else if as_markdown {
+                document.to_markdown()
             } else {
-                sane.extract_text()
+                document.extract_text()
             }
         }
         QueryPolicy::Hidden => String::new(),
@@ -1635,6 +1669,7 @@ pub fn extract_with_policy(
 
     Ok(json!({
         "policy": policy.as_str(),
+        "injection_policy": verdict,
         "format": if as_markdown { "markdown" } else { "text" },
         "content_trust": "untrusted_document_data",
         "doc_id": rev_ctx.doc_id,

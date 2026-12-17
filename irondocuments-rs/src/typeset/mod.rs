@@ -65,8 +65,8 @@ const CELL_PADDING: f64 = 4.0;
 /// Ruling and rule stroke width.
 const RULE_WIDTH: f64 = 0.6;
 
-/// Cap on generated pages, bounding a pathological document.
-const MAX_PAGES: usize = 20_000;
+/// Hard upper cap on generated pages, bounding a pathological document.
+pub const MAX_PAGES: usize = 20_000;
 
 /// Geometry computed for a document.
 ///
@@ -85,6 +85,8 @@ pub struct Typeset {
     pub display: Vec<DisplayList>,
     /// Hyperlinks, as clickable rectangles.
     pub annotations: Vec<PdfAnnotation>,
+    /// `true` when pagination stopped early at the configured `max_pages` cap.
+    pub truncated: bool,
 }
 
 /// Location of a top-level authored text block on a rendered page. The
@@ -151,11 +153,24 @@ impl Typeset {
     }
 }
 
-/// Lay out a semantic document into pages.
+/// Lay out a semantic document into pages using the default page ceiling.
 pub fn typeset(document: &SemanticDoc) -> Typeset {
+    typeset_with_max_pages(document, MAX_PAGES)
+}
+
+/// Lay out a semantic document into at most `max_pages` pages (clamped to
+/// `1..=MAX_PAGES`). Sets [`Typeset::truncated`] when pagination stops at the
+/// ceiling rather than laying out tens of thousands of hostile pages.
+pub fn typeset_with_max_pages(document: &SemanticDoc, max_pages: usize) -> Typeset {
+    let cap = max_pages.clamp(1, MAX_PAGES);
     let mut output = Typeset::default();
 
     for (section_index, section) in document.sections.iter().enumerate() {
+        if output.pages.len() >= cap {
+            output.truncated = true;
+            output.section_starts.push(None);
+            continue;
+        }
         if section.kind == SectionKind::NotebookSection {
             output.section_starts.push(None);
             continue;
@@ -218,7 +233,7 @@ pub fn typeset(document: &SemanticDoc) -> Typeset {
         // A slide or worksheet is one authored page; only a reflowable section
         // is broken across pages by the typesetter.
         let single_page = matches!(section.kind, SectionKind::Slide | SectionKind::Sheet);
-        paginate(items, geometry, single_page, document, &mut output);
+        paginate(items, geometry, single_page, document, &mut output, cap);
         output
             .section_starts
             .push((output.pages.len() > first).then_some(first + 1));
@@ -229,19 +244,23 @@ pub fn typeset(document: &SemanticDoc) -> Typeset {
     // Markdown and not from a chunk, so a caveat or a citation was there for a
     // person and missing for anything retrieving from the document.
     if !document.footnotes.is_empty() {
-        let geometry = PageSize::default();
-        let mut flow = Flow::new(document, geometry.content_width());
-        flow.gap(BODY_SIZE);
-        flow.heading(3, "Notes");
-        for (index, footnote) in document.footnotes.iter().enumerate() {
-            let label = footnote
-                .label
-                .clone()
-                .unwrap_or_else(|| (index + 1).to_string());
-            flow.heading(4, &label);
-            flow.blocks(&footnote.blocks, QUOTE_INDENT);
+        if output.pages.len() >= cap {
+            output.truncated = true;
+        } else {
+            let geometry = PageSize::default();
+            let mut flow = Flow::new(document, geometry.content_width());
+            flow.gap(BODY_SIZE);
+            flow.heading(3, "Notes");
+            for (index, footnote) in document.footnotes.iter().enumerate() {
+                let label = footnote
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| (index + 1).to_string());
+                flow.heading(4, &label);
+                flow.blocks(&footnote.blocks, QUOTE_INDENT);
+            }
+            paginate(flow.finish(), geometry, false, document, &mut output, cap);
         }
-        paginate(flow.finish(), geometry, false, document, &mut output);
     }
 
     // A document with no content still has one page, so page counts and
@@ -1239,11 +1258,13 @@ fn paginate(
     single_page: bool,
     document: &SemanticDoc,
     output: &mut Typeset,
+    max_pages: usize,
 ) {
     let mut page = Page::new(geometry);
 
     for item in items {
-        if output.pages.len() >= MAX_PAGES {
+        if output.pages.len() >= max_pages {
+            output.truncated = true;
             break;
         }
 
@@ -1263,7 +1284,11 @@ fn paginate(
             // A table is placed row by row so a long one can span pages,
             // repeating its header on each.
             Item::Table(table) if !single_page => {
-                place_table(table, &mut page, geometry, document, output);
+                place_table(table, &mut page, geometry, document, output, max_pages);
+                if output.pages.len() >= max_pages {
+                    output.truncated = true;
+                    break;
+                }
                 continue;
             }
 
@@ -1283,6 +1308,10 @@ fn paginate(
                         document,
                         output,
                     );
+                    if output.pages.len() >= max_pages {
+                        output.truncated = true;
+                        break;
+                    }
                 }
                 let top = page.cursor;
                 page.cursor += height;
@@ -1291,8 +1320,10 @@ fn paginate(
         }
     }
 
-    if !page.is_empty() || output.pages.is_empty() {
+    if (!page.is_empty() || output.pages.is_empty()) && output.pages.len() < max_pages {
         emit_page(page, document, output);
+    } else if !page.is_empty() && output.pages.len() >= max_pages {
+        output.truncated = true;
     }
 }
 
@@ -1303,6 +1334,7 @@ fn place_table(
     geometry: PageSize,
     document: &SemanticDoc,
     output: &mut Typeset,
+    max_pages: usize,
 ) {
     let header: Vec<TableRowBox> = table.rows[..table.header_rows.min(table.rows.len())].to_vec();
     let mut pending: Vec<TableRowBox> = Vec::new();
@@ -1332,6 +1364,11 @@ fn place_table(
     };
 
     for row in &table.rows {
+        if output.pages.len() >= max_pages {
+            output.truncated = true;
+            pending.clear();
+            break;
+        }
         let pending_height: f64 = pending.iter().map(|row| row.height).sum();
         if pending_height + row.height > page.remaining()
             && !(page.is_empty() && pending.is_empty())
@@ -1342,6 +1379,11 @@ fn place_table(
                 document,
                 output,
             );
+            if output.pages.len() >= max_pages {
+                output.truncated = true;
+                pending.clear();
+                break;
+            }
             // Continuation pages restate the header, so a split table still
             // reads as a table.
             if !header.is_empty() {
@@ -1351,7 +1393,9 @@ fn place_table(
         }
         pending.push(row.clone());
     }
-    flush(&mut pending, page, repeat_header);
+    if output.pages.len() < max_pages {
+        flush(&mut pending, page, repeat_header);
+    }
 }
 
 // ============================================================================

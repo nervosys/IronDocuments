@@ -32,6 +32,73 @@ use std::process;
 const TELEMETRY_NOTICE: &str = "Usage telemetry: irondoc sends usage data by default: which command or MCP tool ran, whether it succeeded, the input and output format and a size bucket, the app version, a random install ID, and basic device and network facts (OS and version, CPU type and cores, memory to the nearest GB, locale, and whether you are on wired, Wi-Fi or cellular). It never sends document content, file names, paths or error text, and no name, hostname, serial number or other identifier besides the random install ID. Our server records the IP address and country each report comes from. To turn it off, set IRONDOCUMENTS_NO_TELEMETRY=1, IRONDOCUMENTS_OFFLINE=1 or DO_NOT_TRACK=1. See README \"Privacy & Telemetry\".";
 
 #[cfg(feature = "cli")]
+#[derive(clap::Args, Clone, Debug)]
+struct UntrustedGuardArgs {
+    /// Resource limits preset for untrusted input: default or strict
+    #[arg(long, global = true)]
+    limits: Option<String>,
+    /// Override maximum raw input file size in bytes
+    #[arg(long, global = true)]
+    max_input_bytes: Option<usize>,
+    /// Override maximum member count inside a ZIP container (OOXML / ODF / EPUB)
+    #[arg(long, global = true)]
+    max_zip_entries: Option<usize>,
+    /// Override maximum uncompressed bytes for a single ZIP member
+    #[arg(long, global = true)]
+    max_zip_entry_bytes: Option<usize>,
+    /// Override maximum cumulative uncompressed bytes across a ZIP container
+    #[arg(long, global = true)]
+    max_zip_uncompressed_bytes: Option<u64>,
+    /// Override maximum bytes read from an OLE2 stream (.doc / .xls / .ppt)
+    #[arg(long, global = true)]
+    max_ole_stream_bytes: Option<u64>,
+    /// Override maximum pages/sections/slides permitted on open and typeset
+    #[arg(long, global = true)]
+    max_pages: Option<usize>,
+    /// Prompt-injection handling policy: allow, warn, strip, or block
+    #[arg(long, global = true)]
+    injection_policy: Option<String>,
+}
+
+#[cfg(feature = "cli")]
+impl UntrustedGuardArgs {
+    fn resolve_limits(&self) -> Result<irondocuments::limits::ResourceLimits, PdfError> {
+        let mut limits = match self.limits.as_deref() {
+            Some(preset) => irondocuments::limits::ResourceLimits::from_preset(preset)?,
+            None => irondocuments::limits::ResourceLimits::default(),
+        };
+        if let Some(v) = self.max_input_bytes {
+            limits.max_input_bytes = v;
+        }
+        if let Some(v) = self.max_zip_entries {
+            limits.max_zip_entries = v;
+        }
+        if let Some(v) = self.max_zip_entry_bytes {
+            limits.max_zip_entry_bytes = v;
+        }
+        if let Some(v) = self.max_zip_uncompressed_bytes {
+            limits.max_zip_uncompressed_bytes = v;
+        }
+        if let Some(v) = self.max_ole_stream_bytes {
+            limits.max_ole_stream_bytes = v;
+        }
+        if let Some(v) = self.max_pages {
+            limits.max_pages = v;
+        }
+        Ok(limits)
+    }
+
+    fn resolve_injection_policy(
+        &self,
+    ) -> Result<Option<irondocuments::sanitize::InjectionPolicy>, PdfError> {
+        self.injection_policy
+            .as_deref()
+            .map(irondocuments::sanitize::InjectionPolicy::parse)
+            .transpose()
+    }
+}
+
+#[cfg(feature = "cli")]
 #[derive(Parser)]
 #[command(
     name = "irondoc",
@@ -41,6 +108,8 @@ const TELEMETRY_NOTICE: &str = "Usage telemetry: irondoc sends usage data by def
 )]
 #[cfg_attr(feature = "telemetry", command(after_long_help = TELEMETRY_NOTICE))]
 struct Cli {
+    #[command(flatten)]
+    guard: UntrustedGuardArgs,
     #[command(subcommand)]
     command: Commands,
 }
@@ -1056,6 +1125,23 @@ fn run_cli() {
             .unwrap_or_else(|e| e.exit());
         usage::begin(&matches);
 
+        let limits = match cli.guard.resolve_limits() {
+            Ok(limits) => limits,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                exit(1);
+            }
+        };
+        let injection_policy = match cli.guard.resolve_injection_policy() {
+            Ok(policy) => policy,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                exit(1);
+            }
+        };
+        let _ = ACTIVE_LIMITS.set(limits.clone());
+        let _ = ACTIVE_INJECTION_POLICY.set(injection_policy.clone());
+
         let result = match cli.command {
             Commands::CreateNotebook { output, title } => cmd_create_notebook(&output, &title),
             Commands::GetNotebook { file } => cmd_notebook(&file, None),
@@ -1317,7 +1403,12 @@ fn run_cli() {
             Commands::Serve { file, bind, token } => cmd_serve(&file, &bind, &token),
             Commands::Formats { format } => cmd_formats(&format),
             Commands::Mcp => {
-                irondocuments::mcp::serve_observed(&mut usage::mcp_call).map_err(PdfError::from)
+                let config = irondocuments::mcp::ServerConfig {
+                    limits,
+                    injection_policy,
+                };
+                irondocuments::mcp::serve_observed_with_config(config, &mut usage::mcp_call)
+                    .map_err(PdfError::from)
             }
             Commands::Describe { format } => cmd_describe(&format),
             Commands::Info { format } => cmd_info(format.as_deref().unwrap_or("text")),
@@ -1337,14 +1428,86 @@ fn run_cli() {
     }
 }
 
+#[cfg(feature = "cli")]
+static ACTIVE_LIMITS: std::sync::OnceLock<irondocuments::limits::ResourceLimits> =
+    std::sync::OnceLock::new();
+
+#[cfg(feature = "cli")]
+static ACTIVE_INJECTION_POLICY: std::sync::OnceLock<
+    Option<irondocuments::sanitize::InjectionPolicy>,
+> = std::sync::OnceLock::new();
+
+#[cfg(feature = "cli")]
+fn active_limits() -> irondocuments::limits::ResourceLimits {
+    ACTIVE_LIMITS.get().cloned().unwrap_or_default()
+}
+
+#[cfg(feature = "cli")]
+fn active_injection_policy() -> Option<irondocuments::sanitize::InjectionPolicy> {
+    ACTIVE_INJECTION_POLICY.get().cloned().flatten()
+}
+
+#[cfg(feature = "cli")]
+fn read_bounded(path: &str) -> Result<Vec<u8>, PdfError> {
+    let limits = active_limits();
+    if let Ok(meta) = fs::metadata(path) {
+        let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+        limits.check_input_bytes(len)?;
+    }
+    let data = fs::read(path)?;
+    limits.check_input_bytes(data.len())?;
+    Ok(data)
+}
+
 /// Read a file and parse it as whatever format its bytes say it is.
 ///
 /// The path is passed as a hint, which only breaks ties inside the plain-text
 /// family — a renamed `.docx` is still read as a `.docx`.
 #[cfg(feature = "cli")]
 fn load_document(path: &str) -> Result<Document, PdfError> {
-    let data = fs::read(path)?;
-    Document::open_with_hint(&data, Some(path))
+    let limits = active_limits();
+    let data = read_bounded(path)?;
+    Document::open_with_limits(&data, Some(path), &limits, None)
+}
+
+#[cfg(feature = "cli")]
+fn load_editor(path: &str) -> Result<irondocuments::editing::Editor, PdfError> {
+    let limits = active_limits();
+    let data = read_bounded(path)?;
+    irondocuments::editing::Editor::open_with_limits(&data, Some(path), &limits, None)
+}
+
+#[cfg(feature = "cli")]
+fn effective_cli_injection_policy(
+    sanitize_flag: bool,
+) -> Option<irondocuments::sanitize::InjectionPolicy> {
+    match (active_injection_policy(), sanitize_flag) {
+        (Some(p), true) => {
+            Some(p.enforce_at_least(&irondocuments::sanitize::InjectionPolicy::strip()))
+        }
+        (Some(p), false) => Some(p),
+        (None, true) => Some(irondocuments::sanitize::InjectionPolicy::strip()),
+        (None, false) => None,
+    }
+}
+
+#[cfg(feature = "cli")]
+fn apply_cli_injection_policy<'a>(
+    document: &'a Document,
+    sanitize_flag: bool,
+) -> Result<irondocuments::document::FilteredDocument<'a>, PdfError> {
+    let Some(policy) = effective_cli_injection_policy(sanitize_flag) else {
+        return Ok(irondocuments::document::FilteredDocument::Original(
+            document,
+        ));
+    };
+    let (filtered, verdict) = document.apply_injection_policy(&policy)?;
+    if verdict.action == irondocuments::sanitize::InjectionAction::Warn
+        && verdict.findings_count > 0
+    {
+        eprintln!("Warning: {}", verdict.message);
+    }
+    Ok(filtered)
 }
 
 /// Write a command's output file. The target is replaced only once the new
@@ -1382,11 +1545,17 @@ fn cmd_text(
     output: Option<&str>,
 ) -> Result<(), PdfError> {
     if let Some(policy_raw) = policy {
-        let data = fs::read(file)?;
         let document = load_document(file)?;
         let parsed = irondocuments::agent_ops::QueryPolicy::parse(policy_raw)?;
-        let envelope =
-            irondocuments::agent_ops::extract_with_policy(&data, &document, parsed, false)?;
+        let inj = active_injection_policy()
+            .unwrap_or_else(irondocuments::sanitize::InjectionPolicy::strip);
+        let envelope = irondocuments::agent_ops::extract_with_injection_policy(
+            document.data(),
+            &document,
+            parsed,
+            &inj,
+            false,
+        )?;
         let rendered = serde_json::to_string_pretty(&envelope)
             .map_err(|e| PdfError::ExportError(e.to_string()))?;
         match output {
@@ -1396,7 +1565,8 @@ fn cmd_text(
         return Ok(());
     }
     let document = load_document(file)?;
-    let doc = document.geometric();
+    let filtered = apply_cli_injection_policy(&document, false)?;
+    let doc = filtered.geometric();
     let (start, end) = parse_page_range(pages, doc.pages.len());
 
     let selected_pages: Vec<_> = doc
@@ -1413,7 +1583,7 @@ fn cmd_text(
             .map_err(|e| PdfError::ExportError(e.to_string()))?,
         // Plain text comes from the semantic model where there is one: it keeps
         // paragraphs whole instead of returning them broken into typeset lines.
-        _ if document.semantic().is_some() && pages.is_none() => document.extract_text(),
+        _ if filtered.semantic().is_some() && pages.is_none() => filtered.extract_text(),
         _ => selected_pages
             .iter()
             .flat_map(|p| p.text_content.iter())
@@ -1488,11 +1658,17 @@ fn cmd_markdown(
     output: Option<&str>,
 ) -> Result<(), PdfError> {
     if let Some(policy_raw) = policy {
-        let data = fs::read(file)?;
         let document = load_document(file)?;
         let parsed = irondocuments::agent_ops::QueryPolicy::parse(policy_raw)?;
-        let envelope =
-            irondocuments::agent_ops::extract_with_policy(&data, &document, parsed, true)?;
+        let inj = effective_cli_injection_policy(sanitize)
+            .unwrap_or_else(irondocuments::sanitize::InjectionPolicy::strip);
+        let envelope = irondocuments::agent_ops::extract_with_injection_policy(
+            document.data(),
+            &document,
+            parsed,
+            &inj,
+            true,
+        )?;
         let rendered = serde_json::to_string_pretty(&envelope)
             .map_err(|e| PdfError::ExportError(e.to_string()))?;
         match output {
@@ -1502,13 +1678,9 @@ fn cmd_markdown(
         return Ok(());
     }
     let document = load_document(file)?;
-    let document = if sanitize {
-        document.sanitized()
-    } else {
-        document
-    };
-    let (start, end) = parse_page_range(pages, document.page_count());
-    let md = document.to_markdown_range(start, end);
+    let filtered = apply_cli_injection_policy(&document, sanitize)?;
+    let (start, end) = parse_page_range(pages, filtered.page_count());
+    let md = filtered.to_markdown_range(start, end);
     match output {
         Some(path) => write_output(path, &md)?,
         None => println!("{}", md),
@@ -1524,8 +1696,9 @@ fn cmd_table(
     output: Option<&str>,
 ) -> Result<(), PdfError> {
     let document = load_document(file)?;
-    let (start, end) = parse_page_range(pages, document.page_count());
-    let tables: Vec<_> = document
+    let filtered = apply_cli_injection_policy(&document, false)?;
+    let (start, end) = parse_page_range(pages, filtered.page_count());
+    let tables: Vec<_> = filtered
         .tables()
         .into_iter()
         .filter(|t| t.page_number >= start && t.page_number <= end)
@@ -1772,11 +1945,33 @@ fn cmd_structure(file: &str, format: &str) -> Result<(), PdfError> {
 #[cfg(feature = "cli")]
 fn cmd_scan(file: &str, format: &str) -> Result<(), PdfError> {
     let document = load_document(file)?;
-    let report = document.scan();
+    let policy = active_injection_policy();
+    let report = match &policy {
+        Some(p) => document.scan_with_policy(p),
+        None => document.scan(),
+    };
+    let verdict = policy
+        .as_ref()
+        .map(|p| irondocuments::sanitize::evaluate_report(&report, p));
     match format {
         "json" => {
-            let json = serde_json::to_string_pretty(&report)
-                .map_err(|e| PdfError::ExportError(e.to_string()))?;
+            let json = match &verdict {
+                Some(v) => {
+                    let mut val = serde_json::to_value(&report)
+                        .map_err(|e| PdfError::ExportError(e.to_string()))?;
+                    if let Some(map) = val.as_object_mut() {
+                        map.insert(
+                            "verdict".into(),
+                            serde_json::to_value(v)
+                                .map_err(|e| PdfError::ExportError(e.to_string()))?,
+                        );
+                    }
+                    serde_json::to_string_pretty(&val)
+                        .map_err(|e| PdfError::ExportError(e.to_string()))?
+                }
+                None => serde_json::to_string_pretty(&report)
+                    .map_err(|e| PdfError::ExportError(e.to_string()))?,
+            };
             println!("{}", json);
         }
         _ => {
@@ -1800,6 +1995,17 @@ fn cmd_scan(file: &str, format: &str) -> Result<(), PdfError> {
                     );
                 }
             }
+            if let Some(v) = &verdict {
+                println!("Policy ({}): {}", v.action.as_str(), v.message);
+            }
+        }
+    }
+    if let Some(v) = verdict {
+        if !v.allowed {
+            return Err(PdfError::Unsupported(v.message));
+        }
+        if v.action == irondocuments::sanitize::InjectionAction::Warn && v.findings_count > 0 {
+            eprintln!("Warning: {}", v.message);
         }
     }
     Ok(())
@@ -1808,8 +2014,9 @@ fn cmd_scan(file: &str, format: &str) -> Result<(), PdfError> {
 #[cfg(feature = "cli")]
 fn cmd_layout(file: &str, pages: Option<&str>, output: Option<&str>) -> Result<(), PdfError> {
     let document = load_document(file)?;
-    let (start, end) = parse_page_range(pages, document.page_count());
-    let mut structured = document.to_structured()?;
+    let filtered = apply_cli_injection_policy(&document, false)?;
+    let (start, end) = parse_page_range(pages, filtered.page_count());
+    let mut structured = filtered.to_structured()?;
     structured
         .pages
         .retain(|p| p.page_number >= start && p.page_number <= end);
@@ -1943,9 +2150,8 @@ fn cmd_images(file: &str, pages: Option<&str>, format: &str) -> Result<(), PdfEr
 
 #[cfg(feature = "cli")]
 fn cmd_macros(file: &str, format: &str) -> Result<(), PdfError> {
-    let data = fs::read(file)?;
     let document = load_document(file)?;
-    let report = irondocuments::agent_ops::inspect_macros(&data, &document)?;
+    let report = irondocuments::agent_ops::inspect_macros(document.data(), &document)?;
     if format == "text" {
         println!(
             "Macros: {} (executable: false, policy: never_execute)",
@@ -1973,9 +2179,8 @@ fn cmd_macros(file: &str, format: &str) -> Result<(), PdfError> {
 
 #[cfg(feature = "cli")]
 fn cmd_links(file: &str, format: &str) -> Result<(), PdfError> {
-    let data = fs::read(file)?;
     let document = load_document(file)?;
-    let report = irondocuments::agent_ops::inspect_links(&data, &document)?;
+    let report = irondocuments::agent_ops::inspect_links(document.data(), &document)?;
     if format == "text" {
         println!(
             "Links: {} total ({} external, {} internal; fetched: false)",
@@ -2019,11 +2224,15 @@ fn cmd_chunk(
     let overlap = overlap.clamp(0, size / 2);
 
     if policy.is_some() || offset.is_some() || limit.is_some() || expected_revision.is_some() {
-        let data = fs::read(file)?;
         let document = load_document(file)?;
         let parsed_policy = match policy {
             Some(p) => irondocuments::agent_ops::QueryPolicy::parse(p)?,
             None => irondocuments::agent_ops::QueryPolicy::Visible,
+        };
+        let filtered = apply_cli_injection_policy(&document, false)?;
+        let target_doc: &Document = match parsed_policy {
+            irondocuments::agent_ops::QueryPolicy::Visible => &filtered,
+            _ => &document,
         };
         let parsed_rev = match expected_revision {
             Some(raw) => Some(
@@ -2040,8 +2249,13 @@ fn cmd_chunk(
             expected_revision: parsed_rev,
             expected_doc_id: None,
         };
-        let envelope =
-            irondocuments::agent_ops::chunk_with_options(&data, &document, size, overlap, &opts)?;
+        let envelope = irondocuments::agent_ops::chunk_with_options(
+            document.data(),
+            target_doc,
+            size,
+            overlap,
+            &opts,
+        )?;
         let rendered = serde_json::to_string_pretty(&envelope)
             .map_err(|e| PdfError::ExportError(e.to_string()))?;
         match output {
@@ -2052,7 +2266,8 @@ fn cmd_chunk(
     }
 
     let document = load_document(file)?;
-    let chunks = document.generate_chunks(size, overlap);
+    let filtered = apply_cli_injection_policy(&document, false)?;
+    let chunks = filtered.generate_chunks(size, overlap);
 
     let result = match format {
         "json" => serde_json::to_string_pretty(&chunks)
@@ -2095,10 +2310,33 @@ fn cmd_all(
     let overlap = chunk_overlap.clamp(0, size / 2);
 
     let document = load_document(file)?;
-    let full = document.extract_all(size, overlap);
-
-    let json =
-        serde_json::to_string_pretty(&full).map_err(|e| PdfError::ExportError(e.to_string()))?;
+    let (full, json) = if let Some(policy) = active_injection_policy() {
+        let report = document.scan_with_policy(&policy);
+        let (filtered, verdict) = document.apply_injection_policy(&policy)?;
+        if verdict.action == irondocuments::sanitize::InjectionAction::Warn
+            && verdict.findings_count > 0
+        {
+            eprintln!("Warning: {}", verdict.message);
+        }
+        let mut full = filtered.extract_all(size, overlap);
+        full.scan = Some(report);
+        let mut obj =
+            serde_json::to_value(&full).map_err(|e| PdfError::ExportError(e.to_string()))?;
+        if let Some(map) = obj.as_object_mut() {
+            map.insert(
+                "injection_policy".into(),
+                serde_json::to_value(&verdict).map_err(|e| PdfError::ExportError(e.to_string()))?,
+            );
+        }
+        let json =
+            serde_json::to_string_pretty(&obj).map_err(|e| PdfError::ExportError(e.to_string()))?;
+        (full, json)
+    } else {
+        let full = document.extract_all(size, overlap);
+        let json = serde_json::to_string_pretty(&full)
+            .map_err(|e| PdfError::ExportError(e.to_string()))?;
+        (full, json)
+    };
 
     match output {
         Some(path) => write_output(path, &json)?,
@@ -2135,8 +2373,8 @@ fn cmd_search(
     doc_id: Option<&str>,
     json: bool,
 ) -> Result<(), PdfError> {
-    let data = fs::read(file)?;
     let document = load_document(file)?;
+    let filtered = apply_cli_injection_policy(&document, false)?;
     let use_opts = policy.is_some()
         || offset.is_some()
         || limit.is_some()
@@ -2146,6 +2384,10 @@ fn cmd_search(
         let parsed_policy = match policy {
             Some(p) => irondocuments::agent_ops::QueryPolicy::parse(p)?,
             None => irondocuments::agent_ops::QueryPolicy::Visible,
+        };
+        let target_doc: &Document = match parsed_policy {
+            irondocuments::agent_ops::QueryPolicy::Visible => &filtered,
+            _ => &document,
         };
         let parsed_rev = match expected_revision {
             Some(raw) => Some(
@@ -2162,9 +2404,9 @@ fn cmd_search(
             expected_revision: parsed_rev,
             expected_doc_id: doc_id.map(str::to_owned),
         };
-        irondocuments::agent_ops::search_with_options(&data, &document, query, &opts)?
+        irondocuments::agent_ops::search_with_options(document.data(), target_doc, query, &opts)?
     } else {
-        irondocuments::agent_ops::search(&data, &document, query)?
+        irondocuments::agent_ops::search(document.data(), &filtered, query)?
     };
     let hits = result["hits"].as_array().cloned().unwrap_or_default();
 
@@ -2201,7 +2443,7 @@ fn cmd_verify(
     expected_revision: Option<&str>,
     json: bool,
 ) -> Result<(), PdfError> {
-    let data = fs::read(file)?;
+    let data = read_bounded(file)?;
     if !irondocuments::adf::AdfDoc::sniff(&data) {
         return Err(PdfError::Unsupported(
             "only ADF documents carry provenance; import with `convert --to adf` first".into(),
@@ -2315,16 +2557,16 @@ fn cmd_convert(
     scope: Option<irondocuments::notebook::ExportScope>,
 ) -> Result<(), PdfError> {
     let document = load_document(file)?;
-    let document = if sanitize {
-        document.sanitized()
-    } else {
-        document
-    };
+    let effective_policy = effective_cli_injection_policy(sanitize);
+    let strip_requested = effective_policy
+        .as_ref()
+        .is_some_and(|p| p.action == irondocuments::sanitize::InjectionAction::Strip);
+    let filtered = apply_cli_injection_policy(&document, sanitize)?;
 
     let result = if let Some(scope) = scope {
-        irondocuments::agent_ops::convert_notebook(&document, scope, to)?.into_bytes()
+        irondocuments::agent_ops::convert_notebook(&filtered, scope, to)?.into_bytes()
     } else {
-        convert_bytes(&document, file, to, sanitize)?
+        convert_bytes(&filtered, file, to, strip_requested)?
     };
 
     match output {
@@ -2384,13 +2626,19 @@ fn convert_bytes(
             // it an agentic document format would be a lie. Anything else --
             // including a spreadsheet format with no cell reader yet -- takes
             // the prose path.
-            match irondocuments::formats::parse_workbook(document.data(), document.format()) {
+            let limits = active_limits();
+            match irondocuments::formats::parse_workbook_with_limits(
+                document.data(),
+                document.format(),
+                &limits,
+            ) {
                 Ok((workbook, metadata)) => irondocuments::agent_ops::write_adf_workbook(
                     &workbook,
                     &metadata,
                     file,
                     document.format(),
                 ),
+                Err(err @ PdfError::ResourceLimit(_)) => return Err(err),
                 Err(_) => irondocuments::agent_ops::write_adf(
                     &document.semantic_view(),
                     file,
@@ -2421,7 +2669,7 @@ fn cmd_recover(file: &str, output: Option<&str>) -> Result<(), PdfError> {
             source.with_file_name(format!("{stem}.recovered.adf"))
         }
     };
-    let data = fs::read(source)?;
+    let data = read_bounded(file)?;
     let (bytes, mut report) = irondocuments::agent_ops::recover(&data)?;
     irondocuments::file_io::create_atomic_checked(
         &destination,
@@ -2456,7 +2704,7 @@ fn cmd_compact(
     use irondocuments::file_io;
 
     let source = std::path::Path::new(file);
-    let data = fs::read(source)?;
+    let data = read_bounded(file)?;
     let (bytes, report) = compaction::compact(&data, Policy { keep_last })?;
     let mut json =
         serde_json::to_value(&report).map_err(|e| PdfError::ExportError(e.to_string()))?;
@@ -2514,7 +2762,7 @@ fn cmd_create_notebook(output: &str, title: &str) -> Result<(), PdfError> {
 
 #[cfg(feature = "cli")]
 fn cmd_notebook(file: &str, query: Option<&str>) -> Result<(), PdfError> {
-    let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let editor = load_editor(file)?;
     if let Some(query) = query {
         let hits = editor
             .search_notebook(query)
@@ -2535,7 +2783,7 @@ fn cmd_edit_state(
     offset: usize,
     limit: Option<usize>,
 ) -> Result<(), PdfError> {
-    let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let editor = load_editor(file)?;
     let state = match limit {
         Some(lim) => editor.state_paginated(section, offset, lim),
         None => editor.state(),
@@ -2557,7 +2805,7 @@ fn cmd_history(action: HistoryCommands) -> Result<(), PdfError> {
             row,
             column,
         } => {
-            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let editor = load_editor(&file)?;
             let author = editor
                 .cell_author(sheet, row, column)
                 .map_err(PdfError::Unsupported)?;
@@ -2569,7 +2817,7 @@ fn cmd_history(action: HistoryCommands) -> Result<(), PdfError> {
                     "{transaction} is not a transaction id; use counter:actor"
                 ))
             })?;
-            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let editor = load_editor(&file)?;
             let report = editor.history_conflicts(id).map_err(refused)?;
             print_json(&serde_json::json!(report))
         }
@@ -2631,11 +2879,11 @@ fn print_json(value: &serde_json::Value) -> Result<(), PdfError> {
 fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
     match action {
         ProposalCommands::List { file } => {
-            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let editor = load_editor(&file)?;
             print_json(&serde_json::json!({"proposals": editor.proposals()}))
         }
         ProposalCommands::Show { file, id } => {
-            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let editor = load_editor(&file)?;
             let id = proposal_id(&id)?;
             let view = editor
                 .proposal(id)
@@ -2648,7 +2896,7 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
         ProposalCommands::Accept { file, id, output } => {
             let id = proposal_id(&id)?;
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
-            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let mut editor = load_editor(&file)?;
             let reviewer = reviewer(&editor)?;
             let authority = irondocuments::command::EditAuthority {
                 actor: reviewer.id,
@@ -2671,7 +2919,7 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
         } => {
             let id = proposal_id(&id)?;
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
-            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let mut editor = load_editor(&file)?;
             let reviewer = reviewer(&editor)?;
             let authority = irondocuments::command::EditAuthority {
                 actor: reviewer.id,
@@ -2689,7 +2937,7 @@ fn cmd_proposals(action: ProposalCommands) -> Result<(), PdfError> {
         ProposalCommands::Withdraw { file, id, output } => {
             let id = proposal_id(&id)?;
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
-            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let mut editor = load_editor(&file)?;
             let proposer = editor.agent_on(replica()?);
             let authority = irondocuments::command::EditAuthority {
                 actor: proposer.id,
@@ -2741,7 +2989,7 @@ fn run_transaction(
             })?),
         )?)
     };
-    let mut editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let mut editor = load_editor(file)?;
     let actor = editor.agent_on(replica()?);
     // A proposal is made by an actor that may not edit. Only the proposal is
     // written; the document's content is unchanged until a reviewer accepts it.
@@ -2852,7 +3100,7 @@ fn cmd_style(
         command["look"] =
             serde_json::to_value(&look).map_err(|e| PdfError::ExportError(e.to_string()))?;
     }
-    let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let editor = load_editor(file)?;
     let value = serde_json::json!({"base_revision": editor.state()["revision"].clone(), "commands": [command]});
     run_transaction(file, &value, preview, output, propose, rationale)
 }
@@ -2956,7 +3204,7 @@ fn cmd_structural_edit(
         "sheet": sheet,
         "edit": edit,
     });
-    let editor = irondocuments::editing::Editor::open(&fs::read(file)?, Some(file))?;
+    let editor = load_editor(file)?;
     let revision = serde_json::to_value(editor.revision())
         .map_err(|e| PdfError::ExportError(e.to_string()))?;
     let value = serde_json::json!({"base_revision": revision, "commands": [command]});
@@ -3398,8 +3646,8 @@ fn cmd_formats(format: &str) -> Result<(), PdfError> {
 
 #[cfg(feature = "cli")]
 fn cmd_merge(ours: &str, theirs: &str, output: &str) -> Result<(), PdfError> {
-    let ours_bytes = fs::read(ours)?;
-    let theirs_bytes = fs::read(theirs)?;
+    let ours_bytes = read_bounded(ours)?;
+    let theirs_bytes = read_bounded(theirs)?;
     let (merged, report) = irondocuments::sync::merge_adf(&ours_bytes, &theirs_bytes)?;
     irondocuments::file_io::create_atomic_checked(
         std::path::Path::new(output),
@@ -3439,7 +3687,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
 
     match action {
         CommentCommands::List { file } => {
-            let editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let editor = load_editor(&file)?;
             print_json(&serde_json::json!({
                 "comments": editor.comments(),
                 "comments_revision": editor.comments_revision(),
@@ -3455,7 +3703,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
             output,
         } => {
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
-            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let mut editor = load_editor(&file)?;
             let anchor = if let Some(node_str) = node {
                 let id = comments::parse_id(&node_str).ok_or_else(|| {
                     PdfError::Unsupported(format!(
@@ -3524,7 +3772,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
                 None => None,
             };
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
-            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let mut editor = load_editor(&file)?;
             let thread = editor
                 .reply_comment(
                     human()?,
@@ -3550,7 +3798,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
                 PdfError::Unsupported(format!("invalid thread id '{id}'; expected counter:actor"))
             })?;
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
-            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let mut editor = load_editor(&file)?;
             let thread = editor
                 .set_comment_resolved(human()?, thread_id, true, now_millis)
                 .map_err(|r| PdfError::Unsupported(r.because))?;
@@ -3568,7 +3816,7 @@ fn cmd_comments(action: CommentCommands) -> Result<(), PdfError> {
                 PdfError::Unsupported(format!("invalid thread id '{id}'; expected counter:actor"))
             })?;
             let guard = irondocuments::file_io::WriteGuard::acquire(std::path::Path::new(&output))?;
-            let mut editor = irondocuments::editing::Editor::open(&fs::read(&file)?, Some(&file))?;
+            let mut editor = load_editor(&file)?;
             let thread = editor
                 .set_comment_resolved(human()?, thread_id, false, now_millis)
                 .map_err(|r| PdfError::Unsupported(r.because))?;
@@ -3718,7 +3966,11 @@ fn cmd_automate(
     let request: irondocuments::automation::AutomationRequest = serde_json::from_str(&request_raw)
         .map_err(|e| PdfError::Unsupported(format!("invalid automation request JSON: {e}")))?;
 
-    let mut host = irondocuments::automation::AutomationHost::standard();
+    let host_limits = irondocuments::limits::ResourceLimits::strict().clamp_to(&active_limits());
+    let mut host = irondocuments::automation::AutomationHost::new(
+        irondocuments::policy::WorkspacePolicy::standard(),
+        host_limits,
+    );
     host.register_plugin(manifest)
         .map_err(PdfError::Unsupported)?;
 
@@ -3730,7 +3982,7 @@ fn cmd_automate(
         _ => None,
     };
 
-    let bytes = fs::read(file)?;
+    let bytes = read_bounded(file)?;
     let mut editor = irondocuments::editing::Editor::open_with_limits(
         &bytes,
         Some(file),

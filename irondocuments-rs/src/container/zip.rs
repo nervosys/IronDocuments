@@ -18,6 +18,8 @@
 //! than *stored* (0) and *deflate* (8). Real-world Office and OpenDocument
 //! producers use only those two.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::PdfError;
 
 /// Largest member we will inflate (128 MB), and the cap on the whole archive's
@@ -63,10 +65,14 @@ pub struct ZipEntry {
 /// A parsed ZIP archive borrowing the caller's bytes.
 ///
 /// Construction indexes the central directory only; member data is inflated
-/// lazily by [`ZipArchive::read`].
+/// lazily by [`ZipArchive::read`] under the limits supplied at open time.
 pub struct ZipArchive<'a> {
     data: &'a [u8],
     entries: Vec<ZipEntry>,
+    max_entry_bytes: usize,
+    max_total_bytes: u64,
+    inflated_bytes: AtomicU64,
+    limit_breach: std::sync::OnceLock<String>,
 }
 
 impl<'a> ZipArchive<'a> {
@@ -117,7 +123,29 @@ impl<'a> ZipArchive<'a> {
             pos = next;
         }
 
-        Ok(ZipArchive { data, entries })
+        Ok(ZipArchive {
+            data,
+            entries,
+            max_entry_bytes,
+            max_total_bytes: max_total,
+            inflated_bytes: AtomicU64::new(0),
+            limit_breach: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// Return `Err(PdfError::ResourceLimit)` if any read on this archive —
+    /// including an optional part read via [`ZipArchive::read_optional`] —
+    /// breached a configured resource budget.
+    pub fn check_limit_breach(&self) -> Result<(), PdfError> {
+        if let Some(msg) = self.limit_breach.get() {
+            return Err(PdfError::ResourceLimit(msg.clone()));
+        }
+        Ok(())
+    }
+
+    fn record_limit_breach(&self, msg: String) -> PdfError {
+        let _ = self.limit_breach.set(msg.clone());
+        PdfError::ResourceLimit(msg)
     }
 
     /// All member paths, in central-directory order.
@@ -163,25 +191,51 @@ impl<'a> ZipArchive<'a> {
         self.find(name).and_then(|e| self.read_entry(e).ok())
     }
 
-    /// Read and decompress a specific member using the default per-entry cap.
+    /// Read and decompress a specific member under the archive's configured limits.
     pub fn read_entry(&self, entry: &ZipEntry) -> Result<Vec<u8>, PdfError> {
-        self.read_entry_with_limits(entry, &crate::limits::ResourceLimits::default())
+        self.read_entry_bounded(entry, self.max_entry_bytes, self.max_total_bytes)
     }
 
     /// Read and decompress a specific member under caller-configured
-    /// [`ResourceLimits`](crate::limits::ResourceLimits).
+    /// [`ResourceLimits`](crate::limits::ResourceLimits), clamped to the archive's
+    /// own open-time ceiling.
     pub fn read_entry_with_limits(
         &self,
         entry: &ZipEntry,
         limits: &crate::limits::ResourceLimits,
     ) -> Result<Vec<u8>, PdfError> {
-        let max_entry = limits.max_zip_entry_bytes.min(MAX_ENTRY_SIZE);
+        let max_entry = limits
+            .max_zip_entry_bytes
+            .min(MAX_ENTRY_SIZE)
+            .min(self.max_entry_bytes);
+        let max_total = limits
+            .max_zip_uncompressed_bytes
+            .min(MAX_TOTAL_SIZE)
+            .min(self.max_total_bytes);
+        self.read_entry_bounded(entry, max_entry, max_total)
+    }
+
+    fn read_entry_bounded(
+        &self,
+        entry: &ZipEntry,
+        max_entry: usize,
+        max_total: u64,
+    ) -> Result<Vec<u8>, PdfError> {
+        self.check_limit_breach()?;
         if entry.uncompressed_size as usize > max_entry {
-            return Err(PdfError::ResourceLimit(format!(
+            return Err(self.record_limit_breach(format!(
                 "zip member {} is {} bytes (limit {max_entry})",
                 entry.name, entry.uncompressed_size
             )));
         }
+        let already = self.inflated_bytes.load(Ordering::Relaxed);
+        if already >= max_total && (entry.uncompressed_size > 0 || entry.compressed_size > 0) {
+            return Err(self.record_limit_breach(format!(
+                "zip inflated size {already} bytes exceeds limit {max_total} bytes"
+            )));
+        }
+        let remaining = usize::try_from(max_total.saturating_sub(already)).unwrap_or(usize::MAX);
+        let effective_entry_cap = max_entry.min(remaining);
 
         let start = self.data_offset(entry)?;
         let end = start
@@ -194,9 +248,9 @@ impl<'a> ZipArchive<'a> {
 
         let out = match entry.method {
             METHOD_STORE => {
-                if raw.len() > max_entry {
-                    return Err(PdfError::ResourceLimit(format!(
-                        "zip member {} exceeds limit {max_entry} bytes",
+                if raw.len() > effective_entry_cap {
+                    return Err(self.record_limit_breach(format!(
+                        "zip member {} exceeds limit {effective_entry_cap} bytes",
                         entry.name
                     )));
                 }
@@ -204,15 +258,26 @@ impl<'a> ZipArchive<'a> {
             }
             METHOD_DEFLATE => {
                 // A ZIP deflate member is a bare DEFLATE stream (no zlib header).
-                // Cap at the declared size when we have one, so a lying header
-                // cannot make us allocate without bound.
+                // Cap at the smaller of the declared size (when non-zero),
+                // per-entry cap, and remaining archive budget so a lying header
+                // cannot bypass configured limits.
                 let limit = if entry.uncompressed_size > 0 {
-                    (entry.uncompressed_size as usize).min(max_entry)
+                    (entry.uncompressed_size as usize).min(effective_entry_cap)
                 } else {
-                    max_entry
+                    effective_entry_cap
                 };
                 miniz_oxide::inflate::decompress_to_vec_with_limit(raw, limit).map_err(|e| {
-                    PdfError::DecompressError(format!("zip member {}: {:?}", entry.name, e.status))
+                    if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) {
+                        self.record_limit_breach(format!(
+                            "zip member {} inflated output exceeds limit {limit} bytes",
+                            entry.name
+                        ))
+                    } else {
+                        PdfError::DecompressError(format!(
+                            "zip member {}: {:?}",
+                            entry.name, e.status
+                        ))
+                    }
                 })?
             }
             other => {
@@ -222,6 +287,16 @@ impl<'a> ZipArchive<'a> {
                 )));
             }
         };
+
+        let new_total = self
+            .inflated_bytes
+            .fetch_add(out.len() as u64, Ordering::Relaxed)
+            .saturating_add(out.len() as u64);
+        if new_total > max_total {
+            return Err(self.record_limit_breach(format!(
+                "zip inflated size {new_total} bytes exceeds limit {max_total} bytes"
+            )));
+        }
 
         // The CRC is the archive's own integrity claim; a mismatch means the
         // bytes are not what the producer wrote. Entries with a zero CRC and
@@ -574,5 +649,70 @@ mod tests {
         // The canonical IEEE CRC-32 of "123456789".
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
+    }
+
+    /// Patch the declared `uncompressed_size` in every central-directory record
+    /// so we can simulate a lying-header decompression bomb.
+    fn forge_declared_uncompressed_sizes(zip: &mut [u8], forged: u32) {
+        let mut i = 0usize;
+        while i + 46 <= zip.len() {
+            if zip[i..i + 4] == [0x50, 0x4B, 0x01, 0x02] {
+                zip[i + 24..i + 28].copy_from_slice(&forged.to_le_bytes());
+                i += 46;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn enforces_actual_inflated_bytes_even_when_header_lies() {
+        let payload = "A".repeat(8_192);
+        // Both zero-declared (`0`) and under-declared (`10`) lying headers must
+        // be rejected with `ResourceLimit` once actual inflated bytes exceed cap.
+        for forged in [0u32, 10u32] {
+            let mut zip = build_zip(&[("word/document.xml", payload.as_bytes(), true)]);
+            forge_declared_uncompressed_sizes(&mut zip, forged);
+
+            let limits = crate::limits::ResourceLimits {
+                max_zip_entry_bytes: 1_024,
+                max_zip_uncompressed_bytes: 16_384,
+                ..Default::default()
+            };
+            let archive = ZipArchive::open_with_limits(&zip, &limits).unwrap();
+            let err = archive
+                .read("word/document.xml")
+                .expect_err("lying-header ZIP bomb must be rejected");
+            assert!(
+                matches!(err, PdfError::ResourceLimit(_)),
+                "forged={forged} got: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enforces_cumulative_actual_inflated_bytes_across_members() {
+        let chunk = "B".repeat(400);
+        let mut zip = build_zip(&[
+            ("part1.xml", chunk.as_bytes(), true),
+            ("part2.xml", chunk.as_bytes(), true),
+            ("part3.xml", chunk.as_bytes(), true),
+        ]);
+        // Zero-declared sizes bypass the open-time header sum so we exercise
+        // actual cumulative inflated-byte tracking across sequential reads.
+        forge_declared_uncompressed_sizes(&mut zip, 0);
+
+        let limits = crate::limits::ResourceLimits {
+            max_zip_entry_bytes: 1_000,
+            max_zip_uncompressed_bytes: 900,
+            ..Default::default()
+        };
+        let archive = ZipArchive::open_with_limits(&zip, &limits).unwrap();
+        assert_eq!(archive.read("part1.xml").unwrap().len(), 400);
+        assert_eq!(archive.read("part2.xml").unwrap().len(), 400);
+        let err = archive
+            .read("part3.xml")
+            .expect_err("cumulative inflated budget must cap third member");
+        assert!(matches!(err, PdfError::ResourceLimit(_)), "got: {err:?}");
     }
 }

@@ -958,26 +958,49 @@ fn a_typeset_page_renders_the_text_it_reports() {
 
 #[test]
 fn typeset_tables_are_recovered_by_the_pdf_table_detector() {
-    // Round trip through geometry: the rulings the typesetter drew for a
-    // `.docx` table are the ones the PDF reconstructor reads back.
+    // Round trip through geometry: a `.docx` table laid out by the typesetter
+    // is recovered by the PDF reconstructor both with its rulings (through the
+    // facade) and even when rulings are stripped (borderless reconstruction),
+    // while prose and bullet lists without a table never invent one.
     let document = Document::open(&sample_docx()).unwrap();
     let geometric = document.geometric();
-    let graphics: Vec<_> = (1..=document.page_count())
-        .map(|page| {
-            // The typeset rulings come back through the same accessor the
-            // renderer uses, so this exercises the real path.
-            irondocuments::engine::PageGraphics {
-                page_number: page,
-                width: geometric.pages[page - 1].width,
-                height: geometric.pages[page - 1].height,
-                h_lines: Vec::new(),
-                v_lines: Vec::new(),
-            }
+    let empty_graphics: Vec<_> = (1..=document.page_count())
+        .map(|page| irondocuments::engine::PageGraphics {
+            page_number: page,
+            width: geometric.pages[page - 1].width,
+            height: geometric.pages[page - 1].height,
+            h_lines: Vec::new(),
+            v_lines: Vec::new(),
         })
         .collect();
-    // Reconstruction needs the rulings; with none it must find nothing rather
-    // than inventing a table.
-    assert!(irondocuments::tables::detect_tables(&graphics, &geometric.pages).is_empty());
+    // Even without rulings, borderless reconstruction recovers the 3x2 table
+    // without turning the surrounding headings, prose, or bullet list into tables.
+    let borderless = irondocuments::tables::detect_tables(&empty_graphics, &geometric.pages);
+    assert_eq!(
+        borderless.len(),
+        1,
+        "expected 1 borderless table: {borderless:?}"
+    );
+    assert_eq!((borderless[0].rows, borderless[0].cols), (3, 2));
+    assert_eq!(borderless[0].cells[0], vec!["Region", "Growth"]);
+    assert_eq!(borderless[0].cells[2], vec!["APAC", "17%"]);
+
+    // A prose-and-list-only document with no rulings must still produce no tables.
+    let prose_only = Document::open(
+        b"# Quarterly Report\n\nRevenue grew by 12% across all regions.\n\n- Hiring on plan\n- Churn down\n",
+    )
+    .unwrap();
+    let prose_geo = prose_only.geometric();
+    let prose_graphics: Vec<_> = (1..=prose_only.page_count())
+        .map(|page| irondocuments::engine::PageGraphics {
+            page_number: page,
+            width: prose_geo.pages[page - 1].width,
+            height: prose_geo.pages[page - 1].height,
+            h_lines: Vec::new(),
+            v_lines: Vec::new(),
+        })
+        .collect();
+    assert!(irondocuments::tables::detect_tables(&prose_graphics, &prose_geo.pages).is_empty());
 
     // Through the facade, which supplies the real rulings, the table is found.
     let tables = document.tables();

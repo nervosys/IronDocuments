@@ -6334,47 +6334,16 @@ impl Font {
         (val, w)
     }
 
+    #[cfg(test)]
     fn decode(&self, bytes: &[u8], out: &mut String) {
-        if self.two_byte {
-            let mut i = 0;
-            while i < bytes.len() {
-                let (code, w) = self.next_code(&bytes[i..]);
-                i += w.max(1);
-                if let Some(s) = self.to_unicode.get(&code) {
-                    out.push_str(s);
-                } else if self.cmap_unicode {
-                    // Unicode predefined CMap: the code IS a Unicode scalar.
-                    if let Some(c) = char::from_u32(code)
-                        && !c.is_control()
-                    {
-                        out.push(c);
-                    }
-                }
-                // Otherwise (Identity-H / CID without ToUnicode) we cannot
-                // recover Unicode without a CID→Unicode table, so we skip
-                // rather than emit a garbage glyph-id character.
-            }
-        } else {
-            for &b in bytes {
-                let code = b as u32;
-                if let Some(s) = self.to_unicode.get(&code) {
-                    out.push_str(s);
-                } else if let Some(tbl) = &self.simple {
-                    if let Some(c) = tbl[b as usize] {
-                        out.push(c);
-                    }
-                } else if let Some(c) = winansi(b) {
-                    out.push(c);
-                }
-            }
-        }
+        self.decode_with_advances(bytes, out, &mut Vec::new(), &mut Vec::new());
     }
 
-    /// Like `decode`, but also records a per-output-character advance (em
-    /// fraction) parallel to the pushed characters, so a renderer can place each
-    /// glyph at its PDF cumulative width. A code that produces N characters
-    /// splits its width evenly; a skipped code's width folds into the next
-    /// emitted glyph so the total run width is preserved.
+    /// Decode glyph codes into Unicode and record a per-output-character advance
+    /// (em fraction) parallel to the pushed characters, so both the renderer and
+    /// text extractor place each glyph at its PDF cumulative width. A code that
+    /// produces N characters splits its width evenly; a skipped code's width
+    /// folds into the next emitted glyph so the total run width is preserved.
     fn decode_with_advances(
         &self,
         bytes: &[u8],
@@ -7301,12 +7270,13 @@ fn read_content(
     // until the `Q`, and text shown after it uses whatever was in force
     // before. Reading it with the wrong font yields gibberish or nothing.
     #[allow(clippy::type_complexity)]
-    let mut ctm_stack: Vec<(Matrix, Option<&Font>, String, f64, f64)> = Vec::new();
+    let mut ctm_stack: Vec<(Matrix, Option<&Font>, String, f64, f64, TextState)> = Vec::new();
     let mut ctm: Matrix = start_ctm;
     let mut tm: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut tlm: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     let mut font_size = 0.0f64;
     let mut leading = 0.0f64;
+    let mut ts = TextState::default();
     let mut cur_font: Option<&Font> = None;
     let mut cur_font_name = String::new();
 
@@ -7329,14 +7299,16 @@ fn read_content(
                         cur_font_name.clone(),
                         font_size,
                         leading,
+                        ts,
                     )),
                     "Q" => {
-                        if let Some((m, font, name, size, lead)) = ctm_stack.pop() {
+                        if let Some((m, font, name, size, lead, saved_ts)) = ctm_stack.pop() {
                             ctm = m;
                             cur_font = font;
                             cur_font_name = name;
                             font_size = size;
                             leading = lead;
+                            ts = saved_ts;
                         }
                     }
                     "cm" => {
@@ -7453,6 +7425,26 @@ fn read_content(
                             leading = *v;
                         }
                     }
+                    "Tc" => {
+                        if let Some(Token::Num(v)) = stack.last() {
+                            ts.char_spacing = *v;
+                        }
+                    }
+                    "Tw" => {
+                        if let Some(Token::Num(v)) = stack.last() {
+                            ts.word_spacing = *v;
+                        }
+                    }
+                    "Tz" => {
+                        if let Some(Token::Num(v)) = stack.last() {
+                            ts.h_scale = (*v / 100.0).max(0.01);
+                        }
+                    }
+                    "Ts" => {
+                        if let Some(Token::Num(v)) = stack.last() {
+                            ts.rise = *v;
+                        }
+                    }
                     "Td" => {
                         if let Some([x, y]) = last2(&stack) {
                             let t = [1.0, 0.0, 0.0, 1.0, x, y];
@@ -7480,6 +7472,14 @@ fn read_content(
                         tm = tlm;
                     }
                     "Tj" | "'" | "\"" => {
+                        if op == "\"" && stack.len() >= 3 {
+                            if let Token::Num(aw) = stack[stack.len() - 3] {
+                                ts.word_spacing = aw;
+                            }
+                            if let Token::Num(ac) = stack[stack.len() - 2] {
+                                ts.char_spacing = ac;
+                            }
+                        }
                         if op != "Tj" {
                             // ' and " imply T* first
                             let t = [1.0, 0.0, 0.0, 1.0, 0.0, -leading];
@@ -7487,39 +7487,121 @@ fn read_content(
                             tm = tlm;
                         }
                         if let Some(Token::Str(bytes)) = stack.last() {
-                            emit_text(
-                                bytes, cur_font, &cur_font_name, font_size, &tm, &ctm,
-                                page_number, &mut blocks,
+                            let adv = emit_text(
+                                bytes,
+                                cur_font,
+                                &cur_font_name,
+                                font_size,
+                                &ts,
+                                &tm,
+                                &ctm,
+                                page_number,
+                                &mut blocks,
                             );
+                            let fsz = if font_size != 0.0 { font_size } else { 1.0 };
+                            tm = mat_mul(&[1.0, 0.0, 0.0, 1.0, adv * fsz, 0.0], &tm);
                         }
                     }
                     "TJ" => {
                         if let Some(Token::ArrStr(parts)) = stack.last() {
-                            let mut combined = String::new();
+                            // Match `run_content`: split at column-sized gaps (>= 1 em)
+                            // so table cells and multi-column text land at their true x,
+                            // while normal kerning/word spaces stay merged in one run.
+                            const GAP_EM: f64 = 1.0;
+                            let mut segs: Vec<(f64, String, f64)> = Vec::new();
+                            let mut cursor = 0.0f64;
+                            let mut seg = String::new();
+                            let mut seg_advs: Vec<f64> = Vec::new();
+                            let mut seg_codes: Vec<u32> = Vec::new();
+                            let mut seg_start = 0.0f64;
                             for part in parts {
                                 match part {
                                     ArrPart::Str(bytes) => {
                                         if let Some(f) = cur_font {
-                                            f.decode(bytes, &mut combined);
+                                            let before = seg_advs.iter().sum::<f64>();
+                                            let from = seg_advs.len();
+                                            f.decode_with_advances(
+                                                bytes,
+                                                &mut seg,
+                                                &mut seg_advs,
+                                                &mut seg_codes,
+                                            );
+                                            ts.space(
+                                                &mut seg_advs,
+                                                &seg_codes,
+                                                from,
+                                                font_size,
+                                                f.two_byte,
+                                            );
+                                            cursor += seg_advs.iter().sum::<f64>() - before;
                                         } else {
                                             for &b in bytes {
                                                 if let Some(c) = winansi(b) {
-                                                    combined.push(c);
+                                                    seg.push(c);
+                                                    seg_advs.push(0.5);
+                                                    seg_codes.push(b as u32);
+                                                    cursor += 0.5;
                                                 }
                                             }
                                         }
                                     }
                                     ArrPart::Num(adj) => {
-                                        // Large negative adjustment => inter-word gap.
-                                        if *adj < -120.0 && !combined.ends_with(' ') {
-                                            combined.push(' ');
+                                        let gap = -adj / 1000.0;
+                                        cursor += gap;
+                                        if gap >= GAP_EM {
+                                            if !seg.trim().is_empty() {
+                                                let w: f64 = seg_advs.iter().sum();
+                                                segs.push((
+                                                    seg_start,
+                                                    std::mem::take(&mut seg),
+                                                    w,
+                                                ));
+                                            } else {
+                                                seg.clear();
+                                            }
+                                            seg_advs.clear();
+                                            seg_codes.clear();
+                                            seg_start = cursor;
+                                        } else if *adj < -120.0 && !seg.ends_with(' ') {
+                                            seg.push(' ');
+                                            seg_advs.push(gap);
+                                            seg_codes.push(32);
+                                        } else if let Some(idx) =
+                                            seg_advs.iter().rposition(|&a| a != 0.0)
+                                        {
+                                            seg_advs[idx] += gap;
+                                        } else {
+                                            seg_start += gap;
                                         }
                                     }
                                 }
                             }
-                            if !combined.trim().is_empty() {
-                                push_block(&combined, &cur_font_name, font_size, &tm, &ctm, page_number, &mut blocks);
+                            if !seg.trim().is_empty() {
+                                let w: f64 = seg_advs.iter().sum();
+                                segs.push((seg_start, seg, w));
                             }
+                            let fsz = if font_size != 0.0 { font_size } else { 1.0 };
+                            let h_scale = ts.h_scale;
+                            for (start, text, width_em) in segs {
+                                let seg_tm = mat_mul(
+                                    &[1.0, 0.0, 0.0, 1.0, start * fsz * h_scale, 0.0],
+                                    &tm,
+                                );
+                                push_block(
+                                    &text,
+                                    &cur_font_name,
+                                    font_size,
+                                    Some(width_em * h_scale),
+                                    &seg_tm,
+                                    &ctm,
+                                    page_number,
+                                    &mut blocks,
+                                );
+                            }
+                            tm = mat_mul(
+                                &[1.0, 0.0, 0.0, 1.0, cursor * fsz * h_scale, 0.0],
+                                &tm,
+                            );
                         }
                     }
                     _ => {}
@@ -7610,25 +7692,47 @@ fn emit_text(
     font: Option<&Font>,
     font_name: &str,
     font_size: f64,
+    ts: &TextState,
     tm: &Matrix,
     ctm: &Matrix,
     page_number: usize,
     blocks: &mut Vec<TextBlock>,
-) {
+) -> f64 {
     let mut s = String::new();
+    let mut advs: Vec<f64> = Vec::new();
+    let mut codes: Vec<u32> = Vec::new();
     if let Some(f) = font {
-        f.decode(bytes, &mut s);
+        f.decode_with_advances(bytes, &mut s, &mut advs, &mut codes);
     } else {
         for &b in bytes {
             if let Some(c) = winansi(b) {
                 s.push(c);
+                advs.push(0.5);
+                codes.push(b as u32);
             }
         }
     }
-    if s.trim().is_empty() {
-        return;
+    ts.space(
+        &mut advs,
+        &codes,
+        0,
+        font_size,
+        font.map(|f| f.two_byte).unwrap_or(false),
+    );
+    let advance = advs.iter().sum::<f64>() * ts.h_scale;
+    if !s.trim().is_empty() {
+        push_block(
+            &s,
+            font_name,
+            font_size,
+            Some(advance),
+            tm,
+            ctm,
+            page_number,
+            blocks,
+        );
     }
-    push_block(&s, font_name, font_size, tm, ctm, page_number, blocks);
+    advance
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7636,6 +7740,7 @@ fn push_block(
     text: &str,
     font_name: &str,
     font_size: f64,
+    advance_em: Option<f64>,
     tm: &Matrix,
     ctm: &Matrix,
     page_number: usize,
@@ -7646,18 +7751,23 @@ fn push_block(
     let y = trm[5];
     // Effective font size scales with the text/ctm vertical scale.
     let scale = (trm[0] * trm[3] - trm[1] * trm[2]).abs().sqrt();
-    let eff_size = if font_size > 0.0 {
-        font_size * scale.max(0.01)
+    let magnitude = font_size.abs();
+    let eff_size = if magnitude > 0.0 {
+        magnitude * scale.max(0.01)
     } else {
         scale.max(1.0)
     };
     let text = crate::text_norm::normalize_diacritics(text);
+    let width = match advance_em {
+        Some(em) if em.is_finite() && em > 0.0 => em * eff_size,
+        _ => text.chars().count() as f64 * eff_size * 0.5,
+    };
     blocks.push(TextBlock {
         reference: false,
-        text: text.clone(),
+        text,
         x,
         y,
-        width: text.chars().count() as f64 * eff_size * 0.5,
+        width,
         height: eff_size,
         font_size: eff_size,
         font_name: font_name.to_string(),

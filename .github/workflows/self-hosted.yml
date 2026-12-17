@@ -17,15 +17,15 @@ name: self-hosted
 # same machine. `runs-on` names its `irondocuments` label so a job can never
 # land on IronCrypto's runner, which belongs to another repository anyway.
 
-# `pull_request` is safe only while the repository is private: a pull request
-# runs its author's code on the machine hosting the runner, and in a private
-# repository only collaborators can open one. If the repository is made public
-# again, remove this trigger (see IronCrypto's self-hosted.yml for why) and set
-# outside contributors' workflows to require approval.
+# No `pull_request` trigger: the repository is public, and a pull request runs
+# its author's code on the machine hosting the runner. Anyone can open one in a
+# public repository. Pushes to master (code that has already been reviewed and
+# merged) and manual dispatch by a maintainer are the only ways in. To gate a
+# pull request here, a maintainer runs this workflow on its branch by hand
+# (`gh workflow run self-hosted.yml --ref <branch>`) after reading the diff.
 on:
   push:
     branches: [master]
-  pull_request:
   workflow_dispatch:
 
 concurrency:

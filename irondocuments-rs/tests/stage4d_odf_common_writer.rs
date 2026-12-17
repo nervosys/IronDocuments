@@ -206,6 +206,7 @@ fn odt_round_trips_rich_prose_tables_links_lists_images_and_footnotes() {
         "OpenDocument Executive Brief",
         "OpenDocument Portal",
         "Deterministic local packaging",
+        "Quarterly Metrics",
         "North America",
         "$6.8M",
         "Formats are adapters, never truth.",
@@ -218,6 +219,24 @@ fn odt_round_trips_rich_prose_tables_links_lists_images_and_footnotes() {
             "reopened ODT missing '{needle}':\n{text}"
         );
     }
+
+    // Structural caption round-trip: both table and figure captions must reattach.
+    let blocks = &sem.sections[0].blocks;
+    assert!(
+        blocks.iter().any(
+            |b| matches!(b, Block::Table(t) if t.caption.as_deref() == Some("Quarterly Metrics"))
+        ),
+        "reopened ODT table must preserve caption structurally: {blocks:?}"
+    );
+    assert!(
+        blocks.iter().any(|b| matches!(
+            b,
+            Block::Figure { image, caption: Some(c) }
+                if c == "Figure 1: ODF pipeline"
+                    && image.alt.as_deref() == Some("Architecture chart")
+        )),
+        "reopened ODT figure must preserve caption and alt text structurally: {blocks:?}"
+    );
 }
 
 #[test]
@@ -260,15 +279,30 @@ fn odp_round_trips_slides_titles_positioned_frames_images_and_notes() {
                 kind: SectionKind::Slide,
                 title: Some("Architecture Visual".into()),
                 page_size: Some(slide_size),
-                blocks: vec![Block::Figure {
-                    image: ImageRef {
-                        asset_id: "slide_pic".into(),
-                        alt: Some("Runtime architecture diagram".into()),
-                        width: Some(300.0),
-                        height: Some(180.0),
+                blocks: vec![
+                    Block::Table(Table {
+                        caption: Some("Slide Metrics".into()),
+                        header_rows: 1,
+                        column_widths: Vec::new(),
+                        rows: vec![
+                            Row {
+                                cells: vec![TableCell::text("KPI"), TableCell::text("Status")],
+                            },
+                            Row {
+                                cells: vec![TableCell::text("Fidelity"), TableCell::text("Green")],
+                            },
+                        ],
+                    }),
+                    Block::Figure {
+                        image: ImageRef {
+                            asset_id: "slide_pic".into(),
+                            alt: Some("Runtime architecture diagram".into()),
+                            width: Some(300.0),
+                            height: Some(180.0),
+                        },
+                        caption: Some("Shared Rust core".into()),
                     },
-                    caption: Some("Shared Rust core".into()),
-                }],
+                ],
                 notes: vec![Block::paragraph("Slide 2 presenter reminder.")],
             },
         ],
@@ -311,6 +345,8 @@ fn odp_round_trips_slides_titles_positioned_frames_images_and_notes() {
         "Positioned callout box text.",
         "emphasize local-first offline safety.",
         "Architecture Visual",
+        "Slide Metrics",
+        "Shared Rust core",
         "Slide 2 presenter reminder.",
     ] {
         assert!(
@@ -318,6 +354,23 @@ fn odp_round_trips_slides_titles_positioned_frames_images_and_notes() {
             "reopened ODP missing '{needle}':\n{text}"
         );
     }
+
+    let slide2 = &sem.sections[1].blocks;
+    assert!(
+        slide2
+            .iter()
+            .any(|b| matches!(b, Block::Table(t) if t.caption.as_deref() == Some("Slide Metrics"))),
+        "reopened ODP slide table must preserve caption: {slide2:?}"
+    );
+    assert!(
+        slide2.iter().any(|b| matches!(
+            b,
+            Block::Figure { image, caption: Some(c) }
+                if c == "Shared Rust core"
+                    && image.alt.as_deref() == Some("Runtime architecture diagram")
+        )),
+        "reopened ODP slide figure must preserve caption and alt text: {slide2:?}"
+    );
 }
 
 #[test]

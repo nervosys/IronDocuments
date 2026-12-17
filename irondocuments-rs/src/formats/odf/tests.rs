@@ -553,6 +553,169 @@ fn odt_registers_embedded_pictures() {
 }
 
 #[test]
+fn odt_links_table_captions_via_parent_style_chain_and_ignores_table_contents() {
+    let styles = r#"
+        <style:style style:name="Standard" style:family="paragraph"/>
+        <style:style style:name="Table_20_Contents" style:family="paragraph" style:parent-style-name="Standard"/>
+        <style:style style:name="Table_20_Heading" style:family="paragraph" style:parent-style-name="Table_20_Contents"/>
+        <style:style style:name="Caption" style:family="paragraph" style:parent-style-name="Standard"/>
+        <style:style style:name="Table" style:family="paragraph" style:parent-style-name="Caption"/>
+        <style:style style:name="P7" style:family="paragraph" style:parent-style-name="Table"/>"#;
+    let body = r#"
+        <text:p text:style-name="P7">Table 1: Quarterly Revenue</text:p>
+        <table:table table:name="Table1">
+          <table:table-row>
+            <table:table-cell><text:p text:style-name="Table_20_Heading">Region</text:p></table:table-cell>
+            <table:table-cell><text:p text:style-name="Table_20_Contents">NA</text:p></table:table-cell>
+          </table:table-row>
+        </table:table>
+        <text:p text:style-name="Standard">Divider.</text:p>
+        <table:table table:name="Table2">
+          <table:title>Table 2: Title Element</table:title>
+          <table:table-row>
+            <table:table-cell><text:p text:style-name="Table_20_Contents">EMEA</text:p></table:table-cell>
+          </table:table-row>
+        </table:table>
+        <text:p text:style-name="Standard">After.</text:p>
+        <table:table table:name="Table3">
+          <table:table-row>
+            <table:table-cell><text:p text:style-name="Table_20_Contents">APAC</text:p></table:table-cell>
+          </table:table-row>
+        </table:table>
+        <text:p text:style-name="Caption">Table 3: Below Caption</text:p>"#;
+    let document = parse(&odt(styles, body), Format::Odt).unwrap();
+    let blocks = &document.sections[0].blocks;
+    assert_eq!(blocks.len(), 5, "{blocks:?}");
+    assert!(matches!(
+        &blocks[0],
+        Block::Table(t) if t.caption.as_deref() == Some("Table 1: Quarterly Revenue")
+    ));
+    assert!(matches!(
+        &blocks[2],
+        Block::Table(t) if t.caption.as_deref() == Some("Table 2: Title Element")
+    ));
+    assert!(matches!(
+        &blocks[4],
+        Block::Table(t) if t.caption.as_deref() == Some("Table 3: Below Caption")
+    ));
+}
+
+#[test]
+fn odt_links_adjacent_figure_captions_and_preserves_orphan_captions() {
+    let image = png_header(320, 200);
+    let styles = r#"
+        <style:style style:name="Caption" style:family="paragraph" style:parent-style-name="Standard"/>
+        <style:style style:name="Illustration" style:family="paragraph" style:parent-style-name="Caption"/>"#;
+    let body = r#"<office:text>
+        <text:p text:style-name="Standard">
+          <draw:frame draw:name="Chart" svg:width="2in" svg:height="1in">
+            <draw:image xlink:href="Pictures/chart.png"/>
+            <svg:desc>Latency chart</svg:desc>
+          </draw:frame>
+        </text:p>
+        <text:p text:style-name="Illustration">Figure 1: P99 latency</text:p>
+        <text:p text:style-name="Standard">Body prose.</text:p>
+        <text:p text:style-name="Caption">Orphan caption without target.</text:p>
+      </office:text>"#;
+    let zip = package(
+        MIME_ODT,
+        styles,
+        body,
+        &[("Pictures/chart.png", &image, true)],
+    );
+    let document = parse(&zip, Format::Odt).unwrap();
+    let blocks = &document.sections[0].blocks;
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    let Block::Figure { image, caption } = &blocks[0] else {
+        panic!("expected linked Figure: {blocks:?}");
+    };
+    assert_eq!(caption.as_deref(), Some("Figure 1: P99 latency"));
+    assert_eq!(image.alt.as_deref(), Some("Latency chart"));
+    assert!(
+        matches!(&blocks[2], Block::Paragraph { content, .. } if crate::doc::inline_text(content).trim() == "Orphan caption without target."),
+        "orphan caption must remain as a paragraph: {blocks:?}"
+    );
+}
+
+#[test]
+fn odt_links_libreoffice_native_inline_caption_frame_as_last_paragraph() {
+    // LibreOffice Writer wraps a captioned picture inside a `<draw:frame>`
+    // `<draw:text-box>` whose single `Illustration`-styled `<text:p>` holds both
+    // the inner image frame and the caption text (with `<text:sequence>`).
+    let image = png_header(400, 300);
+    let styles = r#"
+        <style:style style:name="Caption" style:family="paragraph" style:parent-style-name="Standard"/>
+        <style:style style:name="Illustration" style:family="paragraph" style:parent-style-name="Caption"/>"#;
+    let body = r#"<office:text>
+        <text:p text:style-name="Standard">Intro paragraph.</text:p>
+        <text:p text:style-name="Standard">
+          <draw:frame draw:name="Frame1" text:anchor-type="paragraph" svg:width="3in" svg:height="2in">
+            <draw:text-box>
+              <text:p text:style-name="Illustration">
+                <draw:frame draw:name="Image1" text:anchor-type="as-char" svg:width="3in" svg:height="1.8in">
+                  <draw:image xlink:href="Pictures/fig1.png"/>
+                  <svg:desc>Architecture diagram</svg:desc>
+                </draw:frame>
+                Figure <text:sequence text:name="Illustration">1</text:sequence>: Pipeline architecture
+              </text:p>
+            </draw:text-box>
+          </draw:frame>
+        </text:p>
+      </office:text>"#;
+    let zip = package(
+        MIME_ODT,
+        styles,
+        body,
+        &[("Pictures/fig1.png", &image, true)],
+    );
+    let document = parse(&zip, Format::Odt).unwrap();
+    let blocks = &document.sections[0].blocks;
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    let Block::Figure { image, caption } = &blocks[1] else {
+        panic!("expected LibreOffice caption frame to become Block::Figure: {blocks:?}");
+    };
+    assert_eq!(caption.as_deref(), Some("Figure 1: Pipeline architecture"));
+    assert_eq!(image.alt.as_deref(), Some("Architecture diagram"));
+}
+
+#[test]
+fn odp_links_slide_figure_and_table_captions() {
+    let image = png_header(320, 180);
+    let styles = r#"
+        <style:style style:name="Caption" style:family="paragraph" style:parent-style-name="Standard"/>
+        <style:style style:name="Illustration" style:family="paragraph" style:parent-style-name="Caption"/>
+        <style:style style:name="Table" style:family="paragraph" style:parent-style-name="Caption"/>"#;
+    let body = r#"<office:presentation>
+        <draw:page draw:name="Slide 1">
+          <draw:frame presentation:class="title"><draw:text-box><text:p>Metrics</text:p></draw:text-box></draw:frame>
+          <draw:frame><draw:text-box><text:p text:style-name="Table">Quarterly Table</text:p></draw:text-box></draw:frame>
+          <draw:frame><table:table><table:table-row><table:table-cell><text:p>ARR</text:p></table:table-cell></table:table-row></table:table></draw:frame>
+          <draw:frame draw:name="Diagram"><draw:image xlink:href="Pictures/slide.png"/><svg:desc>System view</svg:desc></draw:frame>
+          <draw:frame><draw:text-box><text:p text:style-name="Illustration">Shared Rust core</text:p></draw:text-box></draw:frame>
+        </draw:page>
+      </office:presentation>"#;
+    let zip = package(
+        MIME_ODP,
+        styles,
+        body,
+        &[("Pictures/slide.png", &image, true)],
+    );
+    let document = parse(&zip, Format::Odp).unwrap();
+    let slide = &document.sections[0];
+    assert_eq!(slide.title.as_deref(), Some("Metrics"));
+    assert_eq!(slide.blocks.len(), 2, "{:?}", slide.blocks);
+    assert!(matches!(
+        &slide.blocks[0],
+        Block::Table(t) if t.caption.as_deref() == Some("Quarterly Table")
+    ));
+    assert!(matches!(
+        &slide.blocks[1],
+        Block::Figure { image, caption: Some(c) }
+            if c == "Shared Rust core" && image.alt.as_deref() == Some("System view")
+    ));
+}
+
+#[test]
 fn odt_flags_display_none_as_hidden_text() {
     let styles = r#"<style:style style:name="T9" style:family="text">
           <style:text-properties text:display="none"/></style:style>"#;

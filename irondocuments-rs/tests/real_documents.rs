@@ -79,10 +79,6 @@ const KNOWN_DIFFERENCES_LIBREOFFICE: &[(&str, &str)] = &[
         "K3: w:br line breaks are read as spaces; LibreOffice writes separate lines. Same words in the same order.",
     ),
     (
-        "indep-freecad-gesture-state-machine.docx",
-        "K4: floating diagram shapes are read in the reader's own order; LibreOffice reads them in anchor order. Same words.",
-    ),
-    (
         "indep-landis-ii-6.0-description.docx",
         "K4 and K6: text box order as above; LibreOffice joins table cells without a separator ('ClassSpecies'), the reader keeps them apart.",
     ),

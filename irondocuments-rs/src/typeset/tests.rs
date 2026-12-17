@@ -778,6 +778,29 @@ fn cell_content_wraps_within_its_column() {
     }
 }
 
+#[test]
+fn table_caption_is_typeset_above_its_rows() {
+    let mut table = sample_table();
+    table.caption = Some("Table 1: Quarterly metrics".into());
+    let output = typeset(&doc_with(vec![Block::Table(table)]));
+    let blocks = all_text(&output);
+
+    let caption = blocks
+        .iter()
+        .find(|b| b.text.contains("Quarterly metrics"))
+        .expect("table caption must be typeset");
+    let header = blocks
+        .iter()
+        .find(|b| b.text.contains("Region"))
+        .expect("table header must be typeset");
+    assert!(
+        caption.y > header.y,
+        "caption (y={}) must sit above table rows (y={}) in PDF coordinates",
+        caption.y,
+        header.y
+    );
+}
+
 // ============================================================================
 // Images and links
 // ============================================================================

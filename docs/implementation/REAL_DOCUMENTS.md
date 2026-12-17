@@ -9,7 +9,7 @@ extracted from each, and what was fixed. The method follows `REAL_WORKBOOKS.md`.
 
 | Gate (plan) | Needed | Found (distinct content) | Independent and found | Independent and matching |
 | --- | --- | --- | --- | --- |
-| Real DOCX, text and structure correct | 30 | 46 (51 files) | 10 | 3 |
+| Real DOCX, text and structure correct | 30 | 46 (51 files) | 10 | 4 |
 | Real PPTX, text and slide count correct | 20 | 31 (103 files) | 1 | 0 |
 
 **The gate is not met.** This machine has 10 independent DOCX and 1 independent PPTX
@@ -17,14 +17,14 @@ that are clearly safe to store, against 30 and 20. Every other Word or PowerPoin
 found was either a copy, a personal, proposal or sensitive file, or the project's own
 test fixture (see "Corpus").
 
-Matching, with LibreOffice as the reference (19 of 33 stored files):
+Matching, with LibreOffice as the reference (20 of 33 stored files):
 
-- DOCX: 12 of 23 match. Independent: 3 of 10. Project fixtures: 9 of 13.
+- DOCX: 13 of 23 match. Independent: 4 of 10. Project fixtures: 9 of 13.
 - PPTX: 7 of 10 match. Independent: 0 of 1. Project fixtures: 7 of 9.
 
 Against the naive ZIP and XML reference, 13 of 33 match (DOCX 12 of 23, PPTX 1 of 10).
 
-No file panicked. No file was refused on import. The 14 files that differ under
+No file panicked. No file was refused on import. The 13 files that differ under
 LibreOffice all differ for a reason listed in "Known differences"; none differ
 for an unexplained reason. Each reason was checked against a word-level comparison
 of both sides (`IRON_REAL_DUMP`).
@@ -139,7 +139,7 @@ naive columns are the results of the run recorded in this file.
 | `indep-nvidia-gameworks-license.docx` | independent | Microsoft Office Word 15 | 32266 | `42d9ba3a6a4b8370d42f5742f7212c5d5eaba7d2fda02969b5a6d59d4d93dfcf` | MATCH | MATCH |
 | `indep-nvidia-frameview-sdk-license.docx` | independent | Microsoft Office Word 16 | 51260 | `7d51b06af9bd279b72981cbf66ad91b232bfee904dcac55f3315ba95c32ad5d8` | MATCH | MATCH |
 | `indep-nvidia-r570-release-notes.docx` | independent | Microsoft Office Word 16 | 17564 | `3b40a72c457794adddd40e438a3738b6a978583ac9fa9f5fadd4e820d923edff` | MATCH | MATCH |
-| `indep-freecad-gesture-state-machine.docx` | independent | Microsoft Office Word 16 | 29013 | `a6b7fe70f4c50e675e6158ad33fbc76a459ac7f0c59b5f9abc935e51371367f9` | DIFFERS (K4) | DIFFERS (N2) |
+| `indep-freecad-gesture-state-machine.docx` | independent | Microsoft Office Word 16 | 29013 | `a6b7fe70f4c50e675e6158ad33fbc76a459ac7f0c59b5f9abc935e51371367f9` | MATCH | DIFFERS (N2) |
 | `indep-darpa-template-blank.docx` | independent | Microsoft Office Word 16 | 342189 | `6cb37312d45c0a7671e83d885bc940a68a89fe7dc63045f99771ee8da63dcd73` | DIFFERS (K3) | DIFFERS (N3) |
 | `indep-darpa-template-example.docx` | independent | Microsoft Office Word 16 | 809057 | `c8e18bf80c67201db3ac0c6face8efa943a7d79ad5411bf58ba188392abf2f9a` | DIFFERS (K3) | DIFFERS (N3) |
 | `indep-landis-ii-6.0-description.docx` | independent | Microsoft Office Word 14 | 60095 | `f06d7a014bb1dd73ca0a08680c932009b2db515590416c08183d1957f8004e9c` | DIFFERS (K4, K6) | DIFFERS (N2) |
@@ -192,7 +192,7 @@ side is wrong or weaker.
   `indep-landis-ii-6.1-user-guide.docx`.
 - **K4 (reader, reading order of floating content).** Text boxes and shapes are read in
   the reader's own order, LibreOffice in anchor order. Same words. Affects
-  `fixture-word-features.docx`, `fixture-lo-features.docx`, `indep-freecad-gesture-state-machine.docx`,
+  `fixture-word-features.docx`, `fixture-lo-features.docx`,
   `indep-landis-ii-6.0-description.docx`, `indep-landis-ii-6.1-description.docx`.
 - **K5 (reference).** `SAVEDATE` is a field whose cached value is what the producer
   stored. LibreOffice recomputes it on load and shows a different date (July 19 against
@@ -226,6 +226,13 @@ Fixed in this pass:
    (`src/formats/ooxml/pptx.rs`). The name ("Picture 5", or a file name) was then read
    as figure text. Fixed: only `descr` is used. Found by reading the code; no file in
    this corpus exercises the name fallback, and no test was added for it.
+4. **Grouped DOCX text boxes reversed their sibling order.** `read_nested_blocks`
+   drained `self.deferred` without saving/restoring outer deferred blocks, so each
+   subsequent `<w:txbxContent>` inside a grouped `<w:drawing>` pulled earlier sibling
+   shapes behind itself (`indep-freecad-gesture-state-machine.docx`). Fixed in
+   `src/formats/ooxml/docx.rs` by saving/restoring `self.deferred` in nested block
+   readers (`indep-freecad-gesture-state-machine.docx` now matches LibreOffice 14/14
+   lines; regression test `docx_preserves_grouped_textbox_order_and_links_framed_captions`).
 
 Found, not fixed (for the owner to decide, with the owner's files):
 
@@ -265,6 +272,6 @@ Found, not fixed (for the owner to decide, with the owner's files):
 ## Totals
 
 33 stored files: 23 DOCX (10 independent, 13 fixture), 10 PPTX (1 independent, 9 fixture).
-LibreOffice: 19 match, 14 differ (all in the pinned list), 0 unexpected, 0 panics, 0 refusals.
+LibreOffice: 20 match, 13 differ (all in the pinned list), 0 unexpected, 0 panics, 0 refusals.
 Naive: 13 match, 20 differ (all in the pinned naive list).
 Skipped: 106 sensitive or personal occurrences, 2 without producer metadata, 13 duplicates.

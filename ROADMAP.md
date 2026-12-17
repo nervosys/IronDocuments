@@ -207,12 +207,20 @@ caught.
 
 ### Render engine
 
-- [ ] Alpha (non-`/Luminosity`) soft masks — **6** occurrences in 304 documents.
-- [ ] Strokes inside a masked group — **4**. Fills and images are cut by the
-      mask; strokes are not.
-- [ ] Text as a clipping path (`Tr` 4–7). The one limit the architecture blocks
-      directly: it needs glyph outlines as a clip path, and the painter takes
-      only rectangles and polygons.
+- [x] Alpha (non-`/Luminosity`) soft masks — **6** occurrences in 304 documents.
+      Implemented in `src/engine.rs` (`SoftMaskKind::Alpha`, reading fill/stroke
+      alpha, image `/SMask`/alpha + op `ca`, and `/TR` transfer functions).
+- [x] Strokes inside a masked group — **4** occurrences in 304 documents. Both
+      strokes inside masked transparency groups and direct page strokes under an
+      active soft mask are clipped cleanly to mask regions via exact polyline
+      clipping (`src/shading.rs` + `src/engine.rs`), without double-stroking
+      shared grid seams.
+- [x] Text as a clipping path (`Tr` 4–7). Embedded Type 1, TrueType, CFF, Type 0
+      CID, and Type 3 glyph outlines (plus standard-14 substitutes where present)
+      are lazily extracted into device-space `RenderOp::Clip` polygons on `ET`,
+      and `apps/reader/src/canvas.rs` clips images, fills (including shading
+      bands), and strokes to arbitrary multi-contour polygon clips with holes;
+      unresolvable fonts retain the safe image-decline fallback.
 - [ ] Annotation appearance streams — form fields, stamps and comments are not
       painted. **Counted before building:** across the 282 corpus documents
       there are 39,898 `Link` annotations (no appearance to paint), 176 form

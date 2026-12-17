@@ -151,18 +151,13 @@ lived:
 - Shading bands, mesh dicing and mask cells are all quantisations of something a
   canvas gets continuously.
 
-**Still declined, with counts from the corpus census** (`what_the_corpus_declines`,
-304 documents):
+**Previously declined render-engine paths (now implemented):**
 
-| Not implemented | Occurrences |
-| --- | --- |
-| Alpha (non-`/Luminosity`) soft masks | 6 |
-| Strokes inside a masked group | 4 |
-| Text as a clipping path (`Tr` 4–7) | see note below |
-
-Text clipping is the one that needs the missing capability most directly: it
-wants glyph *outlines* as a clip path, which is precisely what the painter
-cannot take.
+| Capability | Corpus occurrences (304 docs) | Implementation |
+| --- | --- | --- |
+| Alpha (non-`/Luminosity`) soft masks | 6 | `SoftMaskKind::Alpha` in `src/engine.rs` (fill/stroke alpha, image `/SMask`/alpha + `ca`, and `/TR` transfer functions) |
+| Strokes inside a masked group (and direct masked strokes) | 4 | Exact polyline-to-region clipping in `src/shading.rs` + `apply_mask_to_group` in `src/engine.rs` (zero double-stroking on shared grid seams) |
+| Text as a clipping path (`Tr` 4–7) | headline / separation spreads | Lazy glyph-outline extraction (`font::from_dict` + `collect_text_clip_contours`) emitting `RenderOp::Clip` on `ET`, with polygon scanline fill clipping, polyline stroke clipping, and AABB-accelerated image masking in `apps/reader/src/canvas.rs` (retaining safe image-decline fallback only when a font cannot be resolved) |
 
 **What the trade buys:** no browser, no DOM and no GPU required; deterministic
 output across five hosts; rendering in a headless process; and a page that can

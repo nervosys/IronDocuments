@@ -375,10 +375,51 @@ fn cut_to_shapes(
     if shapes.is_empty() || width == 0 || height == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
         return None;
     }
+    // Precompute bounding boxes per shape and per contour so multi-glyph text
+    // clipping paths reject pixels outside a glyph in four comparisons instead
+    // of walking every contour vertex per pixel.
+    let bounds_of = |poly: &[Position]| -> [f32; 4] {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in poly {
+            x0 = x0.min(p.x);
+            y0 = y0.min(p.y);
+            x1 = x1.max(p.x);
+            y1 = y1.max(p.y);
+        }
+        [x0, y0, x1, y1]
+    };
+    type IndexedShape<'a> = ([f32; 4], Vec<(&'a [Position], [f32; 4])>);
+    let indexed: Vec<IndexedShape<'_>> = shapes
+        .iter()
+        .map(|shape| {
+            let mut sb = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            let contours: Vec<(&[Position], [f32; 4])> = shape
+                .iter()
+                .filter(|poly| poly.len() >= 3)
+                .map(|poly| {
+                    let cb = bounds_of(poly);
+                    sb[0] = sb[0].min(cb[0]);
+                    sb[1] = sb[1].min(cb[1]);
+                    sb[2] = sb[2].max(cb[2]);
+                    sb[3] = sb[3].max(cb[3]);
+                    (poly.as_slice(), cb)
+                })
+                .collect();
+            (sb, contours)
+        })
+        .collect();
+
     // One shape, all of its subpaths together, by the even-odd rule.
-    let inside = |shape: &[Vec<Position>], x: f32, y: f32| -> bool {
+    let inside = |shape: &IndexedShape<'_>, x: f32, y: f32| -> bool {
+        let sb = shape.0;
+        if x < sb[0] || x > sb[2] || y < sb[1] || y > sb[3] {
+            return false;
+        }
         let mut hit = false;
-        for poly in shape {
+        for &(poly, cb) in &shape.1 {
+            if y < cb[1] || y > cb[3] || x > cb[2] {
+                continue;
+            }
             for i in 0..poly.len() {
                 let a = poly[i];
                 let b = poly[(i + 1) % poly.len()];
@@ -406,7 +447,7 @@ fn cut_to_shapes(
         let y = rect.y + rect.height * (row as f32 + 0.5) / height as f32;
         for col in 0..width {
             let x = rect.x + rect.width * (col as f32 + 0.5) / width as f32;
-            if !shapes.iter().all(|shape| inside(shape, x, y)) {
+            if !indexed.iter().all(|shape| inside(shape, x, y)) {
                 out[(row as usize * width as usize + col as usize) * 4 + 3] = 0;
             }
         }
@@ -457,6 +498,70 @@ fn recolour(rgba: &[u8], alpha: f64, tint: Option<[f64; 4]>) -> Option<Vec<u8>> 
     Some(out)
 }
 
+/// Compute sorted horizontal interior intervals on scanline `y` for `polys`.
+fn scan_row_intervals(
+    polys: &[Vec<Position>],
+    y: f32,
+    even_odd: bool,
+    crossings: &mut Vec<(f32, i32)>,
+    out: &mut Vec<(f32, f32)>,
+) {
+    crossings.clear();
+    out.clear();
+    for poly in polys {
+        for i in 0..poly.len() {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            if (a.y <= y) == (b.y <= y) {
+                continue;
+            }
+            let t = (y - a.y) / (b.y - a.y);
+            crossings.push((a.x + t * (b.x - a.x), if b.y > a.y { 1 } else { -1 }));
+        }
+    }
+    if crossings.len() < 2 {
+        return;
+    }
+    crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let mut winding = 0;
+    for k in 0..crossings.len() - 1 {
+        winding += crossings[k].1;
+        // After k+1 crossings, an even-odd path is inside on the odd ones.
+        let inside = if even_odd { k % 2 == 0 } else { winding != 0 };
+        if !inside {
+            continue;
+        }
+        let (x0, x1) = (crossings[k].0, crossings[k + 1].0);
+        if x1 > x0 {
+            if let Some(last) = out.last_mut()
+                && x0 <= last.1
+            {
+                last.1 = last.1.max(x1);
+            } else {
+                out.push((x0, x1));
+            }
+        }
+    }
+}
+
+/// Intersect two sorted lists of disjoint horizontal intervals.
+fn intersect_intervals(a: &[(f32, f32)], b: &[(f32, f32)], out: &mut Vec<(f32, f32)>) {
+    out.clear();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let x0 = a[i].0.max(b[j].0);
+        let x1 = a[i].1.min(b[j].1);
+        if x1 > x0 {
+            out.push((x0, x1));
+        }
+        if a[i].1 < b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+}
+
 /// Fill a path of several subpaths, honouring its winding rule.
 ///
 /// The painter fills one polygon at a time, so filling each subpath in turn is
@@ -494,40 +599,117 @@ fn fill_winding(painter: &mut dyn Painter, polys: &[Vec<Position>], even_odd: bo
         return;
     }
     let mut crossings: Vec<(f32, i32)> = Vec::new();
+    let mut spans: Vec<(f32, f32)> = Vec::new();
     for row in 0..rows {
         // Sample at the middle of the row, so an edge landing exactly on a
         // boundary does not count twice.
         let y = top + row as f32 + 0.5;
-        crossings.clear();
-        for poly in polys {
-            for i in 0..poly.len() {
-                let a = poly[i];
-                let b = poly[(i + 1) % poly.len()];
-                if (a.y <= y) == (b.y <= y) {
-                    continue;
-                }
-                let t = (y - a.y) / (b.y - a.y);
-                crossings.push((a.x + t * (b.x - a.x), if b.y > a.y { 1 } else { -1 }));
-            }
+        scan_row_intervals(polys, y, even_odd, &mut crossings, &mut spans);
+        for &(x0, x1) in &spans {
+            painter.fill_rect(Rect::new(x0, y - 0.5, x1 - x0, 1.0), paint, 0.0);
         }
-        if crossings.len() < 2 {
+    }
+}
+
+/// Fill a path clipped to one or more non-rectangular clip shapes (such as
+/// glyph outlines from `Tr` 4–7 or concave soft-mask regions).
+fn fill_clipped(
+    painter: &mut dyn Painter,
+    polys: &[Vec<Position>],
+    even_odd: bool,
+    shapes: &[Vec<Vec<Position>>],
+    clip_rect: Rect,
+    paint: Color,
+) {
+    let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+    for poly in polys {
+        for p in poly {
+            top = top.min(p.y);
+            bottom = bottom.max(p.y);
+        }
+    }
+    if !top.is_finite() || !bottom.is_finite() || bottom <= top {
+        return;
+    }
+    // Clamp scanlines to the active rectangular clip so a full-page gradient
+    // or fill clipped to a small headline only scans the headline's rows.
+    let clip_top = clip_rect.y;
+    let clip_bottom = clip_rect.y + clip_rect.height;
+    let clip_left = clip_rect.x;
+    let clip_right = clip_rect.x + clip_rect.width;
+    let scan_top = top.max(clip_top).floor();
+    let scan_bottom = bottom.min(clip_bottom).ceil();
+    if scan_bottom <= scan_top {
+        return;
+    }
+    const MAX_ROWS: usize = 8192;
+    let rows = (scan_bottom - scan_top) as usize;
+    if rows == 0 || rows > MAX_ROWS {
+        fill_winding(painter, polys, even_odd, paint);
+        return;
+    }
+    let mut crossings: Vec<(f32, i32)> = Vec::new();
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    let mut mask_spans: Vec<(f32, f32)> = Vec::new();
+    let mut next_spans: Vec<(f32, f32)> = Vec::new();
+    for row in 0..rows {
+        let y = scan_top + row as f32 + 0.5;
+        scan_row_intervals(polys, y, even_odd, &mut crossings, &mut spans);
+        if spans.is_empty() {
             continue;
         }
-        crossings.sort_by(|p, q| p.0.total_cmp(&q.0));
-        let mut winding = 0;
-        for k in 0..crossings.len() - 1 {
-            winding += crossings[k].1;
-            // After k+1 crossings, an even-odd path is inside on the odd ones.
-            let inside = if even_odd { k % 2 == 0 } else { winding != 0 };
-            if !inside {
-                continue;
+        for shape in shapes {
+            scan_row_intervals(shape, y, true, &mut crossings, &mut mask_spans);
+            if mask_spans.is_empty() {
+                spans.clear();
+                break;
             }
-            let (x0, x1) = (crossings[k].0, crossings[k + 1].0);
+            intersect_intervals(&spans, &mask_spans, &mut next_spans);
+            std::mem::swap(&mut spans, &mut next_spans);
+            if spans.is_empty() {
+                break;
+            }
+        }
+        for &(x0, x1) in &spans {
+            let x0 = x0.max(clip_left);
+            let x1 = x1.min(clip_right);
             if x1 > x0 {
                 painter.fill_rect(Rect::new(x0, y - 0.5, x1 - x0, 1.0), paint, 0.0);
             }
         }
     }
+}
+
+/// Clip a screen-space stroke polyline against all active non-rectangular clip
+/// shapes so strokes honour `Tr` 4–7 text clips and polygon clip paths.
+fn clip_stroke_to_shapes(points: &[Position], shapes: &[Vec<Vec<Position>>]) -> Vec<Vec<Position>> {
+    let mut pieces: Vec<Vec<[f64; 2]>> =
+        vec![points.iter().map(|p| [p.x as f64, p.y as f64]).collect()];
+    for shape in shapes {
+        let shape_f64: Vec<Vec<[f64; 2]>> = shape
+            .iter()
+            .map(|poly| poly.iter().map(|p| [p.x as f64, p.y as f64]).collect())
+            .collect();
+        let mut next = Vec::new();
+        for piece in &pieces {
+            next.extend(irondocuments::shading::clip_polyline_to_shape(
+                piece, &shape_f64,
+            ));
+        }
+        pieces = next;
+        if pieces.is_empty() {
+            break;
+        }
+    }
+    pieces
+        .into_iter()
+        .map(|piece| {
+            piece
+                .into_iter()
+                .map(|p| Position::new(p[0] as f32, p[1] as f32))
+                .collect()
+        })
+        .collect()
 }
 
 /// Paint one page.
@@ -633,9 +815,13 @@ pub fn paint_page_ops_in<'a>(
                     .map(|sp| to_points(sp, &transform))
                     .filter(|p| p.len() >= 3)
                     .collect();
-                // One subpath cannot enclose a hole, so the common case stays
-                // on the painter's own fill and keeps its antialiasing.
-                if polys.len() < 2 {
+                let shapes = clip_shapes.last().map(Vec::as_slice).unwrap_or(&[]);
+                if !shapes.is_empty() {
+                    let clip_rect = clips.last().copied().unwrap_or(page);
+                    fill_clipped(painter, &polys, *even_odd, shapes, clip_rect, paint);
+                } else if polys.len() < 2 {
+                    // One subpath cannot enclose a hole, so the common case stays
+                    // on the painter's own fill and keeps its antialiasing.
                     for points in &polys {
                         painter.fill_path(points, paint);
                     }
@@ -652,10 +838,20 @@ pub fn paint_page_ops_in<'a>(
                 // A hairline is width 0 in the document and must stay visible
                 // however far the page is zoomed out.
                 let stroke = (*width as f32 * transform.scale).max(0.75);
+                let shapes = clip_shapes.last().map(Vec::as_slice).unwrap_or(&[]);
                 for subpath in subpaths {
                     let points = to_points(subpath, &transform);
-                    if points.len() >= 2 {
+                    if points.len() < 2 {
+                        continue;
+                    }
+                    if shapes.is_empty() {
                         painter.stroke_path(&points, paint, stroke);
+                    } else {
+                        for piece in clip_stroke_to_shapes(&points, shapes) {
+                            if piece.len() >= 2 {
+                                painter.stroke_path(&piece, paint, stroke);
+                            }
+                        }
                     }
                 }
             }
@@ -815,14 +1011,16 @@ pub fn paint_page_ops_in<'a>(
                 // is tall at one edge of the page and three points tall at the
                 // other, and the box let the whole of both through.
                 let mut shapes = clip_shapes.last().cloned().unwrap_or_default();
-                if subpaths.iter().any(|sp| !is_rectangle(sp)) {
-                    shapes.push(
-                        subpaths
-                            .iter()
-                            .filter(|sp| sp.len() >= 3)
-                            .map(|sp| sp.iter().map(|p| transform.point(p[0], p[1])).collect())
-                            .collect(),
-                    );
+                let single_rect = subpaths.len() == 1 && is_rectangle(&subpaths[0]);
+                if !subpaths.is_empty() && !single_rect {
+                    let valid: Vec<Vec<Position>> = subpaths
+                        .iter()
+                        .filter(|sp| sp.len() >= 3)
+                        .map(|sp| sp.iter().map(|p| transform.point(p[0], p[1])).collect())
+                        .collect();
+                    if !valid.is_empty() {
+                        shapes.push(valid);
+                    }
                 }
                 clip_shapes.push(shapes);
                 clip_depth += 1;
@@ -1637,6 +1835,161 @@ mod tests {
         // A pixel in the first square survives, though it is outside the second.
         assert_eq!(out[3], 255, "one subpath covering it is enough");
         assert_eq!(out[3 * 4 + 3], 0, "and outside both, nothing is drawn");
+    }
+
+    /// A fill under a polygon clip with a hole (such as an `O` glyph from `Tr 7`)
+    /// paints only inside the ring and leaves both the outside and the counter
+    /// hole untouched.
+    #[test]
+    fn a_fill_is_clipped_to_a_non_rectangular_clip_with_a_hole() {
+        let mut painter = ImagePainter::new(100, 100);
+        // Document y-up ring: outer [20..80, 20..80], inner hole [35..65, 35..65].
+        let outer = vec![[20.0, 20.0], [80.0, 20.0], [80.0, 80.0], [20.0, 80.0]];
+        let hole = vec![[35.0, 35.0], [35.0, 65.0], [65.0, 65.0], [65.0, 35.0]];
+        let ops = vec![
+            RenderOp::Save,
+            RenderOp::Clip {
+                rect: [20.0, 20.0, 80.0, 80.0],
+                subpaths: vec![outer, hole],
+            },
+            RenderOp::Fill {
+                subpaths: vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]],
+                color: [1.0, 0.0, 0.0, 1.0],
+                even_odd: false,
+            },
+            RenderOp::Restore,
+        ];
+        paint_page(
+            &mut painter,
+            &list(ops),
+            Transform::fit(&list(Vec::new()), area(), 1.0),
+            &[],
+            &crate::glyphs::FontSet::without_substitution(b""),
+        );
+        // Outside ring: white page.
+        let outside = painter.get_pixel(5, 50);
+        assert!(
+            outside.r > 0.9 && outside.g > 0.9,
+            "outside leaked: {outside:?}"
+        );
+        // On ring wall: red.
+        let wall = painter.get_pixel(27, 50);
+        assert!(
+            wall.r > 0.9 && wall.g < 0.2,
+            "ring wall not painted: {wall:?}"
+        );
+        // Inside counter hole: white page.
+        let inside_hole = painter.get_pixel(50, 50);
+        assert!(
+            inside_hole.r > 0.9 && inside_hole.g > 0.9,
+            "counter hole should remain white: {inside_hole:?}"
+        );
+    }
+
+    /// A stroke under a polygon clip with a hole is cut both outside the outer
+    /// contour and across the interior hole.
+    #[test]
+    fn a_stroke_is_clipped_to_a_polygon_clip_with_a_hole() {
+        let mut painter = ImagePainter::new(100, 100);
+        let outer = vec![[20.0, 20.0], [80.0, 20.0], [80.0, 80.0], [20.0, 80.0]];
+        let hole = vec![[35.0, 35.0], [35.0, 65.0], [65.0, 65.0], [65.0, 35.0]];
+        let ops = vec![
+            RenderOp::Save,
+            RenderOp::Clip {
+                rect: [20.0, 20.0, 80.0, 80.0],
+                subpaths: vec![outer, hole],
+            },
+            RenderOp::Stroke {
+                subpaths: vec![vec![[0.0, 50.0], [100.0, 50.0]]],
+                color: [0.0, 0.0, 0.0, 1.0],
+                width: 4.0,
+            },
+            RenderOp::Restore,
+        ];
+        paint_page(
+            &mut painter,
+            &list(ops),
+            Transform::fit(&list(Vec::new()), area(), 1.0),
+            &[],
+            &crate::glyphs::FontSet::without_substitution(b""),
+        );
+        assert!(
+            painter.get_pixel(10, 50).g > 0.9,
+            "outside stroke should be clipped"
+        );
+        assert!(
+            painter.get_pixel(27, 50).g < 0.2,
+            "left ring wall should show stroke"
+        );
+        assert!(
+            painter.get_pixel(50, 50).g > 0.9,
+            "hole should cut the stroke"
+        );
+        assert!(
+            painter.get_pixel(73, 50).g < 0.2,
+            "right ring wall should show stroke"
+        );
+    }
+
+    /// A clip composed of two disjoint rectangular subpaths (such as `"II"`
+    /// under `Tr 7`) is not described by its bounding box: the gap between the
+    /// rectangles must remain unclipped for both fills and images.
+    #[test]
+    fn a_multi_rectangle_clip_leaves_the_gap_between_glyphs_untouched() {
+        let mut painter = ImagePainter::new(100, 100);
+        let left_bar = vec![[10.0, 10.0], [30.0, 10.0], [30.0, 90.0], [10.0, 90.0]];
+        let right_bar = vec![[70.0, 10.0], [90.0, 10.0], [90.0, 90.0], [70.0, 90.0]];
+        let texture = Texture {
+            name: "Im1".into(),
+            width: 100,
+            height: 100,
+            rgba: [0u8, 255, 0, 255].repeat(100 * 100),
+        };
+        let ops = vec![
+            RenderOp::Save,
+            RenderOp::Clip {
+                rect: [10.0, 10.0, 90.0, 90.0],
+                subpaths: vec![left_bar, right_bar],
+            },
+            RenderOp::Fill {
+                subpaths: vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]],
+                color: [0.0, 0.0, 1.0, 1.0],
+                even_odd: false,
+            },
+            RenderOp::Image {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 100.0,
+                name: "Im1".into(),
+                alpha: 1.0,
+                tint: None,
+                mat: None,
+            },
+            RenderOp::Restore,
+        ];
+        paint_page(
+            &mut painter,
+            &list(ops),
+            Transform::fit(&list(Vec::new()), area(), 1.0),
+            std::slice::from_ref(&texture),
+            &crate::glyphs::FontSet::without_substitution(b""),
+        );
+        let left = painter.get_pixel(20, 50);
+        let gap = painter.get_pixel(50, 50);
+        let right = painter.get_pixel(80, 50);
+        assert!(
+            left.g > 0.9 && left.r < 0.2,
+            "left bar should be green: {left:?}"
+        );
+        assert!(
+            right.g > 0.9 && right.r < 0.2,
+            "right bar should be green: {right:?}"
+        );
+        assert!(
+            gap.r > 0.9 && gap.g > 0.9 && gap.b > 0.9,
+            "gap between bars must stay white: {gap:?}"
+        );
     }
 
     /// An upright placement is left alone; anything else is resampled.

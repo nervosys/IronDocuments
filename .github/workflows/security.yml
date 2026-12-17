@@ -10,6 +10,10 @@ on:
     branches: [ master ]
   workflow_dispatch: # Allow manual triggering
 
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   security:
     runs-on: ubuntu-latest

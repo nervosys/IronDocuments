@@ -1,15 +1,18 @@
 name: Rust CLI
 
+# Always trigger on pull requests and master pushes (no `paths:` filter on the
+# workflow itself) so `build + test` can be a required status check on `master`
+# without stalling docs-only or TypeScript-only PRs. Non-Rust PRs detect zero
+# relevant file changes and skip the heavy compile/test steps cleanly.
 on:
   push:
     branches: [master, main]
-    paths:
-      - "irondocuments-rs/**"
-      - ".github/workflows/rust.yml"
   pull_request:
-    paths:
-      - "irondocuments-rs/**"
-      - ".github/workflows/rust.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-cli-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege: build and test only read the tree. Without this block the
 # token takes the repository default, which can include write.
@@ -26,15 +29,48 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+
+      - name: Check for Rust changes
+        id: changes
+        working-directory: .
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "Non-PR event (${{ github.event_name }}): running full Rust suite."
+            exit 0
+          fi
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          CHANGED=$(git diff --name-only "$BASE...$HEAD" -- \
+            irondocuments-rs/ \
+            .github/workflows/rust.yml \
+            demos/sample.pdf \
+            website/public/shannon1948.pdf \
+            docs/implementation/M1_EXIT_GATE.md)
+          if [ -n "$CHANGED" ]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "Rust-relevant files changed:"
+            echo "$CHANGED"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+            echo "No Rust-relevant files changed; skipping Rust build and tests."
+          fi
+
+      - if: steps.changes.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - if: steps.changes.outputs.rust == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: irondocuments-rs
 
       - name: Formatting
+        if: steps.changes.outputs.rust == 'true'
         run: cargo fmt --check
 
       # Dependency CVEs. The two ignores are quick-xml advisories reached only
@@ -43,7 +79,9 @@ jobs:
       # upstream's to move; ignoring them by id keeps this gate meaningful for
       # everything else rather than permanently red.
       - name: Install cargo-audit
+        if: steps.changes.outputs.rust == 'true'
         run: cargo install cargo-audit --locked
+
       # The two ignores are a triage decision, not a silencing. Recorded here
       # because an unexplained `--ignore` is indistinguishable from one, and
       # the next person to read this file deserves to know which it is.
@@ -67,25 +105,32 @@ jobs:
       # Remove these ignores when an accesskit/eframe release carries
       # quick-xml >= 0.41. See SECURITY_AUDIT.md section 1.3a.
       - name: Dependency audit
+        if: steps.changes.outputs.rust == 'true'
         run: >
           cargo audit
           --ignore RUSTSEC-2026-0194
           --ignore RUSTSEC-2026-0195
 
       - name: Clippy (default features)
+        if: steps.changes.outputs.rust == 'true'
         run: cargo clippy --all-targets -- -D warnings
 
       - name: Clippy (ocr feature)
+        if: steps.changes.outputs.rust == 'true'
         run: cargo clippy --features ocr --all-targets -- -D warnings
 
       - name: Test (default features)
+        if: steps.changes.outputs.rust == 'true'
         run: cargo test
 
       - name: Test (ocr feature)
+        if: steps.changes.outputs.rust == 'true'
         run: cargo test --features ocr
 
       - name: Build release binary
+        if: steps.changes.outputs.rust == 'true'
         run: cargo build --release
 
       - name: Check WASM target
+        if: steps.changes.outputs.rust == 'true'
         run: cargo check --target wasm32-unknown-unknown --features wasm --no-default-features

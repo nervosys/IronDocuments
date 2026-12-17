@@ -1,73 +1,332 @@
 name: Release
 
+# Tag pushes (`vX.Y.Z`) build reproducible multi-platform CLI binaries,
+# WebAssembly bundles, and the npm package, generate SHA256SUMS.txt, and
+# publish a GitHub Release (plus npm / crates.io when tokens are configured).
+# Manual `workflow_dispatch` runs the full build & checksum pipeline as a dry
+# run without publishing.
 on:
   push:
     tags:
       - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IRONDOCUMENTS_NO_TELEMETRY: "1"
 
 jobs:
-  release:
+  prepare:
+    name: verify version & prepare
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Verify package versions
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, tomllib
+
+          pkg_ver = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))["version"]
+          rs_ver = tomllib.loads(pathlib.Path("irondocuments-rs/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+          reader_ver = tomllib.loads(pathlib.Path("irondocuments-rs/apps/reader/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+
+          if not (pkg_ver == rs_ver == reader_ver):
+              raise SystemExit(
+                  f"Version mismatch across manifests: package.json={pkg_ver}, "
+                  f"irondocuments-rs={rs_ver}, irondoc-reader={reader_ver}"
+              )
+
+          ref = os.environ["GITHUB_REF"]
+          ref_name = os.environ["GITHUB_REF_NAME"]
+          is_tag = ref.startswith("refs/tags/v")
+          if is_tag:
+              tag_ver = ref_name.removeprefix("v")
+              if tag_ver != pkg_ver:
+                  raise SystemExit(f"Tag {ref_name} does not match manifest version {pkg_ver}")
+              tag = ref_name
+              prerelease = "-" in tag_ver
+          else:
+              tag = f"v{pkg_ver}-dryrun"
+              prerelease = True
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"version={pkg_ver}\n")
+              out.write(f"is_tag={'true' if is_tag else 'false'}\n")
+              out.write(f"prerelease={'true' if prerelease else 'false'}\n")
+          print(f"Prepared release metadata: tag={tag}, version={pkg_ver}, is_tag={is_tag}, prerelease={prerelease}")
+          PY
+
+  build-npm:
+    name: build npm package
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '20.x'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run checks and tests
+        run: npm run ci
+
+      - name: Build and pack tarball
+        run: |
+          npm run build
+          mkdir -p release-npm
+          npm pack --pack-destination release-npm
+          cp irondocuments.ts release-npm/irondocuments.ts
+          ls -la release-npm
+
+      - name: Upload npm release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: asset-npm
+          path: release-npm/*
+          retention-days: 7
+
+  build-rust-cli:
+    name: build Rust CLI (${{ matrix.target }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: tar.gz
+            ext: ""
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+            ext: ".exe"
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            ext: ""
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: irondocuments-rs
+          key: release-${{ matrix.target }}
+
+      - name: Build release binaries
+        working-directory: irondocuments-rs
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin irondoc --bin idoc
+
+      - name: Package archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          TARGET="${{ matrix.target }}"
+          STAGE="irondoc-${TAG}-${TARGET}"
+          BIN_DIR="irondocuments-rs/target/${TARGET}/release"
+          if [ "$TARGET" != "x86_64-apple-darwin" ]; then
+            "$BIN_DIR/irondoc" --version
+            "$BIN_DIR/idoc" --version
+          fi
+          mkdir -p "release-cli/${STAGE}"
+          cp "$BIN_DIR/irondoc" "$BIN_DIR/idoc" "release-cli/${STAGE}/"
+          cp LICENSE LICENSE-AGPL.txt irondocuments-rs/LICENSE-MIT-anydoc.txt irondocuments-rs/README.md "release-cli/${STAGE}/"
+          tar -czf "release-cli/${STAGE}.tar.gz" -C release-cli "${STAGE}"
+          rm -rf "release-cli/${STAGE}"
+
+      - name: Package archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $target = "${{ matrix.target }}"
+          $stage = "irondoc-$tag-$target"
+          $binDir = "irondocuments-rs/target/$target/release"
+          & "$binDir/irondoc.exe" --version
+          & "$binDir/idoc.exe" --version
+          New-Item -ItemType Directory -Force "release-cli/$stage" | Out-Null
+          Copy-Item "$binDir/irondoc.exe", "$binDir/idoc.exe", "LICENSE", "LICENSE-AGPL.txt", "irondocuments-rs/LICENSE-MIT-anydoc.txt", "irondocuments-rs/README.md" "release-cli/$stage/"
+          Compress-Archive -Path "release-cli/$stage" -DestinationPath "release-cli/$stage.zip"
+          Remove-Item -Recurse -Force "release-cli/$stage"
+
+      - name: Upload Rust CLI archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: asset-rust-${{ matrix.target }}
+          path: release-cli/*
+          retention-days: 7
+
+  build-wasm:
+    name: build WebAssembly packages
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install Rust toolchain (wasm32)
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: irondocuments-rs
+          key: release-wasm
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --version 0.14.0 --locked
+
+      - name: Build engine and reader WASM packages
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          mkdir -p release-wasm
+
+          (cd irondocuments-rs && wasm-pack build --release --target web --out-dir pkg-engine -- --locked --no-default-features --features wasm)
+          cp LICENSE LICENSE-AGPL.txt irondocuments-rs/LICENSE-MIT-anydoc.txt irondocuments-rs/pkg-engine/
+          tar -czf "release-wasm/irondocuments-wasm-${TAG}.tar.gz" -C irondocuments-rs pkg-engine
+
+          (cd irondocuments-rs/apps/reader && wasm-pack build --release --target web --out-dir pkg-reader -- --locked)
+          cp LICENSE LICENSE-AGPL.txt irondocuments-rs/LICENSE-MIT-anydoc.txt irondocuments-rs/apps/reader/pkg-reader/
+          tar -czf "release-wasm/irondoc-reader-wasm-${TAG}.tar.gz" -C irondocuments-rs/apps/reader pkg-reader
+
+          ls -lh release-wasm
+
+      - name: Upload WASM archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: asset-wasm
+          path: release-wasm/*
+          retention-days: 7
+
+  publish:
+    name: checksum & publish release
+    needs: [prepare, build-npm, build-rust-cli, build-wasm]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      with:
-        fetch-depth: 0
-        
-    - name: Setup Node.js
-      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-      with:
-        node-version: '20.x'
-        cache: 'npm'
-        registry-url: 'https://registry.npmjs.org'
-        
-    - name: Install dependencies
-      run: npm ci
-      
-    - name: Run tests
-      run: npm test
-      
-    - name: Build package
-      run: npm run build
-      
-    - name: Generate changelog
-      id: changelog
-      run: |
-        git log $(git describe --tags --abbrev=0 HEAD^)..HEAD --pretty=format:"- %s (%h)" > CHANGELOG_TEMP.md
-        echo "changelog<<EOF" >> $GITHUB_OUTPUT
-        cat CHANGELOG_TEMP.md >> $GITHUB_OUTPUT
-        echo "EOF" >> $GITHUB_OUTPUT
-        
-    - name: Create GitHub Release
-      uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-      with:
-        body: |
-          ## Changes in this release
-          
-          ${{ steps.changelog.outputs.changelog }}
-          
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Download all release assets
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: asset-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          LC_ALL=C sha256sum * | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assembled release bundle (including dry runs)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-bundle-${{ needs.prepare.outputs.tag }}
+          path: release-assets/*
+          retention-days: 14
+
+      - name: Generate release notes
+        if: needs.prepare.outputs.is_tag == 'true'
+        run: |
+          VERSION="${{ needs.prepare.outputs.version }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          ANCHOR=$(echo "$VERSION" | tr -d '.')
+          cat > release-notes.md <<EOF
           ## Installation
-          
-          ```bash
-          npm install irondocuments@${{ github.ref_name }}
-          ```
-          
-          Or copy the single file:
-          ```bash
-          curl -O https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/irondocuments.ts
-          ```
-        files: |
-          irondocuments.ts
-          dist/*
-        draft: false
-        prerelease: ${{ contains(github.ref_name, '-') }}
-        
-    - name: Publish to NPM
-      if: '!contains(github.ref_name, ''-'')'
-      run: npm publish --provenance --access public
-      env:
-        NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+          \`\`\`sh
+          npm install irondocuments@${VERSION}
+          cargo install irondocuments --version ${VERSION} --locked
+          \`\`\`
+
+          Prebuilt \`irondoc\` / \`idoc\` CLI archives (Linux, Windows, macOS Intel & Apple Silicon), engine and reader WebAssembly bundles, the single-file \`irondocuments.ts\`, and the npm tarball are attached below. Verify downloads against \`SHA256SUMS.txt\`:
+
+          \`\`\`sh
+          sha256sum -c --ignore-missing SHA256SUMS.txt
+          \`\`\`
+
+          Usage telemetry is enabled by default for CLI/MCP/desktop/Node. Set \`IRONDOCUMENTS_NO_TELEMETRY=1\` to turn it off. See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/master/CHANGELOG.md) for the full release notes.
+          EOF
+
+      - name: Create GitHub Release
+        if: needs.prepare.outputs.is_tag == 'true'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          body_path: release-notes.md
+          files: release-assets/*
+          draft: false
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+
+      - name: Setup Node.js for npm publish
+        if: needs.prepare.outputs.is_tag == 'true' && needs.prepare.outputs.prerelease == 'false'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '20.x'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Publish to npm
+        if: needs.prepare.outputs.is_tag == 'true' && needs.prepare.outputs.prerelease == 'false'
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN secret is not set; skipping npm publish."
+            exit 0
+          fi
+          npm ci
+          npm run build
+          npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Install Rust toolchain for crates.io publish
+        if: needs.prepare.outputs.is_tag == 'true' && needs.prepare.outputs.prerelease == 'false'
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Publish to crates.io
+        if: needs.prepare.outputs.is_tag == 'true' && needs.prepare.outputs.prerelease == 'false'
+        working-directory: irondocuments-rs
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "CARGO_REGISTRY_TOKEN secret is not set; skipping crates.io publish."
+            exit 0
+          fi
+          cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

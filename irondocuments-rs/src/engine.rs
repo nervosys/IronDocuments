@@ -2451,6 +2451,7 @@ struct GState<'a> {
     /// The font is text state, and text state is graphics state: `Tf` inside
     /// `q`/`Q` lasts only until the `Q`.
     font: Option<&'a Font>,
+    font_key: String,
     font_name: String,
     font_size: f64,
     leading: f64,
@@ -2720,13 +2721,28 @@ const MASK_FLAT: f64 = 0.02;
 /// above a few megapixels can change the answer.
 const MAX_MASK_PIXELS: usize = 16_000_000;
 
-/// An image's coverage as 8-bit luminance, row-major, top row first.
+/// Which channel of a soft mask's group provides coverage (PDF 11.6.5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SoftMaskKind {
+    /// Coverage is the composited luminosity over a black backdrop.
+    Luminosity,
+    /// Coverage is the group alpha channel directly, independent of colour.
+    Alpha,
+}
+
+/// An image's coverage as 8-bit values, row-major, top row first.
 ///
-/// Luminance *times alpha*: a luminosity mask composites its group over a black
-/// backdrop, so a pixel the group never painted is black and masks everything
-/// out. Reading only the colour would make a transparent pixel as opaque as a
-/// white one.
-fn image_coverage(doc: &Document, d: &Dict, raw: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+/// For `/Luminosity`, coverage is luminance *times alpha*: a luminosity mask
+/// composites its group over a black backdrop, so a pixel the group never
+/// painted is black and masks everything out. For `/Alpha`, coverage is the
+/// image's alpha channel directly (or full opacity for opaque images).
+fn image_coverage(
+    doc: &Document,
+    d: &Dict,
+    raw: &[u8],
+    kind: SoftMaskKind,
+    tint: Option<[f64; 4]>,
+) -> Option<(usize, usize, Vec<u8>)> {
     let (w, h) = (
         doc.get(d, "Width").and_then(|o| o.as_int())? as usize,
         doc.get(d, "Height").and_then(|o| o.as_int())? as usize,
@@ -2741,30 +2757,83 @@ fn image_coverage(doc: &Document, d: &Dict, raw: &[u8]) -> Option<(usize, usize,
             if bytes.len() < iw * ih * 4 {
                 return None;
             }
-            let coverage = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| {
-                    let luma = crate::shading::luminosity([
-                        p[0] as f64 / 255.0,
-                        p[1] as f64 / 255.0,
-                        p[2] as f64 / 255.0,
-                        1.0,
-                    ]);
-                    (luma * p[3] as f64).round().clamp(0.0, 255.0) as u8
-                })
-                .collect();
+            let coverage = match kind {
+                SoftMaskKind::Alpha => {
+                    let tint_alpha = tint.map(|t| t[3].clamp(0.0, 1.0)).unwrap_or(1.0);
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| (p[3] as f64 * tint_alpha).round().clamp(0.0, 255.0) as u8)
+                        .collect()
+                }
+                SoftMaskKind::Luminosity => {
+                    let stencil_luma =
+                        tint.map(|t| crate::shading::luminosity(t) * t[3].clamp(0.0, 1.0));
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| {
+                            let luma = stencil_luma.unwrap_or_else(|| {
+                                crate::shading::luminosity([
+                                    p[0] as f64 / 255.0,
+                                    p[1] as f64 / 255.0,
+                                    p[2] as f64 / 255.0,
+                                    1.0,
+                                ])
+                            });
+                            (luma * p[3] as f64).round().clamp(0.0, 255.0) as u8
+                        })
+                        .collect()
+                }
+            };
             Some((iw, ih, coverage))
         }
         // `image_to_rgba` hands JPEG bytes on undecoded, because a browser
         // decodes them natively and a display list only has to name them. A
         // mask is not drawn, it is read, so here the pixels are needed.
         "jpeg" => {
+            let has_mask = doc.get(d, "SMask").is_some() || doc.get(d, "Mask").is_some();
+            if kind == SoftMaskKind::Alpha {
+                // An opaque JPEG has constant alpha 1 everywhere, so skip
+                // decoding its RGB pixels altogether unless an image mask is attached.
+                if !has_mask {
+                    return Some((1, 1, vec![255]));
+                }
+                let mut rgba = vec![255u8; w * h * 4];
+                apply_smask(doc, d, &mut rgba, w, h);
+                apply_stencil_mask(doc, d, &mut rgba, w, h);
+                let coverage = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+                return Some((w, h, coverage));
+            }
             let image = crate::image::jpeg::decode(&bytes)?;
             let (jw, jh) = (image.width as usize, image.height as usize);
             if image.rgb.len() < jw * jh * 3 {
                 return None;
+            }
+            if has_mask {
+                let mut rgba = Vec::with_capacity(jw * jh * 4);
+                for p in image.rgb.as_chunks::<3>().0 {
+                    rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+                }
+                apply_smask(doc, d, &mut rgba, jw, jh);
+                apply_stencil_mask(doc, d, &mut rgba, jw, jh);
+                let coverage = rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| {
+                        let luma = crate::shading::luminosity([
+                            p[0] as f64 / 255.0,
+                            p[1] as f64 / 255.0,
+                            p[2] as f64 / 255.0,
+                            1.0,
+                        ]);
+                        (luma * p[3] as f64).round().clamp(0.0, 255.0) as u8
+                    })
+                    .collect();
+                return Some((jw, jh, coverage));
             }
             let coverage = image
                 .rgb
@@ -2806,6 +2875,7 @@ fn regions_from_images(
     resources: &Dict,
     ops: &[RenderOp],
     depth: usize,
+    kind: SoftMaskKind,
 ) -> Vec<(Vec<[f64; 2]>, f64)> {
     let mut xobjects: Dict = Default::default();
     collect_image_xobjects(doc, resources, &mut xobjects, depth);
@@ -2817,8 +2887,9 @@ fn regions_from_images(
             w,
             h,
             name,
+            alpha,
+            tint,
             mat,
-            ..
         } = op
         else {
             continue;
@@ -2826,9 +2897,10 @@ fn regions_from_images(
         let Some(Object::Stream(d, raw)) = xobjects.get(name).map(|o| doc.resolve(o)) else {
             continue;
         };
-        let Some((src_w, src_h, coverage)) = image_coverage(doc, &d, &raw) else {
+        let Some((src_w, src_h, coverage)) = image_coverage(doc, &d, &raw, kind, *tint) else {
             continue;
         };
+        let op_alpha = alpha.clamp(0.0, 1.0);
 
         // The unit square's linear part, and the translation that puts its
         // bounding box back where the op says it is. `mat` carries only
@@ -2863,7 +2935,7 @@ fn regions_from_images(
                         taken += 1.0;
                     }
                 }
-                cells.push((u0, u1, v0, v1, total / taken));
+                cells.push((u0, u1, v0, v1, (total / taken) * op_alpha));
             }
         }
 
@@ -2896,30 +2968,75 @@ fn regions_from_images(
     out
 }
 
-/// Evaluate a luminosity mask into device-space regions and their coverage.
+/// Expand strokes painted inside a soft-mask group into convex ribbon quads.
+fn regions_from_strokes(ops: &[RenderOp], kind: SoftMaskKind) -> Vec<(Vec<[f64; 2]>, f64)> {
+    let mut out = Vec::new();
+    for op in ops {
+        let RenderOp::Stroke {
+            subpaths,
+            color,
+            width,
+        } = op
+        else {
+            continue;
+        };
+        let cov = match kind {
+            SoftMaskKind::Luminosity => {
+                crate::shading::luminosity(*color) * color[3].clamp(0.0, 1.0)
+            }
+            SoftMaskKind::Alpha => color[3].clamp(0.0, 1.0),
+        };
+        let half = (*width * 0.5).max(0.25);
+        for sp in subpaths {
+            for seg in sp.windows(2) {
+                let (a, b) = (seg[0], seg[1]);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let len = dx.hypot(dy);
+                if len <= 1e-6 {
+                    continue;
+                }
+                let (nx, ny) = (-dy / len * half, dx / len * half);
+                out.push((
+                    vec![
+                        [a[0] + nx, a[1] + ny],
+                        [b[0] + nx, b[1] + ny],
+                        [b[0] - nx, b[1] - ny],
+                        [a[0] - nx, a[1] - ny],
+                    ],
+                    cov,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Evaluate a `/Luminosity` or `/Alpha` soft mask into device-space regions and
+/// their coverage (with optional `/TR` transfer function applied).
 ///
 /// The mask's group is a form, so it is run the way any form is run, and
-/// whatever it painted becomes the mask: brightness is coverage. Fills give
-/// their regions directly; a group that painted no fills is sampled from the
-/// images it drew instead, which is how the majority of real masks are written
-/// (see [`regions_from_images`]). A mask drawn only with text still cannot be
-/// turned into regions, and returning nothing for it means the content paints
-/// unmasked -- which is what happened before any of this existed.
+/// whatever it painted becomes the mask: brightness × alpha for `/Luminosity`,
+/// or alpha directly for `/Alpha`. Fills give their regions directly; a group
+/// that painted no fills is sampled from the images it drew (or its strokes if
+/// it drew only strokes). A mask drawn only with text still cannot be turned
+/// into regions, and returning nothing for it means the content paints unmasked.
 fn build_soft_mask(doc: &Document, mask: &Dict, ctm: Matrix, depth: usize) -> Option<SoftMask> {
     if depth >= MAX_FORM_DEPTH {
         return None;
     }
-    // An alpha mask takes coverage from the group's alpha rather than its
-    // colour, and nothing here records alpha per region.
     tally(|c| c.seen += 1);
-    if doc
+    let kind = match doc
         .get(mask, "S")
         .and_then(|o| o.as_name().map(String::from))
-        != Some("Luminosity".into())
+        .as_deref()
     {
-        tally(|c| c.not_luminosity += 1);
-        return None;
-    }
+        Some("Luminosity") => SoftMaskKind::Luminosity,
+        Some("Alpha") => SoftMaskKind::Alpha,
+        _ => {
+            tally(|c| c.not_luminosity += 1);
+            return None;
+        }
+    };
     let Object::Stream(dict, raw) = doc.get(mask, "G").map(|o| doc.resolve(&o))? else {
         return None;
     };
@@ -2938,33 +3055,78 @@ fn build_soft_mask(doc: &Document, mask: &Dict, ctm: Matrix, depth: usize) -> Op
         depth + 1,
         &FormState::default(),
     );
-    let (text, images) = (
+    let (text, images, strokes) = (
         ops.iter()
             .filter(|o| matches!(o, RenderOp::Text { .. }))
             .count(),
         ops.iter()
             .filter(|o| matches!(o, RenderOp::Image { .. }))
             .count(),
+        ops.iter()
+            .filter(|o| matches!(o, RenderOp::Stroke { .. }))
+            .count(),
     );
-    let mut regions: Vec<(Vec<[f64; 2]>, f64)> = ops
-        .iter()
-        .filter_map(|op| match op {
-            RenderOp::Fill {
-                subpaths, color, ..
-            } => subpaths
-                .iter()
-                .find(|p| p.len() >= 3)
-                .map(|p| (p.clone(), crate::shading::luminosity(*color))),
-            _ => None,
-        })
-        .collect();
+    let transfer = doc
+        .get(mask, "TR")
+        .filter(|o| o.as_name() != Some("Identity"));
+    let map_cov = |cov: f64| -> f64 {
+        let cov = cov.clamp(0.0, 1.0);
+        match &transfer {
+            Some(func) => crate::shading::eval(doc, func, cov, 1)
+                .and_then(|v| v.first().copied())
+                .unwrap_or(cov)
+                .clamp(0.0, 1.0),
+            None => cov,
+        }
+    };
+
+    let mut regions: Vec<(Vec<[f64; 2]>, f64)> = Vec::new();
+    for op in &ops {
+        let RenderOp::Fill {
+            subpaths, color, ..
+        } = op
+        else {
+            continue;
+        };
+        let raw_cov = match kind {
+            SoftMaskKind::Luminosity => {
+                crate::shading::luminosity(*color) * color[3].clamp(0.0, 1.0)
+            }
+            SoftMaskKind::Alpha => color[3].clamp(0.0, 1.0),
+        };
+        let cov = map_cov(raw_cov);
+        let valid: Vec<&Vec<[f64; 2]>> = subpaths.iter().filter(|p| p.len() >= 3).collect();
+        if valid.len() == 1 {
+            regions.push((valid[0].clone(), cov));
+        } else {
+            // Keep outer/disjoint contours while skipping inner hole rings so a
+            // compound fill does not double-cover its own counter.
+            for (idx, sp) in valid.iter().enumerate() {
+                let is_hole = valid.iter().enumerate().any(|(other_idx, other)| {
+                    other_idx != idx && crate::shading::point_in_polygon(sp[0], other)
+                });
+                if !is_hole {
+                    regions.push(((*sp).clone(), cov));
+                }
+            }
+        }
+    }
     // Fills first: where a mask has them they are exact, and sampling an image
     // is an approximation taken only because there is nothing better.
     if regions.is_empty() && images > 0 {
-        regions = regions_from_images(doc, &resources, &ops, depth + 1);
+        regions = regions_from_images(doc, &resources, &ops, depth + 1, kind)
+            .into_iter()
+            .map(|(poly, cov)| (poly, map_cov(cov)))
+            .collect();
         if !regions.is_empty() {
             tally(|c| c.built_from_images += 1);
         }
+    }
+    if regions.is_empty() && strokes > 0 {
+        regions = regions_from_strokes(&ops, kind)
+            .into_iter()
+            .map(|(poly, cov)| (poly, map_cov(cov)))
+            .collect();
     }
     if regions.is_empty() {
         tally(|c| match (text, images) {
@@ -3012,7 +3174,8 @@ fn fade_group(ops: &mut [RenderOp], fill_alpha: f64, stroke_alpha: f64) {
     }
 }
 
-/// Split what a transparency group painted across a mask's regions.
+/// Split what a transparency group (or plain fill/stroke) painted across a
+/// mask's regions.
 ///
 /// The mask belongs to the group as a whole, not to the operations inside it:
 /// a `gs` within the group sets the state for the group's own painting and does
@@ -3020,13 +3183,18 @@ fn fade_group(ops: &mut [RenderOp], fill_alpha: f64, stroke_alpha: f64) {
 /// finished ops rather than being threaded into the interpreter -- which is the
 /// difference between working and doing nothing at all.
 ///
-/// Fills and images are split. Text inside a masked group still paints at full
-/// strength, which the census reports as zero occurrences across the corpus --
-/// so there is nothing here to measure a change against and none was written.
+/// Fills, strokes, and images are split. Text inside a masked group still paints
+/// at full strength, which the census reports as zero occurrences across the
+/// corpus.
 fn apply_mask_to_group(ops: Vec<RenderOp>, mask: &[(Vec<[f64; 2]>, f64)]) -> Vec<RenderOp> {
-    let fills = ops
+    let maskable = ops
         .iter()
-        .filter(|op| matches!(op, RenderOp::Fill { .. } | RenderOp::Image { .. }))
+        .filter(|op| {
+            matches!(
+                op,
+                RenderOp::Fill { .. } | RenderOp::Image { .. } | RenderOp::Stroke { .. }
+            )
+        })
         .count();
     tally(|c| {
         c.groups_masked += 1;
@@ -3034,20 +3202,22 @@ fn apply_mask_to_group(ops: Vec<RenderOp>, mask: &[(Vec<[f64; 2]>, f64)]) -> Vec
             .iter()
             .filter(|o| matches!(o, RenderOp::Text { .. }))
             .count();
-        c.unmasked_image_ops += ops
-            .iter()
-            .filter(|o| matches!(o, RenderOp::Image { .. }))
-            .count();
-        c.unmasked_stroke_ops += ops
-            .iter()
-            .filter(|o| matches!(o, RenderOp::Stroke { .. }))
-            .count();
     });
-    if fills.saturating_mul(mask.len()) > MAX_MASKED_PIECES {
-        tally(|c| c.over_budget += 1);
+    if maskable.saturating_mul(mask.len()) > MAX_MASKED_PIECES {
+        tally(|c| {
+            c.over_budget += 1;
+            c.unmasked_image_ops += ops
+                .iter()
+                .filter(|o| matches!(o, RenderOp::Image { .. }))
+                .count();
+            c.unmasked_stroke_ops += ops
+                .iter()
+                .filter(|o| matches!(o, RenderOp::Stroke { .. }))
+                .count();
+        });
         return ops;
     }
-    tally(|c| c.masked_fills_in += fills);
+    tally(|c| c.masked_fills_in += maskable);
     let mut out = Vec::with_capacity(ops.len());
     for op in ops {
         // An image cannot be cut into pieces the way a fill can -- it is one
@@ -3086,6 +3256,35 @@ fn apply_mask_to_group(ops: Vec<RenderOp>, mask: &[(Vec<[f64; 2]>, f64)]) -> Vec
             }
             continue;
         }
+        if let RenderOp::Stroke {
+            subpaths,
+            color,
+            width,
+        } = op
+        {
+            for (region_idx, (_region, coverage)) in mask.iter().enumerate() {
+                if *coverage <= 0.004 {
+                    continue;
+                }
+                let mut pieces: Vec<Vec<[f64; 2]>> = Vec::new();
+                for sp in &subpaths {
+                    pieces.extend(crate::shading::clip_polyline_to_mask_region(
+                        sp, region_idx, mask,
+                    ));
+                }
+                if pieces.is_empty() {
+                    continue;
+                }
+                let mut tinted = color;
+                tinted[3] *= coverage;
+                out.push(RenderOp::Stroke {
+                    subpaths: pieces,
+                    color: tinted,
+                    width,
+                });
+            }
+            continue;
+        }
         let RenderOp::Fill {
             subpaths,
             color,
@@ -3101,22 +3300,50 @@ fn apply_mask_to_group(ops: Vec<RenderOp>, mask: &[(Vec<[f64; 2]>, f64)]) -> Vec
             if *coverage <= 0.004 {
                 continue;
             }
-            let pieces: Vec<Vec<[f64; 2]>> = subpaths
-                .iter()
-                .map(|sp| crate::shading::clip_to_convex(sp, region))
-                .filter(|p| p.len() >= 3)
-                .collect();
-            if pieces.is_empty() {
-                continue;
-            }
             let mut tinted = color;
             tinted[3] *= coverage;
-            tally(|c| c.masked_fills_out += 1);
-            out.push(RenderOp::Fill {
-                subpaths: pieces,
-                color: tinted,
-                even_odd,
-            });
+            if crate::shading::is_convex(region) {
+                let pieces: Vec<Vec<[f64; 2]>> = subpaths
+                    .iter()
+                    .map(|sp| crate::shading::clip_to_convex(sp, region))
+                    .filter(|p| p.len() >= 3)
+                    .collect();
+                if pieces.is_empty() {
+                    continue;
+                }
+                tally(|c| c.masked_fills_out += 1);
+                out.push(RenderOp::Fill {
+                    subpaths: pieces,
+                    color: tinted,
+                    even_odd,
+                });
+            } else {
+                // Non-convex mask region: clip with the exact polygon shape
+                // rather than letting Sutherland-Hodgman drop reflex bays.
+                let xs = region.iter().map(|p| p[0]);
+                let ys = region.iter().map(|p| p[1]);
+                let rect = [
+                    xs.clone().fold(f64::INFINITY, f64::min),
+                    ys.clone().fold(f64::INFINITY, f64::min),
+                    xs.fold(f64::NEG_INFINITY, f64::max),
+                    ys.fold(f64::NEG_INFINITY, f64::max),
+                ];
+                if !(rect[2] > rect[0] && rect[3] > rect[1]) {
+                    continue;
+                }
+                tally(|c| c.masked_fills_out += 1);
+                out.push(RenderOp::Save);
+                out.push(RenderOp::Clip {
+                    rect,
+                    subpaths: vec![region.clone()],
+                });
+                out.push(RenderOp::Fill {
+                    subpaths: subpaths.clone(),
+                    color: tinted,
+                    even_odd,
+                });
+                out.push(RenderOp::Restore);
+            }
         }
     }
     out
@@ -3507,7 +3734,12 @@ fn run_content(
     let mut font_size = 0.0f64;
     let mut leading = 0.0f64;
     let mut cur_font: Option<&Font> = None;
+    let mut cur_font_key = String::new();
     let mut cur_font_name = String::new();
+    // Lazily parsed font programs for `Tr` 4-7 text clipping paths. Stays empty
+    // on pages that never enter a clipping text mode, so ordinary pages pay
+    // zero font-parsing overhead.
+    let mut clip_fonts: HashMap<String, Option<ClipFontEntry>> = HashMap::new();
     // Text rendering mode. 3 is invisible and 7 clips without painting, which
     // is how an OCR layer sits over a scanned page: the words are there to be
     // searched and selected, not to be seen. Drawing them puts the
@@ -3529,9 +3761,14 @@ fn run_content(
     // Set by `gs`, and applied where a transparency group is composited.
     let mut soft_mask: Option<SoftMask> = None;
     // A clipping path made of glyph outlines, and whether the text object
-    // currently open is building one.
+    // currently open is building one. When outlines can be resolved from the
+    // embedded (or substitute) font, `ET` emits a real `RenderOp::Clip` with
+    // the glyph contours; `text_clip` stays true only as a safe fallback when
+    // outlines are unavailable so unclipped images cannot blank the page.
     let mut text_clip = false;
     let mut clipping_text = false;
+    let mut clipping_text_failed = false;
+    let mut pending_text_clip: Vec<Vec<[f64; 2]>> = Vec::new();
     // `d`: the pattern and its phase, in user space. `None` is a solid line,
     // which is also what an all-zero pattern means.
     let mut dash: Option<(Vec<f64>, f64)> = None;
@@ -3574,6 +3811,7 @@ fn run_content(
                             fill_pattern: fill_pattern.clone(),
                             stroke_space: stroke_space.clone(),
                             font: cur_font,
+                            font_key: cur_font_key.clone(),
                             font_name: cur_font_name.clone(),
                             font_size,
                             leading,
@@ -3605,6 +3843,7 @@ fn run_content(
                             // the symbol font, those words are gibberish or
                             // nothing.
                             cur_font = state.font;
+                            cur_font_key = state.font_key;
                             cur_font_name = state.font_name;
                             font_size = state.font_size;
                             leading = state.leading;
@@ -3936,14 +4175,17 @@ fn run_content(
                                     stack.clear();
                                     continue;
                                 }
-                                if soft_mask.is_some() {
-                                    tally(|c| c.mask_ignored_at_stroke += 1);
-                                }
-                                ops.push(RenderOp::Stroke {
+                                let painted = RenderOp::Stroke {
                                     subpaths: paths,
                                     color: stroke_color,
                                     width: (line_width * scale).max(0.1),
-                                });
+                                };
+                                match &soft_mask {
+                                    Some(mask) => {
+                                        ops.extend(apply_mask_to_group(vec![painted], mask))
+                                    }
+                                    None => ops.push(painted),
+                                }
                             }
                         }
                     }
@@ -4152,13 +4394,49 @@ fn run_content(
                         tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
                         tlm = tm;
                         clipping_text = false;
+                        clipping_text_failed = false;
+                        pending_text_clip.clear();
                     }
-                    // At `ET` a text object that used a clipping mode narrows
-                    // the clip to its glyphs, and it stays narrowed until the
+                    // At `ET` a text object that used a clipping mode (`Tr` 4-7)
+                    // narrows the active clip to its glyph outlines until the
                     // enclosing `Q`.
                     "ET" => {
-                        text_clip = text_clip || clipping_text;
+                        if clipping_text {
+                            let contours = std::mem::take(&mut pending_text_clip);
+                            if !clipping_text_failed && !contours.is_empty() {
+                                let mut minx = f64::INFINITY;
+                                let mut miny = f64::INFINITY;
+                                let mut maxx = f64::NEG_INFINITY;
+                                let mut maxy = f64::NEG_INFINITY;
+                                for sp in &contours {
+                                    for p in sp {
+                                        minx = minx.min(p[0]);
+                                        miny = miny.min(p[1]);
+                                        maxx = maxx.max(p[0]);
+                                        maxy = maxy.max(p[1]);
+                                    }
+                                }
+                                if minx.is_finite() && maxx > minx && maxy > miny {
+                                    clip = [
+                                        clip[0].max(minx),
+                                        clip[1].max(miny),
+                                        clip[2].min(maxx),
+                                        clip[3].min(maxy),
+                                    ];
+                                    clip_path = None;
+                                    ops.push(RenderOp::Clip {
+                                        rect: [minx, miny, maxx, maxy],
+                                        subpaths: contours,
+                                    });
+                                } else {
+                                    text_clip = true;
+                                }
+                            } else {
+                                text_clip = true;
+                            }
+                        }
                         clipping_text = false;
+                        clipping_text_failed = false;
                     }
                     "Tf" if stack.len() >= 2 => {
                         if let Token::Num(sz) = stack[stack.len() - 1] {
@@ -4166,6 +4444,7 @@ fn run_content(
                         }
                         if let Token::Name(n) = &stack[stack.len() - 2] {
                             cur_font = fonts.get(n);
+                            cur_font_key = n.clone();
                             cur_font_name = match cur_font {
                                 Some(f) if !f.base_font.is_empty() => f.base_font.clone(),
                                 _ => n.clone(),
@@ -4180,7 +4459,6 @@ fn run_content(
                     "Tr" => {
                         if let Some(Token::Num(v)) = stack.last() {
                             ts.mode = *v as i64;
-                            clipping_text = clipping_text || (4..=7).contains(&ts.mode);
                         }
                     }
                     "Tc" => {
@@ -4229,6 +4507,16 @@ fn run_content(
                             tm = tlm;
                         }
                         if let Some(Token::Str(bytes)) = stack.last() {
+                            let is_clip_mode = (4..=7).contains(&ts.mode);
+                            if is_clip_mode {
+                                clipping_text = true;
+                            }
+                            let mut sink = is_clip_mode.then(|| TextClipSink {
+                                font_key: &cur_font_key,
+                                cache: &mut clip_fonts,
+                                contours: &mut pending_text_clip,
+                                failed: &mut clipping_text_failed,
+                            });
                             let adv = push_text_op(
                                 doc,
                                 resources,
@@ -4242,6 +4530,7 @@ fn run_content(
                                 fill,
                                 &ts,
                                 ops,
+                                sink.as_mut(),
                             );
                             // Advance the text matrix by the run width so the
                             // next show on the same line is positioned correctly.
@@ -4341,12 +4630,10 @@ fn run_content(
                             // Read before the loop: `text` below shadows the
                             // state binding.
                             let visible = ts.visible();
+                            let is_clip_mode = (4..=7).contains(&ts.mode);
                             let h_scale = ts.h_scale;
                             let rise = ts.rise;
                             for (start, text, mut advs, codes) in segs {
-                                if !visible {
-                                    continue;
-                                }
                                 // Horizontal scaling applies to the whole run:
                                 // the offset to its start, and every advance
                                 // within it.
@@ -4359,6 +4646,31 @@ fn run_content(
                                     &[1.0, 0.0, 0.0, 1.0, start * font_size * h_scale, rise],
                                     &tm,
                                 );
+                                if is_clip_mode {
+                                    clipping_text = true;
+                                    if !collect_text_clip_contours(
+                                        doc,
+                                        resources,
+                                        depth,
+                                        cur_font,
+                                        &cur_font_key,
+                                        &cur_font_name,
+                                        &text,
+                                        &advs,
+                                        &codes,
+                                        font_size,
+                                        h_scale,
+                                        &seg_tm,
+                                        &ctm,
+                                        &mut clip_fonts,
+                                        &mut pending_text_clip,
+                                    ) {
+                                        clipping_text_failed = true;
+                                    }
+                                }
+                                if !visible {
+                                    continue;
+                                }
                                 emit_text_op(
                                     &text,
                                     &cur_font_name,
@@ -4503,6 +4815,204 @@ impl TextState {
     }
 }
 
+/// Maximum flattened glyph contours accumulated into a single `Tr` 4–7 text
+/// clipping path so pathological documents stay bounded.
+const MAX_TEXT_CLIP_CONTOURS: usize = 4096;
+
+/// Lazily parsed outline font cached per `/Resources /Font` key when a stream
+/// uses a clipping text rendering mode (`Tr` 4–7).
+struct ClipFontEntry {
+    font: crate::font::EmbeddedFont,
+    substituted: bool,
+}
+
+struct TextClipSink<'a> {
+    font_key: &'a str,
+    cache: &'a mut HashMap<String, Option<ClipFontEntry>>,
+    contours: &'a mut Vec<Vec<[f64; 2]>>,
+    failed: &'a mut bool,
+}
+
+/// Whether an unembedded `/BaseFont` name belongs to a standard typeface family
+/// that [`crate::font::substitute`] has a metric-compatible stand-in for.
+///
+/// `substitute::load` defaults any unrecognized name to Times, which is fine
+/// for fallback text display but wrong for a `Tr` 4–7 clipping mask over a
+/// custom unembedded font: an unknown custom face should decline safely rather
+/// than cut artwork with Times Roman letterforms.
+fn is_standard_clip_substitute(base_font: &str) -> bool {
+    let lower = base_font.to_ascii_lowercase();
+    const KNOWN: &[&str] = &[
+        "times",
+        "roman",
+        "serif",
+        "georgia",
+        "garamond",
+        "book",
+        "helvetica",
+        "arial",
+        "sans",
+        "courier",
+        "mono",
+        "symbol",
+        "zapf",
+        "dingbat",
+    ];
+    KNOWN.iter().any(|kw| lower.contains(kw))
+}
+
+fn resolve_clip_font<'a>(
+    doc: &Document,
+    resources: &Dict,
+    font_key: &str,
+    base_font: &str,
+    cache: &'a mut HashMap<String, Option<ClipFontEntry>>,
+) -> Option<&'a ClipFontEntry> {
+    if !cache.contains_key(font_key) {
+        let mut resolved = None;
+        let mut had_embedded_program = false;
+        if let Some(font_dict) = doc
+            .get(resources, "Font")
+            .and_then(|o| o.as_dict().cloned())
+            && let Some(fref) = font_dict.get(font_key)
+        {
+            let obj_num = match fref {
+                Object::Ref(n, _) => *n,
+                _ => 0,
+            };
+            let fobj = doc.resolve(fref);
+            if let Some(dict) = fobj.as_dict() {
+                if let Some(embedded) = crate::font::from_dict(doc, obj_num, dict) {
+                    resolved = Some(ClipFontEntry {
+                        font: embedded,
+                        substituted: false,
+                    });
+                } else if let Some(desc) = doc
+                    .get(dict, "FontDescriptor")
+                    .and_then(|o| doc.resolve(&o).as_dict().cloned())
+                {
+                    had_embedded_program = doc.get(&desc, "FontFile").is_some()
+                        || doc.get(&desc, "FontFile2").is_some()
+                        || doc.get(&desc, "FontFile3").is_some();
+                }
+            }
+        }
+        if resolved.is_none()
+            && !had_embedded_program
+            && !base_font.is_empty()
+            && is_standard_clip_substitute(base_font)
+            && let Some(sub) = crate::font::substitute::load(base_font)
+        {
+            resolved = Some(ClipFontEntry {
+                font: sub,
+                substituted: true,
+            });
+        }
+        cache.insert(font_key.to_string(), resolved);
+    }
+    cache.get(font_key).and_then(|entry| entry.as_ref())
+}
+
+/// Transform glyph outlines for a text run in `Tr` 4–7 into device-space
+/// clipping polygons. Returns `false` if non-whitespace text was shown in a
+/// font whose outlines could not be resolved.
+#[allow(clippy::too_many_arguments)]
+fn collect_text_clip_contours(
+    doc: &Document,
+    resources: &Dict,
+    depth: usize,
+    font: Option<&Font>,
+    font_key: &str,
+    font_name: &str,
+    text: &str,
+    advs_em: &[f64],
+    codes: &[u32],
+    font_size: f64,
+    h_scale: f64,
+    placed_tm: &Matrix,
+    ctm: &Matrix,
+    cache: &mut HashMap<String, Option<ClipFontEntry>>,
+    out: &mut Vec<Vec<[f64; 2]>>,
+) -> bool {
+    if text.trim().is_empty() && codes.is_empty() {
+        return true;
+    }
+    if let Some(f) = font
+        && f.type3
+    {
+        let mut scratch = Vec::new();
+        let drawn = draw_type3_run(
+            doc,
+            resources,
+            depth,
+            f,
+            codes,
+            advs_em,
+            font_size,
+            &TextState {
+                h_scale,
+                ..TextState::default()
+            },
+            placed_tm,
+            ctm,
+            [0.0, 0.0, 0.0, 1.0],
+            &mut scratch,
+        );
+        if drawn > 0 {
+            for op in scratch {
+                if let RenderOp::Fill { subpaths, .. } = op {
+                    for sp in subpaths {
+                        if sp.len() >= 3 && out.len() < MAX_TEXT_CLIP_CONTOURS {
+                            out.push(sp);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+    }
+
+    let Some(entry) = resolve_clip_font(doc, resources, font_key, font_name, cache) else {
+        return text.trim().is_empty();
+    };
+    let fm = entry.font.font_matrix();
+    let chars: Vec<char> = text.chars().collect();
+    let mut pen = 0.0f64;
+    for (index, &code) in codes.iter().enumerate() {
+        let adv = advs_em.get(index).copied().unwrap_or(0.0);
+        let ch = chars.get(index).copied();
+        let is_continuation = index > 0 && adv == 0.0 && ch.is_some();
+        if !is_continuation && !ch.is_some_and(char::is_whitespace) {
+            let lookup_code = if entry.substituted {
+                ch.map(|c| c as u32).unwrap_or(code)
+            } else {
+                code
+            };
+            if let Some(glyph) = entry.font.outline_for(lookup_code, ch) {
+                let sized = [font_size * h_scale, 0.0, 0.0, font_size, pen, 0.0];
+                let placed = mat_mul(&fm, &mat_mul(&sized, placed_tm));
+                let glyph_to_device = mat_mul(&placed, ctm);
+                for contour in glyph.contours {
+                    if contour.len() < 3 || out.len() >= MAX_TEXT_CLIP_CONTOURS {
+                        continue;
+                    }
+                    let poly: Vec<[f64; 2]> = contour
+                        .iter()
+                        .map(|p| {
+                            let (x, y) =
+                                transform_point(&glyph_to_device, p[0] as f64, p[1] as f64);
+                            [x, y]
+                        })
+                        .collect();
+                    out.push(poly);
+                }
+            }
+        }
+        pen += adv * font_size;
+    }
+    true
+}
+
 /// Decodes and emits a single text show, returning its advance (em fractions)
 /// so the caller can move the text matrix forward by the run width.
 #[allow(clippy::too_many_arguments)]
@@ -4519,6 +5029,7 @@ fn push_text_op(
     color: [f64; 4],
     ts: &TextState,
     ops: &mut Vec<RenderOp>,
+    clip_sink: Option<&mut TextClipSink<'_>>,
 ) -> f64 {
     let mut s = String::new();
     let mut advs: Vec<f64> = Vec::new();
@@ -4550,6 +5061,30 @@ fn push_text_op(
     }
     let advance: f64 = advs.iter().sum();
     let measured = font.map(|f| !f.has_widths).unwrap_or(true);
+    // Rise lifts the run off the baseline -- superscripts and footnote
+    // markers -- without disturbing the line it sits on.
+    let placed = mat_mul(&[1.0, 0.0, 0.0, 1.0, 0.0, ts.rise], tm);
+    if let Some(sink) = clip_sink
+        && !collect_text_clip_contours(
+            doc,
+            resources,
+            depth,
+            font,
+            sink.font_key,
+            font_name,
+            &s,
+            &advs,
+            &codes,
+            font_size,
+            ts.h_scale,
+            &placed,
+            ctm,
+            sink.cache,
+            sink.contours,
+        )
+    {
+        *sink.failed = true;
+    }
     // The advance is returned either way: invisible text still moves the pen,
     // and anything drawn after it on the line depends on that.
     tally(|c| c.text_runs_seen += 1);
@@ -4560,9 +5095,6 @@ fn push_text_op(
         });
     }
     if ts.visible() && !s.trim().is_empty() {
-        // Rise lifts the run off the baseline -- superscripts and footnote
-        // markers -- without disturbing the line it sits on.
-        let placed = mat_mul(&[1.0, 0.0, 0.0, 1.0, 0.0, ts.rise], tm);
         let face = font.map(|f| f.object).unwrap_or(0);
         // A Type 3 font supplies its glyphs as content streams. Run them where
         // we can; anything left over falls through to the substituted face

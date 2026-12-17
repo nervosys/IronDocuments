@@ -198,6 +198,76 @@ fn glyph_name_to_char(name: &str) -> Option<char> {
     glyphnames::char_for(name)
 }
 
+/// Parse one embedded font dictionary from an already-parsed PDF document.
+///
+/// Shared by [`embedded_fonts`] (which walks every object in the file) and the
+/// content-stream interpreter when it needs glyph outlines for `Tr` 4–7 text
+/// clipping paths without re-parsing the whole PDF.
+pub(crate) fn from_dict(
+    doc: &engine::Document<'_>,
+    object: u32,
+    dict: &engine::Dict,
+) -> Option<EmbeddedFont> {
+    // A CID font is reached through its `/Type0` parent and is never used
+    // on its own. Taking it as a font in its own right would offer a
+    // second, byte-addressed reading of the same program under the same
+    // name, and a lookup could pick the wrong one.
+    let subtype = doc
+        .get(dict, "Subtype")
+        .and_then(|o| o.as_name().map(String::from))
+        .unwrap_or_default();
+    if subtype.starts_with("CIDFontType") {
+        return None;
+    }
+
+    let base_font = doc
+        .get(dict, "BaseFont")
+        .and_then(|o| o.as_name().map(String::from))
+        .unwrap_or_default();
+    // A composite (`/Type0`) font keeps its descriptor on a descendant,
+    // and addresses glyphs by character id rather than by name. Looking
+    // only at the outer dictionary finds no descriptor and skips the font
+    // entirely, which is what used to happen to every CJK document.
+    let composite = subtype == "Type0";
+
+    let owner = match composite {
+        false => dict.clone(),
+        true => {
+            let descendants = doc.get(dict, "DescendantFonts")?;
+            let Object::Array(items) = doc.resolve(&descendants) else {
+                return None;
+            };
+            let Object::Dict(first) = doc.resolve(items.first()?) else {
+                return None;
+            };
+            first
+        }
+    };
+
+    let descriptor = doc.get(&owner, "FontDescriptor")?;
+    let descriptor = doc.resolve(&descriptor);
+    let Object::Dict(descriptor) = descriptor else {
+        return None;
+    };
+
+    // `/FontFile` is Type 1, `/FontFile2` TrueType, `/FontFile3` CFF.
+    let program = read_program(doc, &descriptor)?;
+
+    let cid_to_gid = match composite {
+        false => None,
+        true => read_cid_to_gid(doc, &owner),
+    };
+
+    Some(EmbeddedFont {
+        object,
+        base_font,
+        program,
+        differences: differences(doc, dict),
+        composite,
+        cid_to_gid,
+    })
+}
+
 /// Every font program embedded in a PDF, parsed.
 ///
 /// A name may appear more than once. A producer commonly embeds several
@@ -233,71 +303,9 @@ pub fn embedded_fonts(data: &[u8]) -> Vec<EmbeddedFont> {
         {
             continue;
         }
-
-        // A CID font is reached through its `/Type0` parent and is never used
-        // on its own. Taking it as a font in its own right would offer a
-        // second, byte-addressed reading of the same program under the same
-        // name, and a lookup could pick the wrong one.
-        let subtype = doc
-            .get(dict, "Subtype")
-            .and_then(|o| o.as_name().map(String::from))
-            .unwrap_or_default();
-        if subtype.starts_with("CIDFontType") {
-            continue;
+        if let Some(font) = from_dict(&doc, number, dict) {
+            out.push(font);
         }
-
-        let base_font = doc
-            .get(dict, "BaseFont")
-            .and_then(|o| o.as_name().map(String::from))
-            .unwrap_or_default();
-        // A composite (`/Type0`) font keeps its descriptor on a descendant,
-        // and addresses glyphs by character id rather than by name. Looking
-        // only at the outer dictionary finds no descriptor and skips the font
-        // entirely, which is what used to happen to every CJK document.
-        let composite = subtype == "Type0";
-
-        let owner = match composite {
-            false => dict.clone(),
-            true => {
-                let Some(descendants) = doc.get(dict, "DescendantFonts") else {
-                    continue;
-                };
-                let Object::Array(items) = doc.resolve(&descendants) else {
-                    continue;
-                };
-                let Some(Object::Dict(first)) = items.first().map(|item| doc.resolve(item)) else {
-                    continue;
-                };
-                first
-            }
-        };
-
-        let Some(descriptor) = doc.get(&owner, "FontDescriptor") else {
-            continue;
-        };
-        let descriptor = doc.resolve(&descriptor);
-        let Object::Dict(descriptor) = descriptor else {
-            continue;
-        };
-
-        // `/FontFile` is Type 1, `/FontFile2` TrueType, `/FontFile3` CFF.
-        let Some(program) = read_program(&doc, &descriptor) else {
-            continue;
-        };
-
-        let cid_to_gid = match composite {
-            false => None,
-            true => read_cid_to_gid(&doc, &owner),
-        };
-
-        out.push(EmbeddedFont {
-            object: number,
-            base_font,
-            program,
-            differences: differences(&doc, dict),
-            composite,
-            cid_to_gid,
-        });
     }
     out
 }

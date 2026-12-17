@@ -309,6 +309,246 @@ pub fn luminosity(color: [f64; 4]) -> f64 {
     (0.3 * color[0] + 0.59 * color[1] + 0.11 * color[2]).clamp(0.0, 1.0)
 }
 
+/// Half-open even-odd point-in-polygon test.
+///
+/// Half-open vertical edges `(a[1] > y) != (b[1] > y)` partition adjacent grid
+/// cells cleanly without double-counting shared interior seams.
+pub fn point_in_polygon(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let (x, y) = (p[0], p[1]);
+    let mut inside = false;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        if (a[1] > y) != (b[1] > y) {
+            let t = (y - a[1]) / (b[1] - a[1]);
+            if x < a[0] + t * (b[0] - a[0]) {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// Even-odd membership across a multi-contour shape (outer rings and holes).
+pub fn point_in_shape(p: [f64; 2], shape: &[Vec<[f64; 2]>]) -> bool {
+    let mut inside = false;
+    for poly in shape {
+        if point_in_polygon(p, poly) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Whether `p` lies within `eps` of any edge of `poly`.
+fn point_on_polygon_edge(p: [f64; 2], poly: &[[f64; 2]], eps: f64) -> bool {
+    if poly.len() < 2 {
+        return false;
+    }
+    let eps2 = eps * eps;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 <= f64::EPSILON {
+            0.0
+        } else {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+        };
+        let (qx, qy) = (a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+        if qx * qx + qy * qy <= eps2 {
+            return true;
+        }
+    }
+    false
+}
+
+fn poly_bounds(poly: &[[f64; 2]]) -> Option<[f64; 4]> {
+    let first = *poly.first()?;
+    let mut b = [first[0], first[1], first[0], first[1]];
+    for p in &poly[1..] {
+        b[0] = b[0].min(p[0]);
+        b[1] = b[1].min(p[1]);
+        b[2] = b[2].max(p[0]);
+        b[3] = b[3].max(p[1]);
+    }
+    Some(b)
+}
+
+fn clip_polyline_with(
+    polyline: &[[f64; 2]],
+    contours: &[&[[f64; 2]]],
+    keep_midpoint: impl Fn([f64; 2]) -> bool,
+) -> Vec<Vec<[f64; 2]>> {
+    if polyline.len() < 2 || contours.is_empty() {
+        return Vec::new();
+    }
+    let contour_bounds: Vec<Option<[f64; 4]>> = contours.iter().map(|c| poly_bounds(c)).collect();
+    let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
+    let mut current: Vec<[f64; 2]> = Vec::new();
+    let mut ts: Vec<f64> = Vec::with_capacity(16);
+
+    for seg in polyline.windows(2) {
+        let (a, b) = (seg[0], seg[1]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        if len2 <= 1e-18 {
+            continue;
+        }
+        let len = len2.sqrt();
+        let seg_box = [
+            a[0].min(b[0]) - 1e-6,
+            a[1].min(b[1]) - 1e-6,
+            a[0].max(b[0]) + 1e-6,
+            a[1].max(b[1]) + 1e-6,
+        ];
+
+        ts.clear();
+        ts.push(0.0);
+        ts.push(1.0);
+        for (poly, bounds) in contours.iter().zip(contour_bounds.iter()) {
+            let Some(bb) = bounds else {
+                continue;
+            };
+            if poly.len() < 3
+                || seg_box[2] < bb[0]
+                || seg_box[0] > bb[2]
+                || seg_box[3] < bb[1]
+                || seg_box[1] > bb[3]
+            {
+                continue;
+            }
+            for i in 0..poly.len() {
+                let c = poly[i];
+                let d = poly[(i + 1) % poly.len()];
+                let (ex, ey) = (d[0] - c[0], d[1] - c[1]);
+                let denom = dx * ey - dy * ex;
+                if denom.abs() > 1e-12 {
+                    let t = ((c[0] - a[0]) * ey - (c[1] - a[1]) * ex) / denom;
+                    let u = ((c[0] - a[0]) * dy - (c[1] - a[1]) * dx) / denom;
+                    if t > 1e-9 && t < 1.0 - 1e-9 && (-1e-9..=1.0 + 1e-9).contains(&u) {
+                        ts.push(t);
+                    }
+                } else {
+                    // Collinear overlap: split where the polygon edge endpoints project onto AB.
+                    let perp = ((c[0] - a[0]) * dy - (c[1] - a[1]) * dx).abs();
+                    if perp <= 1e-7 * len {
+                        for p in [c, d] {
+                            let t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2;
+                            if t > 1e-9 && t < 1.0 - 1e-9 {
+                                ts.push(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ts.sort_by(|x, y| x.total_cmp(y));
+
+        // Deduplicate near-coincident intersection parameters.
+        let mut unique = 1usize;
+        for i in 1..ts.len() {
+            if ts[i] - ts[unique - 1] > 1e-9 {
+                ts[unique] = ts[i];
+                unique += 1;
+            }
+        }
+        ts.truncate(unique);
+
+        for pair in ts.windows(2) {
+            let (t0, t1) = (pair[0], pair[1]);
+            let mid_t = 0.5 * (t0 + t1);
+            let mid = [a[0] + mid_t * dx, a[1] + mid_t * dy];
+            if keep_midpoint(mid) {
+                let p0 = [a[0] + t0 * dx, a[1] + t0 * dy];
+                let p1 = [a[0] + t1 * dx, a[1] + t1 * dy];
+                let contiguous = current.last().is_some_and(|prev| {
+                    (prev[0] - p0[0]).abs() <= 1e-5 && (prev[1] - p0[1]).abs() <= 1e-5
+                });
+                if contiguous {
+                    current.push(p1);
+                } else {
+                    if current.len() >= 2 {
+                        out.push(std::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                    current.push(p0);
+                    current.push(p1);
+                }
+            } else if current.len() >= 2 {
+                out.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+        }
+    }
+    if current.len() >= 2 {
+        out.push(current);
+    }
+    out
+}
+
+/// Clip an open polyline to a multi-contour shape using the even-odd rule.
+///
+/// Works for arbitrary concave polygons and shapes with holes (such as glyph
+/// outlines from `Tr` 4–7). Segments lying along the outer boundary are kept.
+pub fn clip_polyline_to_shape(
+    polyline: &[[f64; 2]],
+    shape: &[Vec<[f64; 2]>],
+) -> Vec<Vec<[f64; 2]>> {
+    if polyline.len() < 2 || shape.is_empty() {
+        return Vec::new();
+    }
+    let contours: Vec<&[[f64; 2]]> = shape.iter().map(Vec::as_slice).collect();
+    clip_polyline_with(polyline, &contours, |mid| {
+        point_in_shape(mid, shape)
+            || shape
+                .iter()
+                .any(|poly| point_on_polygon_edge(mid, poly, 1e-6))
+    })
+}
+
+/// Clip an open polyline to one region of a soft mask without double-stroking
+/// shared seams between adjacent mask cells.
+pub fn clip_polyline_to_mask_region(
+    polyline: &[[f64; 2]],
+    region_index: usize,
+    mask: &[(Vec<[f64; 2]>, f64)],
+) -> Vec<Vec<[f64; 2]>> {
+    let Some((region, _)) = mask.get(region_index) else {
+        return Vec::new();
+    };
+    if polyline.len() < 2 || region.len() < 3 {
+        return Vec::new();
+    }
+    if let (Some(pb), Some(rb)) = (poly_bounds(polyline), poly_bounds(region))
+        && (pb[2] + 1e-6 < rb[0]
+            || pb[0] - 1e-6 > rb[2]
+            || pb[3] + 1e-6 < rb[1]
+            || pb[1] - 1e-6 > rb[3])
+    {
+        return Vec::new();
+    }
+    clip_polyline_with(polyline, &[region.as_slice()], |mid| {
+        if point_in_polygon(mid, region) {
+            return true;
+        }
+        if !point_on_polygon_edge(mid, region, 1e-6) {
+            return false;
+        }
+        // Keep boundary segments on the outer perimeter of the mask, but yield
+        // internal shared seams to the neighbour whose half-open interior owns them.
+        !mask.iter().enumerate().any(|(i, (other, cov))| {
+            i != region_index && *cov > 0.004 && point_in_polygon(mid, other)
+        })
+    })
+}
+
 fn rect_polygon(r: [f64; 4]) -> Vec<[f64; 2]> {
     vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]]
 }
@@ -1406,5 +1646,63 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn clip_polyline_to_shape_splits_across_a_ring_hole() {
+        let outer = vec![[10.0, 10.0], [90.0, 10.0], [90.0, 90.0], [10.0, 90.0]];
+        let hole = vec![[30.0, 30.0], [70.0, 30.0], [70.0, 70.0], [30.0, 70.0]];
+        let pieces = clip_polyline_to_shape(&[[0.0, 50.0], [100.0, 50.0]], &[outer, hole]);
+        assert_eq!(
+            pieces.len(),
+            2,
+            "expected left and right ring walls: {pieces:?}"
+        );
+        assert!((pieces[0][0][0] - 10.0).abs() < 1e-6 && (pieces[0][1][0] - 30.0).abs() < 1e-6);
+        assert!((pieces[1][0][0] - 70.0).abs() < 1e-6 && (pieces[1][1][0] - 90.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clip_polyline_to_mask_region_does_not_double_stroke_shared_seams() {
+        let mask = vec![
+            (
+                vec![[0.0, 0.0], [50.0, 0.0], [50.0, 100.0], [0.0, 100.0]],
+                0.5,
+            ),
+            (
+                vec![[50.0, 0.0], [100.0, 0.0], [100.0, 100.0], [50.0, 100.0]],
+                0.5,
+            ),
+        ];
+        // Seam right down x = 50: owned by exactly one adjacent cell.
+        let seam = [[50.0, 10.0], [50.0, 90.0]];
+        let left_pieces = clip_polyline_to_mask_region(&seam, 0, &mask);
+        let right_pieces = clip_polyline_to_mask_region(&seam, 1, &mask);
+        assert_eq!(
+            left_pieces.len() + right_pieces.len(),
+            1,
+            "shared seam must not be double-stroked or dropped: left={left_pieces:?}, right={right_pieces:?}"
+        );
+        // Outer right border x = 100: preserved by cell 1.
+        let border = [[100.0, 10.0], [100.0, 90.0]];
+        let border_pieces = clip_polyline_to_mask_region(&border, 1, &mask);
+        assert_eq!(
+            border_pieces.len(),
+            1,
+            "outer boundary should survive: {border_pieces:?}"
+        );
+    }
+
+    #[test]
+    fn clip_polyline_to_shape_stitches_contiguous_corners() {
+        let box_shape = vec![vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]];
+        let l_path = [[10.0, 10.0], [50.0, 10.0], [50.0, 80.0]];
+        let pieces = clip_polyline_to_shape(&l_path, &box_shape);
+        assert_eq!(
+            pieces.len(),
+            1,
+            "contiguous interior segments should stay joined: {pieces:?}"
+        );
+        assert_eq!(pieces[0].len(), 3);
     }
 }

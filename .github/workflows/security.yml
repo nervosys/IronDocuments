@@ -20,12 +20,12 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         fetch-depth: 0
       
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
       with:
         node-version: '20.x'
         cache: 'npm'
@@ -44,16 +44,16 @@ jobs:
         npm audit fix --dry-run || true
       
     - name: Initialize CodeQL
-      uses: github/codeql-action/init@v3
+      uses: github/codeql-action/init@107d1bed955603d0450c957e04541fd3660ec063 # v3
       with:
         languages: typescript
         config-file: ./.github/codeql/codeql-config.yml
         
     - name: Autobuild
-      uses: github/codeql-action/autobuild@v3
+      uses: github/codeql-action/autobuild@107d1bed955603d0450c957e04541fd3660ec063 # v3
         
     - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@v3
+      uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3
       with:
         category: "/language:typescript"
       
@@ -67,7 +67,7 @@ jobs:
         severity: 'CRITICAL,HIGH,MEDIUM'
         
     - name: Upload Trivy scan results to GitHub Security
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3
       # `always()` alone uploads even when the scan never ran -- an earlier
       # step failing (a GitHub outage during CodeQL init, say) skips Trivy and
       # then this fails on a missing file, turning one transient error into
@@ -77,7 +77,7 @@ jobs:
         sarif_file: 'trivy-results.sarif'
         
     - name: Run Semgrep Security Scanner
-      uses: returntocorp/semgrep-action@v1
+      uses: returntocorp/semgrep-action@713efdd345f3035192eaa63f56867b88e63e4e5d # v1
       with:
         config: >-
           p/security-audit
@@ -99,7 +99,7 @@ jobs:
         find . -name "*.pem" -o -name "*.key" -o -name "*.p12" -o -name "*.pfx" -o -name "id_rsa*" -o -name "id_dsa*" -o -name "id_ecdsa*" -o -name "id_ed25519*" | grep -v node_modules | grep -v .git || echo "No sensitive files found"
         
     - name: Dependency Review
-      uses: actions/dependency-review-action@v4
+      uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4
       if: github.event_name == 'pull_request'
 
   secret-scan:
@@ -110,7 +110,7 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         fetch-depth: 0
         
@@ -127,7 +127,7 @@ jobs:
         extra_args: --only-verified
         
     - name: Run GitLeaks
-      uses: gitleaks/gitleaks-action@v3
+      uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
@@ -140,10 +140,10 @@ jobs:
     
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       
     - name: Setup Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
       with:
         node-version: '20.x'
         cache: 'npm'

@@ -1199,6 +1199,15 @@ fn ascii85_decode(data: &[u8]) -> Vec<u8> {
 
 /// Parse raw bytes into the public `PdfDocument` model.
 pub fn parse_document(data: &[u8]) -> Result<PdfDocument, PdfError> {
+    parse_document_with_max_pages(data, None)
+}
+
+/// Parse raw bytes into the public `PdfDocument` model while bounding the
+/// number of pages collected and extracted.
+pub fn parse_document_with_max_pages(
+    data: &[u8],
+    max_pages: Option<usize>,
+) -> Result<PdfDocument, PdfError> {
     let doc = Document::parse(data)?;
     let version = doc.version();
 
@@ -1210,20 +1219,31 @@ pub fn parse_document(data: &[u8]) -> Result<PdfDocument, PdfError> {
         .and_then(|o| o.as_dict().cloned())
         .unwrap_or_default();
 
-    // Build page list by walking the tree.
+    // Build page list by walking the tree, stopping early once the configured
+    // page budget is exceeded so oversized PDFs fail fast before stream
+    // decompression and content extraction.
+    let page_cap = max_pages.unwrap_or(200_000);
     let mut page_dicts: Vec<Dict> = Vec::new();
     if let Some(pages_obj) = doc.get(&root, "Pages")
         && let Some(pages_dict) = pages_obj.as_dict()
     {
         let mut visited = std::collections::HashSet::new();
-        collect_pages(
+        collect_pages_bounded(
             &doc,
             pages_dict,
             &mut page_dicts,
             &Inherited::default(),
             0,
             &mut visited,
+            page_cap,
         );
+    }
+    if let Some(limit) = max_pages
+        && page_dicts.len() > limit
+    {
+        return Err(PdfError::ResourceLimit(format!(
+            "document page/section count exceeds configured limit {limit}"
+        )));
     }
 
     // Extract per-page content.
@@ -5930,7 +5950,19 @@ fn collect_pages(
     depth: usize,
     visited: &mut std::collections::HashSet<usize>,
 ) {
-    if depth > MAX_DEPTH || out.len() > 200_000 {
+    collect_pages_bounded(doc, node, out, inherited, depth, visited, 200_000);
+}
+
+fn collect_pages_bounded(
+    doc: &Document,
+    node: &Dict,
+    out: &mut Vec<Dict>,
+    inherited: &Inherited,
+    depth: usize,
+    visited: &mut std::collections::HashSet<usize>,
+    max_pages: usize,
+) {
+    if depth > MAX_DEPTH || out.len() > max_pages {
         return;
     }
     // Compute inheritance for this node.
@@ -5985,7 +6017,10 @@ fn collect_pages(
             }
             let kid_resolved = doc.resolve(kid);
             if let Some(kd) = kid_resolved.as_dict() {
-                collect_pages(doc, kd, out, &inh, depth + 1, visited);
+                collect_pages_bounded(doc, kd, out, &inh, depth + 1, visited, max_pages);
+                if out.len() > max_pages {
+                    return;
+                }
             }
         }
     }

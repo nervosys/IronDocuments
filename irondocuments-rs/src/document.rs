@@ -55,6 +55,7 @@ fn layout_of(
     format: Format,
     data_len: usize,
     notes_on_page: bool,
+    max_pages: usize,
 ) -> Layout {
     let laid_out = if notes_on_page
         || semantic
@@ -62,7 +63,7 @@ fn layout_of(
             .iter()
             .all(|section| section.notes.is_empty())
     {
-        typeset::typeset(semantic)
+        typeset::typeset_with_max_pages(semantic, max_pages)
     } else {
         // Speaker notes stay in the structure, and so in every export and
         // search; they are only left off the drawn page.
@@ -70,7 +71,7 @@ fn layout_of(
         for section in &mut shown.sections {
             section.notes.clear();
         }
-        typeset::typeset(&shown)
+        typeset::typeset_with_max_pages(&shown, max_pages)
     };
     let mut metadata = metadata_from_semantic(semantic, format, data_len);
     metadata.has_annotations = !laid_out.annotations.is_empty();
@@ -110,6 +111,25 @@ pub struct Document {
     /// Whether speaker notes are drawn under their slide. On by default, so a
     /// page read for text still carries them; a viewer turns it off.
     notes_on_page: bool,
+    /// Upper page bound honored by lazy typesetting and sanitization.
+    max_pages: usize,
+}
+
+/// Borrowed or sanitized view returned by [`Document::apply_injection_policy`].
+pub enum FilteredDocument<'a> {
+    Original(&'a Document),
+    Sanitized(Box<Document>),
+}
+
+impl std::ops::Deref for FilteredDocument<'_> {
+    type Target = Document;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Original(doc) => doc,
+            Self::Sanitized(doc) => doc,
+        }
+    }
 }
 
 impl Document {
@@ -131,9 +151,9 @@ impl Document {
     /// Open a document while enforcing caller-configured [`crate::limits::ResourceLimits`]
     /// and optional cooperative [`crate::command::CancelToken`] cancellation.
     ///
-    /// Checks cancellation, raw byte ceiling, ZIP archive budgets (entry count,
-    /// per-entry uncompressed size, and total uncompressed size) before full
-    /// parsing, and page/section count ceiling after open.
+    /// Enforces raw input size, ZIP archive budgets (entry count, per-entry
+    /// uncompressed size, and cumulative actual inflated bytes), OLE2 stream
+    /// budgets, section/page ceilings, and typesetter page pagination limits.
     pub fn open_with_limits(
         data: &[u8],
         hint: Option<&str>,
@@ -148,7 +168,7 @@ impl Document {
         limits.check_input_bytes(data.len())?;
         // Pre-validate ZIP archive budgets whenever the payload carries a ZIP
         // local-file-header signature (`PK\x03\x04`) so decompression bombs or
-        // oversized entry tables fail fast before format-specific XML parsing.
+        // oversized entry tables fail fast before format detection or XML parsing.
         if data.starts_with(b"PK\x03\x04") {
             let _ = crate::container::zip::ZipArchive::open_with_limits(data, limits)?;
         }
@@ -157,7 +177,8 @@ impl Document {
                 crate::command::CANCELLED_REFUSAL.into(),
             ));
         }
-        let doc = Self::open_with_hint(data, hint)?;
+        let format = detect::detect(data, hint)?;
+        let doc = Self::open_as_with_limits(data, format, limits)?;
         limits.check_pages(doc.section_count())?;
         if cancel.is_some_and(crate::command::CancelToken::is_cancelled) {
             return Err(PdfError::Unsupported(
@@ -169,6 +190,21 @@ impl Document {
 
     /// Parse as a specific format, skipping detection.
     pub fn open_as(data: &[u8], format: Format) -> Result<Document, PdfError> {
+        let defaults = crate::limits::ResourceLimits {
+            max_pages: typeset::MAX_PAGES,
+            ..Default::default()
+        };
+        Self::open_as_with_limits(data, format, &defaults)
+    }
+
+    /// Parse as a specific format while enforcing [`crate::limits::ResourceLimits`]
+    /// across container parsing and subsequent lazy typesetting.
+    pub fn open_as_with_limits(
+        data: &[u8],
+        format: Format,
+        limits: &crate::limits::ResourceLimits,
+    ) -> Result<Document, PdfError> {
+        let max_pages = limits.max_pages.clamp(1, typeset::MAX_PAGES);
         let adf = (format == Format::Adf)
             .then(|| crate::adf::AdfDoc::open(data))
             .transpose()?;
@@ -178,7 +214,7 @@ impl Document {
             .transpose()?
             .flatten();
         if let Some(pdf) = embedded.or((format == Format::Pdf).then_some(data)) {
-            let geometric = PdfDocument::from_bytes(pdf)?;
+            let geometric = PdfDocument::from_bytes_with_max_pages(pdf, limits.max_pages)?;
             let mut metadata = geometric.get_metadata().clone();
             metadata.format = format.id().to_string();
             if let Some(adf) = &adf {
@@ -203,6 +239,7 @@ impl Document {
                 data: data.to_vec(),
                 pdf_source: embedded.map(<[u8]>::to_vec),
                 notes_on_page: true,
+                max_pages,
             });
         }
 
@@ -211,7 +248,7 @@ impl Document {
         // `Document::layout`.
         let semantic = match adf {
             Some(adf) => adf.to_semantic()?,
-            None => crate::formats::parse(data, format)?,
+            None => crate::formats::parse_with_limits(data, format, limits)?,
         };
         Ok(Document {
             format,
@@ -221,6 +258,7 @@ impl Document {
             data: data.to_vec(),
             pdf_source: None,
             notes_on_page: true,
+            max_pages,
         })
     }
 
@@ -232,8 +270,22 @@ impl Document {
                 .semantic
                 .as_ref()
                 .expect("a document without geometry has its authored structure");
-            layout_of(semantic, self.format, self.data.len(), self.notes_on_page)
+            layout_of(
+                semantic,
+                self.format,
+                self.data.len(),
+                self.notes_on_page,
+                self.max_pages,
+            )
         })
+    }
+
+    /// Whether lazy typesetting stopped early at the configured `max_pages` cap.
+    pub fn typeset_truncated(&self) -> bool {
+        self.layout()
+            .typeset
+            .as_ref()
+            .is_some_and(|laid_out| laid_out.truncated)
     }
 
     /// Replace semantic content and rebuild derived layout after a committed
@@ -453,9 +505,23 @@ impl Document {
     /// off-page or at zero size, while Office and HTML mark it invisible with
     /// styling that leaves it fully extractable.
     pub fn scan(&self) -> sanitize::ScanReport {
+        self.scan_with_policy(&sanitize::InjectionPolicy::strip())
+    }
+
+    /// Scan for hidden, off-page, or sub-perceptible text using a configurable
+    /// [`sanitize::InjectionPolicy`].
+    pub fn scan_with_policy(&self, policy: &sanitize::InjectionPolicy) -> sanitize::ScanReport {
         let Some(semantic) = &self.semantic else {
-            return sanitize::scan(&self.layout().geometric);
+            return sanitize::scan_with_policy(&self.layout().geometric, policy);
         };
+
+        if !policy.filter_hidden {
+            return sanitize::ScanReport {
+                clean: true,
+                suspicious_fragments: 0,
+                findings: Vec::new(),
+            };
+        }
 
         let findings: Vec<sanitize::Finding> = semantic
             .hidden_text()
@@ -477,21 +543,27 @@ impl Document {
         }
     }
 
-    /// A copy with hidden text removed.
+    /// A copy with hidden text removed using default detection thresholds.
     pub fn sanitized(&self) -> Document {
+        self.sanitized_with_policy(&sanitize::InjectionPolicy::strip())
+    }
+
+    /// A copy with fragments flagged by `policy` removed.
+    pub fn sanitized_with_policy(&self, policy: &sanitize::InjectionPolicy) -> Document {
         let Some(semantic) = &self.semantic else {
             return Document {
                 format: self.format,
                 typesetting_format: self.typesetting_format.clone(),
                 semantic: None,
                 layout: OnceLock::from(Layout {
-                    geometric: sanitize::sanitized(&self.layout().geometric),
+                    geometric: sanitize::sanitized_with_policy(&self.layout().geometric, policy),
                     typeset: None,
                     metadata: self.layout().metadata.clone(),
                 }),
                 data: self.data.clone(),
                 pdf_source: self.pdf_source.clone(),
                 notes_on_page: self.notes_on_page,
+                max_pages: self.max_pages,
             };
         };
 
@@ -499,8 +571,10 @@ impl Document {
         // after it sits, and geometry that still described the unsanitised
         // document would put boxes over words that are no longer there.
         let mut stripped = semantic.clone();
-        doc::strip_hidden(&mut stripped);
-        let laid_out = typeset::typeset(&stripped);
+        if policy.filter_hidden {
+            doc::strip_hidden(&mut stripped);
+        }
+        let laid_out = typeset::typeset_with_max_pages(&stripped, self.max_pages);
 
         // The metadata is this document's own, as it always was, not one
         // recomputed from the stripped structure.
@@ -523,7 +597,29 @@ impl Document {
             data: self.data.clone(),
             pdf_source: self.pdf_source.clone(),
             notes_on_page: self.notes_on_page,
+            max_pages: self.max_pages,
         }
+    }
+
+    /// Enforce an [`sanitize::InjectionPolicy`] on this document:
+    /// - `Block`: returns `Err(PdfError::Unsupported(...))` if any monitored findings exist.
+    /// - `Strip`: returns a sanitized copy when findings exist, or borrows `self` when clean.
+    /// - `Warn` / `Allow`: borrows `self` unchanged alongside the structured [`sanitize::PolicyVerdict`].
+    pub fn apply_injection_policy(
+        &self,
+        policy: &sanitize::InjectionPolicy,
+    ) -> Result<(FilteredDocument<'_>, sanitize::PolicyVerdict), PdfError> {
+        let report = self.scan_with_policy(policy);
+        let verdict = sanitize::evaluate_report(&report, policy);
+        if !verdict.allowed {
+            return Err(PdfError::Unsupported(verdict.message));
+        }
+        let filtered = if verdict.stripped_count > 0 {
+            FilteredDocument::Sanitized(Box::new(self.sanitized_with_policy(policy)))
+        } else {
+            FilteredDocument::Original(self)
+        };
+        Ok((filtered, verdict))
     }
 
     /// Structured, reading-order layout with bounding boxes.

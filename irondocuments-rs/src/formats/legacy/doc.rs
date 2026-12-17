@@ -44,7 +44,15 @@ const LEVELS: usize = 9;
 
 /// Parse a Word 97-2003 document.
 pub fn parse(data: &[u8]) -> Result<SemanticDoc, PdfError> {
-    let mut ole = Ole2::open(data)?;
+    parse_with_limits(data, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse a Word 97-2003 document while enforcing [`crate::limits::ResourceLimits`].
+pub fn parse_with_limits(
+    data: &[u8],
+    limits: &crate::limits::ResourceLimits,
+) -> Result<SemanticDoc, PdfError> {
+    let mut ole = Ole2::open_with_limits(data, limits)?;
     let word = ole.read("WordDocument")?;
 
     // The FIB's magic; anything else is not a Word 97 document.

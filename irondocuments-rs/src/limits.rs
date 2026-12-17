@@ -134,6 +134,17 @@ impl ResourceLimits {
         }
     }
 
+    /// Resolve a named preset (`"default"` or `"strict"`).
+    pub fn from_preset(name: &str) -> Result<Self, PdfError> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "" | "default" | "standard" => Ok(Self::default()),
+            "strict" | "untrusted" => Ok(Self::strict()),
+            other => Err(PdfError::Unsupported(format!(
+                "unknown resource limits preset '{other}'; expected default or strict"
+            ))),
+        }
+    }
+
     /// Return the tighter of `self` and `cap` on every dimension so a plugin
     /// manifest can never widen host-enforced limits.
     pub fn clamp_to(&self, cap: &Self) -> Self {

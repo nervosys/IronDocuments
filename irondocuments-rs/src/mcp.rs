@@ -12,9 +12,27 @@ use std::io::{self, BufRead, Write};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// Host-enforced defaults and ceilings for an MCP server instance.
+#[derive(Debug, Clone, Default)]
+pub struct ServerConfig {
+    /// Maximum resource limits a client may use; per-call `limits` arguments
+    /// are clamped to this ceiling via [`crate::limits::ResourceLimits::clamp_to`].
+    pub limits: crate::limits::ResourceLimits,
+    /// Optional host-level prompt-injection policy floor. When set, every
+    /// extraction/scan tool enforces at least this policy even if a client
+    /// omits `injection_policy` or requests a looser one.
+    pub injection_policy: Option<crate::sanitize::InjectionPolicy>,
+}
+
 /// Run the MCP server loop until stdin closes.
 pub fn serve() -> io::Result<()> {
     serve_observed(&mut |_| {})
+}
+
+/// Run the MCP server loop with explicit host-enforced resource limits and
+/// optional prompt-injection policy floor.
+pub fn serve_with_config(config: ServerConfig) -> io::Result<()> {
+    serve_observed_with_config(config, &mut |_| {})
 }
 
 /// One `tools/call`, as [`serve_observed`] reports it after answering.
@@ -34,10 +52,19 @@ pub struct ToolCall<'a> {
 /// [`serve`], calling `observe` after each tool call. The `irondoc mcp`
 /// binary uses this for usage telemetry; the library itself observes nothing.
 pub fn serve_observed(observe: &mut dyn FnMut(&ToolCall<'_>)) -> io::Result<()> {
+    serve_observed_with_config(ServerConfig::default(), observe)
+}
+
+/// [`serve_with_config`], calling `observe` after each tool call.
+pub fn serve_observed_with_config(
+    config: ServerConfig,
+    observe: &mut dyn FnMut(&ToolCall<'_>),
+) -> io::Result<()> {
     let known: std::collections::HashSet<String> = tool_defs()
         .iter()
         .filter_map(|tool| tool.get("name")?.as_str().map(str::to_string))
         .collect();
+    let sandbox = crate::sandbox::Sandbox::from_env();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -52,7 +79,7 @@ pub fn serve_observed(observe: &mut dyn FnMut(&ToolCall<'_>)) -> io::Result<()> 
             Err(_) => continue, // ignore malformed lines
         };
         let started = std::time::SystemTime::now();
-        if let Some(resp) = handle(&req) {
+        if let Some(resp) = handle_request(&req, &sandbox, &config) {
             writeln!(out, "{}", resp)?;
             out.flush()?;
             if req.get("method").and_then(Value::as_str) == Some("tools/call") {
@@ -76,7 +103,13 @@ pub fn serve_observed(observe: &mut dyn FnMut(&ToolCall<'_>)) -> io::Result<()> 
     Ok(())
 }
 
-fn handle(req: &Value) -> Option<Value> {
+/// Handle a single JSON-RPC 2.0 MCP request against an explicit [`crate::sandbox::Sandbox`]
+/// and [`ServerConfig`]. Returns `None` for notifications (requests with no `id`).
+pub fn handle_request(
+    req: &Value,
+    sandbox: &crate::sandbox::Sandbox,
+    config: &ServerConfig,
+) -> Option<Value> {
     let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let id = req.get("id").cloned();
 
@@ -107,7 +140,7 @@ fn handle(req: &Value) -> Option<Value> {
             let params = req.get("params").cloned().unwrap_or(json!({}));
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match run_tool(name, &args) {
+            match run_tool_with_config(name, &args, sandbox, config) {
                 Ok(text) => Some(ok(
                     &id,
                     json!({ "content": [ { "type": "text", "text": text } ] }),
@@ -133,10 +166,11 @@ fn err(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// A schema with a required `path` plus any extra properties.
+/// A schema with a required `path`, optional `limits`, plus any extra properties.
 fn path_schema(extra: Value, required_extra: &[&str]) -> Value {
     let mut props = json!({
-        "path": { "type": "string", "description": "Path to the document (PDF, HTML, Markdown, CSV or text; format is detected from content)" }
+        "path": { "type": "string", "description": "Path to the document (PDF, HTML, Markdown, CSV or text; format is detected from content)" },
+        "limits": { "description": "Optional per-call resource limits: preset string (\"default\" | \"strict\") or partial ResourceLimits JSON object (always clamped to the server host ceiling)" }
     });
     if let (Some(p), Some(e)) = (props.as_object_mut(), extra.as_object()) {
         for (k, v) in e {
@@ -146,6 +180,12 @@ fn path_schema(extra: Value, required_extra: &[&str]) -> Value {
     let mut required = vec![json!("path")];
     required.extend(required_extra.iter().map(|s| json!(s)));
     json!({ "type": "object", "properties": props, "required": required })
+}
+
+fn injection_policy_schema() -> Value {
+    json!({
+        "description": "Optional prompt-injection handling policy: \"allow\" | \"warn\" | \"strip\" | \"block\", or an InjectionPolicy object ({action, min_font_size, off_page_margin, filter_hidden, filter_off_page, filter_tiny_text}). Never looser than a host-configured floor."
+    })
 }
 
 pub fn tool_defs() -> Vec<Value> {
@@ -182,25 +222,28 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "extract_text",
-            "description": "Extract plain text from any supported document. Optional policy: visible (default), hidden, or forensic (returns untrusted_document_data envelope with prompt-injection metadata).",
+            "description": "Extract plain text from any supported document. Optional policy: visible (default), hidden, or forensic (returns untrusted_document_data envelope with prompt-injection metadata). Supports injection_policy (allow | warn | strip | block).",
             "inputSchema": path_schema(json!({
-                "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible)" }
+                "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible)" },
+                "injection_policy": injection_policy_schema()
             }), &[])
         }),
         json!({
             "name": "markdown",
-            "description": "Render any supported document as reading-order Markdown (headings, paragraphs, lists, tables). Set sanitize=true or policy=visible|hidden|forensic to control concealed content handling.",
+            "description": "Render any supported document as reading-order Markdown (headings, paragraphs, lists, tables). Set sanitize=true, injection_policy=allow|warn|strip|block, or policy=visible|hidden|forensic to control concealed content handling.",
             "inputSchema": path_schema(json!({
                 "sanitize": { "type": "boolean", "description": "Drop hidden / off-page text (prompt-injection defense)" },
-                "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible when omitted)" }
+                "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible when omitted)" },
+                "injection_policy": injection_policy_schema()
             }), &[])
         }),
         json!({
             "name": "search",
-            "description": "Find blocks matching every term in a query. Supports optional policy (visible | hidden | forensic), bounded pagination (offset, limit), expected_doc_id, and expected_revision for stale-result explanations. An ADF hit carries `node`, a stable identity that survives later edits.",
+            "description": "Find blocks matching every term in a query. Supports optional policy (visible | hidden | forensic), injection_policy (allow | warn | strip | block), bounded pagination (offset, limit), expected_doc_id, and expected_revision for stale-result explanations. An ADF hit carries `node`, a stable identity that survives later edits.",
             "inputSchema": path_schema(json!({
                 "query": { "type": "string", "description": "Terms to find; every term must match" },
                 "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible)" },
+                "injection_policy": injection_policy_schema(),
                 "offset": { "type": "integer", "minimum": 0, "description": "Optional zero-based pagination offset" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Optional max hits per page (1..=500)" },
                 "expected_revision": { "type": "object", "description": "Optional revision token to detect and explain stale search results" },
@@ -226,31 +269,40 @@ pub fn tool_defs() -> Vec<Value> {
                 "to": { "type": "string", "description": "adf | pdf | odt | odp | markdown | html | text | json | csv | xlsx | ods | docx | typst | latex | pptx (PDF renders searchable text, vectors, images and URI links from the shared display list; untagged/no PDF/UA; ODT/ODP write OpenDocument 1.3 packages with embedded pictures and speaker notes). ODS writes literal typed cells and visibility only; unsupported modeled fields are refused. XLSX writes typed workbook fields only; charts, macros, pivots and drawings are not preserved. CSV requires one worksheet. DOCX writes prose runs, headings, simple lists and tables; unimplemented content is refused." },
                 "note_page": { "type": "integer", "minimum": 0, "maximum": u32::MAX, "description": "Stable note page ID from get_notebook. Markdown or HTML only. Cannot be combined with note_section." },
                 "note_section": { "type": "integer", "minimum": 0, "maximum": u32::MAX, "description": "Stable notebook section ID from get_notebook. Markdown or HTML only. Cannot be combined with note_page." },
+                "sanitize": { "type": "boolean", "description": "Drop hidden / off-page text (prompt-injection defense)" },
+                "injection_policy": injection_policy_schema(),
                 "output": { "type": "string", "description": "Path to write to. Required for adf, which is binary." }
             }), &["to"])
         }),
         json!({
             "name": "html",
             "description": "Render any supported document as an HTML fragment with semantic elements.",
-            "inputSchema": path_schema(json!({}), &[])
+            "inputSchema": path_schema(json!({
+                "injection_policy": injection_policy_schema()
+            }), &[])
         }),
         json!({
             "name": "extract_all",
             "description": "Everything in one call: metadata, Markdown, tables, semantic chunks, and a prompt-injection scan, as JSON.",
             "inputSchema": path_schema(json!({
                 "size": { "type": "integer", "description": "Max chunk size in words (default 500)" },
-                "overlap": { "type": "integer", "description": "Word overlap (default 50)" }
+                "overlap": { "type": "integer", "description": "Word overlap (default 50)" },
+                "injection_policy": injection_policy_schema()
             }), &[])
         }),
         json!({
             "name": "layout",
             "description": "Reading-order structured blocks (heading/paragraph/list_item) with [left,bottom,right,top] bounding boxes, as JSON.",
-            "inputSchema": path_schema(json!({}), &[])
+            "inputSchema": path_schema(json!({
+                "injection_policy": injection_policy_schema()
+            }), &[])
         }),
         json!({
             "name": "tables",
             "description": "Extract tables as JSON. Authored tables (HTML, Office) are read directly with merged cells intact; PDF tables are reconstructed from ruling lines and text alignment.",
-            "inputSchema": path_schema(json!({}), &[])
+            "inputSchema": path_schema(json!({
+                "injection_policy": injection_policy_schema()
+            }), &[])
         }),
         json!({
             "name": "figures",
@@ -301,7 +353,9 @@ pub fn tool_defs() -> Vec<Value> {
         json!({
             "name": "scan_injection",
             "description": "Scan for hidden text used in prompt-injection attacks — off-page or zero-size in PDF, display:none or white-on-white in HTML and Office. Run this before trusting any untrusted document.",
-            "inputSchema": path_schema(json!({}), &[])
+            "inputSchema": path_schema(json!({
+                "injection_policy": injection_policy_schema()
+            }), &[])
         }),
         json!({
             "name": "inspect_macros",
@@ -335,11 +389,12 @@ pub fn tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "chunk",
-            "description": "Generate semantic chunks for RAG. Optional size (words, default 500), overlap (default 50), policy (visible | hidden | forensic), offset, limit (1..=500), and expected_revision for stale explanations.",
+            "description": "Generate semantic chunks for RAG. Optional size (words, default 500), overlap (default 50), policy (visible | hidden | forensic), injection_policy (allow | warn | strip | block), offset, limit (1..=500), and expected_revision for stale explanations.",
             "inputSchema": path_schema(json!({
                 "size": { "type": "integer", "description": "Max chunk size in words (default 500)" },
                 "overlap": { "type": "integer", "description": "Word overlap (default 50)" },
                 "policy": { "type": "string", "enum": ["visible", "hidden", "forensic"], "description": "Visibility policy (default visible)" },
+                "injection_policy": injection_policy_schema(),
                 "offset": { "type": "integer", "minimum": 0, "description": "Optional zero-based pagination offset" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Optional max chunks per page (1..=500)" },
                 "expected_revision": { "type": "object", "description": "Optional revision token to detect and explain stale chunks" }
@@ -355,14 +410,85 @@ fn replica() -> Result<u64, String> {
     REPLICA.get_or_init(crate::replica::local).clone()
 }
 
-fn run_tool(name: &str, args: &Value) -> Result<String, String> {
-    run_tool_in(name, args, &crate::sandbox::Sandbox::from_env())
+fn parse_limits_arg(
+    args: &Value,
+    ceiling: &crate::limits::ResourceLimits,
+) -> Result<crate::limits::ResourceLimits, String> {
+    match args.get("limits") {
+        None | Some(Value::Null) => Ok(ceiling.clone()),
+        Some(Value::String(preset)) => crate::limits::ResourceLimits::from_preset(preset)
+            .map(|l| l.clamp_to(ceiling))
+            .map_err(|e| e.to_string()),
+        Some(v @ Value::Object(_)) => {
+            serde_json::from_value::<crate::limits::ResourceLimits>(v.clone())
+                .map(|l| l.clamp_to(ceiling))
+                .map_err(|e| format!("invalid limits JSON: {e}"))
+        }
+        Some(_) => Err(
+            "limits must be a preset string (\"default\" or \"strict\") or a ResourceLimits object"
+                .into(),
+        ),
+    }
 }
 
+fn parse_injection_policy_arg(
+    args: &Value,
+    floor: Option<&crate::sanitize::InjectionPolicy>,
+) -> Result<Option<crate::sanitize::InjectionPolicy>, String> {
+    let requested = match args.get("injection_policy") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => {
+            Some(crate::sanitize::InjectionPolicy::parse(name).map_err(|e| e.to_string())?)
+        }
+        Some(v @ Value::Object(_)) => Some(
+            serde_json::from_value::<crate::sanitize::InjectionPolicy>(v.clone())
+                .map_err(|e| format!("invalid injection_policy JSON: {e}"))?,
+        ),
+        Some(_) => {
+            return Err(
+                "injection_policy must be \"allow\", \"warn\", \"strip\", \"block\", or an InjectionPolicy object"
+                    .into(),
+            );
+        }
+    };
+    Ok(match (requested, floor) {
+        (Some(req), Some(min)) => Some(req.enforce_at_least(min)),
+        (Some(req), None) => Some(req),
+        (None, Some(min)) => Some(min.clone()),
+        (None, None) => None,
+    })
+}
+
+fn read_bounded(
+    resolved: &std::path::Path,
+    display_path: &str,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<Vec<u8>, String> {
+    if let Ok(meta) = std::fs::metadata(resolved) {
+        let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+        limits.check_input_bytes(len).map_err(|e| e.to_string())?;
+    }
+    let data = std::fs::read(resolved).map_err(|e| format!("cannot read {display_path}: {e}"))?;
+    limits
+        .check_input_bytes(data.len())
+        .map_err(|e| e.to_string())?;
+    Ok(data)
+}
+
+#[cfg(test)]
 fn run_tool_in(
     name: &str,
     args: &Value,
     sandbox: &crate::sandbox::Sandbox,
+) -> Result<String, String> {
+    run_tool_with_config(name, args, sandbox, &ServerConfig::default())
+}
+
+fn run_tool_with_config(
+    name: &str,
+    args: &Value,
+    sandbox: &crate::sandbox::Sandbox,
+    config: &ServerConfig,
 ) -> Result<String, String> {
     // `formats` and `list_templates` describe the engine rather than a file,
     // so they are answered before the path argument is required.
@@ -436,11 +562,8 @@ fn run_tool_in(
             _ => crate::policy::WorkspacePolicy::standard(),
         };
         let host_limits = match args.get("limits") {
-            Some(v) if !v.is_null() => {
-                serde_json::from_value::<crate::limits::ResourceLimits>(v.clone())
-                    .map_err(|e| format!("invalid limits JSON: {e}"))?
-            }
-            _ => crate::limits::ResourceLimits::strict(),
+            Some(v) if !v.is_null() => parse_limits_arg(args, &config.limits)?,
+            _ => crate::limits::ResourceLimits::strict().clamp_to(&config.limits),
         };
 
         let mut host = crate::automation::AutomationHost::new(policy, host_limits);
@@ -465,7 +588,7 @@ fn run_tool_in(
             (None, _) => None,
         };
 
-        let bytes = std::fs::read(&source).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let bytes = read_bounded(&source, path, host.host_limits())?;
         let mut editor =
             crate::editing::Editor::open_with_limits(&bytes, Some(path), host.host_limits(), None)
                 .map_err(|e| e.to_string())?;
@@ -520,13 +643,12 @@ fn run_tool_in(
             .get("output")
             .and_then(Value::as_str)
             .ok_or("missing required argument: output")?;
+        let effective_limits = parse_limits_arg(args, &config.limits)?;
         let ours_resolved = sandbox.resolve_read(ours)?;
         let theirs_resolved = sandbox.resolve_read(theirs)?;
         let target = sandbox.resolve_write(output)?;
-        let ours_bytes =
-            std::fs::read(&ours_resolved).map_err(|e| format!("cannot read {ours}: {e}"))?;
-        let theirs_bytes =
-            std::fs::read(&theirs_resolved).map_err(|e| format!("cannot read {theirs}: {e}"))?;
+        let ours_bytes = read_bounded(&ours_resolved, ours, &effective_limits)?;
+        let theirs_bytes = read_bounded(&theirs_resolved, theirs, &effective_limits)?;
         let (merged, report) =
             crate::sync::merge_adf(&ours_bytes, &theirs_bytes).map_err(|e| e.to_string())?;
         crate::file_io::create_atomic_checked(&target, &merged, &crate::file_io::verify_adf)
@@ -591,13 +713,15 @@ fn run_tool_in(
     // Recovery is answered before the document is opened: a damaged file is
     // exactly what it is for, and opening it would refuse it.
     if name == "recover" {
-        return recover_tool(args, sandbox);
+        let effective_limits = parse_limits_arg(args, &config.limits)?;
+        return recover_tool(args, sandbox, &effective_limits);
     }
 
     // Compaction, like recovery, writes a new file and never the input, so it
     // is answered before the document is opened as an edit target.
     if name == "compact" {
-        return compact_tool(args, sandbox);
+        let effective_limits = parse_limits_arg(args, &config.limits)?;
+        return compact_tool(args, sandbox, &effective_limits);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -652,8 +776,12 @@ fn run_tool_in(
     } else {
         None
     };
-    let data = std::fs::read(&resolved).map_err(|e| format!("cannot read {}: {}", path, e))?;
-    let document = Document::open_with_hint(&data, Some(path)).map_err(|e| e.to_string())?;
+    let effective_limits = parse_limits_arg(args, &config.limits)?;
+    let effective_injection_policy =
+        parse_injection_policy_arg(args, config.injection_policy.as_ref())?;
+    let data = read_bounded(&resolved, path, &effective_limits)?;
+    let document = Document::open_with_limits(&data, Some(path), &effective_limits, None)
+        .map_err(|e| e.to_string())?;
 
     if matches!(
         name,
@@ -1008,12 +1136,26 @@ fn run_tool_in(
             if let Some(policy_str) = args.get("policy").and_then(Value::as_str) {
                 let policy =
                     crate::agent_ops::QueryPolicy::parse(policy_str).map_err(|e| e.to_string())?;
-                return crate::agent_ops::extract_with_policy(&data, &document, policy, false)
-                    .and_then(|v| {
-                        serde_json::to_string_pretty(&v)
-                            .map_err(|e| crate::PdfError::ExportError(e.to_string()))
-                    })
-                    .map_err(|e| e.to_string());
+                let inj_policy = effective_injection_policy
+                    .unwrap_or_else(crate::sanitize::InjectionPolicy::strip);
+                return crate::agent_ops::extract_with_injection_policy(
+                    &data,
+                    &document,
+                    policy,
+                    &inj_policy,
+                    false,
+                )
+                .and_then(|v| {
+                    serde_json::to_string_pretty(&v)
+                        .map_err(|e| crate::PdfError::ExportError(e.to_string()))
+                })
+                .map_err(|e| e.to_string());
+            }
+            if let Some(ref inj_policy) = effective_injection_policy {
+                let (filtered, _verdict) = document
+                    .apply_injection_policy(inj_policy)
+                    .map_err(|e| e.to_string())?;
+                return Ok(filtered.extract_text());
             }
             Ok(document.extract_text())
         }
@@ -1036,6 +1178,19 @@ fn run_tool_in(
                         crate::agent_ops::QueryPolicy::parse(p).map_err(|e| e.to_string())?
                     }
                     None => crate::agent_ops::QueryPolicy::Visible,
+                };
+                let filtered = match &effective_injection_policy {
+                    Some(inj) => Some(
+                        document
+                            .apply_injection_policy(inj)
+                            .map_err(|e| e.to_string())?
+                            .0,
+                    ),
+                    None => None,
+                };
+                let target_doc: &Document = match (&filtered, policy) {
+                    (Some(doc), crate::agent_ops::QueryPolicy::Visible) => doc,
+                    _ => &document,
                 };
                 let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let limit = args
@@ -1060,7 +1215,15 @@ fn run_tool_in(
                     expected_revision,
                     expected_doc_id,
                 };
-                return crate::agent_ops::search_with_options(&data, &document, query, &opts)
+                return crate::agent_ops::search_with_options(&data, target_doc, query, &opts)
+                    .map(|hits| hits.to_string())
+                    .map_err(|e| e.to_string());
+            }
+            if let Some(ref inj) = effective_injection_policy {
+                let (filtered, _verdict) = document
+                    .apply_injection_policy(inj)
+                    .map_err(|e| e.to_string())?;
+                return crate::agent_ops::search(&data, &filtered, query)
                     .map(|hits| hits.to_string())
                     .map_err(|e| e.to_string());
             }
@@ -1118,13 +1281,44 @@ fn run_tool_in(
                 .get("to")
                 .and_then(|t| t.as_str())
                 .ok_or_else(|| "missing required argument: to".to_string())?;
+            let sanitize = args
+                .get("sanitize")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let combined_policy = match (effective_injection_policy, sanitize) {
+                (Some(p), true) => {
+                    Some(p.enforce_at_least(&crate::sanitize::InjectionPolicy::strip()))
+                }
+                (Some(p), false) => Some(p),
+                (None, true) => Some(crate::sanitize::InjectionPolicy::strip()),
+                (None, false) => None,
+            };
+            if combined_policy
+                .as_ref()
+                .is_some_and(|p| p.action == crate::sanitize::InjectionAction::Strip)
+                && matches!(to.to_ascii_lowercase().as_str(), "xlsx" | "ods" | "csv")
+            {
+                return Err(
+                    "typed workbook sanitization is not implemented; inspect the workbook before exporting"
+                        .into(),
+                );
+            }
+            let filtered = match &combined_policy {
+                Some(p) => Some(
+                    document
+                        .apply_injection_policy(p)
+                        .map_err(|e| e.to_string())?
+                        .0,
+                ),
+                None => None,
+            };
+            let target_doc: &Document = filtered.as_deref().unwrap_or(&document);
             let scope =
                 crate::notebook::ExportScope::from_parameters(args).map_err(|e| e.to_string())?;
             let bytes = match scope {
-                Some(scope) => {
-                    crate::agent_ops::convert_notebook(&document, scope, to).map(String::into_bytes)
-                }
-                None => crate::agent_ops::convert(&document, path, to),
+                Some(scope) => crate::agent_ops::convert_notebook(target_doc, scope, to)
+                    .map(String::into_bytes),
+                None => crate::agent_ops::convert(target_doc, path, to),
             }
             .map_err(|e| e.to_string())?;
 
@@ -1169,33 +1363,88 @@ fn run_tool_in(
             if let Some(policy_str) = args.get("policy").and_then(Value::as_str) {
                 let policy =
                     crate::agent_ops::QueryPolicy::parse(policy_str).map_err(|e| e.to_string())?;
-                return crate::agent_ops::extract_with_policy(&data, &document, policy, true)
-                    .and_then(|v| {
-                        serde_json::to_string_pretty(&v)
-                            .map_err(|e| crate::PdfError::ExportError(e.to_string()))
-                    })
-                    .map_err(|e| e.to_string());
+                let inj_policy = effective_injection_policy
+                    .unwrap_or_else(crate::sanitize::InjectionPolicy::strip);
+                return crate::agent_ops::extract_with_injection_policy(
+                    &data,
+                    &document,
+                    policy,
+                    &inj_policy,
+                    true,
+                )
+                .and_then(|v| {
+                    serde_json::to_string_pretty(&v)
+                        .map_err(|e| crate::PdfError::ExportError(e.to_string()))
+                })
+                .map_err(|e| e.to_string());
             }
             let sanitize = args
                 .get("sanitize")
                 .and_then(|s| s.as_bool())
                 .unwrap_or(false);
-            let document = if sanitize {
-                document.sanitized()
-            } else {
-                document
+            let combined_policy = match (effective_injection_policy, sanitize) {
+                (Some(p), true) => {
+                    Some(p.enforce_at_least(&crate::sanitize::InjectionPolicy::strip()))
+                }
+                (Some(p), false) => Some(p),
+                (None, true) => Some(crate::sanitize::InjectionPolicy::strip()),
+                (None, false) => None,
             };
-            let bytes = crate::agent_ops::convert(&document, path, "markdown")
+            let filtered = match &combined_policy {
+                Some(p) => Some(
+                    document
+                        .apply_injection_policy(p)
+                        .map_err(|e| e.to_string())?
+                        .0,
+                ),
+                None => None,
+            };
+            let target_doc: &Document = filtered.as_deref().unwrap_or(&document);
+            let bytes = crate::agent_ops::convert(target_doc, path, "markdown")
                 .map_err(|why| why.to_string())?;
             String::from_utf8(bytes).map_err(|why| why.to_string())
         }
         "html" => {
-            let bytes = crate::agent_ops::convert(&document, path, "html")
+            let filtered = match &effective_injection_policy {
+                Some(p) => Some(
+                    document
+                        .apply_injection_policy(p)
+                        .map_err(|e| e.to_string())?
+                        .0,
+                ),
+                None => None,
+            };
+            let target_doc: &Document = filtered.as_deref().unwrap_or(&document);
+            let bytes = crate::agent_ops::convert(target_doc, path, "html")
                 .map_err(|why| why.to_string())?;
             String::from_utf8(bytes).map_err(|why| why.to_string())
         }
-        "layout" => to_json(&document.to_structured().map_err(|e| e.to_string())?),
-        "tables" => to_json(&document.tables()),
+        "layout" => {
+            let filtered = match &effective_injection_policy {
+                Some(p) => Some(
+                    document
+                        .apply_injection_policy(p)
+                        .map_err(|e| e.to_string())?
+                        .0,
+                ),
+                None => None,
+            };
+            let target_doc: &Document = filtered.as_deref().unwrap_or(&document);
+            to_json(&target_doc.to_structured().map_err(|e| e.to_string())?)
+        }
+        "tables" => {
+            let filtered = match &effective_injection_policy {
+                Some(p) => Some(
+                    document
+                        .apply_injection_policy(p)
+                        .map_err(|e| e.to_string())?
+                        .0,
+                ),
+                None => None,
+            };
+            let target_doc: &Document = filtered.as_deref().unwrap_or(&document);
+            to_json(&target_doc.tables())
+        }
         "figures" => to_json(&document.figures().map_err(|e| e.to_string())?),
         "formula" => to_json(&document.formulas()),
         "scanned" => {
@@ -1228,7 +1477,24 @@ fn run_tool_in(
             let fields = crate::engine::extract_form_fields(&data).map_err(|e| e.to_string())?;
             to_json(&fields)
         }
-        "scan_injection" => to_json(&document.scan()),
+        "scan_injection" => {
+            if let Some(ref inj) = effective_injection_policy {
+                let report = document.scan_with_policy(inj);
+                let verdict = crate::sanitize::evaluate_report(&report, inj);
+                if !verdict.allowed {
+                    return Err(verdict.message);
+                }
+                let mut obj = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert(
+                        "verdict".into(),
+                        serde_json::to_value(&verdict).map_err(|e| e.to_string())?,
+                    );
+                }
+                return to_json(&obj);
+            }
+            to_json(&document.scan())
+        }
         "inspect_macros" => {
             to_json(&crate::agent_ops::inspect_macros(&data, &document).map_err(|e| e.to_string())?)
         }
@@ -1259,6 +1525,19 @@ fn run_tool_in(
                     }
                     None => crate::agent_ops::QueryPolicy::Visible,
                 };
+                let filtered = match &effective_injection_policy {
+                    Some(inj) => Some(
+                        document
+                            .apply_injection_policy(inj)
+                            .map_err(|e| e.to_string())?
+                            .0,
+                    ),
+                    None => None,
+                };
+                let target_doc: &Document = match (&filtered, policy) {
+                    (Some(doc), crate::agent_ops::QueryPolicy::Visible) => doc,
+                    _ => &document,
+                };
                 let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let limit = args
                     .get("limit")
@@ -1279,15 +1558,37 @@ fn run_tool_in(
                     expected_doc_id: None,
                 };
                 return to_json(
-                    &crate::agent_ops::chunk_with_options(&data, &document, size, overlap, &opts)
+                    &crate::agent_ops::chunk_with_options(&data, target_doc, size, overlap, &opts)
                         .map_err(|e| e.to_string())?,
                 );
+            }
+            if let Some(ref inj) = effective_injection_policy {
+                let (filtered, _verdict) = document
+                    .apply_injection_policy(inj)
+                    .map_err(|e| e.to_string())?;
+                return to_json(&filtered.generate_chunks(size, overlap));
             }
             to_json(&document.generate_chunks(size, overlap))
         }
         "extract_all" => {
             let size = args.get("size").and_then(|s| s.as_u64()).unwrap_or(500) as usize;
             let overlap = args.get("overlap").and_then(|s| s.as_u64()).unwrap_or(50) as usize;
+            if let Some(ref inj) = effective_injection_policy {
+                let report = document.scan_with_policy(inj);
+                let (filtered, verdict) = document
+                    .apply_injection_policy(inj)
+                    .map_err(|e| e.to_string())?;
+                let mut full = filtered.extract_all(size.clamp(50, 10_000), overlap);
+                full.scan = Some(report);
+                let mut obj = serde_json::to_value(&full).map_err(|e| e.to_string())?;
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert(
+                        "injection_policy".into(),
+                        serde_json::to_value(&verdict).map_err(|e| e.to_string())?,
+                    );
+                }
+                return to_json(&obj);
+            }
             to_json(&document.extract_all(size.clamp(50, 10_000), overlap))
         }
         other => Err(format!("unknown tool: {}", other)),
@@ -1303,7 +1604,11 @@ fn mcp_now_millis() -> u64 {
         .as_millis() as u64
 }
 
-fn recover_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<String, String> {
+fn recover_tool(
+    args: &Value,
+    sandbox: &crate::sandbox::Sandbox,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<String, String> {
     let path = args
         .get("path")
         .and_then(Value::as_str)
@@ -1316,12 +1621,12 @@ fn recover_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<Strin
     let target = sandbox.resolve_write(output)?;
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (source, target);
+        let _ = (source, target, limits);
         Err("filesystem output is unavailable in the browser".to_string())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let data = std::fs::read(&source).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let data = read_bounded(&source, path, limits)?;
         let (bytes, mut report) = crate::agent_ops::recover(&data).map_err(|e| e.to_string())?;
         crate::file_io::create_atomic_checked(&target, &bytes, &crate::file_io::verify_adf)
             .map_err(|e| format!("cannot write {output}: {e}"))?;
@@ -1337,7 +1642,11 @@ fn recover_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<Strin
     }
 }
 
-fn compact_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<String, String> {
+fn compact_tool(
+    args: &Value,
+    sandbox: &crate::sandbox::Sandbox,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<String, String> {
     let path = args
         .get("path")
         .and_then(Value::as_str)
@@ -1353,12 +1662,12 @@ fn compact_tool(args: &Value, sandbox: &crate::sandbox::Sandbox) -> Result<Strin
         .unwrap_or(false);
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (source, keep_last, dry_run);
+        let _ = (source, keep_last, dry_run, limits);
         Err("filesystem output is unavailable in the browser".to_string())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let data = std::fs::read(&source).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let data = read_bounded(&source, path, limits)?;
         let (bytes, report) =
             crate::compaction::compact(&data, crate::compaction::Policy { keep_last })
                 .map_err(|e| e.to_string())?;

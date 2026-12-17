@@ -246,14 +246,28 @@ from an accurate one, so the description is tested rather than maintained.
       renders both figure and table captions.
 - [ ] Optional OCR behind a feature flag, keeping the default build pure Rust
       with no heavy ML dependency.
-- [ ] Prompt-injection filtering of hidden and off-page text — the scan exists;
-      the policy around it does not.
-- [ ] A tighter bound for untrusted input. The pipeline is bounded — a ZIP
-      member is capped at 128 MB, the archive at 512 MB declared, and the
-      typesetter at 20,000 pages — but those ceilings together still let a small
-      hostile upload buy tens of seconds of CPU. Lowering them would refuse
-      legitimate large documents, so the useful change is to make them
-      configurable rather than to guess at new numbers.
+- [x] Prompt-injection filtering of hidden and off-page text. Added a
+      configurable `InjectionPolicy` (`allow` | `warn` | `strip` | `block`, plus
+      configurable `min_font_size`, `off_page_margin`, and per-reason toggles
+      for `Hidden`, `OffPage`, and `TinyText`) wired through
+      `Document::scan_with_policy` / `sanitized_with_policy` /
+      `apply_injection_policy`, `agent_ops::extract_with_injection_policy`,
+      CLI `--injection-policy`, and MCP `injection_policy` (with host-level
+      floor clamping via `enforce_at_least` so clients cannot loosen a
+      server-configured policy).
+- [x] A tighter, configurable bound for untrusted input. Threaded
+      `ResourceLimits` (`default` and `strict` presets plus per-dimension
+      overrides) end-to-end through `ZipArchive` (enforcing actual cumulative
+      inflated bytes as well as declared headers, defeating lying-header ZIP
+      bombs), `Ole2` (`max_ole_stream_bytes`), all format parsers
+      (`ooxml`, `odf`, `epub`, `legacy`), PDF page-tree fast-fail
+      (`from_bytes_with_max_pages`), the typesetter (`typeset_with_max_pages`
+      bounding both prose and multi-page tables with `truncated` signaling),
+      `Document::open_with_limits`, CLI (`--limits`, `--max-input-bytes`,
+      `--max-zip-entries`, `--max-zip-entry-bytes`,
+      `--max-zip-uncompressed-bytes`, `--max-ole-stream-bytes`, `--max-pages`),
+      and MCP (per-request `limits` clamped to the server host ceiling via
+      `clamp_to`).
 
 ---
 

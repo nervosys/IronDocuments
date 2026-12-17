@@ -975,3 +975,52 @@ fn text_survives_the_round_trip_through_geometry() {
 
     assert_eq!(from_model, from_geometry);
 }
+
+#[test]
+fn typeset_with_max_pages_bounds_prose_and_marks_truncated() {
+    let blocks: Vec<Block> = (0..200)
+        .map(|i| {
+            para(&format!(
+                "Paragraph number {i} with enough body words to paginate cleanly."
+            ))
+        })
+        .collect();
+    let doc = doc_with(blocks);
+
+    let full = typeset_with_max_pages(&doc, 50);
+    assert!(full.pages.len() > 2, "fixture must span >2 pages");
+    assert!(!full.truncated);
+
+    let capped = typeset_with_max_pages(&doc, 2);
+    assert_eq!(capped.pages.len(), 2);
+    assert_eq!(capped.display.len(), 2);
+    assert_eq!(capped.graphics.len(), 2);
+    assert!(capped.truncated, "capped typeset must report truncation");
+}
+
+#[test]
+fn typeset_with_max_pages_bounds_large_multi_page_table() {
+    let rows: Vec<Row> = (0..220)
+        .map(|i| Row {
+            cells: vec![
+                Cell::text(format!("Row {i}")),
+                Cell::text(format!("Value {i}")),
+            ],
+        })
+        .collect();
+    let doc = doc_with(vec![Block::Table(Table {
+        caption: Some("Large table".into()),
+        header_rows: 1,
+        rows,
+        column_widths: Vec::new(),
+    })]);
+
+    let full = typeset_with_max_pages(&doc, 50);
+    assert!(full.pages.len() > 3, "table must span >3 pages");
+    assert!(!full.truncated);
+
+    let capped = typeset_with_max_pages(&doc, 3);
+    assert_eq!(capped.pages.len(), 3);
+    assert_eq!(capped.display.len(), 3);
+    assert!(capped.truncated, "table pagination must respect max_pages");
+}

@@ -1541,7 +1541,14 @@ fn frozen_panes(bytes: &[u8], sheets: &[&str]) -> Result<HashMap<String, (u32, u
 }
 
 pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
-    let archive = ZipArchive::open(data)?;
+    parse_with_limits(data, &crate::limits::ResourceLimits::default())
+}
+
+pub fn parse_with_limits(
+    data: &[u8],
+    limits: &crate::limits::ResourceLimits,
+) -> Result<(Workbook, SemanticDoc), PdfError> {
+    let archive = ZipArchive::open_with_limits(data, limits)?;
     let content = archive.read("content.xml")?;
     if content.len() > 64 * 1024 * 1024 {
         return Err(refuse("content XML exceeds 64 MiB"));
@@ -1715,6 +1722,7 @@ pub fn parse(data: &[u8]) -> Result<(Workbook, SemanticDoc), PdfError> {
         .filter(|s| !s.hidden)
         .map(Sheet::to_section)
         .collect();
+    archive.check_limit_breach()?;
     Ok((book, semantic))
 }
 

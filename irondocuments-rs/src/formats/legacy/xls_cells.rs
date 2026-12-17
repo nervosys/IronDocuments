@@ -128,11 +128,18 @@ type Notes = ImportNotes;
 
 /// Read an Excel 97-2003 workbook into the cell model.
 pub fn parse_workbook(data: &[u8]) -> Result<Workbook, PdfError> {
-    let mut ole = Ole2::open(data)?;
-    // Excel 97+ calls the stream "Workbook"; Excel 5/95 called it "Book".
-    let stream = ole
-        .read_any(&["Workbook", "Book"])
-        .ok_or_else(|| PdfError::MissingPart("Workbook".into()))?;
+    parse_workbook_with_limits(data, &crate::limits::ResourceLimits::default())
+}
+
+/// Read an Excel 97-2003 workbook into the cell model while enforcing
+/// [`crate::limits::ResourceLimits`].
+pub fn parse_workbook_with_limits(
+    data: &[u8],
+    limits: &crate::limits::ResourceLimits,
+) -> Result<Workbook, PdfError> {
+    let mut ole = Ole2::open_with_limits(data, limits)?;
+    // Excel 97+ calls it "Workbook"; Excel 5/95 called it "Book".
+    let stream = ole.read_first(&["Workbook", "Book"])?;
 
     let globals = read_globals(&stream)?;
     let mut notes: Notes = ImportNotes::new();

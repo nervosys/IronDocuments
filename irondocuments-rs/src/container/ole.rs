@@ -22,29 +22,51 @@ const MAX_STREAM_BYTES: u64 = 128 * 1024 * 1024;
 /// An open compound file.
 pub struct Ole2<'a> {
     inner: cfb::CompoundFile<Cursor<&'a [u8]>>,
+    max_stream_bytes: u64,
 }
 
 impl<'a> Ole2<'a> {
-    /// Open a compound file over the caller's bytes.
+    /// Open a compound file over the caller's bytes with default stream limits.
     pub fn open(data: &'a [u8]) -> Result<Ole2<'a>, PdfError> {
-        let inner = cfb::CompoundFile::open(Cursor::new(data))
-            .map_err(|e| PdfError::Malformed(format!("not an OLE2 compound file: {e}")))?;
-        Ok(Ole2 { inner })
+        Self::open_with_limits(data, &crate::limits::ResourceLimits::default())
     }
 
-    /// Read a named stream in full using the default stream cap.
+    /// Open a compound file while enforcing caller-configured
+    /// [`ResourceLimits`](crate::limits::ResourceLimits) (`max_ole_stream_bytes`)
+    /// on every stream read.
+    pub fn open_with_limits(
+        data: &'a [u8],
+        limits: &crate::limits::ResourceLimits,
+    ) -> Result<Ole2<'a>, PdfError> {
+        let inner = cfb::CompoundFile::open(Cursor::new(data))
+            .map_err(|e| PdfError::Malformed(format!("not an OLE2 compound file: {e}")))?;
+        Ok(Ole2 {
+            inner,
+            max_stream_bytes: limits.max_ole_stream_bytes.min(MAX_STREAM_BYTES),
+        })
+    }
+
+    /// Read a named stream in full under the compound file's configured cap.
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>, PdfError> {
-        self.read_with_limits(name, &crate::limits::ResourceLimits::default())
+        self.read_capped(name, self.max_stream_bytes)
     }
 
     /// Read a named stream under caller-configured
-    /// [`ResourceLimits`](crate::limits::ResourceLimits).
+    /// [`ResourceLimits`](crate::limits::ResourceLimits), clamped to the file's
+    /// open-time ceiling.
     pub fn read_with_limits(
         &mut self,
         name: &str,
         limits: &crate::limits::ResourceLimits,
     ) -> Result<Vec<u8>, PdfError> {
-        let cap = limits.max_ole_stream_bytes.min(MAX_STREAM_BYTES);
+        let cap = limits
+            .max_ole_stream_bytes
+            .min(MAX_STREAM_BYTES)
+            .min(self.max_stream_bytes);
+        self.read_capped(name, cap)
+    }
+
+    fn read_capped(&mut self, name: &str, cap: u64) -> Result<Vec<u8>, PdfError> {
         let stream = self
             .inner
             .open_stream(name)
@@ -76,6 +98,21 @@ impl<'a> Ole2<'a> {
     /// still readable.
     pub fn read_any(&mut self, names: &[&str]) -> Option<Vec<u8>> {
         names.iter().find_map(|name| self.read_optional(name))
+    }
+
+    /// Read the first of `names` that exists, propagating resource-limit or
+    /// malformed-stream errors instead of swallowing them as missing parts.
+    pub fn read_first(&mut self, names: &[&str]) -> Result<Vec<u8>, PdfError> {
+        for name in names {
+            match self.read(name) {
+                Ok(bytes) => return Ok(bytes),
+                Err(PdfError::MissingPart(_)) => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(PdfError::MissingPart(
+            names.first().copied().unwrap_or_default().into(),
+        ))
     }
 
     /// List every stream and storage entry `(path, byte_len)` statically without
@@ -234,5 +271,42 @@ mod tests {
         assert_eq!(decode_utf16le(&bytes), "hi\u{1F600}");
         // An unpaired surrogate becomes the replacement character.
         assert_eq!(decode_utf16le(&[0x00, 0xD8]), "\u{FFFD}");
+    }
+
+    #[test]
+    fn open_with_limits_enforces_ole_stream_cap_and_read_first_propagates_limit() {
+        use std::io::Write;
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut comp = cfb::CompoundFile::create(&mut cursor).unwrap();
+            let mut stream = comp.create_stream("/Workbook").unwrap();
+            stream.write_all(&vec![0x42u8; 2_048]).unwrap();
+        }
+        let raw = cursor.into_inner();
+
+        let tight = crate::limits::ResourceLimits {
+            max_ole_stream_bytes: 512,
+            ..Default::default()
+        };
+        let mut ole = Ole2::open_with_limits(&raw, &tight).unwrap();
+        let err = ole
+            .read("Workbook")
+            .expect_err("stream larger than max_ole_stream_bytes must fail");
+        assert!(matches!(err, PdfError::ResourceLimit(_)), "got: {err:?}");
+
+        let err2 = ole
+            .read_first(&["Workbook", "Book"])
+            .expect_err("read_first must propagate ResourceLimit instead of MissingPart");
+        assert!(matches!(err2, PdfError::ResourceLimit(_)), "got: {err2:?}");
+
+        let roomy = crate::limits::ResourceLimits {
+            max_ole_stream_bytes: 4_096,
+            ..Default::default()
+        };
+        let mut ole_ok = Ole2::open_with_limits(&raw, &roomy).unwrap();
+        assert_eq!(
+            ole_ok.read_first(&["Workbook", "Book"]).unwrap().len(),
+            2_048
+        );
     }
 }

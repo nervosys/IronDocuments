@@ -32,7 +32,16 @@ const MAX_SPINE_ITEMS: usize = 5_000;
 
 /// Parse an EPUB into the semantic model.
 pub fn parse_epub(data: &[u8]) -> Result<SemanticDoc, PdfError> {
-    let archive = ZipArchive::open(data)?;
+    parse_epub_with_limits(data, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse an EPUB into the semantic model while enforcing caller-configured
+/// [`crate::limits::ResourceLimits`].
+pub fn parse_epub_with_limits(
+    data: &[u8],
+    limits: &crate::limits::ResourceLimits,
+) -> Result<SemanticDoc, PdfError> {
+    let archive = ZipArchive::open_with_limits(data, limits)?;
     let package_path = find_package_path(&archive)?;
     let package_xml = archive.read_to_string(&package_path)?;
     let package = parse_package(&package_xml);
@@ -120,6 +129,7 @@ pub fn parse_epub(data: &[u8]) -> Result<SemanticDoc, PdfError> {
         });
     }
 
+    archive.check_limit_breach()?;
     if document.sections.is_empty() {
         return Err(PdfError::MissingPart(
             "epub spine yielded no readable content".into(),

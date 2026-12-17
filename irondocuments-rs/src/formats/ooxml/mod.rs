@@ -39,7 +39,16 @@ pub const EMU_PER_POINT: f64 = 12_700.0;
 
 /// Parse an OOXML package of the given format.
 pub fn parse(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
-    let archive = ZipArchive::open(data)?;
+    parse_with_limits(data, format, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse an OOXML package while enforcing caller-configured [`crate::limits::ResourceLimits`].
+pub fn parse_with_limits(
+    data: &[u8],
+    format: Format,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<SemanticDoc, PdfError> {
+    let archive = ZipArchive::open_with_limits(data, limits)?;
     let package = Package::open(&archive)?;
 
     let mut document = match format {
@@ -55,6 +64,7 @@ pub fn parse(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
     };
 
     package.apply_core_properties(&mut document);
+    archive.check_limit_breach()?;
     Ok(document)
 }
 
@@ -67,7 +77,17 @@ pub fn parse_workbook(
     data: &[u8],
     format: Format,
 ) -> Result<(crate::sheet::Workbook, SemanticDoc), PdfError> {
-    let archive = ZipArchive::open(data)?;
+    parse_workbook_with_limits(data, format, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse a spreadsheet package into the cell model while enforcing
+/// [`crate::limits::ResourceLimits`].
+pub fn parse_workbook_with_limits(
+    data: &[u8],
+    format: Format,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<(crate::sheet::Workbook, SemanticDoc), PdfError> {
+    let archive = ZipArchive::open_with_limits(data, limits)?;
     let package = Package::open(&archive)?;
 
     let workbook = match format {
@@ -82,6 +102,7 @@ pub fn parse_workbook(
 
     let mut metadata = SemanticDoc::default();
     package.apply_core_properties(&mut metadata);
+    archive.check_limit_breach()?;
     Ok((workbook, metadata))
 }
 

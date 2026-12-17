@@ -46,7 +46,17 @@ const MAX_DEPTH: usize = 64;
 
 /// Parse an OpenDocument package.
 pub fn parse(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
-    let archive = ZipArchive::open(data)?;
+    parse_with_limits(data, format, &crate::limits::ResourceLimits::default())
+}
+
+/// Parse an OpenDocument package while enforcing caller-configured
+/// [`crate::limits::ResourceLimits`].
+pub fn parse_with_limits(
+    data: &[u8],
+    format: Format,
+    limits: &crate::limits::ResourceLimits,
+) -> Result<SemanticDoc, PdfError> {
+    let archive = ZipArchive::open_with_limits(data, limits)?;
     let content = archive.read("content.xml")?;
 
     // Styles live in two places: `content.xml` carries the automatic styles
@@ -96,6 +106,7 @@ pub fn parse(data: &[u8], format: Format) -> Result<SemanticDoc, PdfError> {
     if document.sections.is_empty() {
         document.sections.push(Section::default());
     }
+    archive.check_limit_breach()?;
     Ok(document)
 }
 

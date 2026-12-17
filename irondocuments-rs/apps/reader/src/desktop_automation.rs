@@ -325,6 +325,7 @@ impl App {
             "pages": session.map(|session| session.page_count()),
             "selected": self.selected(),
             "selected_node": self.selected_node(),
+            "selected_within": self.selected_within(),
             "worksheet": tab.map(|tab| tab.worksheet),
             "cell": self.active_cell().map(|(_, row, column)| [row, column]),
             "first_visible": tab.map(|tab| [tab.origin.get().0, tab.origin.get().1]),

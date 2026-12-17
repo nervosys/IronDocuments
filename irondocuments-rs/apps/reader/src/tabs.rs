@@ -37,11 +37,12 @@ pub struct Tab {
     /// caller sees a tab that holds its document.
     session: Option<Session>,
     background: Option<BackgroundTab>,
-    /// The block the user selected in the outline of `prose_section`, by node
-    /// id, so an edit elsewhere (an agent's insert above it, an accepted
-    /// proposal, inline typing) cannot hand the selection to another block.
-    /// The outline row is derived from it when drawn; a deleted block leaves
-    /// no row selected.
+    /// The block, promoted list item, or promoted table cell the user selected
+    /// in the outline of `prose_section`, by node id, so an edit elsewhere (an
+    /// agent's insert above it, an inserted table row or list item, an accepted
+    /// proposal, inline typing) cannot hand the selection to another node. The
+    /// outline row is derived from it when drawn; a deleted node (or a cell
+    /// whose row or table was deleted) leaves no row selected.
     pub selected: Option<OpId>,
     /// The prose section selected in the desktop outline.
     pub prose_section: u32,

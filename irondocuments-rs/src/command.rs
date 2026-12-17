@@ -794,6 +794,13 @@ fn semantic_diff(
         .changed_nodes
         .iter()
         .copied()
+        .map(|id| {
+            if staged.log.is_child(id) {
+                staged.log.owning_block(id)
+            } else {
+                id
+            }
+        })
         .collect::<BTreeSet<_>>()
     {
         let old = before.get(&target);

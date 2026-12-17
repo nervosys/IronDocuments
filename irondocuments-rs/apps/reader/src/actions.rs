@@ -490,10 +490,10 @@ pub(crate) fn execute_as(
     }
 
     if action == "preview_block_edit" {
-        if session.is_none() {
+        let Some(open) = session.as_ref() else {
             return error("no document is open");
-        }
-        let request = match block_edit_request(params, actor_id) {
+        };
+        let request = match block_edit_request(open, params, actor_id) {
             Ok(request) => request,
             Err(reason) => return error(&reason),
         };
@@ -1109,14 +1109,17 @@ pub(crate) fn execute_as(
         }
 
         // `blocks` is still the first prose section, as it always was. Every
-        // section, in document order, is under `sections`.
+        // section, in document order, is under `sections`. Promoted lists and
+        // tables also carry their live child ids under `children` (and on each
+        // promoted block entry), omitted when nothing is promoted so unpromoted
+        // documents report the exact JSON they always did.
         "get_blocks" => {
             let sections = session.prose_sections();
             let first = sections
                 .first()
                 .map(|section| section_blocks_json(session, &section.blocks))
                 .unwrap_or_default();
-            json!({
+            let mut answer = json!({
                 "history": irondocuments::history::items(session.log()),
                 "revision": irondocuments::command::revision(session.log()),
                 "blocks": first,
@@ -1129,7 +1132,24 @@ pub(crate) fn execute_as(
                         "blocks": section_blocks_json(session, &section.blocks),
                     }))
                     .collect::<Vec<_>>(),
-            })
+            });
+            if session.log().has_list_items() || session.log().has_table_cells() {
+                let live_blocks: Vec<(OpId, Block)> = sections
+                    .iter()
+                    .filter(|section| section.editable)
+                    .flat_map(|section| {
+                        section
+                            .blocks
+                            .iter()
+                            .filter_map(|(id, block)| id.map(|id| (id, block.clone())))
+                    })
+                    .collect();
+                answer["children"] = json!(irondocuments::command::child_ids(
+                    session.log(),
+                    &live_blocks
+                ));
+            }
+            answer
         }
 
         "insert_block" => {
@@ -1199,8 +1219,13 @@ pub(crate) fn execute_as(
             let Some(markdown) = params.get("markdown").and_then(Value::as_str) else {
                 return error("replace_block requires a 'markdown' parameter");
             };
-            let Some(block) = parse_markdown_blocks(markdown).into_iter().next() else {
+            let blocks = parse_markdown_blocks(markdown);
+            if blocks.is_empty() {
                 return error("'markdown' parsed to no blocks");
+            }
+            let block = match wrap_replacement_for_target(session, target, blocks, false) {
+                Ok(block) => block,
+                Err(reason) => return error(&reason),
             };
             match session.replace_block(actor_id, target, block) {
                 Ok(id) => json!({ "replaced": op_id_to_json(id) }),
@@ -1630,7 +1655,7 @@ fn write_recovered(_output: &std::path::Path, _bytes: &[u8]) -> Result<(), Strin
     Err("this platform has no filesystem; recovered bytes are returned instead".into())
 }
 
-fn block_edit_request(params: &Value, actor: u64) -> Result<Value, String> {
+fn block_edit_request(session: &Session, params: &Value, actor: u64) -> Result<Value, String> {
     use irondocuments::command::Command;
     let base = params
         .get("base_revision")
@@ -1665,13 +1690,9 @@ fn block_edit_request(params: &Value, actor: u64) -> Result<Value, String> {
             return Err("block draft exceeds the 256-block limit".into());
         }
         if operation == "replace" {
-            if blocks.len() != 1 {
-                return Err("replace requires exactly one Markdown block; insert additional blocks separately".into());
-            }
-            commands.push(Command::ReplaceBlock {
-                target: target()?,
-                block: blocks.into_iter().next().unwrap(),
-            });
+            let target = target()?;
+            let block = wrap_replacement_for_target(session, target, blocks, true)?;
+            commands.push(Command::ReplaceBlock { target, block });
         } else if operation == "insert" {
             let section = section_param(params)?;
             let mut after = match params.get("after") {
@@ -1756,11 +1777,87 @@ fn section_param(params: &Value) -> Result<Option<u32>, String> {
     }
 }
 
+/// Wrap parsed Markdown blocks as the replacement payload `Command::ReplaceBlock`
+/// expects for `target`: a single block for top-level targets, a one-item list
+/// for promoted list items (preserving task checkbox state), or a one-cell table
+/// for promoted table cells (preserving cell spans).
+fn wrap_replacement_for_target(
+    session: &Session,
+    target: OpId,
+    blocks: Vec<Block>,
+    require_single_top_level: bool,
+) -> Result<Block, String> {
+    use irondocuments::adf::oplog::{self, ChildKind};
+    let Some(place) = session.log().child_place(target) else {
+        if require_single_top_level && blocks.len() != 1 {
+            return Err(
+                "replace requires exactly one Markdown block; insert additional blocks separately"
+                    .into(),
+            );
+        }
+        return Ok(blocks.into_iter().next().unwrap());
+    };
+    match place.kind {
+        ChildKind::ListItem => {
+            let old_checked = session
+                .log()
+                .child_block(target)
+                .and_then(|(_, block)| oplog::block_item(&block).and_then(|item| item.checked));
+            let item = if blocks.len() == 1
+                && let Block::List(list) = &blocks[0]
+                && list.items.len() == 1
+            {
+                let mut item = list.items[0].clone();
+                if item.checked.is_none() {
+                    item.checked = old_checked;
+                }
+                item
+            } else {
+                irondocuments::doc::ListItem {
+                    blocks,
+                    checked: old_checked,
+                }
+            };
+            Ok(oplog::item_block(item))
+        }
+        ChildKind::TableCell => {
+            let (col_span, row_span) = session
+                .log()
+                .child_block(target)
+                .and_then(|(_, block)| {
+                    oplog::block_cell(&block).map(|cell| (cell.col_span, cell.row_span))
+                })
+                .unwrap_or((1, 1));
+            Ok(oplog::cell_block(irondocuments::doc::Cell {
+                blocks,
+                col_span,
+                row_span,
+            }))
+        }
+        ChildKind::TableRow => {
+            Err("a table row holds only its cells; replace or edit those".into())
+        }
+    }
+}
+
 /// Blocks as the reader lists them. A read-only section's blocks have no id.
 fn section_blocks_json(
     session: &Session,
     blocks: &[(Option<OpId>, irondocuments::doc::Block)],
 ) -> Vec<Value> {
+    let attribution = |id: OpId| {
+        session
+            .attribution(id)
+            .map(|(name, is_agent, _)| (name, is_agent))
+            .unwrap_or_else(|| ("unknown".to_string(), false))
+    };
+    let blocks_text = |items: &[Block]| {
+        let mut text = String::new();
+        for block in items {
+            irondocuments::doc::block_text_into(block, &mut text);
+        }
+        text.trim().to_string()
+    };
     blocks
         .iter()
         .enumerate()
@@ -1768,16 +1865,72 @@ fn section_blocks_json(
             let mut text = String::new();
             irondocuments::doc::block_text_into(block, &mut text);
             let (author, is_agent) = id
-                .and_then(|id| session.attribution(id))
-                .map(|(name, is_agent, _)| (name, is_agent))
+                .map(attribution)
                 .unwrap_or_else(|| ("unknown".to_string(), false));
-            json!({
+            let mut entry = json!({
                 "index": index,
                 "id": id.map(op_id_to_json),
                 "text": text.trim(),
                 "author": author,
                 "by_agent": is_agent,
-            })
+            });
+            if let Some(block_id) = *id {
+                match block {
+                    Block::List(_) => {
+                        if let Some(items) = session.log().list_items(block_id) {
+                            let items: Vec<Value> = items
+                                .into_iter()
+                                .enumerate()
+                                .map(|(item_index, (item_id, item))| {
+                                    let (author, by_agent) = attribution(item_id);
+                                    json!({
+                                        "index": item_index,
+                                        "id": op_id_to_json(item_id),
+                                        "text": blocks_text(&item.blocks),
+                                        "checked": item.checked,
+                                        "author": author,
+                                        "by_agent": by_agent,
+                                    })
+                                })
+                                .collect();
+                            entry["children"] = json!({ "kind": "list", "items": items });
+                        }
+                    }
+                    Block::Table(_) => {
+                        if let Some(rows) = session.log().table_rows(block_id) {
+                            let rows: Vec<Value> = rows
+                                .into_iter()
+                                .enumerate()
+                                .map(|(row_index, (row_id, cells))| {
+                                    let cells: Vec<Value> = cells
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(col_index, (cell_id, cell))| {
+                                            let (author, by_agent) = attribution(cell_id);
+                                            json!({
+                                                "row": row_index,
+                                                "column": col_index,
+                                                "id": op_id_to_json(cell_id),
+                                                "text": blocks_text(&cell.blocks),
+                                                "author": author,
+                                                "by_agent": by_agent,
+                                            })
+                                        })
+                                        .collect();
+                                    json!({
+                                        "row": row_index,
+                                        "id": op_id_to_json(row_id),
+                                        "cells": cells,
+                                    })
+                                })
+                                .collect();
+                            entry["children"] = json!({ "kind": "table", "rows": rows });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            entry
         })
         .collect()
 }
@@ -3507,6 +3660,136 @@ The equation is $x^2$.";
                 "{params} should be refused: {result}"
             );
         }
+    }
+
+    #[test]
+    fn get_blocks_and_block_edits_address_promoted_list_items_and_table_cells() {
+        let mut session = Some(
+            Session::open_with_hint(
+                b"Plan.\n\n| Region | Lead |\n|---|---|\n| north | Ana |\n| south | Bo |\n\n- milk\n- eggs\n"
+                    .to_vec(),
+                Some("plan.md"),
+            )
+            .unwrap(),
+        );
+        // Unpromoted documents report no `children` anywhere.
+        let unpromoted = execute(&mut session, "get_blocks", &json!({}));
+        assert!(unpromoted.get("children").is_none(), "{unpromoted}");
+        assert!(unpromoted["blocks"][1].get("children").is_none());
+        assert!(unpromoted["blocks"][2].get("children").is_none());
+
+        let table_id = unpromoted["blocks"][1]["id"].clone();
+        let list_id = unpromoted["blocks"][2]["id"].clone();
+        let promoted = execute_for_person(
+            &mut session,
+            "execute_transaction",
+            &json!({
+                "base_revision": unpromoted["revision"],
+                "commands": [
+                    {"command": "edit_table_cell", "target": table_id, "row": 1, "column": 1, "blocks": [irondocuments::doc::Block::paragraph("Ana Diaz")]},
+                    {"command": "edit_list_item", "target": list_id, "item": 0, "blocks": [irondocuments::doc::Block::paragraph("oat milk")]}
+                ]
+            }),
+        );
+        assert!(promoted.get("error").is_none(), "{promoted}");
+
+        let state = execute(&mut session, "get_blocks", &json!({}));
+        assert_eq!(state["children"].as_array().unwrap().len(), 2, "{state}");
+        assert_eq!(state["blocks"][1]["children"]["kind"], "table");
+        assert_eq!(state["blocks"][2]["children"]["kind"], "list");
+
+        let bo_cell = state["blocks"][1]["children"]["rows"][2]["cells"][1]["id"].clone();
+        let row_id = state["blocks"][1]["children"]["rows"][2]["id"].clone();
+        let eggs_item = state["blocks"][2]["children"]["items"][1]["id"].clone();
+
+        // Preview and apply a cell edit by child node id: produces a diff and
+        // leaves sibling cells untouched.
+        let preview = execute_for_person(
+            &mut session,
+            "preview_block_edit",
+            &json!({
+                "operation": "replace",
+                "target": bo_cell,
+                "markdown": "Bo Li",
+                "base_revision": state["revision"],
+            }),
+        );
+        assert!(preview.get("error").is_none(), "{preview}");
+        assert_eq!(
+            preview["preview"]["diff"].as_array().unwrap().len(),
+            1,
+            "child replace preview must report the table diff: {preview}"
+        );
+        let applied = execute_for_person(&mut session, "execute_transaction", &preview["request"]);
+        assert!(applied.get("error").is_none(), "{applied}");
+
+        // Direct replace_block works on a promoted list item too.
+        let replaced = execute_for_person(
+            &mut session,
+            "replace_block",
+            &json!({ "target": eggs_item, "markdown": "farm eggs" }),
+        );
+        assert!(replaced.get("error").is_none(), "{replaced}");
+
+        // Replacing a table row directly is refused cleanly.
+        let refused_row = execute_for_person(
+            &mut session,
+            "replace_block",
+            &json!({ "target": row_id, "markdown": "nope" }),
+        );
+        assert!(
+            refused_row["error"].as_str().unwrap().contains("table row"),
+            "{refused_row}"
+        );
+
+        let after = execute(&mut session, "get_blocks", &json!({}));
+        assert_eq!(
+            after["blocks"][1]["children"]["rows"][1]["cells"][1]["text"],
+            "Ana Diaz"
+        );
+        assert_eq!(
+            after["blocks"][1]["children"]["rows"][2]["cells"][1]["text"],
+            "Bo Li"
+        );
+        assert_eq!(
+            after["blocks"][2]["children"]["items"][0]["text"],
+            "oat milk"
+        );
+        assert_eq!(
+            after["blocks"][2]["children"]["items"][1]["text"],
+            "farm eggs"
+        );
+
+        // Preview and apply delete of a promoted list item by child id.
+        let delete_preview = execute_for_person(
+            &mut session,
+            "preview_block_edit",
+            &json!({
+                "operation": "delete",
+                "target": eggs_item,
+                "base_revision": after["revision"],
+            }),
+        );
+        assert!(delete_preview.get("error").is_none(), "{delete_preview}");
+        assert_eq!(
+            delete_preview["preview"]["diff"].as_array().unwrap().len(),
+            1,
+            "{delete_preview}"
+        );
+        let deleted = execute_for_person(
+            &mut session,
+            "execute_transaction",
+            &delete_preview["request"],
+        );
+        assert!(deleted.get("error").is_none(), "{deleted}");
+        let final_state = execute(&mut session, "get_blocks", &json!({}));
+        assert_eq!(
+            final_state["blocks"][2]["children"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

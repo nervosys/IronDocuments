@@ -154,6 +154,30 @@
   ],
   "minor": 21
  },
+ "m22_list_items.adf": {
+  "commit": "949e1cb",
+  "era": "m22_list_items",
+  "keys": [
+   "blocks"
+  ],
+  "minor": 22
+ },
+ "m23_table_cells.adf": {
+  "cli": {
+   "comments": [
+    "comments",
+    "list"
+   ]
+  },
+  "commit": "ad90737",
+  "era": "m23_table_cells",
+  "keys": [
+   "blocks",
+   "children",
+   "cli:comments"
+  ],
+  "minor": 23
+ },
  "m2_workbook.adf": {
   "cli": {
    "sheet": [

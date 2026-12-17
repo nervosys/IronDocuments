@@ -1,0 +1,277 @@
+{
+ "blocks": [
+  [
+   {
+    "actor": 1,
+    "counter": 1
+   },
+   {
+    "block": "heading",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Compatibility table"
+     }
+    ],
+    "level": 1
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 2
+   },
+   {
+    "block": "table",
+    "caption": "Regional leads",
+    "column_widths": [
+     0.4,
+     0.6
+    ],
+    "header_rows": 1,
+    "rows": [
+     {
+      "cells": [
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "Region"
+           }
+          ]
+         }
+        ],
+        "col_span": 1,
+        "row_span": 1
+       },
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "Lead"
+           }
+          ]
+         }
+        ],
+        "col_span": 1,
+        "row_span": 1
+       }
+      ]
+     },
+     {
+      "cells": [
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "North"
+           }
+          ]
+         }
+        ],
+        "col_span": 1,
+        "row_span": 1
+       },
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "Ana (minor 23)"
+           }
+          ]
+         }
+        ],
+        "col_span": 1,
+        "row_span": 1
+       }
+      ]
+     },
+     {
+      "cells": [
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "East"
+           }
+          ]
+         }
+        ],
+        "col_span": 1,
+        "row_span": 1
+       },
+       {
+        "blocks": [
+         {
+          "block": "paragraph",
+          "content": [
+           {
+            "inline": "run",
+            "text": "Cy"
+           }
+          ]
+         }
+        ],
+        "col_span": 1,
+        "row_span": 1
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 3
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Closing paragraph."
+     }
+    ]
+   }
+  ]
+ ],
+ "children": [
+  {
+   "block": {
+    "actor": 1,
+    "counter": 2
+   },
+   "rows": [
+    {
+     "cells": [
+      {
+       "actor": 2,
+       "counter": 5
+      },
+      {
+       "actor": 2,
+       "counter": 6
+      }
+     ],
+     "row": {
+      "actor": 2,
+      "counter": 4
+     }
+    },
+    {
+     "cells": [
+      {
+       "actor": 2,
+       "counter": 8
+      },
+      {
+       "actor": 2,
+       "counter": 9
+      }
+     ],
+     "row": {
+      "actor": 2,
+      "counter": 7
+     }
+    },
+    {
+     "cells": [
+      {
+       "actor": 2,
+       "counter": 16
+      },
+      {
+       "actor": 2,
+       "counter": 17
+      }
+     ],
+     "row": {
+      "actor": 2,
+      "counter": 15
+     }
+    }
+   ]
+  }
+ ],
+ "cli:comments": {
+  "comments": [
+   {
+    "anchor": {
+     "anchor_kind": "block",
+     "node": {
+      "actor": 2,
+      "counter": 9
+     }
+    },
+    "id": {
+     "actor": 1,
+     "counter": 22
+    },
+    "messages": [
+     {
+      "author": 1,
+      "author_name": "user",
+      "body": "Verified cell in minor 23.",
+      "id": {
+       "actor": 1,
+       "counter": 22
+      },
+      "is_agent": false,
+      "timestamp": 1797459946753
+     }
+    ],
+    "status": "open"
+   }
+  ],
+  "comments_revision": [
+   74,
+   230,
+   30,
+   147,
+   88,
+   133,
+   33,
+   59,
+   178,
+   4,
+   88,
+   33,
+   1,
+   97,
+   213,
+   232,
+   137,
+   74,
+   74,
+   49,
+   20,
+   196,
+   88,
+   168,
+   179,
+   129,
+   16,
+   229,
+   36,
+   80,
+   220,
+   219
+  ]
+ }
+}

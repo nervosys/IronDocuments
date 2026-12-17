@@ -79,7 +79,8 @@ class Era:
         self.out.mkdir(parents=True)
 
     def cli(self, *args):
-        return run([self.exe, *[str(a) for a in args]], cwd=self.out)
+        env = dict(os.environ, IRONDOC_REPLICA="0", IRONDOCUMENTS_NO_TELEMETRY="1")
+        return run([self.exe, *[str(a) for a in args]], cwd=self.out, env=env)
 
     def state(self, path):
         return json.loads(self.cli("state", path))
@@ -429,6 +430,51 @@ def era_m21_comments(era):
     return {"m21_comments.adf": ["blocks", "cli:comments"]}
 
 
+def era_m22_list_items(era):
+    # Minor 22: list items promoted to child nodes on first edit (tag 25), with
+    # item edit, insert, delete and list numbering attributes.
+    era.input("list.md")
+    s = era.state("list.md")
+    target = block_id(s, 1)
+    era.transact("list.md", "m22_list_1.adf", [
+        {"command": "edit_list_item", "target": target, "item": 0, "blocks": [para("First item, edited in minor 22.")]},
+    ])
+    era.transact("m22_list_1.adf", "m22_list_2.adf", [
+        {"command": "insert_list_item", "target": target, "at": 1, "blocks": [para("Inserted in minor 22.")]},
+        {"command": "delete_list_item", "target": target, "item": 3},
+    ])
+    era.transact("m22_list_2.adf", "m22_list_items.adf", [
+        {"command": "set_block_style", "target": target, "ordered": True, "start": 1},
+    ])
+    return {"m22_list_items.adf": ["blocks"]}
+
+
+def era_m23_table_cells(era):
+    # Minor 23: table rows and cells promoted to child nodes on first edit
+    # (tags 26 and 27), with cell edit, row insert/delete, table attributes,
+    # promoted child ids in state and a cell-anchored comment. Built at ad90737
+    # (the minor-23 era commit that added child ids to state and child comments)
+    # so the golden pins both the table layout and child ids/anchors.
+    era.input("table.md")
+    s = era.state("table.md")
+    target = block_id(s, 1)
+    era.transact("table.md", "m23_table_1.adf", [
+        {"command": "edit_table_cell", "target": target, "row": 1, "column": 1, "blocks": [para("Ana (minor 23)")]},
+    ])
+    era.transact("m23_table_1.adf", "m23_table_2.adf", [
+        {"command": "insert_table_row", "target": target, "at": 2, "cells": [[para("East")], [para("Cy")]]},
+        {"command": "set_table_attributes", "target": target, "caption": "Regional leads", "header_rows": 1, "column_widths": [0.4, 0.6]},
+    ])
+    era.transact("m23_table_2.adf", "m23_table_3.adf", [
+        {"command": "delete_table_row", "target": target, "row": 3},
+    ])
+    s = era.state("m23_table_3.adf")
+    cell_node = s["children"][0]["rows"][1]["cells"][1]
+    era.cli("comments", "add", "m23_table_3.adf", "--body", "Verified cell in minor 23.",
+            "--node", node_arg(cell_node), "--output", "m23_table_cells.adf")
+    return {"m23_table_cells.adf": ["blocks", "children", "cli:comments"]}
+
+
 # What `Editor::slides` listed for these fixtures, where no command of the era
 # reported it. Recorded by running that era's own library on the fixture (a
 # throwaway example calling `Editor::open(..).slides()` at the era's commit),
@@ -491,6 +537,8 @@ ERAS = {
     "m19_notebook": ("7b3cd1a", 19, era_m19_notebook),
     "m20_pdf_annotations": ("7b3cd1a", 20, era_m20_pdf_annotations),
     "m21_comments": ("4f36bc5", 21, era_m21_comments),
+    "m22_list_items": ("949e1cb", 22, era_m22_list_items),
+    "m23_table_cells": ("ad90737", 23, era_m23_table_cells),
 }
 
 

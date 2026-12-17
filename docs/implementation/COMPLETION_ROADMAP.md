@@ -154,10 +154,12 @@ Highest-risk work. Everything after depends on stable identity and one mutation 
       Remaining: callers that omit `doc_id` keep legacy unscoped verification for compatibility.
 - [x] Version the ADF encoding; deterministic migration for older files, tested
       against saved fixtures.
-      *Met (2026-12-11):* `tests/adf_compat/` holds 21 fixtures, each written by the
-      CLI *as built at a commit of its minor's era* (never by today's code), for
-      every minor that was ever written: 1, 2 and 4–21. Beside each is what that
-      old CLI read back (`*.golden.json`). `tests/adf_compat.rs` checks that today's
+      *Met (2026-12-11, extended 2026-12-16):* `tests/adf_compat/` holds 23
+      fixtures, each written by the CLI *as built at a commit of its minor's
+      era* (never by today's code), for every minor that was ever written: 1, 2
+      and 4–23 (including promoted list items at minor 22 and table rows, cells
+      and cell-anchored comments at minor 23). Beside each is what that old CLI
+      read back (`*.golden.json`). `tests/adf_compat.rs` checks that today's
       code (1) reads every value the old code reported, (2) saves an untouched
       file deterministically, keeping its minor unless the save adds an op log
       (a log-less prose file gains its seeded log at minor 8, the writer's floor,

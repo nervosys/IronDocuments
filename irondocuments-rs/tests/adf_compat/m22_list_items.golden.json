@@ -1,0 +1,87 @@
+{
+ "blocks": [
+  [
+   {
+    "actor": 1,
+    "counter": 1
+   },
+   {
+    "block": "heading",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Compatibility list"
+     }
+    ],
+    "level": 1
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 2
+   },
+   {
+    "block": "list",
+    "items": [
+     {
+      "blocks": [
+       {
+        "block": "paragraph",
+        "content": [
+         {
+          "inline": "run",
+          "text": "First item, edited in minor 22."
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "blocks": [
+       {
+        "block": "paragraph",
+        "content": [
+         {
+          "inline": "run",
+          "text": "Inserted in minor 22."
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "blocks": [
+       {
+        "block": "paragraph",
+        "content": [
+         {
+          "inline": "run",
+          "text": "Second item"
+         }
+        ]
+       }
+      ]
+     }
+    ],
+    "ordered": true,
+    "start": 1
+   }
+  ],
+  [
+   {
+    "actor": 1,
+    "counter": 3
+   },
+   {
+    "block": "paragraph",
+    "content": [
+     {
+      "inline": "run",
+      "text": "Closing paragraph."
+     }
+    ]
+   }
+  ]
+ ]
+}

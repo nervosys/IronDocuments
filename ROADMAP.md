@@ -277,8 +277,19 @@ from an accurate one, so the description is tested rather than maintained.
       inline caption frames, `<w:tblCaption>`, and `<table:title>`) onto
       `Block::Figure { caption }` and `Table.caption`, and the typesetter
       renders both figure and table captions.
-- [ ] Optional OCR behind a feature flag, keeping the default build pure Rust
-      with no heavy ML dependency.
+- [x] Optional OCR behind a feature flag, keeping the default build pure Rust
+      with no heavy ML dependency. Scanned-page detection (including scans
+      wrapped inside Form XObjects), pure-Rust decoding of embedded PDF scan
+      images (JPEG, JPEG 2000, CCITT G3/G4, JBIG2 with globals, Indexed,
+      DeviceGray/RGB/CMYK, `/Decode [1 0]`, 64 MP pixel cap), pure-Rust PNG
+      encoding, `apply_ocr_results`, and the `OcrBackend` / `ImageOcrBackend`
+      traits ship in the default build with zero extra dependencies; `--features ocr`
+      pulls only lightweight `ureq` (dropping the redundant `image` and `fax`
+      crates) to enable `TesseractCli` (with language-arg validation),
+      `HttpOcrBackend` (PaddleOCR/EasyOCR `/ocr`), `VlmOcrBackend` (OpenAI-compatible
+      `/v1/chat/completions`), `irondoc ocr` (`--pages`, `--force`, `--format text|json|markdown`),
+      and the NS-ONTO-001 declared `ocr` MCP tool with host-pinned SSRF protection
+      (`OcrServerConfig`).
 - [x] Prompt-injection filtering of hidden and off-page text. Added a
       configurable `InjectionPolicy` (`allow` | `warn` | `strip` | `block`, plus
       configurable `min_font_size`, `off_page_margin`, and per-reason toggles

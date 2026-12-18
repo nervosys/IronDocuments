@@ -49,13 +49,10 @@ miniz_oxide = "0.8"
 # Unicode, so they need a container reader and the Windows code pages.
 cfb = "0.14"
 encoding_rs = "0.8"
-# Optional: only pulled in by the `ocr` feature, for decoding embedded scanned
-# images (JPEG/PNG) into pixels for an OCR backend. Keeps the default lean.
-image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png"] }
-# Optional: pure-Rust CCITT Group 3/4 (fax) decoder for scanned bilevel images.
-fax = { version = "0.2.7", optional = true }
-# Optional: lightweight blocking HTTP client (no TLS) for the HTTP OCR backend
-# that calls a PaddleOCR / EasyOCR / liteparse-compatible /ocr server.
+# Optional: lightweight blocking HTTP client (no TLS) for the HTTP and VLM OCR
+# backends (`HttpOcrBackend` / `VlmOcrBackend`). Image decoding (JPEG, JPEG 2000,
+# CCITT G3/G4, JBIG2, raw/indexed) and grayscale PNG encoding are pure Rust built
+# into the crate, keeping both default and `ocr` builds lean.
 ureq = { version = "2", optional = true, default-features = false }
 # Optional: the shared NERVOSYS usage-telemetry client behind the `telemetry`
 # feature (OTLP/JSON over HTTPS, per-install registration, Basic device tier).
@@ -80,12 +77,13 @@ cli = []
 # Telemetry".
 telemetry = ["dep:irontelemetry"]
 wasm = ["wasm-bindgen"]
-# Enables the image-decode pipeline (via the `image` crate) so scanned-page
-# images become grayscale pixels for an `ImageOcrBackend`. Scanned-page
-# detection and the page-level OcrBackend interface are always available; this
-# flag adds the pixel pipeline and flips the OCR_BUILTIN marker. The recognizer
-# engine itself (Tesseract FFI / ONNX) is wired by implementing the backend.
-ocr = ["dep:image", "dep:fax", "dep:ureq"]
+# Enables the ready-to-use OCR backends (`TesseractCli`, `HttpOcrBackend` for
+# PaddleOCR/EasyOCR `/ocr`, and `VlmOcrBackend` for OpenAI-compatible vision
+# models), the `irondoc ocr` CLI command, and the host-controlled `ocr` MCP tool
+# (pulling only lightweight `ureq`). Scanned-page detection, pure-Rust scan image
+# decoding (JPEG, JPX, CCITT G3/G4, JBIG2, raw/indexed), PNG encoding, and the
+# `OcrBackend`/`ImageOcrBackend` traits are always available with zero extra deps.
+ocr = ["dep:ureq"]
 
 [profile.release]
 opt-level = "z"

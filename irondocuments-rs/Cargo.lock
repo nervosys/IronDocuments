@@ -2085,8 +2085,6 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -2143,8 +2141,6 @@ dependencies = [
  "cfb",
  "clap",
  "encoding_rs",
- "fax",
- "image",
  "irontelemetry",
  "miniz_oxide",
  "serde",

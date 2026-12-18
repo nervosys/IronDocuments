@@ -613,6 +613,7 @@ fn mcp_clamps_client_limits_to_host_ceiling_and_enforces_injection_policy_floor(
             ..ResourceLimits::strict()
         },
         injection_policy: None,
+        ..ServerConfig::default()
     };
     let req_widen = json!({
         "jsonrpc": "2.0",
@@ -680,6 +681,7 @@ fn mcp_clamps_client_limits_to_host_ceiling_and_enforces_injection_policy_floor(
     let host_block = ServerConfig {
         limits: ResourceLimits::strict(),
         injection_policy: Some(InjectionPolicy::block()),
+        ..ServerConfig::default()
     };
     let req_downgrade = json!({
         "jsonrpc": "2.0",

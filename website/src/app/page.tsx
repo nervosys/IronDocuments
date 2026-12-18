@@ -6,22 +6,12 @@ const features = [
   {
     icon: (
       <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 3.104v5.714a2.25 2.25 0 0 1-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 0 1 4.5 0m0 0v5.714a2.25 2.25 0 0 0 .659 1.591L19 14.5m-4.75-11.396c.251.023.501.05.75.082M19 14.5l-2.47-2.47" />
+        <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
       </svg>
     ),
-    title: "AI-Native",
+    title: "17 Document Formats",
     description:
-      "Built-in semantic chunking, structural analysis, entity extraction, and embedding support for RAG pipelines.",
-  },
-  {
-    icon: (
-      <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z" />
-      </svg>
-    ),
-    title: "Streaming-First",
-    description:
-      "Process gigabyte PDFs with constant memory. Every major operation supports async generators and ReadableStream.",
+      "PDF, Word, Excel, PowerPoint (OOXML & legacy), OpenDocument, EPUB, HTML, Markdown, CSV, RTF, text, and native ADF.",
   },
   {
     icon: (
@@ -29,19 +19,9 @@ const features = [
         <path strokeLinecap="round" strokeLinejoin="round" d="M9.53 16.122a3 3 0 0 0-5.78 1.128 2.25 2.25 0 0 1-2.4 2.245 4.5 4.5 0 0 0 8.4-2.245c0-.399-.078-.78-.22-1.128Zm0 0a15.998 15.998 0 0 0 3.388-1.62m-5.043-.025a15.994 15.994 0 0 1 1.622-3.395m3.42 3.42a15.995 15.995 0 0 0 4.764-4.648l3.876-5.814a1.151 1.151 0 0 0-1.597-1.597L14.146 6.32a15.996 15.996 0 0 0-4.649 4.763m3.42 3.42a6.776 6.776 0 0 0-3.42-3.42" />
       </svg>
     ),
-    title: "Canvas Rendering",
+    title: "Full PDF Render Engine",
     description:
-      "Full PDF rendering to HTML Canvas with text layers, theme support, continuous scrolling, and High DPI.",
-  },
-  {
-    icon: (
-      <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25a2.25 2.25 0 0 1-2.25-2.25v-2.25Z" />
-      </svg>
-    ),
-    title: "Pretext Layout",
-    description:
-      "Native zero-dependency text measurement and line-breaking engine for precise typography and web typesetting.",
+      "681/681 PDF.js parity with alpha & luminosity soft masks, masked strokes, Tr 4–7 text clipping, and /AP annotations.",
   },
   {
     icon: (
@@ -49,19 +29,9 @@ const features = [
         <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" />
       </svg>
     ),
-    title: "Zero Dependencies",
+    title: "Prompt-Injection Shield",
     description:
-      "Single TypeScript file with no runtime dependencies. Tree-shakeable, auditable, and fully self-contained.",
-  },
-  {
-    icon: (
-      <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
-      </svg>
-    ),
-    title: "Universal",
-    description:
-      "Works in Node.js, browsers, and edge runtimes. ESM, CommonJS, and IIFE bundles included.",
+      "Detects hidden, off-page, tiny, and white-on-white payloads across PDF, HTML, DOCX, ODT, ODP, RTF, and DOC with host-enforced limits.",
   },
   {
     icon: (
@@ -69,64 +39,82 @@ const features = [
         <path strokeLinecap="round" strokeLinejoin="round" d="M12 18v-5.25m0 0a6.01 6.01 0 0 0 1.5-.189m-1.5.189a6.01 6.01 0 0 1-1.5-.189m3.75 7.478a12.06 12.06 0 0 1-4.5 0m3.75 2.383a14.406 14.406 0 0 1-3 0M14.25 18v-.192c0-.983.658-1.823 1.508-2.316a7.5 7.5 0 1 0-7.517 0c.85.493 1.509 1.333 1.509 2.316V18" />
       </svg>
     ),
-    title: "Agent Discovery",
+    title: "MCP & NS-ONTO-001",
     description:
-      "Built-in ontology and introspection API. AI agents can programmatically discover capabilities and generate code.",
+      "Built-in stdio MCP server, JSON-LD discovery ontology, borderless table & caption extraction, and verifiable block citations.",
   },
   {
     icon: (
       <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
+        <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 3.104v5.714a2.25 2.25 0 0 1-.659 1.591L5 14.5M9.75 3.104c-.251.023-.501.05-.75.082m.75-.082a24.301 24.301 0 0 1 4.5 0m0 0v5.714a2.25 2.25 0 0 0 .659 1.591L19 14.5m-4.75-11.396c.251.023.501.05.75.082M19 14.5l-2.47-2.47" />
       </svg>
     ),
-    title: "Full Extraction",
+    title: "Pure-Rust Scan Codecs & OCR",
     description:
-      "Text, images, forms, annotations, bookmarks, metadata — everything extractable from a PDF, with positioning data.",
+      "Built-in JPEG, JPEG 2000, CCITT G3/G4, and JBIG2 decoders with optional Tesseract, PaddleOCR, and VLM backends + SSRF guards.",
+  },
+  {
+    icon: (
+      <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25a2.25 2.25 0 0 1-2.25-2.25v-2.25Z" />
+      </svg>
+    ),
+    title: "Human + Agent ADF Studio",
+    description:
+      "Desktop and browser readers sharing one action vocabulary, WCAG AAA themes, Ctrl+K command palette, and staged proposal review.",
+  },
+  {
+    icon: (
+      <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" d="m3.75 13.5 10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z" />
+      </svg>
+    ),
+    title: "Streaming & RAG Ready",
+    description:
+      "Semantic chunking, citation verification, live spreadsheet recalculation, and constant-memory streaming for gigabyte archives.",
+  },
+  {
+    icon: (
+      <svg width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" d="m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" />
+      </svg>
+    ),
+    title: "Lightweight & Universal",
+    description:
+      "Single static Rust binary, compact WASM bundle, and zero-dependency TypeScript package — zero heavy ML runtimes required.",
   },
 ];
 
-const installCode = "npm install irondocuments";
+const installCode = "cargo install irondocuments   # or: npm install irondocuments";
 
-const quickCode = `import { IronDocuments } from 'irondocuments';
+const quickCode = `# Rust CLI & MCP Server (17 formats, injection shield, OCR, ADF studio)
+irondoc markdown report.pdf --injection-policy strip --limits strict
+irondoc tables financial.pdf --format json
+irondoc mcp  # JSON-RPC 2.0 Model Context Protocol server
 
+// TypeScript / Browser SDK (zero runtime dependencies)
+import { IronDocuments } from 'irondocuments';
 const pdf = await IronDocuments.fromFile(file);
-const text = await pdf.extractText({ preserveFormatting: true });
-console.log(text[0].text);
-
-// Stream semantic chunks for RAG
 for await (const chunk of pdf.streamSemanticChunks()) {
   await vectorStore.add(chunk);
-}
-
-pdf.close();`;
+}`;
 
 const comparisonRows: ({ cap: string; header: true } | { cap: string; a: boolean; b: boolean })[] = [
-  { cap: "Agentic AI & LLM Integration", header: true },
-  { cap: "Semantic chunking for RAG", a: true, b: false },
-  { cap: "Streaming agentic ingestion", a: true, b: false },
-  { cap: "JSON tool schemas (MCP/OpenAI)", a: true, b: false },
-  { cap: "Agent discovery ontology (JSON-LD)", a: true, b: false },
-  { cap: "Embedding provider interface", a: true, b: false },
-  { cap: "Token-aware context splitting", a: true, b: false },
-  { cap: "Pre-built agent workflow templates", a: true, b: false },
-  { cap: "Unified agentic ingestion API", a: true, b: false },
-  { cap: "Document type auto-detection", a: true, b: false },
-  { cap: "Document Analysis", header: true },
-  { cap: "Structural analysis (tables, figures)", a: true, b: false },
-  { cap: "Summarization & NER", a: true, b: false },
-  { cap: "Form field extraction & filling", a: true, b: false },
-  { cap: "Annotation extraction", a: true, b: false },
-  { cap: "Rendering & Output", header: true },
-  { cap: "Canvas PDF rendering", a: true, b: true },
-  { cap: "Text extraction", a: true, b: true },
-  { cap: "Multi-format export (HTML, MD, JSON)", a: true, b: false },
-  { cap: "Architecture & Developer Experience", header: true },
-  { cap: "Streaming-first with progress callbacks", a: true, b: false },
-  { cap: "Constant-memory processing mode", a: true, b: false },
-  { cap: "AbortSignal cancellation support", a: true, b: false },
-  { cap: "Zero runtime dependencies", a: true, b: false },
-  { cap: "Single-file deployment", a: true, b: false },
-  { cap: "Native TypeScript (no build step)", a: true, b: false },
+  { cap: "Agentic AI, Security & MCP", header: true },
+  { cap: "Built-in MCP server & NS-ONTO-001 ontology", a: true, b: false },
+  { cap: "Prompt-injection shield (hidden, off-page, white-on-white)", a: true, b: false },
+  { cap: "Configurable untrusted ResourceLimits (ZIP/OLE/page bounds)", a: true, b: false },
+  { cap: "Semantic chunking & verifiable node citations", a: true, b: false },
+  { cap: "Staged agent proposals, comments & live sync", a: true, b: false },
+  { cap: "Multi-Format Reading & Extraction", header: true },
+  { cap: "17 formats (PDF, Office, ODF, EPUB, HTML, MD, RTF, ADF)", a: true, b: false },
+  { cap: "Borderless table reconstruction & caption linking", a: true, b: false },
+  { cap: "Pure-Rust scan codecs (JPEG, JPX, CCITT G3/G4, JBIG2) + OCR", a: true, b: false },
+  { cap: "Typed spreadsheet formula evaluation & recalculation", a: true, b: false },
+  { cap: "Rendering & Studio UI", header: true },
+  { cap: "Full PDF rendering (soft masks, text clips, /AP annotations)", a: true, b: true },
+  { cap: "Desktop, browser WASM & mobile reader studio (WCAG AAA)", a: true, b: false },
+  { cap: "Single static binary + compact WASM (zero heavy ML deps)", a: true, b: false },
 ];
 
 export default function HomePage() {
@@ -152,23 +140,23 @@ export default function HomePage() {
               }}
             >
               <span className="pulse-dot" />
-              v1.0.0 — OPERATIONAL
+              v2.0.0 — RUST · WASM · MCP · 17 FORMATS
             </div>
             <h1
               className="font-sans text-5xl sm:text-6xl lg:text-7xl font-bold mb-6 leading-[1.1] tracking-tight"
               style={{ color: "var(--text)" }}
             >
-              AI-Native PDF
+              Agent-Native Document
               <br />
-              <span style={{ color: "var(--accent)" }}>Processing</span>
+              <span style={{ color: "var(--accent)" }}>Engine &amp; Studio</span>
             </h1>
             <p
               className="text-lg sm:text-xl max-w-2xl mx-auto mb-10 leading-relaxed"
               style={{ color: "var(--text-muted)" }}
             >
-              Streaming-first TypeScript library with semantic chunking, canvas
-              rendering, agent discovery, and zero runtime dependencies. Built
-              for mission-critical AI applications.
+              Lightweight, pure-Rust multi-format document engine and reader studio —
+              reading 17 formats with full PDF rendering, prompt-injection defense,
+              OCR, MCP server, and zero cloud lock-in.
             </p>
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -226,7 +214,7 @@ export default function HomePage() {
             CAPABILITIES
           </span>
           <h2 className="font-tactical text-3xl" style={{ color: "var(--text)" }}>
-            Everything you need for PDF processing
+            Built for humans and autonomous agents
           </h2>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 stagger-in">
@@ -406,10 +394,10 @@ export default function HomePage() {
       <section className="mx-auto max-w-5xl px-4 sm:px-6 py-20">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            { value: "950", label: "Tests Passing" },
-            { value: "0", label: "Runtime Deps" },
-            { value: "100%", label: "TypeScript" },
-            { value: "21K+", label: "Lines of Code" },
+            { value: "17", label: "Document Formats" },
+            { value: "681/681", label: "PDF.js Parity" },
+            { value: "2,600+", label: "Automated Tests" },
+            { value: "0", label: "Heavy ML Deps" },
           ].map((s) => (
             <div
               key={s.label}

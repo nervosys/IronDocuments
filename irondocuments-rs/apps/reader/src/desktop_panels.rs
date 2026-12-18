@@ -597,6 +597,7 @@ impl App {
     /// the dispatcher, the proposals waiting, and the last agent edit.
     pub(super) fn view_agent(&self, area: Rect, frame: &mut Frame<'_>) {
         let palette = self.palette();
+        let mut waiting = 0usize;
         let mut rows = vec![
             ("Agent actions", crate::actions::ACTIONS.len().to_string()),
             (
@@ -610,7 +611,7 @@ impl App {
         ];
         match self.session() {
             Some(session) => {
-                let waiting = session
+                waiting = session
                     .proposals()
                     .iter()
                     .filter(|p| p.state == State::Pending)
@@ -637,37 +638,113 @@ impl App {
         if let Some(session) = self.session() {
             rows.extend(self.attribution_rows(session));
         }
-        let mut y = area.y;
+
+        // Sleek summary card framing agent status and one-click review jump.
+        let extra_review_btn = if waiting > 0 { 32.0 } else { 0.0 };
+        let summary_h =
+            (rows.len() as f32 * 22.0 + 16.0 + extra_review_btn).min(area.height * 0.58);
+        let summary_card = Rect::new(area.x, area.y, area.width, summary_h);
+        let accent_bar = if waiting > 0 {
+            palette.warn
+        } else {
+            palette.accent
+        };
+        frame
+            .painter()
+            .fill_rect(summary_card, palette.surface, 8.0);
+        frame
+            .painter()
+            .stroke_rect(summary_card, palette.border, 1.0, 8.0);
+        frame.painter().fill_rect(
+            Rect::new(
+                summary_card.x,
+                summary_card.y + 4.0,
+                3.0,
+                (summary_card.height - 8.0).max(4.0),
+            ),
+            accent_bar,
+            1.5,
+        );
+
+        let mut y = summary_card.y + 8.0;
         for (name, value) in rows {
+            if y + 20.0 > summary_card.bottom() - extra_review_btn {
+                break;
+            }
             Label::new(name)
                 .fg(palette.text_muted)
                 .text_size(12.0)
-                .render(Rect::new(area.x, y + 2.0, area.width - 70.0, 16.0), frame);
+                .render(
+                    Rect::new(
+                        summary_card.x + 10.0,
+                        y + 2.0,
+                        (summary_card.width - 84.0).max(0.0),
+                        16.0,
+                    ),
+                    frame,
+                );
+            let value_color = if name == "Proposals waiting" && waiting > 0 {
+                palette.warn
+            } else {
+                palette.text
+            };
             Label::new(value)
-                .fg(palette.text)
+                .fg(value_color)
                 .text_size(BODY_TEXT)
-                .render(Rect::new(area.right() - 68.0, y, 68.0, 20.0), frame);
-            y += 24.0;
+                .render(Rect::new(summary_card.right() - 72.0, y, 64.0, 18.0), frame);
+            y += 22.0;
         }
-        // The names an agent can call, from the dispatcher's own list.
-        y += 8.0;
-        Label::new("Actions")
+        if waiting > 0 && summary_card.height >= 44.0 {
+            let review_btn = Rect::new(
+                summary_card.x + 10.0,
+                summary_card.bottom() - 30.0,
+                (summary_card.width - 20.0).max(0.0),
+                24.0,
+            );
+            let label = format!("Review {waiting} pending →");
+            self.chip(
+                &label,
+                "agent_review_pending",
+                Msg::SidePanel(SidePanel::Proposals),
+                review_btn,
+                palette.selection,
+                palette.text,
+                frame,
+            );
+            frame
+                .painter()
+                .stroke_rect(review_btn, palette.accent, 1.0, 6.0);
+        }
+
+        // The names an agent can call, framed in a clean secondary card.
+        y = summary_card.bottom() + 10.0;
+        Label::new("Callable agent actions")
             .fg(palette.text_muted)
             .text_size(12.0)
-            .render(Rect::new(area.x, y, area.width, 16.0), frame);
+            .render(Rect::new(area.x + 2.0, y, area.width - 4.0, 16.0), frame);
         y += 20.0;
+        let list_bottom = area.bottom() - 30.0;
+        let list_card_h = (list_bottom - y).max(0.0);
+        if list_card_h >= 24.0 {
+            let list_card = Rect::new(area.x, y, area.width, list_card_h);
+            frame.painter().fill_rect(list_card, palette.surface, 8.0);
+            frame
+                .painter()
+                .stroke_rect(list_card, palette.border, 1.0, 8.0);
+            y += 6.0;
+        }
         let actions = crate::actions::ACTIONS;
         let first = self.side_scroll.min(actions.len() - 1);
         let mut shown = 0;
         for action in actions.iter().skip(first) {
-            if y + 18.0 > area.bottom() - 30.0 && shown > 0 {
+            if y + 18.0 > list_bottom - 4.0 && shown > 0 {
                 break;
             }
             shown += 1;
-            Label::new(*action)
-                .fg(palette.text)
-                .text_size(12.0)
-                .render(Rect::new(area.x + 6.0, y, area.width - 6.0, 16.0), frame);
+            Label::new(*action).fg(palette.text).text_size(12.0).render(
+                Rect::new(area.x + 10.0, y, (area.width - 18.0).max(0.0), 16.0),
+                frame,
+            );
             y += 18.0;
         }
         self.view_panel_scroll(

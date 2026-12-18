@@ -91,7 +91,7 @@ pub struct MenuLayout {
 impl MenuLayout {
     pub fn new(area: Rect, count: usize) -> Self {
         let available = (area.width - 16.0).max(0.0);
-        let brand = if available >= 540.0 { 132.0 } else { 0.0 };
+        let brand = if available >= 560.0 { 154.0 } else { 0.0 };
         let command = if available >= 900.0 {
             280.0
         } else if available >= 400.0 {

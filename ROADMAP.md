@@ -2,7 +2,7 @@
 
 # IronDocuments — Roadmap
 
-> **Last updated:** 2026-09-01
+> **Last updated:** 2026-12-18
 > **Direction:** the Rust crate `irondocuments-rs/` is the engine; new capability
 > goes there.
 
@@ -21,7 +21,7 @@ the harnesses, reproduction steps and known traps are in
 | --- | --- |
 | Render agreement with PDF.js | **681 of 681** comparable pages, across 285 reference sets |
 | Document formats read | **17** — PDF, OOXML, legacy Office, OpenDocument, EPUB, HTML, Markdown, CSV, RTF, text, ADF |
-| Tests | 819 Rust, 950 TypeScript |
+| Tests | 1,300+ Rust lib, 370+ desktop reader, 200+ integration, 950 TypeScript |
 | Hostile input | 3,739 damage cases and 10 structural attacks, none panicking or exceeding budget |
 | Hosts | desktop, headless image buffer, browser, Android, iOS *(iOS never built — needs macOS)* |
 | Advisories | 0 npm; 2 Rust, both triaged and unreachable from document input |

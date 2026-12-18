@@ -26,7 +26,10 @@ ships a CLI and an MCP server built for agents. See
 - **Complete Extraction** — Text, images, forms, annotations, and metadata
 - **Zero Dependencies** — Single TypeScript file (`irondocuments.ts`), no runtime deps
 - **Seventeen Formats** *(Rust engine)* — PDF, Word, Excel and PowerPoint (modern and legacy), OpenDocument, EPUB, HTML, Markdown, CSV, RTF, text and ADF, all reaching the same structured model
-- **Agent-Native CLI** *(Rust engine)* — `irondoc` (`idoc` alias) with JSON output throughout, a JSON-LD ontology for discovery, and an MCP server
+- **Complete PDF Render Engine** *(Rust engine)* — 681/681 PDF.js parity with alpha & luminosity soft masks, masked strokes, `Tr` 4–7 text clipping paths, and ISO 32000-1 `/AP /N` annotation appearance streams
+- **Prompt-Injection Shield & Resource Limits** *(Rust engine)* — Configurable `InjectionPolicy` (`allow`/`warn`/`strip`/`block`) and `ResourceLimits` across CLI & MCP, including white-on-white / same-colour-on-fill detection across PDF, HTML, DOCX, ODT, ODP, RTF, and DOC
+- **Pure-Rust Scan Codecs & Optional OCR** *(Rust engine)* — Built-in JPEG, JPEG 2000, CCITT G3/G4, and JBIG2 decoders with `--features ocr` (`TesseractCli`, PaddleOCR/EasyOCR HTTP, and OpenAI-compatible VLM backends) and host-pinned MCP SSRF protection
+- **Agent-Native CLI, MCP & Studio UI** *(Rust engine)* — `irondoc` (`idoc` alias) with JSON output, NS-ONTO-001 JSON-LD ontology, stdio MCP server, and desktop + browser WASM reader studio (WCAG AAA, `Ctrl+K` command palette, staged proposal review)
 - **Memory Efficient** — Configurable limits, lazy loading, and automatic cleanup
 - **Universal** — Works in browsers and Node.js
 - **Theme Support** — Dark/light mode rendering for viewer UIs

@@ -158,6 +158,7 @@ lived:
 | Alpha (non-`/Luminosity`) soft masks | 6 | `SoftMaskKind::Alpha` in `src/engine.rs` (fill/stroke alpha, image `/SMask`/alpha + `ca`, and `/TR` transfer functions) |
 | Strokes inside a masked group (and direct masked strokes) | 4 | Exact polyline-to-region clipping in `src/shading.rs` + `apply_mask_to_group` in `src/engine.rs` (zero double-stroking on shared grid seams) |
 | Text as a clipping path (`Tr` 4–7) | headline / separation spreads | Lazy glyph-outline extraction (`font::from_dict` + `collect_text_clip_contours`) emitting `RenderOp::Clip` on `ET`, with polygon scanline fill clipping, polyline stroke clipping, and AABB-accelerated image masking in `apps/reader/src/canvas.rs` (retaining safe image-decline fallback only when a font cannot be resolved) |
+| Annotation appearance streams (`/AP /N`) | form widgets, stamps, highlights, markup | ISO 32000-1 §12.5.5 alignment (`BBox` + `Matrix` → `Rect`) in `build_display_ops` + `/AP /N` image texture collection in `extract_page_textures` (`src/engine.rs`), supporting direct streams, `/AS`/`/V` state subdictionaries, `/AcroForm /DR` fallback resources, `Hidden`/`NoView`/`Popup` filtering, and translucent `Highlight` fallback for `src-over` painters |
 
 **What the trade buys:** no browser, no DOM and no GPU required; deterministic
 output across five hosts; rendering in a headless process; and a page that can

@@ -4,7 +4,7 @@
 //! - Soft-masked strokes (both inside transparency groups and directly on the page)
 //! - `Tr` 4–7 text clipping paths (embedded glyph outlines, `TJ` kerns, and safe fallback)
 
-use irondocuments::engine::{RenderOp, extract_display_list};
+use irondocuments::engine::{RenderOp, extract_display_list, extract_page_textures};
 
 /// Encrypt bytes with the PostScript Type 1 cipher (`key = 55665` for eexec,
 /// `key = 4330` for charstrings) with `iv_len` prefix bytes.
@@ -616,5 +616,270 @@ fn text_clip_with_unresolvable_custom_font_safely_declines_image() {
         images,
         vec![(50.0, 50.0)],
         "image under unresolvable text clip must be declined, while post-Q image paints: {ops:?}"
+    );
+}
+
+#[test]
+fn annotation_appearance_aligns_bbox_and_matrix_to_rect_with_cropbox() {
+    // Page MediaBox [0 0 300 300], CropBox [10 20 210 220] -> view origin (10, 20).
+    // Stamp 1 at Rect [60 70 160 120] -> view space [50, 50, 150, 100], BBox [0 0 50 25] (2x scale).
+    // Stamp 2 at Rect [160 120 210 220] -> view space [150, 100, 200, 200], rotated 90 deg via Matrix.
+    let ap1 = stream_obj(
+        "/Type/XObject/Subtype/Form/BBox[0 0 50 25]",
+        b"1 0 0 rg 0 0 50 25 re f",
+    );
+    let ap2 = stream_obj(
+        "/Type/XObject/Subtype/Form/BBox[0 0 50 25]/Matrix[0 1 -1 0 25 0]",
+        b"0 0 1 rg 0 0 50 25 re f",
+    );
+    let pdf = assemble_pdf(&[
+        (1, b"<</Type/Catalog/Pages 2 0 R>>".to_vec()),
+        (2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec()),
+        (
+            3,
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/CropBox[10 20 210 220]/Annots[4 0 R 5 0 R]>>"
+                .to_vec(),
+        ),
+        (
+            4,
+            b"<</Type/Annot/Subtype/Stamp/Rect[60 70 160 120]/AP<</N 6 0 R>>>>".to_vec(),
+        ),
+        (
+            5,
+            b"<</Type/Annot/Subtype/Stamp/Rect[160 120 210 220]/AP<</N 7 0 R>>>>".to_vec(),
+        ),
+        (6, ap1),
+        (7, ap2),
+    ]);
+
+    // Also verifies pages with no /Contents stream still paint their annotations.
+    let dl = extract_display_list(&pdf, 1).expect("display list");
+    let fills: Vec<([f64; 4], [f64; 4])> = dl
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Fill {
+                subpaths, color, ..
+            } => {
+                let pts: Vec<[f64; 2]> = subpaths.iter().flatten().copied().collect();
+                let x0 = pts.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+                let y0 = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+                let x1 = pts.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max);
+                let y1 = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+                Some(([x0, y0, x1, y1], *color))
+            }
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(fills.len(), 2, "expected both stamp fills: {:?}", dl.ops);
+    let (rect1, col1) = fills[0];
+    assert!(
+        (rect1[0] - 50.0).abs() < 1e-3
+            && (rect1[1] - 50.0).abs() < 1e-3
+            && (rect1[2] - 150.0).abs() < 1e-3
+            && (rect1[3] - 100.0).abs() < 1e-3,
+        "stamp 1 misaligned: {rect1:?}"
+    );
+    assert!((col1[0] - 1.0).abs() < 1e-3 && col1[1] < 1e-3 && col1[2] < 1e-3);
+
+    let (rect2, col2) = fills[1];
+    assert!(
+        (rect2[0] - 150.0).abs() < 1e-3
+            && (rect2[1] - 100.0).abs() < 1e-3
+            && (rect2[2] - 200.0).abs() < 1e-3
+            && (rect2[3] - 200.0).abs() < 1e-3,
+        "rotated stamp 2 misaligned: {rect2:?}"
+    );
+    assert!(col2[0] < 1e-3 && col2[1] < 1e-3 && (col2[2] - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn annotation_appearance_subdict_selects_state_and_inherits_acroform_dr() {
+    // Checkbox 1: /AS /Yes -> draws green checkmark fill.
+    // Checkbox 2: /AS /Off (not in /N subdict) -> draws nothing.
+    // Text widget: /AP /N omits /Font and relies on /Catalog /AcroForm /DR /Font /Helv.
+    let yes_ap = stream_obj(
+        "/Type/XObject/Subtype/Form/BBox[0 0 12 12]",
+        b"0 0.6 0 rg 2 2 8 8 re f",
+    );
+    let text_ap = stream_obj(
+        "/Type/XObject/Subtype/Form/BBox[0 0 120 20]/Resources<</ProcSet[/PDF/Text]>>",
+        b"BT /Helv 12 Tf 4 5 Td (Approved) Tj ET",
+    );
+    let pdf = assemble_pdf(&[
+        (
+            1,
+            b"<</Type/Catalog/Pages 2 0 R/AcroForm<</DR<</Font<</Helv 9 0 R>>>>>>>>".to_vec(),
+        ),
+        (2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec()),
+        (
+            3,
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Annots[4 0 R 5 0 R 6 0 R]>>"
+                .to_vec(),
+        ),
+        (
+            4,
+            b"<</Type/Annot/Subtype/Widget/FT/Btn/Rect[10 10 22 22]/AS/Yes/AP<</N<</Yes 7 0 R>>>>>>"
+                .to_vec(),
+        ),
+        (
+            5,
+            b"<</Type/Annot/Subtype/Widget/FT/Btn/Rect[30 10 42 22]/AS/Off/AP<</N<</Yes 7 0 R>>>>>>"
+                .to_vec(),
+        ),
+        (
+            6,
+            b"<</Type/Annot/Subtype/Widget/FT/Tx/Rect[50 10 170 30]/AP<</N 8 0 R>>>>".to_vec(),
+        ),
+        (7, yes_ap),
+        (8, text_ap),
+        (
+            9,
+            b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_vec(),
+        ),
+    ]);
+
+    let ops = extract_display_list(&pdf, 1).expect("display list").ops;
+    let fill_count = ops
+        .iter()
+        .filter(|op| matches!(op, RenderOp::Fill { .. }))
+        .count();
+    assert_eq!(
+        fill_count, 1,
+        "only checked box (/AS /Yes) should paint, not /Off: {ops:?}"
+    );
+    let widget_text: Vec<(&str, &str)> = ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Text { text, font, .. } => Some((text.as_str(), font.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        widget_text,
+        vec![("Approved", "Helvetica")],
+        "text widget must inherit /Helv from /AcroForm /DR: {ops:?}"
+    );
+}
+
+#[test]
+fn annotation_appearance_skips_hidden_noview_popup_and_softens_opaque_highlight() {
+    // 1. Opaque Highlight (yellow under /BM /Multiply) -> softened to translucent 0.35 alpha.
+    // 2. Highlight with explicit 0.4 ca -> stays 0.4 (not double-faded).
+    // 3. Hidden (/F 2) Square -> skipped.
+    // 4. NoView (/F 32) Stamp -> skipped.
+    // 5. Popup with /AP /N -> skipped.
+    let hl_opaque = stream_obj(
+        "/Type/XObject/Subtype/Form/BBox[0 0 80 14]/Resources<</ExtGState<</GS0<</BM/Multiply>>>>>>",
+        b"/GS0 gs 1 1 0 rg 0 0 80 14 re f",
+    );
+    let hl_alpha = stream_obj(
+        "/Type/XObject/Subtype/Form/BBox[0 0 80 14]/Resources<</ExtGState<</GS1<</ca 0.4>>>>>>",
+        b"/GS1 gs 0 1 0 rg 0 0 80 14 re f",
+    );
+    let ignored_ap = stream_obj(
+        "/Type/XObject/Subtype/Form/BBox[0 0 40 40]",
+        b"1 0 0 rg 0 0 40 40 re f",
+    );
+    let pdf = assemble_pdf(&[
+        (1, b"<</Type/Catalog/Pages 2 0 R>>".to_vec()),
+        (2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec()),
+        (
+            3,
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[4 0 R 5 0 R 6 0 R 7 0 R 8 0 R]>>"
+                .to_vec(),
+        ),
+        (
+            4,
+            b"<</Type/Annot/Subtype/Highlight/Rect[10 100 90 114]/AP<</N 9 0 R>>>>".to_vec(),
+        ),
+        (
+            5,
+            b"<</Type/Annot/Subtype/Highlight/Rect[10 70 90 84]/AP<</N 10 0 R>>>>".to_vec(),
+        ),
+        (
+            6,
+            b"<</Type/Annot/Subtype/Square/F 2/Rect[10 10 50 50]/AP<</N 11 0 R>>>>".to_vec(),
+        ),
+        (
+            7,
+            b"<</Type/Annot/Subtype/Stamp/F 32/Rect[60 10 100 50]/AP<</N 11 0 R>>>>".to_vec(),
+        ),
+        (
+            8,
+            b"<</Type/Annot/Subtype/Popup/Rect[110 10 150 50]/AP<</N 11 0 R>>>>".to_vec(),
+        ),
+        (9, hl_opaque),
+        (10, hl_alpha),
+        (11, ignored_ap),
+    ]);
+
+    let ops = extract_display_list(&pdf, 1).expect("display list").ops;
+    let fills: Vec<[f64; 4]> = ops
+        .iter()
+        .filter_map(|op| match op {
+            RenderOp::Fill { color, .. } => Some(*color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fills.len(),
+        2,
+        "hidden, noview, and popup annotations must be skipped: {ops:?}"
+    );
+    assert!(
+        (fills[0][3] - 0.35).abs() < 1e-3,
+        "opaque Multiply highlight must soften to 0.35 alpha: {:?}",
+        fills[0]
+    );
+    assert!(
+        (fills[1][3] - 0.4).abs() < 1e-3,
+        "explicit 0.4 alpha highlight must not be double-faded: {:?}",
+        fills[1]
+    );
+}
+
+#[test]
+fn annotation_appearance_image_stamp_surfaces_in_page_textures() {
+    let img = stream_obj(
+        "/Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8",
+        &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0],
+    );
+    let stamp_ap = stream_obj(
+        "/Type/XObject/Subtype/Form/BBox[0 0 40 20]/Resources<</XObject<</StampIm 6 0 R>>>>",
+        b"q 40 0 0 20 0 0 cm /StampIm Do Q",
+    );
+    let pdf = assemble_pdf(&[
+        (1, b"<</Type/Catalog/Pages 2 0 R>>".to_vec()),
+        (2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec()),
+        (
+            3,
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[4 0 R]>>".to_vec(),
+        ),
+        (
+            4,
+            b"<</Type/Annot/Subtype/Stamp/Rect[20 30 100 70]/AP<</N 5 0 R>>>>".to_vec(),
+        ),
+        (5, stamp_ap),
+        (6, img),
+    ]);
+
+    let ops = extract_display_list(&pdf, 1).expect("display list").ops;
+    let img_name = ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::Image { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .expect("stamp appearance image op should be emitted");
+
+    let textures = extract_page_textures(&pdf, 1).expect("textures");
+    assert!(
+        textures
+            .iter()
+            .any(|t| t.name == img_name && t.width == 2 && t.height == 2),
+        "extract_page_textures must include image XObjects from annotation /AP /N streams; wanted `{img_name}`, got {:?}",
+        textures.iter().map(|t| &t.name).collect::<Vec<_>>()
     );
 }

@@ -232,14 +232,14 @@ paragraphs, and slide decks).
       and `apps/reader/src/canvas.rs` clips images, fills (including shading
       bands), and strokes to arbitrary multi-contour polygon clips with holes;
       unresolvable fonts retain the safe image-decline fallback.
-- [ ] Annotation appearance streams — form fields, stamps and comments are not
-      painted. **Counted before building:** across the 282 corpus documents
-      there are 39,898 `Link` annotations (no appearance to paint), 176 form
-      `Widget`s, and **11 markup annotations in total** — 5 Popup, 3 Highlight,
-      1 StrikeOut, 1 Square, 1 FreeText. PDF.js renders form widgets into an
-      HTML layer rather than the canvas, so the reference cannot adjudicate
-      those either. This is a product decision about what a reader should show,
-      not a measurable render defect.
+- [x] Annotation appearance streams — visible `/AP /N` normal appearance streams
+      (direct Form streams and `/AS` / `/V`-keyed subdictionaries for checkboxes
+      and widgets) are now aligned via ISO 32000-1 §12.5.5 (`BBox` + `Matrix` →
+      `Rect`, shifted into the page's visible box) and painted on top of page
+      content in `src/engine.rs`, with `/AcroForm /DR` default-resource merging,
+      stamp/widget texture extraction in `extract_page_textures`, `Hidden` /
+      `NoView` / `Popup` filtering, and translucent alpha softening for opaque
+      `/BM /Multiply` `Highlight` annotations on `src-over` painters.
 
 ### Agentic surface
 

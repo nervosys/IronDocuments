@@ -2480,31 +2480,277 @@ struct GState<'a> {
 
 fn build_display_ops(doc: &Document, page: &Dict, view: [f64; 4]) -> Vec<RenderOp> {
     let content = page_contents(doc, page);
-    if content.is_empty() {
-        return Vec::new();
-    }
     let resources = doc
         .get(page, "Resources")
         .and_then(|o| o.as_dict().cloned())
         .unwrap_or_default();
+    let page_ctm = [1.0, 0.0, 0.0, 1.0, -view[0], -view[1]];
+    let page_clip = [0.0, 0.0, view[2] - view[0], view[3] - view[1]];
     let mut ops = Vec::new();
     // Content is placed in the media box's coordinates; the display list is in
     // the visible box's. Where the two differ the whole page shifts.
-    run_content(
-        doc,
-        &content,
-        &resources,
-        [1.0, 0.0, 0.0, 1.0, -view[0], -view[1]],
-        &mut ops,
-        0,
-        &FormState {
-            // `sh` paints the current clip, and on a page with none of its own
-            // that is the page. Without this the gradient has no bounds to fill.
-            clip: [0.0, 0.0, view[2] - view[0], view[3] - view[1]],
-            ..FormState::default()
-        },
-    );
+    if !content.is_empty() {
+        run_content(
+            doc,
+            &content,
+            &resources,
+            page_ctm,
+            &mut ops,
+            0,
+            &FormState {
+                // `sh` paints the current clip, and on a page with none of its own
+                // that is the page. Without this the gradient has no bounds to fill.
+                clip: page_clip,
+                ..FormState::default()
+            },
+        );
+    }
+    // Paint visible annotation normal (`/AP /N`) appearance streams on top of
+    // page content (ISO 32000-1 §12.5.1, §12.5.5).
+    append_annotation_appearances(doc, page, &resources, page_ctm, page_clip, &mut ops);
     ops
+}
+
+const MAX_PAGE_ANNOTATIONS: usize = 2048;
+const ANNOT_FLAG_HIDDEN: i64 = 1 << 1;
+const ANNOT_FLAG_NO_VIEW: i64 = 1 << 5;
+
+struct ResolvedAppearance {
+    subtype: Option<String>,
+    rect: [f64; 4],
+    dict: Dict,
+    content: Vec<u8>,
+}
+
+/// Resolve all visible annotations on `page` that carry a non-empty `/AP /N`
+/// appearance stream (either a direct Form XObject stream or an appearance
+/// subdictionary entry selected by `/AS` / `/V`).
+fn resolve_annotation_appearances(doc: &Document, page: &Dict) -> Vec<ResolvedAppearance> {
+    let Some(annots) = doc.get(page, "Annots") else {
+        return Vec::new();
+    };
+    let Some(arr) = annots.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in arr.iter().take(MAX_PAGE_ANNOTATIONS) {
+        let resolved = doc.resolve(entry);
+        let Some(annot) = resolved.as_dict() else {
+            continue;
+        };
+        // ISO 32000-1 Table 165: skip Hidden (bit 2) and NoView (bit 6).
+        let flags = doc.get(annot, "F").and_then(|o| o.as_int()).unwrap_or(0);
+        if (flags & (ANNOT_FLAG_HIDDEN | ANNOT_FLAG_NO_VIEW)) != 0 {
+            continue;
+        }
+        let subtype = doc
+            .get(annot, "Subtype")
+            .and_then(|o| o.as_name().map(String::from));
+        // Popup annotations are floating UI dialogs, not fixed page artwork.
+        if subtype.as_deref() == Some("Popup") {
+            continue;
+        }
+        let Some(raw_rect) = rect4(doc, annot, "Rect") else {
+            continue;
+        };
+        let rect = [
+            raw_rect[0].min(raw_rect[2]),
+            raw_rect[1].min(raw_rect[3]),
+            raw_rect[0].max(raw_rect[2]),
+            raw_rect[1].max(raw_rect[3]),
+        ];
+        if rect[2] - rect[0] <= 1e-6 || rect[3] - rect[1] <= 1e-6 {
+            continue;
+        }
+        let Some(ap) = doc.get(annot, "AP").and_then(|o| o.as_dict().cloned()) else {
+            continue;
+        };
+        let Some(normal) = doc.get(&ap, "N") else {
+            continue;
+        };
+        let stream = match normal {
+            Object::Stream(d, raw) => Some((d, raw)),
+            Object::Dict(sub) => {
+                // Appearance subdictionary (e.g. checkbox `/Yes` / `/Off`):
+                // pick the state named by `/AS`, falling back to `/V` on the
+                // annotation or its `/Parent` form field.
+                let state = doc
+                    .get(annot, "AS")
+                    .and_then(|o| o.as_name().map(String::from))
+                    .or_else(|| {
+                        doc.get(annot, "V")
+                            .and_then(|o| o.as_name().map(String::from))
+                    })
+                    .or_else(|| {
+                        doc.get(annot, "Parent")
+                            .and_then(|p| p.as_dict().and_then(|pd| doc.get(pd, "V")))
+                            .and_then(|o| o.as_name().map(String::from))
+                    });
+                state.and_then(|name| match doc.get(&sub, &name) {
+                    Some(Object::Stream(d, raw)) => Some((d, raw)),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let Some((dict, raw)) = stream else {
+            continue;
+        };
+        let content = decode_stream_in(doc, &dict, &raw).unwrap_or_default();
+        if content.is_empty() {
+            continue;
+        }
+        out.push(ResolvedAppearance {
+            subtype,
+            rect,
+            dict,
+            content,
+        });
+    }
+    out
+}
+
+/// Merge `/AcroForm /DR` default resources into `base` without overwriting
+/// entries `base` already defines, so widget appearances can resolve shared
+/// form fonts such as `/Helv`.
+fn merge_acroform_dr(doc: &Document, base: &Dict) -> Dict {
+    let mut merged = base.clone();
+    let dr = doc
+        .trailer
+        .get("Root")
+        .map(|o| doc.resolve(o))
+        .and_then(|o| o.as_dict().cloned())
+        .and_then(|root| doc.get(&root, "AcroForm"))
+        .and_then(|o| o.as_dict().cloned())
+        .and_then(|af| doc.get(&af, "DR"))
+        .and_then(|o| o.as_dict().cloned());
+    if let Some(dr_dict) = dr {
+        for key in [
+            "Font",
+            "XObject",
+            "ExtGState",
+            "ColorSpace",
+            "Pattern",
+            "Shading",
+        ] {
+            if let Some(dr_sub) = doc.get(&dr_dict, key).and_then(|o| o.as_dict().cloned()) {
+                let mut combined = doc
+                    .get(&merged, key)
+                    .and_then(|o| o.as_dict().cloned())
+                    .unwrap_or_default();
+                for (k, v) in dr_sub {
+                    combined.entry(k).or_insert(v);
+                }
+                merged.insert(key.to_string(), Object::Dict(combined));
+            }
+        }
+    }
+    merged
+}
+
+/// Execute visible annotation `/AP /N` appearance streams onto `ops` according
+/// to ISO 32000-1 §12.5.5 Algorithm 1.
+fn append_annotation_appearances(
+    doc: &Document,
+    page: &Dict,
+    page_resources: &Dict,
+    page_ctm: Matrix,
+    page_clip: [f64; 4],
+    ops: &mut Vec<RenderOp>,
+) {
+    let appearances = resolve_annotation_appearances(doc, page);
+    if appearances.is_empty() {
+        return;
+    }
+    let fallback_resources = merge_acroform_dr(doc, page_resources);
+    for mut ap in appearances {
+        let [rx0, ry0, rx1, ry1] = ap.rect;
+        let ap_matrix = rect6(doc, &ap.dict, "Matrix").unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let has_bbox = rect4(doc, &ap.dict, "BBox").is_some();
+        let bbox = rect4(doc, &ap.dict, "BBox").unwrap_or([0.0, 0.0, rx1 - rx0, ry1 - ry0]);
+
+        // Transform `/BBox` by `/Matrix`, then align the resulting axis-aligned
+        // bounds onto the annotation's `/Rect`.
+        let c0 = transform_point(&ap_matrix, bbox[0], bbox[1]);
+        let c1 = transform_point(&ap_matrix, bbox[2], bbox[1]);
+        let c2 = transform_point(&ap_matrix, bbox[2], bbox[3]);
+        let c3 = transform_point(&ap_matrix, bbox[0], bbox[3]);
+        let tx0 = c0.0.min(c1.0).min(c2.0).min(c3.0);
+        let ty0 = c0.1.min(c1.1).min(c2.1).min(c3.1);
+        let tx1 = c0.0.max(c1.0).max(c2.0).max(c3.0);
+        let ty1 = c0.1.max(c1.1).max(c2.1).max(c3.1);
+        let tw = tx1 - tx0;
+        let th = ty1 - ty0;
+        if tw <= 1e-6 || th <= 1e-6 || !tw.is_finite() || !th.is_finite() {
+            continue;
+        }
+        let sx = (rx1 - rx0) / tw;
+        let sy = (ry1 - ry0) / th;
+        let align = [sx, 0.0, 0.0, sy, rx0 - tx0 * sx, ry0 - ty0 * sy];
+        let outer_ctm = mat_mul(&align, &page_ctm);
+
+        // If the appearance stream specifies its own `/Resources`, still augment
+        // any missing categories from `/AcroForm /DR` so widget text resolves.
+        if let Some(own_res) = doc
+            .get(&ap.dict, "Resources")
+            .and_then(|o| o.as_dict().cloned())
+        {
+            let augmented = merge_acroform_dr(doc, &own_res);
+            ap.dict
+                .insert("Resources".to_string(), Object::Dict(augmented));
+        }
+
+        let rect_in_view = [
+            rx0 + page_ctm[4],
+            ry0 + page_ctm[5],
+            rx1 + page_ctm[4],
+            ry1 + page_ctm[5],
+        ];
+        let clip_bounds = [
+            page_clip[0].max(rect_in_view[0]),
+            page_clip[1].max(rect_in_view[1]),
+            page_clip[2].min(rect_in_view[2]),
+            page_clip[3].min(rect_in_view[3]),
+        ];
+        let mut inner = Vec::new();
+        if !has_bbox {
+            inner.push(RenderOp::Save);
+            inner.push(RenderOp::Clip {
+                rect: rect_in_view,
+                subpaths: vec![],
+            });
+        }
+        run_form(
+            doc,
+            &(ap.dict, ap.content),
+            &fallback_resources,
+            outer_ctm,
+            &mut inner,
+            1,
+            &FormState {
+                clip: clip_bounds,
+                ..FormState::default()
+            },
+        );
+        if !has_bbox {
+            inner.push(RenderOp::Restore);
+        }
+
+        // Markup Highlight appearances commonly paint an opaque tint under
+        // `/BM /Multiply` so black text beneath remains legible. On src-over
+        // painters without Multiply blending, soften fully opaque Highlight
+        // fills to translucent alpha so underlying text is never obscured.
+        if ap.subtype.as_deref() == Some("Highlight") {
+            for op in &mut inner {
+                if let RenderOp::Fill { color, .. } = op
+                    && color[3] >= 0.99
+                {
+                    color[3] = 0.35;
+                }
+            }
+        }
+        ops.extend(inner);
+    }
 }
 
 /// What the soft-mask paths actually met, counted rather than assumed.
@@ -5881,6 +6127,21 @@ pub fn extract_page_textures(
     // a photograph the size of the page simply does not appear.
     let mut xobjects = Dict::new();
     collect_image_xobjects(&doc, &resources, &mut xobjects, 0);
+    // Annotation appearance streams (stamps, signatures, form widgets) can
+    // carry their own image XObjects in `/AP /N /Resources` (or `/AcroForm /DR`).
+    let appearances = resolve_annotation_appearances(&doc, pd);
+    if !appearances.is_empty() {
+        let dr = merge_acroform_dr(&doc, &Dict::new());
+        collect_image_xobjects(&doc, &dr, &mut xobjects, 1);
+        for ap in appearances {
+            if let Some(ap_res) = doc
+                .get(&ap.dict, "Resources")
+                .and_then(|o| o.as_dict().cloned())
+            {
+                collect_image_xobjects(&doc, &ap_res, &mut xobjects, 1);
+            }
+        }
+    }
 
     let mut out = Vec::new();
     for (name, obj) in xobjects.iter() {

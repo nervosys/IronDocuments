@@ -2643,12 +2643,41 @@ impl App {
 
         let layout = chrome::MenuLayout::new(area, MENUS.len());
         if let Some(brand) = layout.brand {
+            // Crisp accent brand mark matching the browser studio shell.
+            let mark = Rect::new(brand.x, brand.y + (brand.height - 18.0) / 2.0, 18.0, 18.0);
+            frame.painter().fill_rect(mark, palette.accent, 4.5);
+            frame.painter().line(
+                Position::new(mark.x + 4.5, mark.y + 6.5),
+                Position::new(mark.right() - 4.5, mark.y + 6.5),
+                palette.accent_text,
+                1.5,
+            );
+            frame.painter().line(
+                Position::new(mark.x + 4.5, mark.y + 10.0),
+                Position::new(mark.right() - 4.5, mark.y + 10.0),
+                palette.accent_text,
+                1.5,
+            );
+            frame.painter().line(
+                Position::new(mark.x + 4.5, mark.y + 13.5),
+                Position::new(mark.right() - 7.0, mark.y + 13.5),
+                palette.accent_text,
+                1.5,
+            );
             Label::new("IronDocuments")
                 .agent_id("app_name")
                 .fg(palette.text)
                 .text_size(BODY_TEXT)
                 .bold()
-                .render(brand, frame);
+                .render(
+                    Rect::new(
+                        brand.x + 24.0,
+                        brand.y,
+                        (brand.width - 24.0).max(0.0),
+                        brand.height,
+                    ),
+                    frame,
+                );
         }
 
         for (i, &(menu, agent_id)) in MENUS.iter().enumerate() {
@@ -2703,7 +2732,26 @@ impl App {
                 palette.text,
                 frame,
             );
-            frame.painter().stroke_rect(bar, palette.border, 1.0, 6.0);
+            let bar_border = if self.command_palette.is_some() {
+                palette.accent
+            } else {
+                palette.border
+            };
+            frame.painter().stroke_rect(bar, bar_border, 1.0, 6.0);
+            if bar.width >= 250.0 {
+                // Subtle search-loupe glyph on the left of the command pill.
+                let cx = bar.x + 12.0;
+                let cy = bar.y + bar.height / 2.0 - 1.0;
+                frame
+                    .painter()
+                    .stroke_circle(Position::new(cx, cy), 4.0, palette.text_muted, 1.3);
+                frame.painter().line(
+                    Position::new(cx + 2.8, cy + 2.8),
+                    Position::new(cx + 5.6, cy + 5.6),
+                    palette.text_muted,
+                    1.3,
+                );
+            }
             self.tips
                 .borrow_mut()
                 .push((bar, "Find a command (Ctrl+K)".into()));
@@ -3622,8 +3670,8 @@ impl App {
             if tab.is_dirty() && close_visible {
                 frame.painter().fill_circle(
                     Position::new(dot_x, rect.y + rect.height / 2.0),
-                    3.0,
-                    palette.accent,
+                    3.2,
+                    palette.warn,
                 );
             }
             // Registered after the tab, so over the tab's own area it wins.
@@ -3639,10 +3687,16 @@ impl App {
                 );
             }
             if selected {
+                frame.painter().stroke_rect(rect, palette.border, 1.0, 6.0);
                 frame.painter().fill_rect(
-                    Rect::new(rect.x, rect.bottom() - 2.0, rect.width, 2.0),
+                    Rect::new(
+                        rect.x + 6.0,
+                        rect.bottom() - 2.5,
+                        (rect.width - 12.0).max(0.0),
+                        2.5,
+                    ),
                     palette.accent,
-                    0.0,
+                    1.25,
                 );
             }
         }
@@ -3744,6 +3798,16 @@ impl App {
             })
             .text_size(14.0)
             .render(query_area, frame);
+        if panel.width >= 320.0 {
+            let count_text = format!("{} cmds", entries.len());
+            Label::new(count_text)
+                .fg(palette.text_muted)
+                .text_size(11.0)
+                .render(
+                    Rect::new(panel.right() - 72.0, panel.y + 10.0, 60.0, 18.0),
+                    frame,
+                );
+        }
 
         if entries.is_empty() {
             Label::new("No command matches. Press Esc to close.")
@@ -3763,7 +3827,8 @@ impl App {
                 (panel.width - 12.0).max(0.0),
                 MENU_ROW_HEIGHT - 2.0,
             );
-            let background = if index == state.selected {
+            let is_selected = index == state.selected;
+            let background = if is_selected {
                 palette.selection
             } else {
                 palette.raised
@@ -3777,12 +3842,56 @@ impl App {
                 palette.text,
                 frame,
             );
+            if is_selected {
+                frame.painter().fill_rect(
+                    Rect::new(row.x + 1.0, row.y + 4.0, 3.0, (row.height - 8.0).max(4.0)),
+                    palette.accent,
+                    1.5,
+                );
+            }
             if !entry.shortcut.is_empty() && row.width >= 280.0 {
+                let style = Style::new().text_size(11.0).resolved_text();
+                let pill_w = (frame.painter().measure_text(entry.shortcut, &style).width + 14.0)
+                    .clamp(38.0, 112.0);
+                let pill = Rect::new(
+                    row.right() - pill_w - 8.0,
+                    row.y + (row.height - 20.0) / 2.0,
+                    pill_w,
+                    20.0,
+                );
+                frame.painter().fill_rect(pill, palette.panel, 4.0);
+                frame.painter().stroke_rect(pill, palette.border, 1.0, 4.0);
                 Label::new(entry.shortcut)
                     .fg(palette.text_muted)
-                    .text_size(12.0)
+                    .text_size(11.0)
                     .render(
-                        Rect::new(row.right() - 120.0, row.y, 110.0, row.height),
+                        Rect::new(
+                            pill.x + 6.0,
+                            pill.y + 2.0,
+                            pill.width - 12.0,
+                            pill.height - 4.0,
+                        ),
+                        frame,
+                    );
+            } else if matches!(entry.target, Target::Agent(_)) && row.width >= 300.0 {
+                let pill = Rect::new(
+                    row.right() - 56.0,
+                    row.y + (row.height - 20.0) / 2.0,
+                    48.0,
+                    20.0,
+                );
+                frame.painter().fill_rect(pill, palette.surface, 9.0);
+                frame.painter().stroke_rect(pill, palette.accent, 1.0, 9.0);
+                Label::new("Agent")
+                    .fg(palette.accent_ink)
+                    .text_size(11.0)
+                    .render(
+                        Rect::new(
+                            pill.x + 6.0,
+                            pill.y + 2.0,
+                            pill.width - 12.0,
+                            pill.height - 4.0,
+                        ),
                         frame,
                     );
             }
@@ -4492,6 +4601,16 @@ impl App {
         );
         frame.painter().fill_rect(card, palette.surface, 12.0);
         frame.painter().stroke_rect(card, palette.border, 1.0, 12.0);
+        frame.painter().fill_rect(
+            Rect::new(
+                card.x + 16.0,
+                card.y + 1.0,
+                (card.width - 32.0).max(0.0),
+                3.0,
+            ),
+            palette.accent,
+            1.5,
+        );
         let padding = if width >= 280.0 { 24.0 } else { 12.0 };
         let left = card.x + padding;
         let top = card.y + padding_y;

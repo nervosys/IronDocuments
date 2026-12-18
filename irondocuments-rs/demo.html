@@ -1,173 +1,354 @@
-<!DOCTYPE html>
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <title>IronDocuments WASM Demo</title>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IronDocuments — WASM Playground</title>
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
-    h1 { margin-bottom: 1rem; }
-    #status { padding: 0.5rem 1rem; border-radius: 4px; margin-bottom: 1rem; font-weight: 600; }
-    #status.loading { background: #fff3cd; color: #856404; }
-    #status.ready { background: #d4edda; color: #155724; }
-    #status.error { background: #f8d7da; color: #721c24; }
-    .section { margin-bottom: 1.5rem; }
-    .section h2 { margin-bottom: 0.5rem; font-size: 1.1rem; }
-    pre { background: #f5f5f5; padding: 1rem; border-radius: 4px; overflow-x: auto; font-size: 0.85rem; max-height: 400px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
-    button { padding: 0.4rem 1rem; border: 1px solid #ccc; border-radius: 4px; background: #fff; cursor: pointer; margin-right: 0.5rem; }
-    button:hover { background: #f0f0f0; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    #drop-zone { border: 2px dashed #aaa; border-radius: 8px; padding: 2rem; text-align: center; margin-bottom: 1rem; }
-    #drop-zone.drag-over { border-color: #4a90d9; background: #e8f0fe; }
+    :root {
+      color-scheme: light;
+      --window: #f4f5f7; --surface: #ffffff; --panel: #f7f8fa; --raised: #ffffff;
+      --border: #d5dae1; --text: #1a1f28; --text-muted: #5b6573;
+      --accent: #2563eb; --accent-text: #ffffff; --selection: #dce8fb; --hover: #eef2f8;
+      --success: #15803d; --success-bg: #ecfdf5; --success-border: #86efac;
+      --warn: #b45309; --warn-bg: #fffbeb; --warn-border: #fcd34d;
+      --danger: #b91c1c; --danger-bg: #fef2f2; --danger-border: #fca5a5;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
+      --font-ui: system-ui, -apple-system, "Segoe UI", Inter, Roboto, sans-serif;
+      --mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --window: #16181d; --surface: #1b1e25; --panel: #1e2129; --raised: #262a34;
+        --border: #2f3541; --text: #e6e9ef; --text-muted: #a3acba;
+        --accent: #7aaeff; --accent-text: #0b1220; --selection: #22344f; --hover: #2a2f3b;
+        --success: #4ade80; --success-bg: #112a1d; --success-border: #1e4d33;
+        --warn: #fbbf24; --warn-bg: #2b2110; --warn-border: #5c4314;
+        --danger: #f87171; --danger-bg: #2f1519; --danger-border: #63232c;
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+        --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.25);
+      }
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --window: #16181d; --surface: #1b1e25; --panel: #1e2129; --raised: #262a34;
+      --border: #2f3541; --text: #e6e9ef; --text-muted: #a3acba;
+      --accent: #7aaeff; --accent-text: #0b1220; --selection: #22344f; --hover: #2a2f3b;
+      --success: #4ade80; --success-bg: #112a1d; --success-border: #1e4d33;
+      --warn: #fbbf24; --warn-bg: #2b2110; --warn-border: #5c4314;
+      --danger: #f87171; --danger-bg: #2f1519; --danger-border: #63232c;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.25);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh;
+      background: var(--window); color: var(--text);
+      font: 400 14.5px/1.5 var(--font-ui);
+      -webkit-font-smoothing: antialiased;
+    }
+    header {
+      position: sticky; top: 0; z-index: 10;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -0.02em; }
+    .brandMark {
+      width: 26px; height: 26px; border-radius: 7px;
+      background: var(--accent); color: var(--accent-text);
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .brandSub { font-size: 12px; font-weight: 600; color: var(--text-muted); padding: 2px 8px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border); font-family: var(--mono); }
+    .headerRight { display: flex; align-items: center; gap: 8px; }
+
+    main { max-width: 1080px; margin: 0 auto; padding: 22px 20px 48px; display: flex; flex-direction: column; gap: 18px; }
+
+    #status {
+      display: flex; align-items: center; gap: 8px;
+      padding: 10px 14px; border-radius: 10px; font-weight: 600; font-size: 13.5px;
+      border: 1px solid var(--border); background: var(--surface);
+    }
+    #status.loading { background: var(--warn-bg); color: var(--warn); border-color: var(--warn-border); }
+    #status.ready { background: var(--success-bg); color: var(--success); border-color: var(--success-border); }
+    #status.error { background: var(--danger-bg); color: var(--danger); border-color: var(--danger-border); }
+
+    #drop-zone {
+      position: relative; overflow: hidden;
+      background: var(--surface); border: 2px dashed var(--border);
+      border-radius: 14px; padding: 28px 24px; text-align: center;
+      box-shadow: var(--shadow-md); transition: border-color 140ms ease, background 140ms ease;
+    }
+    #drop-zone.drag-over { border-color: var(--accent); background: var(--selection); }
+    #drop-zone h1 { margin: 0 0 6px; font-size: 21px; letter-spacing: -0.02em; }
+    #drop-zone p { margin: 0 0 16px; color: var(--text-muted); font-size: 13.5px; }
+    .dropActions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
+
+    button, .fileBtn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: 36px; padding: 0 14px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--raised); color: var(--text);
+      font: 600 13px/1 var(--font-ui); cursor: pointer; box-shadow: var(--shadow-sm);
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    button:hover:not(:disabled), .fileBtn:hover { background: var(--hover); border-color: var(--accent); }
+    button.primary, .fileBtn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+    input[type="file"] { display: none; }
+
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .metricCard {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; box-shadow: var(--shadow-sm);
+    }
+    .metricLabel { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); }
+    .metricValue { font: 700 18px/1.3 var(--mono); margin-top: 4px; color: var(--text); }
+    .metricValue.clean { color: var(--success); }
+    .metricValue.flagged { color: var(--danger); }
+
+    .inspector {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; overflow: hidden; box-shadow: var(--shadow-md);
+    }
+    .tabBar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tabBtn { min-height: 30px; padding: 0 11px; font-size: 12.5px; box-shadow: none; background: transparent; border-color: transparent; }
+    .tabBtn[aria-selected="true"] { background: var(--selection); border-color: var(--accent); color: var(--text); }
+    pre.output {
+      margin: 0; padding: 16px 18px; min-height: 260px; max-height: 58vh; overflow: auto;
+      font: 400 13px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word;
+      background: var(--surface); color: var(--text);
+    }
   </style>
 </head>
 <body>
-  <h1>IronDocuments WASM Demo</h1>
-  <div id="status" class="loading">Loading WASM module...</div>
+  <header>
+    <div class="brand">
+      <span class="brandMark" aria-hidden="true">
+        <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h7l4 4v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M12 3v4h4"/><path d="M7 11h6M7 14h4"/></svg>
+      </span>
+      IronDocuments
+      <span class="brandSub">WASM Playground · 17 Formats</span>
+    </div>
+    <div class="headerRight">
+      <button id="btn-formats" type="button" disabled>Formats JSON</button>
+      <button id="btn-theme" type="button" aria-label="Toggle light or dark theme">◐ Theme</button>
+    </div>
+  </header>
 
-  <div id="drop-zone">
-    Drop a PDF here or <input type="file" id="file-input" accept=".pdf"> to load it.
-    <br><br>
-    <button id="btn-sample" disabled>Load sample.pdf</button>
-  </div>
+  <main>
+    <div id="status" class="loading" role="status" aria-live="polite">Loading pure-Rust WASM engine…</div>
 
-  <div id="results" style="display:none">
-    <div class="section">
-      <h2>Metadata</h2>
-      <pre id="out-metadata"></pre>
-    </div>
-    <div class="section">
-      <h2>Page Count</h2>
-      <pre id="out-pagecount"></pre>
-    </div>
-    <div class="section">
-      <h2>Extracted Text</h2>
-      <pre id="out-text"></pre>
-    </div>
-    <div class="section">
-      <h2>Semantic Chunks (max_size=100, overlap=10)</h2>
-      <pre id="out-chunks"></pre>
-    </div>
-    <div class="section">
-      <h2>Timing</h2>
-      <pre id="out-timing"></pre>
-    </div>
-  </div>
+    <section id="drop-zone" aria-label="Document drop zone">
+      <h1>Drop any document to inspect it locally in WebAssembly</h1>
+      <p>PDF, DOCX, XLSX, PPTX, DOC, XLS, PPT, ODT, ODS, ODP, EPUB, HTML, Markdown, RTF, CSV, TXT, and native ADF — zero server uploads.</p>
+      <div class="dropActions">
+        <label class="fileBtn primary" for="file-input">Choose file…</label>
+        <input type="file" id="file-input" accept=".pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.odt,.ods,.odp,.epub,.html,.htm,.md,.rtf,.csv,.txt,.adf" />
+        <button id="btn-sample" type="button" disabled>Load sample.pdf</button>
+      </div>
+    </section>
+
+    <section id="results" hidden>
+      <div class="metrics" aria-label="Extraction metrics">
+        <div class="metricCard"><div class="metricLabel">Format</div><div class="metricValue" id="m-format">—</div></div>
+        <div class="metricCard"><div class="metricLabel">Pages / Sheets</div><div class="metricValue" id="m-pages">—</div></div>
+        <div class="metricCard"><div class="metricLabel">Semantic Chunks</div><div class="metricValue" id="m-chunks">—</div></div>
+        <div class="metricCard"><div class="metricLabel">Tables</div><div class="metricValue" id="m-tables">—</div></div>
+        <div class="metricCard"><div class="metricLabel">Injection Scan</div><div class="metricValue" id="m-scan">—</div></div>
+        <div class="metricCard"><div class="metricLabel">Total Time</div><div class="metricValue" id="m-time">—</div></div>
+      </div>
+
+      <div class="inspector" style="margin-top: 14px;">
+        <div class="tabBar">
+          <div class="tabs" role="tablist" aria-label="Inspection views">
+            <button class="tabBtn" role="tab" data-tab="markdown" aria-selected="true">Markdown</button>
+            <button class="tabBtn" role="tab" data-tab="chunks" aria-selected="false">Semantic Chunks</button>
+            <button class="tabBtn" role="tab" data-tab="tables" aria-selected="false">Tables</button>
+            <button class="tabBtn" role="tab" data-tab="scan" aria-selected="false">Injection Scan</button>
+            <button class="tabBtn" role="tab" data-tab="scanned" aria-selected="false">Scanned / OCR</button>
+            <button class="tabBtn" role="tab" data-tab="metadata" aria-selected="false">Metadata</button>
+            <button class="tabBtn" role="tab" data-tab="timing" aria-selected="false">Timings</button>
+          </div>
+          <button id="btn-copy" type="button">Copy output</button>
+        </div>
+        <pre class="output" id="inspector-output"></pre>
+      </div>
+    </section>
+  </main>
 
   <script type="module">
     import init, {
+      detectFormat,
+      supportedFormats,
       parsePdfMetadata,
-      extractText,
       getPageCount,
-      generateChunks
+      toMarkdown,
+      extractTables,
+      generateChunks,
+      scanInjection,
+      detectScanned
     } from './pkg/irondocuments.js';
 
     const status = document.getElementById('status');
     const results = document.getElementById('results');
     const btnSample = document.getElementById('btn-sample');
+    const btnFormats = document.getElementById('btn-formats');
+    const btnCopy = document.getElementById('btn-copy');
     const fileInput = document.getElementById('file-input');
     const dropZone = document.getElementById('drop-zone');
+    const outputEl = document.getElementById('inspector-output');
+    const tabBtns = [...document.querySelectorAll('.tabBtn')];
 
     let wasmReady = false;
+    let activeTab = 'markdown';
+    const views = { markdown: '', chunks: '', tables: '', scan: '', scanned: '', metadata: '', timing: '' };
 
-    // Initialize WASM
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      const cur = document.documentElement.dataset.theme;
+      const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+      const isDark = cur ? cur === 'dark' : prefersDark;
+      document.documentElement.dataset.theme = isDark ? 'light' : 'dark';
+    });
+
+    function showTab(name) {
+      activeTab = name;
+      for (const b of tabBtns) b.setAttribute('aria-selected', String(b.dataset.tab === name));
+      outputEl.textContent = views[name] || '(empty)';
+    }
+    for (const b of tabBtns) b.addEventListener('click', () => showTab(b.dataset.tab));
+
+    btnCopy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(outputEl.textContent);
+        btnCopy.textContent = 'Copied ✓';
+        setTimeout(() => { btnCopy.textContent = 'Copy output'; }, 1400);
+      } catch {}
+    });
+
     try {
       await init();
       wasmReady = true;
-      status.textContent = 'WASM module loaded — ready.';
+      status.textContent = 'WASM engine ready — drop any supported document or load sample.pdf.';
       status.className = 'ready';
       btnSample.disabled = false;
+      btnFormats.disabled = false;
     } catch (e) {
-      status.textContent = 'Failed to load WASM: ' + e.message;
+      status.textContent = 'Failed to load WASM: ' + e.message + ' (build with wasm-pack build --target web --features wasm)';
       status.className = 'error';
-      console.error(e);
     }
 
-    function processPdf(bytes, filename) {
+    btnFormats.addEventListener('click', () => {
+      if (!wasmReady) return;
+      results.hidden = false;
+      views.metadata = JSON.stringify(JSON.parse(supportedFormats()), null, 2);
+      showTab('metadata');
+    });
+
+    function processDocument(bytes, filename) {
       if (!wasmReady) return;
       const data = new Uint8Array(bytes);
+      const tStart = performance.now();
       const timings = {};
 
-      status.textContent = `Processing ${filename} (${data.byteLength.toLocaleString()} bytes)...`;
+      status.textContent = `Processing ${filename} (${data.byteLength.toLocaleString()} bytes)…`;
       status.className = 'loading';
-      results.style.display = 'none';
 
       try {
-        // Metadata
         let t0 = performance.now();
-        const meta = parsePdfMetadata(data);
-        timings.metadata = (performance.now() - t0).toFixed(2);
-        document.getElementById('out-metadata').textContent = JSON.stringify(JSON.parse(meta), null, 2);
+        const fmt = detectFormat(data);
+        timings.detectFormat = (performance.now() - t0).toFixed(2);
 
-        // Page count
+        t0 = performance.now();
+        const meta = JSON.parse(parsePdfMetadata(data));
+        timings.metadata = (performance.now() - t0).toFixed(2);
+
         t0 = performance.now();
         const pages = getPageCount(data);
         timings.pageCount = (performance.now() - t0).toFixed(2);
-        document.getElementById('out-pagecount').textContent = pages + ' page(s)';
 
-        // Text extraction
         t0 = performance.now();
-        const text = extractText(data);
-        timings.extractText = (performance.now() - t0).toFixed(2);
-        document.getElementById('out-text').textContent = text || '(no text extracted)';
+        const md = toMarkdown(data);
+        timings.toMarkdown = (performance.now() - t0).toFixed(2);
 
-        // Chunking
         t0 = performance.now();
-        const chunks = generateChunks(data, 100, 10);
-        timings.chunks = (performance.now() - t0).toFixed(2);
-        document.getElementById('out-chunks').textContent = JSON.stringify(JSON.parse(chunks), null, 2);
+        const tables = JSON.parse(extractTables(data));
+        timings.extractTables = (performance.now() - t0).toFixed(2);
 
-        // Timing summary
-        document.getElementById('out-timing').textContent =
-          `parsePdfMetadata: ${timings.metadata} ms\n` +
-          `getPageCount:     ${timings.pageCount} ms\n` +
-          `extractText:      ${timings.extractText} ms\n` +
-          `generateChunks:   ${timings.chunks} ms`;
+        t0 = performance.now();
+        const chunks = JSON.parse(generateChunks(data, 500, 50));
+        timings.generateChunks = (performance.now() - t0).toFixed(2);
 
-        results.style.display = 'block';
-        status.textContent = `Done — ${filename}`;
+        t0 = performance.now();
+        const scan = JSON.parse(scanInjection(data));
+        timings.scanInjection = (performance.now() - t0).toFixed(2);
+
+        let scannedReport = 'Scanned-page detection applies to PDF documents.';
+        if (fmt === 'pdf') {
+          t0 = performance.now();
+          scannedReport = JSON.stringify(JSON.parse(detectScanned(data)), null, 2);
+          timings.detectScanned = (performance.now() - t0).toFixed(2);
+        }
+
+        const totalMs = (performance.now() - tStart).toFixed(2);
+        const hiddenCount = (scan.hidden_items?.length ?? scan.findings?.length ?? 0);
+
+        document.getElementById('m-format').textContent = fmt.toUpperCase();
+        document.getElementById('m-pages').textContent = String(pages);
+        document.getElementById('m-chunks').textContent = String(chunks.length);
+        document.getElementById('m-tables').textContent = String(tables.length);
+        const scanEl = document.getElementById('m-scan');
+        scanEl.textContent = hiddenCount === 0 ? 'Clean (0)' : `${hiddenCount} Flagged`;
+        scanEl.className = `metricValue ${hiddenCount === 0 ? 'clean' : 'flagged'}`;
+        document.getElementById('m-time').textContent = `${totalMs} ms`;
+
+        views.markdown = md || '(no text extracted)';
+        views.chunks = JSON.stringify(chunks, null, 2);
+        views.tables = JSON.stringify(tables, null, 2);
+        views.scan = JSON.stringify(scan, null, 2);
+        views.scanned = scannedReport;
+        views.metadata = JSON.stringify(meta, null, 2);
+        views.timing = Object.entries(timings).map(([k, v]) => `${k.padEnd(18)} ${v} ms`).join('\n') + `\n${'total'.padEnd(18)} ${totalMs} ms`;
+
+        results.hidden = false;
+        showTab(activeTab);
+        status.textContent = `Parsed ${filename} (${fmt.toUpperCase()}, ${pages} page/sheet(s)) in ${totalMs} ms.`;
         status.className = 'ready';
       } catch (e) {
-        status.textContent = 'Error processing PDF: ' + e;
+        status.textContent = 'Error processing document: ' + e;
         status.className = 'error';
-        console.error(e);
       }
     }
 
-    // Load sample PDF
     btnSample.addEventListener('click', async () => {
       try {
         const resp = await fetch('../demos/sample.pdf');
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const buf = await resp.arrayBuffer();
-        processPdf(buf, 'sample.pdf');
+        processDocument(await resp.arrayBuffer(), 'sample.pdf');
       } catch (e) {
         status.textContent = 'Failed to fetch sample.pdf: ' + e.message;
         status.className = 'error';
       }
     });
 
-    // File input
-    fileInput.addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = () => processPdf(reader.result, file.name);
-      reader.readAsArrayBuffer(file);
+    fileInput.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (file) processDocument(await file.arrayBuffer(), file.name);
     });
-
-    // Drag and drop
     dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag-over'); });
     dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
-    dropZone.addEventListener('drop', (e) => {
+    dropZone.addEventListener('drop', async (e) => {
       e.preventDefault();
       dropZone.classList.remove('drag-over');
-      const file = e.dataTransfer.files[0];
-      if (file && file.name.endsWith('.pdf')) {
-        const reader = new FileReader();
-        reader.onload = () => processPdf(reader.result, file.name);
-        reader.readAsArrayBuffer(file);
-      }
+      const file = e.dataTransfer.files?.[0];
+      if (file) processDocument(await file.arrayBuffer(), file.name);
     });
   </script>
 </body>

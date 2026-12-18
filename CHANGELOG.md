@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Render engine completeness
+
+- **Alpha soft masks & transfer functions** (`src/engine.rs`): implemented
+  `SoftMaskKind::Alpha` reading fill/stroke alpha, image `/SMask`/alpha + `ca`,
+  and `/TR` transfer functions across transparency groups.
+- **Soft-masked strokes** (`src/shading.rs`, `src/engine.rs`): exact polyline
+  clipping for both strokes inside masked transparency groups and direct page
+  strokes under an active soft mask without double-stroking shared grid seams.
+- **Text as a clipping path (`Tr` 4–7)** (`src/engine.rs`, `apps/reader/src/canvas.rs`):
+  lazily extracts embedded Type 1, TrueType, CFF, Type 0 CID, Type 3, and
+  standard-14 glyph outlines into device-space `RenderOp::Clip` polygons on `ET`,
+  with polygon scanline fill clipping, polyline stroke clipping, and
+  AABB-filtered image masking (retaining safe image-decline fallback when a font
+  cannot be resolved).
+- **Annotation appearance streams (`/AP /N`)** (`src/engine.rs`): aligns and
+  paints visible annotation normal appearance streams (direct Form streams and
+  `/AS`/`/V`-keyed subdictionaries for checkboxes and form widgets) via
+  ISO 32000-1 §12.5.5, merges `/AcroForm /DR` default resources, surfaces stamp
+  and widget images in `extract_page_textures`, skips `Hidden`/`NoView`/`Popup`
+  annotations, and softens opaque `/BM /Multiply` `Highlight` fills for
+  `src-over` painters.
+
+### Prompt-injection defense & untrusted input bounds
+
+- **Configurable `InjectionPolicy`** (`allow`, `warn`, `strip`, `block` with
+  tunable font-size/margin/reason toggles and host-enforced floor clamping via
+  `enforce_at_least`) wired through `Document`, `agent_ops`, CLI
+  `--injection-policy`, and MCP `injection_policy`.
+- **Configurable `ResourceLimits`** (`default` and `strict` presets plus
+  per-dimension caps with host ceiling clamping via `clamp_to`) enforced across
+  ZIP inflation (defeating lying-header bombs), OLE2 streams, format readers,
+  PDF page trees, and typesetter pagination on CLI and MCP.
+- **White-on-white & same-colour-on-fill detection** extended across `.odt`,
+  `.odp`, `.rtf`, and `.doc` plus footnotes (`src/formats/odf/mod.rs`,
+  `src/formats/rtf.rs`, `src/formats/legacy/{sprm,doc}.rs`, `src/doc.rs`),
+  tracking run, highlight, paragraph, stylesheet, table-template, cell, shape,
+  and slide/page fills with 100% recall on hidden payloads and 0% false
+  positives across 38 clean real-producer fixtures.
+
+### Document understanding & pure-Rust OCR
+
+- **Borderless & semi-bordered PDF table reconstruction** (`src/engine.rs`,
+  `src/tables.rs`) with exact text-matrix advancement, `TJ` column-gap splitting,
+  and hardened vertical-rule coverage.
+- **Figure and caption linking** across PDF (`src/figures.rs`), Word (`.docx`),
+  and OpenDocument (`.odt`/`.odp`), plus caption typesetting.
+- **Pure-Rust OCR codec unification & MCP wiring** (`Cargo.toml`, `src/ocr.rs`,
+  `src/engine.rs`, `src/main.rs`, `src/mcp.rs`, `src/ontology.rs`): dropped the
+  redundant `image` and `fax` optional crates from `--features ocr` (`ureq`
+  only), unified `decode_blob` on the crate's pure-Rust JPEG, JPEG 2000, CCITT
+  G3/G4, JBIG2 (+ `/JBIG2Globals`), CMYK, and `/Decode [1 0]` decoders with a
+  64 MP pixel cap and pure-Rust grayscale PNG encoding, resolved Form XObject
+  nested scans, propagated backend errors, added `apply_ocr_results`,
+  `irondoc ocr --pages/--force/--format text|json|markdown`, and the NS-ONTO-001
+  declared MCP `ocr` tool with host-pinned `OcrServerConfig` SSRF refusal.
+
+### Human & Agent UI studio polish
+
+- **Desktop Reader (`apps/reader/src/`)**: added accent brand emblem matching
+  the browser studio, search-loupe command bar pill, accent-guided command
+  palette with keycap shortcut pills and `Agent` action badges, refined active
+  tab framing, welcome card accent bar, and card-based Agent panel with a
+  one-click jump to pending proposals.
+- **Browser Reader (`apps/reader/web/index.html`)**: added hairline toolbar
+  dividers, lightweight inline SVG action icons, `Ctrl+K` keycap hint,
+  welcome hero capability strip, command palette keyboard legend and one-click
+  JSON capability copy, and live `Agent API` readiness pill in the footer while
+  preserving exact WCAG AAA contrast and keyboard contracts.
+- **WASM Playground & Showcase**: modernized `irondocuments-rs/demo.html` into
+  a dark/light adaptive 17-format WASM inspector (Markdown, tables, chunks,
+  injection scan, scanned-page detection, timings) and updated `website/` to
+  v2.0.0.
+
+### Reliability
+
+- Isolated per-test temporary directories in `tests/adf_compat.rs` to eliminate
+  parallel file-truncation races during CI runs.
+
 ## [2.0.0] - 2026-12-16
 
 ### Breaking changes

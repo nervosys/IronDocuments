@@ -196,7 +196,7 @@
   }
 
   [hidden] { display: none !important; }
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
   html, body {
     margin: 0; height: 100%; overflow: hidden;
     background: var(--window); color: var(--text);
@@ -211,10 +211,22 @@
   #toolbar {
     display: flex; gap: 5px; padding: 7px 10px;
     padding-top: calc(7px + env(safe-area-inset-top));
-    background: var(--surface); border-bottom: 1px solid var(--border);
+    background: var(--surface); border-bottom: var(--border-w) solid var(--border);
     box-shadow: var(--shadow-sm);
     align-items: center; flex-wrap: wrap; z-index: 5;
   }
+  .toolDivider {
+    width: 1px; height: 20px; background: var(--border);
+    margin: 0 2px; flex: 0 0 auto; opacity: 0.85;
+  }
+  .kbdHint {
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 1px 5px; border-radius: 4px; margin-left: 2px;
+    border: var(--border-w) solid var(--border); background: var(--surface); color: var(--text-muted);
+    font: 600 10.5px/1.2 var(--mono); letter-spacing: 0.01em;
+  }
+  @media (max-width: 960px) { .kbdHint { display: none; } }
+  @media (max-width: 768px) { .toolDivider { display: none; } }
   .brand {
     display: inline-flex; align-items: center; gap: 7px;
     padding-right: 9px; margin-right: 1px;
@@ -341,12 +353,19 @@
     display: flex; flex-direction: column; gap: 16px;
   }
   .welcomeHero {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius-lg); padding: 18px 22px;
+    position: relative; overflow: hidden;
+    background: var(--surface); border: var(--border-w) solid var(--border);
+    border-radius: var(--radius-lg); padding: 20px 24px;
     box-shadow: var(--shadow-md);
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px;
   }
-  .heroCopy { max-width: 600px; }
+  .welcomeHero::before {
+    content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+    background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+  html[data-theme="hc-light"] .welcomeHero::before,
+  html[data-theme="hc-dark"] .welcomeHero::before { background: var(--accent); }
+  .heroCopy { max-width: 620px; }
   .heroEyebrow {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 3px 10px; border-radius: 999px; margin-bottom: 10px;
@@ -359,6 +378,15 @@
   }
   .welcomeHero p {
     margin: 0; color: var(--text-muted); font-size: 14px; line-height: 1.5;
+  }
+  .heroMetaRow {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px;
+  }
+  .heroStatPill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px;
+    background: var(--panel); border: var(--border-w) solid var(--border);
+    color: var(--text-muted); font: 600 11.5px/1.25 var(--mono);
   }
   .heroActions { display: flex; flex-wrap: wrap; gap: 8px; }
   .galleryBar {
@@ -805,10 +833,21 @@
 
   /* --- Bottom Unified Footer Bar ------------------------------------------- */
   #footerBar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
     padding: 6px 12px; padding-bottom: calc(6px + env(safe-area-inset-bottom));
-    background: var(--surface); border-top: 1px solid var(--border);
+    background: var(--surface); border-top: var(--border-w) solid var(--border);
     font-size: 12.5px; color: var(--text-muted);
+  }
+  .agentReadyPill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 2px 9px; border-radius: 999px;
+    background: var(--panel); border: var(--border-w) solid var(--border);
+    color: var(--text-muted); font: 600 11.5px/1.3 var(--mono);
+    white-space: nowrap;
+  }
+  .agentReadyDot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--success); display: inline-block; flex: 0 0 auto;
   }
   #status {
     flex: 1 1 220px; color: var(--text); font-weight: 500;
@@ -1046,10 +1085,22 @@
   .paletteItem {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 9px 12px; border-radius: var(--radius-sm); cursor: pointer;
-    border: var(--border-w) solid transparent; background: var(--panel); color: var(--text);
+    border: var(--border-w) solid transparent; border-left: 3px solid transparent;
+    background: var(--panel); color: var(--text);
+    transition: background 90ms ease, border-color 90ms ease;
   }
   .paletteItem.active {
-    background: var(--selection); border-color: var(--accent);
+    background: var(--selection); border-color: var(--accent); border-left-width: 3px;
+  }
+  .paletteFooter {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 10px; padding-top: 8px; border-top: var(--border-w) solid var(--border);
+    font-size: 11.5px; color: var(--text-muted);
+  }
+  .paletteFooter kbd {
+    padding: 1px 5px; border-radius: 4px;
+    border: var(--border-w) solid var(--border); background: var(--panel); color: var(--text);
+    font: 700 0.9em var(--mono);
   }
   .paletteItem[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
   .paletteItemMain { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -1141,9 +1192,10 @@
       </span>
       IronDocuments
     </span>
-    <button id="openFile" class="btn-primary" type="button">Open</button>
+    <button id="openFile" class="btn-primary" type="button"><svg class="btnIcon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h2.4l1.2 1.5H12a1.5 1.5 0 0 1 1.5 1.5v4.5A1.5 1.5 0 0 1 12 13H4a1.5 1.5 0 0 1-1.5-1.5v-6z"/></svg>Open</button>
     <button id="skipToContent" type="button" class="sr-only-focusable">Skip to document content</button>
     <input id="file" type="file" hidden aria-label="Choose document file" />
+    <span class="toolDivider" aria-hidden="true"></span>
     <div class="segmented" role="group" aria-label="Page navigation and zoom">
       <button id="prev" type="button" aria-label="Previous page">‹</button>
       <span id="position">—</span>
@@ -1152,6 +1204,7 @@
       <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
     </div>
     <input id="query" aria-label="Search document" placeholder="Search…" enterkeyhint="search" />
+    <span class="toolDivider" aria-hidden="true"></span>
     <div class="toolGroup">
       <button id="templatesOpen" type="button" class="btn-subtle">Templates</button>
       <button id="newDocument" type="button">New document</button>
@@ -1163,8 +1216,9 @@
       <button id="undoEdit" type="button">Undo</button>
       <button id="redoEdit" type="button">Redo</button>
     </div>
+    <span class="toolDivider" aria-hidden="true"></span>
     <div class="toolGroup">
-      <button id="save" type="button">Save</button>
+      <button id="save" type="button"><svg class="btnIcon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h8l2 2v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M5 3v4h5V3M5 13v-4h6v4"/></svg>Save</button>
       <button id="exportOpen" type="button">Export</button>
       <button id="printOpen" type="button" class="btn-subtle" aria-haspopup="dialog" title="Print and print preview (Ctrl+P)">Print</button>
       <button id="historyOpen" type="button" class="btn-subtle" aria-haspopup="dialog" title="Inspect edit history timeline">History</button>
@@ -1178,7 +1232,8 @@
     <label class="autosave"><input type="checkbox" id="autosaveToggle" disabled /> Autosave</label>
     <button id="autosaveRetry" type="button" hidden>Retry save</button>
     <button id="autosaveRestore" type="button" hidden>Restore file access</button>
-    <button id="paletteOpen" type="button" class="btn-subtle" aria-haspopup="dialog" aria-label="Command palette (Ctrl+K)" title="Open unified command palette (Ctrl+K)">Commands</button>
+    <span class="toolDivider" aria-hidden="true"></span>
+    <button id="paletteOpen" type="button" class="btn-subtle" aria-haspopup="dialog" aria-label="Command palette (Ctrl+K)" title="Open unified command palette (Ctrl+K)"><svg class="btnIcon" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>Commands<kbd class="kbdHint" aria-hidden="true">Ctrl+K</kbd></button>
     <button id="readableToggle" type="button" class="btn-subtle" aria-pressed="false" title="Toggle reflowable readable text view (Alt+R)">Readable text</button>
     <button id="a11yOpen" type="button" class="btn-subtle" aria-haspopup="dialog" aria-label="Accessibility and vision settings" title="Vision, High Contrast AAA, Text Size, and Read Aloud (Alt+A)">Accessibility</button>
     <button id="themeToggle" type="button" class="btn-subtle" aria-label="Toggle light or dark theme" title="Switch light / dark theme">◐</button>
@@ -1223,6 +1278,13 @@
             <span class="heroEyebrow">Agent-Native ADF Studio</span>
             <h1>Open any document or launch an agentic template</h1>
             <p>Deterministic provenance, live cross-sheet recalculation, staged agent review queues, and zero cloud lock-in — all running locally in WebAssembly.</p>
+            <div class="heroMetaRow" aria-label="Studio capabilities">
+              <span class="heroStatPill">17 Formats</span>
+              <span class="heroStatPill">Pure Rust / WASM</span>
+              <span class="heroStatPill">Injection Shield</span>
+              <span class="heroStatPill">NS-ONTO-001 API</span>
+              <span class="heroStatPill">WCAG AAA Ready</span>
+            </div>
           </div>
           <div class="heroActions">
             <button type="button" class="btn-primary" id="heroOpenBtn">Open file…</button>
@@ -1412,6 +1474,7 @@
     <div id="status" role="status" aria-live="polite">Loading…</div>
     <div id="recoveryStatus" role="status" aria-live="polite"></div>
     <div id="autosaveStatus" role="status" aria-live="polite">Autosave is off.</div>
+    <div id="agentReadyBadge" class="agentReadyPill" title="Programmatic agent surface available at window.apdf" hidden><span class="agentReadyDot" aria-hidden="true"></span><span id="agentReadyText">Agent API ready</span></div>
   </footer>
   <section id="recoverPanel" aria-label="Recover a damaged document" hidden>
     <p id="recoverError"></p>
@@ -1550,6 +1613,10 @@
   </div>
   <p id="paletteCount" role="status" aria-live="polite"></p>
   <ul id="paletteList" role="listbox" aria-label="Available commands"></ul>
+  <div class="paletteFooter" aria-hidden="true">
+    <span><kbd>↑</kbd><kbd>↓</kbd> Navigate · <kbd>↵</kbd> Run · <kbd>Esc</kbd> Close</span>
+    <span>Same action vocabulary as <code>window.apdf</code></span>
+  </div>
 </dialog>
 
 <dialog id="historyDialog" aria-labelledby="historyTitle" aria-modal="true">
@@ -2554,6 +2621,16 @@ commandPalette = new CommandPalette({
         status.textContent = `Security check: ${macros.macro_count ?? 0} macro(s) [never_execute], ${links.external_count ?? 0} external link(s) [never_auto_fetch].`;
         a11y?.announce(status.textContent);
       } },
+      { label: "Copy agent capability schema (JSON)", group: "Agent", keywords: "ontology schema mcp apdf actions", run: async () => {
+        try {
+          const schema = JSON.stringify(window.apdf.capabilities(), null, 2);
+          await navigator.clipboard?.writeText(schema);
+          status.textContent = `Copied agent capability schema (${window.apdf.capabilities().actions.length} actions) to clipboard.`;
+        } catch {
+          status.textContent = `Agent capability schema ready at window.apdf.capabilities() (${window.apdf.capabilities().actions.length} actions).`;
+        }
+        a11y?.announce(status.textContent);
+      } },
       { label: "Vision & Accessibility settings", group: "Accessibility", shortcut: "Alt+A", keywords: "wcag aaa contrast zoom font speech", run: () => a11y?.openDialog() },
       { label: "Start / Stop Read Aloud", group: "Accessibility", shortcut: "Alt+S", keywords: "speech tts voice", run: () => a11y?.toggleSpeech() },
       { label: "Toggle Light / Dark theme", group: "Accessibility", keywords: "appearance", run: () => document.getElementById("themeToggle").click() },
@@ -2994,6 +3071,15 @@ window.apdf = {
   openHistory: () => historyDrawer.open(),
   recents: () => recentsStore.list(),
 };
+try {
+  const badge = document.getElementById("agentReadyBadge");
+  const label = document.getElementById("agentReadyText");
+  const count = window.apdf.capabilities().actions?.length ?? 0;
+  if (badge && label && count > 0) {
+    label.textContent = `Agent API · ${count} actions`;
+    badge.hidden = false;
+  }
+} catch {}
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushRecovery(); });
 </script>
 </body>

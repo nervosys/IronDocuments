@@ -634,6 +634,11 @@ impl SemanticDoc {
                 collect_hidden(block, index, &mut found);
             }
         }
+        for footnote in &self.footnotes {
+            for block in &footnote.blocks {
+                collect_hidden(block, 0, &mut found);
+            }
+        }
         found
     }
 

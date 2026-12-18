@@ -168,7 +168,7 @@ pub fn parse_with_limits(
     let mut bodies: Vec<(bool, Vec<Block>)> = Vec::new();
     for (endnote, ranges) in [(false, footnote_bodies), (true, endnote_bodies)] {
         for (lo, hi) in ranges {
-            let blocks = assembler.build(lo, hi);
+            let blocks = assembler.build(lo, hi, true);
             bodies.push((endnote, blocks));
         }
     }
@@ -193,7 +193,9 @@ pub fn parse_with_limits(
     placed.sort_unstable();
     let mut boxes: Vec<(usize, Vec<Block>)> = Vec::new();
     for (anchor, lo, hi) in placed {
-        let blocks = assembler.build(lo, hi);
+        // Text boxes may sit on an OfficeArt shape fill we do not decode, so
+        // leave unshaded runs inside them unjudged (`apply_paper = false`).
+        let blocks = assembler.build(lo, hi, false);
         if !blocks.is_empty() {
             boxes.push((anchor, blocks));
         }
@@ -201,7 +203,7 @@ pub fn parse_with_limits(
     let anchored = !boxes.is_empty();
     assembler.boxes = boxes;
 
-    let mut blocks = assembler.build(0, main_end);
+    let mut blocks = assembler.build(0, main_end, true);
     // Whatever the anchors did not account for still belongs in the document,
     // even if this reader cannot say where; better after the body than lost.
     let unplaced = std::mem::take(&mut assembler.boxes);
@@ -209,7 +211,7 @@ pub fn parse_with_limits(
         blocks.extend(box_blocks);
     }
     if !anchored && let Some((lo, hi)) = textbox_range {
-        blocks.extend(assembler.build(lo, hi));
+        blocks.extend(assembler.build(lo, hi, false));
     }
     let mut document = SemanticDoc {
         sections: vec![Section {
@@ -962,7 +964,11 @@ impl Assembler {
     }
 
     /// Walk the character range, emitting blocks.
-    fn build(&mut self, lo: usize, hi: usize) -> Vec<Block> {
+    ///
+    /// When `apply_paper` is true (body text, tables, footnotes), any coloured
+    /// run with no character, paragraph, or cell shading receives white paper
+    /// as its background so white-on-white injections are caught.
+    fn build(&mut self, lo: usize, hi: usize, apply_paper: bool) -> Vec<Block> {
         let mut blocks: Vec<Block> = Vec::new();
         let mut content: Vec<Inline> = Vec::new();
 
@@ -987,7 +993,10 @@ impl Assembler {
                 // Paragraph, cell and row terminators.
                 '\r' | '\u{7}' | '\u{c}' | '\u{e}' => {
                     let pap = self.effective_pap(fc, index);
-                    let inlines = std::mem::take(&mut content);
+                    let mut inlines = std::mem::take(&mut content);
+                    if let Some(bg) = pap.props.background.flatten() {
+                        apply_inlines_bg(&mut inlines, rgb_f64(bg));
+                    }
                     let is_cell_mark = character == '\u{7}';
 
                     if pap.props.in_table.unwrap_or(false) || is_cell_mark {
@@ -1003,10 +1012,29 @@ impl Assembler {
                                 });
                             }
                             if !row.is_empty() {
-                                if pap.props.tap.as_ref().is_some_and(|tap| tap.header)
-                                    && header_rows == rows.len()
-                                {
-                                    header_rows += 1;
+                                if let Some(tap) = &pap.props.tap {
+                                    for (col, cell) in row.iter_mut().enumerate() {
+                                        let cell_bg = tap
+                                            .cell_bgs
+                                            .get(col)
+                                            .copied()
+                                            .flatten()
+                                            .or(tap.table_bg);
+                                        if let Some(bg) = cell_bg {
+                                            let fill = rgb_f64(bg);
+                                            crate::doc::walk_runs_mut(
+                                                &mut cell.blocks,
+                                                &mut |run| {
+                                                    if run.style.background.is_none() {
+                                                        run.style.background = Some(fill);
+                                                    }
+                                                },
+                                            );
+                                        }
+                                    }
+                                    if tap.header && header_rows == rows.len() {
+                                        header_rows += 1;
+                                    }
                                 }
                                 edges.push(
                                     pap.props
@@ -1038,7 +1066,11 @@ impl Assembler {
                             &mut cell_blocks,
                             &mut header_rows,
                             &mut edges,
+                            apply_paper,
                         );
+                        if apply_paper {
+                            paper_behind_inlines(&mut inlines);
+                        }
                         self.emit_paragraph(&pap, inlines, &mut blocks);
                         // A box anchored in the paragraph that just ended
                         // follows it, which is where the .docx, .odt and .rtf
@@ -1132,8 +1164,12 @@ impl Assembler {
             &mut cell_blocks,
             &mut header_rows,
             &mut edges,
+            apply_paper,
         );
         if !inline_text(&content).trim().is_empty() {
+            if apply_paper {
+                paper_behind_inlines(&mut content);
+            }
             blocks.push(Block::Paragraph {
                 content,
                 align: Align::Left,
@@ -1331,6 +1367,7 @@ impl Assembler {
     }
 
     /// Emit the accumulated table, if any.
+    #[allow(clippy::too_many_arguments)]
     fn flush_table(
         &self,
         blocks: &mut Vec<Block>,
@@ -1339,6 +1376,7 @@ impl Assembler {
         cell_blocks: &mut Vec<Block>,
         header_rows: &mut usize,
         edges: &mut Vec<Vec<i32>>,
+        apply_paper: bool,
     ) {
         if !cell_blocks.is_empty() {
             row.push(Cell {
@@ -1358,14 +1396,24 @@ impl Assembler {
         let mut rows = std::mem::take(rows);
         let edges = std::mem::take(edges);
         crate::formats::apply_column_spans(&mut rows, &edges);
-        let rows = rows;
         let header = std::mem::take(header_rows).min(rows.len());
-        blocks.push(Block::Table(Table {
+        let table = Table {
             caption: None,
             header_rows: header,
             rows,
             column_widths: Vec::new(),
-        }));
+        };
+        if apply_paper {
+            let mut single = vec![Block::Table(table)];
+            crate::doc::walk_runs_mut(&mut single, &mut |run| {
+                if run.style.color.is_some() && run.style.background.is_none() {
+                    run.style.background = Some([1.0, 1.0, 1.0]);
+                }
+            });
+            blocks.extend(single);
+            return;
+        }
+        blocks.push(Block::Table(table));
     }
 }
 
@@ -1414,6 +1462,55 @@ fn push_char(content: &mut Vec<Inline>, character: char, style: TextStyle) {
     content.push(Inline::Run(Run::styled(character.to_string(), style)));
 }
 
+fn rgb_f64([red, green, blue]: [u8; 3]) -> [f64; 3] {
+    [
+        f64::from(red) / 255.0,
+        f64::from(green) / 255.0,
+        f64::from(blue) / 255.0,
+    ]
+}
+
+fn apply_inlines_bg(inlines: &mut [Inline], bg: [f64; 3]) {
+    for inline in inlines {
+        match inline {
+            Inline::Run(run) => {
+                if run.style.background.is_none() {
+                    run.style.background = Some(bg);
+                }
+            }
+            Inline::Link { runs, .. } => {
+                for run in runs {
+                    if run.style.background.is_none() {
+                        run.style.background = Some(bg);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn paper_behind_inlines(inlines: &mut [Inline]) {
+    const PAPER: [f64; 3] = [1.0, 1.0, 1.0];
+    for inline in inlines {
+        match inline {
+            Inline::Run(run) => {
+                if run.style.color.is_some() && run.style.background.is_none() {
+                    run.style.background = Some(PAPER);
+                }
+            }
+            Inline::Link { runs, .. } => {
+                for run in runs {
+                    if run.style.color.is_some() && run.style.background.is_none() {
+                        run.style.background = Some(PAPER);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Convert Word's character properties into the shared model's.
 fn to_text_style(props: CharProps) -> TextStyle {
     TextStyle {
@@ -1424,13 +1521,8 @@ fn to_text_style(props: CharProps) -> TextStyle {
         superscript: props.superscript,
         subscript: props.subscript,
         hidden: props.hidden,
-        color: props.color.map(|[red, green, blue]| {
-            [
-                f64::from(red) / 255.0,
-                f64::from(green) / 255.0,
-                f64::from(blue) / 255.0,
-            ]
-        }),
+        color: props.color.map(rgb_f64),
+        background: props.background.map(rgb_f64),
         size: props.half_points.map(|value| value as f64 / 2.0),
         ..TextStyle::default()
     }

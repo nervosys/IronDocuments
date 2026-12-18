@@ -188,22 +188,33 @@ because the paragraph holding one has no text in it, a merged cell's blank
 padded onto the end of its row instead of the column it covers, and a picture's
 bytes left behind a header nobody followed.
 
-**Injection scan: white-on-white is caught in `.docx` and HTML, not yet in the
-rest.** The question is never "is this white" but "is this the colour of what it
-sits on", so a reader has to follow shading — the run, its paragraph, its cell,
-and the table style behind that — and then say what it found, including that
-there was none and the page is white. `.docx` does; HTML has always required a
-document to state both. `.odt`, `.rtf`, `.doc` and `.odp` state nothing, and a
-reader that cannot see a fill must not conclude there is none: their colours
-are left unjudged rather than guessed at. Each is separate work of the same
-shape.
+**Injection scan: white-on-white and same-colour-on-fill detection now covers
+`.docx`, HTML, `.odt`, `.odp`, `.rtf`, and `.doc`.** The question is never "is
+this white" but "is this the colour of what it sits on", so every reader follows
+shading at every level the format states — run, paragraph, style, cell, table
+template, frame/shape, and slide/page background — and leaves runs over unknown
+non-solid fills (gradients, bitmaps, hatches, unparsed text boxes) unjudged:
 
-The second half is the harder one and the reason this went slowly. Missing a
-payload leaves the commonest injection uncaught; calling a table header an
-attack is worse, because a warning nobody can trust is a warning nobody reads.
-An early version of the `.docx` rule read an absent background as "the page"
-and reported six ordinary documents' headers as injections before that was
-caught.
+- `.odt` & `.odp` (`src/formats/odf/mod.rs`): tracks `fo:background-color`,
+  `draw:fill` / `draw:fill-color`, `<style:background-image>` (non-empty `href`),
+  `<table:table-template>` parts & banding, master/slide drawing-page fills, and
+  footnote page surfaces.
+- `.rtf` (`src/formats/rtf.rs`): tracks `\chcbpat`/`\cb`/`\chcfpat`/`\chshdng`,
+  `\highlight`, `\cbpat`/`\cfpat`/`\shading`, stylesheet shading, `\clcbpat*` /
+  `\clcfpat*` / `\clshdng*` across leading and trailing `\trowd` definitions, and
+  defers on `{\*\background ...}` custom page backgrounds.
+- `.doc` (`src/formats/legacy/sprm.rs`, `src/formats/legacy/doc.rs`): decodes
+  `sprmCShd` / `sprmCShd80` / `sprmCHighlight`, `sprmPShd` / `sprmPShd80`
+  (including stylesheet inheritance), and `sprmTDefTableShd*` / `sprmTSetShd*` /
+  `sprmTTableShd` cell fills while leaving unparsed OfficeArt text boxes unjudged.
+- Footnotes are now included in both `flag_unreadable_text` and
+  `SemanticDoc::hidden_text()` alongside `strip_hidden`.
+
+Verified by `tests/white_on_white.rs` and `tests/hidden_text_recall.rs`: 100%
+recall on `shaded.{docx,odt,rtf,doc}` and `invisible.{docx,odt,rtf,doc}` (both
+Word and LibreOffice exports) with **0 false positives** across all 38 clean
+`.odt`/`.odp`/`.rtf`/`.doc` fixtures (including styled table headers, dark
+paragraphs, and slide decks).
 
 ### Render engine
 

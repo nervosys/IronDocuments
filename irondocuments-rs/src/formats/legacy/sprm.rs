@@ -81,6 +81,9 @@ pub struct CharProps {
     /// Text colour, where the run states one. `None` is Word's "automatic",
     /// which is the reader's default rather than a colour the document names.
     pub color: Option<[u8; 3]>,
+    /// Character shading or highlight background (`sprmCShd`, `sprmCShd80`,
+    /// `sprmCHighlight`), where the run states one.
+    pub background: Option<[u8; 3]>,
     /// `sprmCFRMarkDel`: struck out by a tracked change. Such text is still in
     /// the file, and showing it presents wording the author removed as though
     /// it stood.
@@ -125,12 +128,56 @@ pub fn chpx_istd(grpprl: &[u8]) -> Option<u16> {
     istd
 }
 
+/// Decode a 10-byte `[MS-DOC]` `Shd` structure (`cvFore[4]`, `cvBack[4]`, `ipat[2]`).
+///
+/// Returns `None` if `bytes` is shorter than 10 bytes, `Some(None)` if the
+/// shading is explicitly cleared (`ipatNil` / automatic), or `Some(Some(rgb))`
+/// for an explicit fill colour.
+pub fn parse_shd10(bytes: &[u8]) -> Option<Option<[u8; 3]>> {
+    if bytes.len() < 10 {
+        return None;
+    }
+    let ipat = u16::from_le_bytes([bytes[8], bytes[9]]);
+    if ipat == 0xFFFF {
+        return Some(None);
+    }
+    let fore = (bytes[3] == 0).then_some([bytes[0], bytes[1], bytes[2]]);
+    let back = (bytes[7] == 0).then_some([bytes[4], bytes[5], bytes[6]]);
+    Some(match ipat {
+        0 => back,
+        1 => fore.or(back),
+        _ => back.or(fore),
+    })
+}
+
+/// Decode a legacy 2-byte `[MS-DOC]` `Shd80` word (`icoFore:5`, `icoBack:5`, `ipat:6`).
+pub fn parse_shd80(word: u16) -> Option<[u8; 3]> {
+    let ico_fore = (word & 0x1F) as usize;
+    let ico_back = ((word >> 5) & 0x1F) as usize;
+    let ipat = (word >> 10) & 0x3F;
+    if ipat == 0x3F {
+        return None;
+    }
+    let fore = ico_fore
+        .checked_sub(1)
+        .and_then(|i| ICO_PALETTE.get(i).copied());
+    let back = ico_back
+        .checked_sub(1)
+        .and_then(|i| ICO_PALETTE.get(i).copied());
+    match ipat {
+        0 => back,
+        1 => fore.or(back),
+        _ => back.or(fore),
+    }
+}
+
 /// Apply a CHPX over `current`, resolving toggles against `style_base`.
 pub fn apply_chpx(grpprl: &[u8], current: CharProps, style_base: CharProps) -> CharProps {
     let mut props = current;
     // Word states a colour twice, exactly and as a palette index. Whichever
     // order they arrive in, the exact one is the answer.
     let mut saw_exact_color = false;
+    let mut saw_exact_bg = false;
     walk(grpprl, |sprm, operand| match sprm {
         // The toggle sprms: bold, italic, strikethrough, hidden.
         0x0835 => {
@@ -197,6 +244,32 @@ pub fn apply_chpx(grpprl: &[u8], current: CharProps, style_base: CharProps) -> C
                 .and_then(|index| ICO_PALETTE.get((*index as usize).checked_sub(1)?))
                 .copied();
         }
+        // sprmCShd: 10-byte exact character shading (1-byte length prefix + Shd).
+        0xCA71 => {
+            if let Some(payload) = operand.get(1..)
+                && let Some(bg) = parse_shd10(payload)
+            {
+                props.background = bg;
+                saw_exact_bg = true;
+            }
+        }
+        // sprmCShd80: legacy 2-byte character shading.
+        0x4866 if !saw_exact_bg => {
+            if let Some(word) = u16_at(operand, 0) {
+                props.background = parse_shd80(word);
+            }
+        }
+        // sprmCHighlight: text highlight colour index (paints over character shading).
+        0x2A0C => {
+            if let Some(&ico) = operand.first()
+                && let Some(rgb) = (ico as usize)
+                    .checked_sub(1)
+                    .and_then(|index| ICO_PALETTE.get(index).copied())
+            {
+                props.background = Some(rgb);
+                saw_exact_bg = true;
+            }
+        }
         _ => {}
     });
     props
@@ -215,6 +288,13 @@ pub struct Tap {
     /// Cell boundary positions in twips, one more than the cell count.
     pub boundaries: Vec<i16>,
     pub cells: Vec<TapCell>,
+    /// Per-cell background fill colours from `sprmTDefTableShd*` / `sprmTSetShd`.
+    pub cell_bgs: Vec<Option<[u8; 3]>>,
+    /// Tracks whether `cell_bgs[i]` came from a 10-byte exact `Shd` rather than `Shd80`.
+    pub cell_bgs_exact: Vec<bool>,
+    /// Row/table-wide default shading (`sprmTTableShd` / `sprmTSetShd80`).
+    pub table_bg: Option<[u8; 3]>,
+    pub table_bg_exact: bool,
     /// `sprmTTableHeader`: this row repeats as a header row.
     pub header: bool,
 }
@@ -246,6 +326,9 @@ pub struct PapProps {
     pub inner_cell: Option<bool>,
     pub inner_ttp: Option<bool>,
     pub justify: Option<u8>,
+    /// Paragraph shading (`sprmPShd` / `sprmPShd80`): `Some(None)` explicitly
+    /// clears an inherited style fill; `None` inherits.
+    pub background: Option<Option<[u8; 3]>>,
     pub tap: Option<Tap>,
 }
 
@@ -262,8 +345,23 @@ impl PapProps {
             inner_cell: over.inner_cell.or(self.inner_cell),
             inner_ttp: over.inner_ttp.or(self.inner_ttp),
             justify: over.justify.or(self.justify),
+            background: over.background.or(self.background),
             tap: over.tap.or(self.tap),
         }
+    }
+}
+
+fn set_tap_cell_bg(tap: &mut Tap, index: usize, color: Option<[u8; 3]>, exact: bool) {
+    if index >= 64 {
+        return;
+    }
+    if tap.cell_bgs.len() <= index {
+        tap.cell_bgs.resize(index + 1, None);
+        tap.cell_bgs_exact.resize(index + 1, false);
+    }
+    if exact || !tap.cell_bgs_exact[index] {
+        tap.cell_bgs[index] = color;
+        tap.cell_bgs_exact[index] |= exact;
     }
 }
 
@@ -272,6 +370,7 @@ impl PapProps {
 /// `data` is the `Data` stream, needed only for `sprmPHugePapx`, which stores
 /// its real grpprl there when it will not fit in an FKP page.
 pub fn apply_pap(grpprl: &[u8], data: &[u8], props: &mut PapProps) {
+    let mut saw_exact_para_bg = false;
     walk(grpprl, |sprm, operand| match sprm {
         0x2416 => props.in_table = Some(operand.first().is_some_and(|&v| v != 0)),
         0x2417 => props.ttp = Some(operand.first().is_some_and(|&v| v != 0)),
@@ -309,8 +408,93 @@ pub fn apply_pap(grpprl: &[u8], data: &[u8], props: &mut PapProps) {
         // sprmTDefTable: the row's cell boundaries and merge flags.
         0xD608 => {
             if let Some(tap) = parse_tdef_table(operand) {
-                let header = props.tap.as_ref().is_some_and(|existing| existing.header);
-                props.tap = Some(Tap { header, ..tap });
+                let prev = props.tap.take().unwrap_or_default();
+                props.tap = Some(Tap {
+                    header: prev.header,
+                    cell_bgs: prev.cell_bgs,
+                    cell_bgs_exact: prev.cell_bgs_exact,
+                    table_bg: prev.table_bg,
+                    table_bg_exact: prev.table_bg_exact,
+                    ..tap
+                });
+            }
+        }
+        // sprmPShd: 10-byte exact paragraph shading.
+        0xC64D => {
+            if let Some(payload) = operand.get(1..)
+                && let Some(bg) = parse_shd10(payload)
+            {
+                props.background = Some(bg);
+                saw_exact_para_bg = true;
+            }
+        }
+        // sprmPShd80: legacy 2-byte paragraph shading.
+        0x442D if !saw_exact_para_bg => {
+            if let Some(word) = u16_at(operand, 0) {
+                props.background = Some(parse_shd80(word));
+            }
+        }
+        // sprmTDefTableShd / 2nd / 3rd and Raw equivalents: array of 10-byte Shd per cell.
+        0xD612 | 0xD616 | 0xD60C | 0xD670 | 0xD671 | 0xD672 => {
+            let base = match sprm {
+                0xD616 | 0xD671 => 22,
+                0xD60C | 0xD672 => 44,
+                _ => 0,
+            };
+            let is_raw = matches!(sprm, 0xD670..=0xD672);
+            if let Some(payload) = operand.get(1..) {
+                let tap = props.tap.get_or_insert_with(Tap::default);
+                for (i, chunk) in payload.as_chunks::<10>().0.iter().enumerate() {
+                    if let Some(bg) = parse_shd10(chunk) {
+                        let idx = base + i;
+                        if !is_raw || tap.cell_bgs.get(idx).copied().flatten().is_none() {
+                            set_tap_cell_bg(tap, idx, bg, true);
+                        }
+                    }
+                }
+            }
+        }
+        // sprmTDefTableShd80: legacy array of 2-byte Shd80 per cell.
+        0xD609 => {
+            if let Some(payload) = operand.get(1..) {
+                let tap = props.tap.get_or_insert_with(Tap::default);
+                for (i, chunk) in payload.as_chunks::<2>().0.iter().enumerate() {
+                    let word = u16::from_le_bytes(*chunk);
+                    set_tap_cell_bg(tap, i, parse_shd80(word), false);
+                }
+            }
+        }
+        // sprmTSetShd / sprmTSetShdOdd: CellRangeShd ([itcFirst, itcLim, Shd[10]]).
+        0xD620 | 0xD621 => {
+            if let Some(payload) = operand.get(1..)
+                && payload.len() >= 12
+                && let Some(bg) = parse_shd10(&payload[2..12])
+            {
+                let first = payload[0] as usize;
+                let lim = (payload[1] as usize).min(64);
+                let tap = props.tap.get_or_insert_with(Tap::default);
+                for idx in first..lim {
+                    set_tap_cell_bg(tap, idx, bg, true);
+                }
+            }
+        }
+        // sprmTTableShd: whole-table 10-byte default shading.
+        0xD660 => {
+            if let Some(payload) = operand.get(1..)
+                && let Some(bg) = parse_shd10(payload)
+            {
+                let tap = props.tap.get_or_insert_with(Tap::default);
+                tap.table_bg = bg;
+                tap.table_bg_exact = true;
+            }
+        }
+        // sprmTSetShd80 / sprmTSetShdOdd80: legacy 2-byte row/table default shading.
+        0x5622 | 0x5623 => {
+            if let Some(word) = u16_at(operand, 0) {
+                let tap = props.tap.get_or_insert_with(Tap::default);
+                if !tap.table_bg_exact {
+                    tap.table_bg = parse_shd80(word);
+                }
             }
         }
         0x3404 => {
@@ -371,6 +555,10 @@ fn parse_tdef_table(operand: &[u8]) -> Option<Tap> {
     Some(Tap {
         boundaries,
         cells,
+        cell_bgs: Vec::new(),
+        cell_bgs_exact: Vec::new(),
+        table_bg: None,
+        table_bg_exact: false,
         header: false,
     })
 }
@@ -420,6 +608,64 @@ mod tests {
             CharProps::default(),
         );
         assert_eq!(reversed.color, Some([0x2F, 0x54, 0x96]));
+    }
+
+    #[test]
+    fn reads_character_paragraph_and_cell_shading_sprms() {
+        // 10-byte SHD: cvFore=auto (0,0,0,0xFF), cvBack=#008000, ipat=0 (clear/back).
+        let green_shd = [0x00, 0x00, 0x00, 0xFF, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00];
+        // 10-byte SHD with ipat=1 (solid foreground): cvFore=#112233, cvBack=auto.
+        let solid_fore_shd = [0x11, 0x22, 0x33, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x01, 0x00];
+        // 10-byte SHD with ipat=0xFFFF (ipatNil -> explicitly cleared).
+        let nil_shd = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF];
+
+        // Character shading: exact sprmCShd beats legacy sprmCShd80.
+        let mut c_shd = vec![10u8];
+        c_shd.extend_from_slice(&green_shd);
+        let chp = apply_chpx(
+            &grpprl(&[(0x4866, &0x0100u16.to_le_bytes()), (0xCA71, &c_shd)]),
+            CharProps::default(),
+            CharProps::default(),
+        );
+        assert_eq!(chp.background, Some([0x00, 0x80, 0x00]));
+
+        // Highlight overrides character shading.
+        let hl = apply_chpx(
+            &grpprl(&[(0xCA71, &c_shd), (0x2A0C, &[7])]),
+            CharProps::default(),
+            CharProps::default(),
+        );
+        assert_eq!(hl.background, Some([0xFF, 0xFF, 0x00]), "index 7 is yellow");
+
+        // Paragraph shading: sprmPShd with ipat=1 reads cvFore, and ipatNil clears it.
+        let mut p_shd = vec![10u8];
+        p_shd.extend_from_slice(&solid_fore_shd);
+        let mut pap = PapProps::default();
+        apply_pap(&grpprl(&[(0xC64D, &p_shd)]), &[], &mut pap);
+        assert_eq!(pap.background, Some(Some([0x11, 0x22, 0x33])));
+
+        let mut p_nil = vec![10u8];
+        p_nil.extend_from_slice(&nil_shd);
+        let mut delta = PapProps::default();
+        apply_pap(&grpprl(&[(0xC64D, &p_nil)]), &[], &mut delta);
+        let merged = pap.merge(delta);
+        assert_eq!(merged.background, Some(None));
+
+        // Table cell shading: sprmTDefTableShd (2 cells) overrides sprmTDefTableShd80.
+        let mut t_shd = vec![20u8];
+        t_shd.extend_from_slice(&green_shd);
+        t_shd.extend_from_slice(&solid_fore_shd);
+        let mut t_pap = PapProps::default();
+        apply_pap(
+            &grpprl(&[(0xD609, &[4, 0x00, 0x01, 0x00, 0x01]), (0xD612, &t_shd)]),
+            &[],
+            &mut t_pap,
+        );
+        let tap = t_pap.tap.expect("tap");
+        assert_eq!(
+            tap.cell_bgs,
+            vec![Some([0x00, 0x80, 0x00]), Some([0x11, 0x22, 0x33])]
+        );
     }
 
     /// "Automatic" is the reader's default, not a colour the document names.

@@ -26,6 +26,7 @@ use irondocuments::{
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/adf_compat")
@@ -178,10 +179,29 @@ fn is_workbook(entry: &Value) -> bool {
         .any(|k| k == "workbook" || k == "cli:sheet")
 }
 
-fn work_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("irondocs-adf-compat-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+struct WorkDir(PathBuf);
+
+impl WorkDir {
+    fn new(label: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "irondocs-adf-compat-{}-{label}-{id}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn golden(name: &str) -> Value {
@@ -200,7 +220,7 @@ fn keys(entry: &Value) -> Vec<String> {
 
 #[test]
 fn every_era_reads_as_it_did_when_it_was_written() {
-    let work = work_dir();
+    let work = WorkDir::new("reads");
     let mut failures = Vec::new();
     for (name, entry) in manifest() {
         let bytes = std::fs::read(dir().join(&name)).unwrap();
@@ -209,7 +229,7 @@ fn every_era_reads_as_it_did_when_it_was_written() {
             entry["minor"].as_u64().unwrap(),
             "{name}: header minor"
         );
-        let now = report(&bytes, &name, &entry, &work);
+        let now = report(&bytes, &name, &entry, work.path());
         // Where no command of the era reported an effect (slide operations
         // before any read surface applied them), the manifest states it from
         // the operations the generator applied; see SLIDES in generate.py.
@@ -244,7 +264,7 @@ fn every_era_reads_as_it_did_when_it_was_written() {
 
 #[test]
 fn saving_an_old_file_without_edits_is_deterministic_and_stamps_the_right_minor() {
-    let work = work_dir();
+    let work = WorkDir::new("save");
     for (name, entry) in manifest() {
         let bytes = std::fs::read(dir().join(&name)).unwrap();
         let first = Editor::open(&bytes, Some(&name))
@@ -277,8 +297,8 @@ fn saving_an_old_file_without_edits_is_deterministic_and_stamps_the_right_minor(
             "{name}: an untouched save stamped the wrong minor (gained a log: {gained})"
         );
         assert_eq!(
-            report(&first, &name, &entry, &work),
-            report(&bytes, &name, &entry, &work),
+            report(&first, &name, &entry, work.path()),
+            report(&bytes, &name, &entry, work.path()),
             "{name}: saving without edits changed what it reports"
         );
     }

@@ -12,6 +12,54 @@ use std::io::{self, BufRead, Write};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// Host-level OCR policy for the MCP server (`ocr` tool when built with
+/// `--features ocr`). Controls which backends an MCP agent may invoke and
+/// prevents untrusted prompts from triggering arbitrary outbound SSRF requests.
+#[derive(Debug, Clone, Default)]
+pub struct OcrServerConfig {
+    /// Default backend when the client omits `backend` (`"tesseract"`, `"http"`, or `"vlm"`).
+    pub default_backend: Option<String>,
+    /// Host-pinned HTTP `/ocr` server URL (e.g. `IRONDOC_OCR_HTTP_URL`).
+    pub http_endpoint: Option<String>,
+    /// Host-pinned OpenAI-compatible VLM `/v1/chat/completions` URL (`IRONDOC_OCR_VLM_URL`).
+    pub vlm_endpoint: Option<String>,
+    /// Default VLM model name (`IRONDOC_OCR_VLM_MODEL`, default `"PaddleOCR-VL-1.6"`).
+    pub vlm_model: Option<String>,
+    /// Optional bearer token for the VLM endpoint (`IRONDOC_OCR_API_KEY`).
+    pub vlm_api_key: Option<String>,
+    /// Whether an MCP client may supply its own `server` or `vlm` URL.
+    /// Defaults to `false` so untrusted agents/prompts cannot trigger SSRF.
+    pub allow_client_urls: bool,
+}
+
+impl OcrServerConfig {
+    /// Read host OCR settings from environment variables:
+    /// - `IRONDOC_OCR_BACKEND` (`tesseract` | `http` | `vlm`)
+    /// - `IRONDOC_OCR_HTTP_URL`
+    /// - `IRONDOC_OCR_VLM_URL`
+    /// - `IRONDOC_OCR_VLM_MODEL`
+    /// - `IRONDOC_OCR_API_KEY`
+    /// - `IRONDOC_OCR_ALLOW_CLIENT_URLS` (`1` or `true` to opt in)
+    pub fn from_env() -> Self {
+        let non_empty = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let allow_client_urls = non_empty("IRONDOC_OCR_ALLOW_CLIENT_URLS")
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        Self {
+            default_backend: non_empty("IRONDOC_OCR_BACKEND"),
+            http_endpoint: non_empty("IRONDOC_OCR_HTTP_URL"),
+            vlm_endpoint: non_empty("IRONDOC_OCR_VLM_URL"),
+            vlm_model: non_empty("IRONDOC_OCR_VLM_MODEL"),
+            vlm_api_key: non_empty("IRONDOC_OCR_API_KEY"),
+            allow_client_urls,
+        }
+    }
+}
+
 /// Host-enforced defaults and ceilings for an MCP server instance.
 #[derive(Debug, Clone, Default)]
 pub struct ServerConfig {
@@ -22,6 +70,9 @@ pub struct ServerConfig {
     /// extraction/scan tool enforces at least this policy even if a client
     /// omits `injection_policy` or requests a looser one.
     pub injection_policy: Option<crate::sanitize::InjectionPolicy>,
+    /// Host-level OCR backend configuration and SSRF policy (used by the
+    /// `ocr` tool when built with `--features ocr`).
+    pub ocr: OcrServerConfig,
 }
 
 /// Run the MCP server loop until stdin closes.
@@ -189,7 +240,8 @@ fn injection_policy_schema() -> Value {
 }
 
 pub fn tool_defs() -> Vec<Value> {
-    vec![
+    #[allow(unused_mut)]
+    let mut tools = vec![
         json!({"name":"merge_documents","description":"Deterministically merge two native ADF replicas sharing the same doc_id lineage into a new create-only confined ADF output file, reporting added operations and any concurrent Lamport conflicts.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"Path to local native ADF replica within served roots"},"other":{"type":"string","description":"Path to remote native ADF replica within served roots"},"output":{"type":"string","description":"New merged native ADF path within served roots; must not already exist"}},"required":["path","other","output"]}}),
         json!({"name":"list_comments","description":"List all anchored agentic comment threads (open, resolved, or orphaned) in a document along with @mentions, provenance citations, and linked proposals. Read-only.","inputSchema":path_schema(json!({}),&[])}),
         json!({"name":"add_comment","description":"Create a new anchored comment thread on a document, block node, cell range, or PDF region without changing content revision, writing native ADF to an explicit confined output path.","inputSchema":path_schema(json!({"anchor":{"type":"object","description":"Comment anchor: {anchor_kind:\"document\"}, {anchor_kind:\"block\",node:{counter,actor},char_range?:[start,end]}, {anchor_kind:\"cell_range\",sheet:0,range:{first_row,first_column,last_row,last_column}}, or {anchor_kind:\"pdf_region\",page:1,bounds:[l,b,r,t]}"},"body":{"type":"string","description":"Non-empty comment text (up to 4096 bytes; supports @mentions)"},"citations":{"type":"array","description":"Optional array of {doc_id, node:{counter,actor}, quote_hash} provenance citations"},"linked_proposal":{"type":"object","description":"Optional proposal id {counter,actor} linked to this thread"},"output":{"type":"string","description":"Native ADF output path within served roots"}}),&["body","output"])}),
@@ -400,7 +452,22 @@ pub fn tool_defs() -> Vec<Value> {
                 "expected_revision": { "type": "object", "description": "Optional revision token to detect and explain stale chunks" }
             }), &[])
         }),
-    ]
+    ];
+    #[cfg(feature = "ocr")]
+    tools.push(json!({
+        "name": "ocr",
+        "description": "Recognize text on likely-scanned PDF pages using Tesseract CLI, a host-configured HTTP /ocr server (PaddleOCR/EasyOCR), or an OpenAI-compatible vision model. Client-supplied endpoint URLs are refused unless explicitly permitted by host policy.",
+        "inputSchema": path_schema(json!({
+            "backend": { "type": "string", "enum": ["tesseract", "http", "vlm"], "description": "OCR backend (defaults to host configuration, or tesseract)" },
+            "lang": { "type": "string", "description": "Tesseract language(s), e.g. \"eng\" or \"eng+deu\" (default \"eng\")" },
+            "pages": { "type": "string", "description": "Optional 1-based page range or list (e.g. \"1-3\" or \"1,4,6\")" },
+            "force": { "type": "boolean", "description": "OCR selected/all pages with an image even if not flagged as scanned (default false)" },
+            "server": { "type": "string", "description": "Optional HTTP /ocr URL (refused unless host enables allow_client_urls)" },
+            "vlm": { "type": "string", "description": "Optional OpenAI-compatible VLM URL (refused unless host enables allow_client_urls)" },
+            "model": { "type": "string", "description": "Optional VLM model name override (default host config or PaddleOCR-VL-1.6)" }
+        }), &[])
+    }));
+    tools
 }
 
 /// This device's replica (see `crate::replica`), read once, for the agent's
@@ -1449,8 +1516,107 @@ fn run_tool_with_config(
         "formula" => to_json(&document.formulas()),
         "scanned" => {
             let doc = pdf_only()?;
-            let report = crate::ocr::detect_scanned(&data, doc).map_err(|e| e.to_string())?;
+            let pdf_bytes = document.original_pdf().unwrap_or(&data);
+            let report = crate::ocr::detect_scanned(pdf_bytes, doc).map_err(|e| e.to_string())?;
             to_json(&report)
+        }
+        #[cfg(feature = "ocr")]
+        "ocr" => {
+            let doc = pdf_only()?;
+            let pdf_bytes = document.original_pdf().unwrap_or(&data);
+            let pages = match args.get("pages").and_then(Value::as_str) {
+                Some(spec) => Some(crate::ocr::parse_page_list(spec, doc.pages.len())?),
+                None => None,
+            };
+            let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let opts = crate::ocr::OcrOptions { pages, force };
+
+            let client_server = args.get("server").and_then(Value::as_str);
+            let client_vlm = args.get("vlm").and_then(Value::as_str);
+            if (client_server.is_some() || client_vlm.is_some()) && !config.ocr.allow_client_urls {
+                return Err(
+                    "client-supplied OCR endpoint URLs are disabled by host policy \
+                     (configure IRONDOC_OCR_HTTP_URL / IRONDOC_OCR_VLM_URL on the host \
+                     or set allow_client_urls)"
+                        .to_string(),
+                );
+            }
+
+            let backend_name = args
+                .get("backend")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    if client_vlm.is_some() {
+                        Some("vlm".to_string())
+                    } else if client_server.is_some() {
+                        Some("http".to_string())
+                    } else {
+                        config.ocr.default_backend.clone()
+                    }
+                })
+                .or_else(|| {
+                    if config.ocr.vlm_endpoint.is_some() {
+                        Some("vlm".to_string())
+                    } else if config.ocr.http_endpoint.is_some() {
+                        Some("http".to_string())
+                    } else {
+                        Some("tesseract".to_string())
+                    }
+                })
+                .unwrap_or_else(|| "tesseract".to_string());
+
+            let results = match backend_name.as_str() {
+                "tesseract" => {
+                    let lang = args.get("lang").and_then(Value::as_str).unwrap_or("eng");
+                    crate::ocr::recognize_scanned_with_options(pdf_bytes, doc, lang, &opts)
+                        .map_err(|e| e.to_string())?
+                }
+                "http" => {
+                    let endpoint = client_server
+                        .or(config.ocr.http_endpoint.as_deref())
+                        .ok_or_else(|| {
+                            "HTTP OCR backend requires a host-configured IRONDOC_OCR_HTTP_URL \
+                             (or client `server` when allow_client_urls is enabled)"
+                                .to_string()
+                        })?;
+                    crate::ocr::recognize_scanned_http_with_options(pdf_bytes, doc, endpoint, &opts)
+                        .map_err(|e| e.to_string())?
+                }
+                "vlm" => {
+                    let endpoint = client_vlm
+                        .or(config.ocr.vlm_endpoint.as_deref())
+                        .ok_or_else(|| {
+                            "VLM OCR backend requires a host-configured IRONDOC_OCR_VLM_URL \
+                             (or client `vlm` when allow_client_urls is enabled)"
+                                .to_string()
+                        })?;
+                    let model = args
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .or(config.ocr.vlm_model.as_deref())
+                        .unwrap_or("PaddleOCR-VL-1.6");
+                    crate::ocr::recognize_scanned_vlm_with_options(
+                        pdf_bytes,
+                        doc,
+                        endpoint,
+                        model,
+                        config.ocr.vlm_api_key.clone(),
+                        &opts,
+                    )
+                    .map_err(|e| e.to_string())?
+                }
+                other => {
+                    return Err(format!(
+                        "unknown OCR backend `{other}` (expected tesseract, http, or vlm)"
+                    ));
+                }
+            };
+            to_json(&json!({
+                "backend": backend_name,
+                "results": results,
+                "markdown": crate::ocr::results_to_markdown(&results),
+            }))
         }
         "sheet" => {
             let wanted = args.get("sheet").and_then(|s| s.as_str());

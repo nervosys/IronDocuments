@@ -594,6 +594,9 @@ pub fn describe_formats() -> serde_json::Value {
             // scanned-page heuristic that looks for them.
             if *format == Format::Pdf {
                 capabilities.extend(["outline", "images", "forms", "scanned"]);
+                if cfg!(feature = "ocr") {
+                    capabilities.push("ocr");
+                }
             }
             serde_json::json!({
                 "id": format.id(),
@@ -1278,13 +1281,16 @@ fn build_ontology_inner() -> serde_json::Value {
                 // actually built with.
                 "name": "ocr",
                 "description": "Recognise text on likely-scanned pages. Requires the 'ocr' build feature. Three backends: the Tesseract CLI (default), an HTTP server speaking the PaddleOCR/EasyOCR /ocr protocol, or a vision model behind an OpenAI-compatible /v1/chat/completions endpoint.",
-                "usage": "irondoc ocr <FILE> [--lang eng] [--server URL] [--vlm URL] [--model NAME]",
+                "usage": "irondoc ocr <FILE> [--lang eng] [--server URL] [--vlm URL] [--model NAME] [--pages RANGE] [--force] [--format text|json|markdown]",
                 "parameters": [
                     { "name": "file", "type": "string", "required": true, "description": "Path to the PDF file" },
                     { "name": "--lang", "type": "string", "required": false, "default": "eng", "description": "Tesseract language(s), e.g. 'eng' or 'eng+deu'" },
                     { "name": "--server", "type": "string", "required": false, "description": "HTTP OCR server exposing /ocr" },
                     { "name": "--vlm", "type": "string", "required": false, "description": "OpenAI-compatible chat-completions URL for a vision model" },
-                    { "name": "--model", "type": "string", "required": false, "default": "PaddleOCR-VL-1.6", "description": "Model name for the VLM backend" }
+                    { "name": "--model", "type": "string", "required": false, "default": "PaddleOCR-VL-1.6", "description": "Model name for the VLM backend" },
+                    { "name": "--pages", "type": "string", "required": false, "description": "1-based page range or list (e.g. '1-5' or '1,3,5')" },
+                    { "name": "--force", "type": "boolean", "required": false, "default": false, "description": "OCR selected/all image pages even if not flagged as scanned" },
+                    { "name": "--format", "type": "enum", "values": ["text", "json", "markdown"], "required": false, "default": "text", "description": "Output format" }
                 ]
             },
             {
@@ -1612,7 +1618,11 @@ fn build_ontology_inner() -> serde_json::Value {
             "paddleocr_vl_integration",
             "bilevel_image_decode",
             "indexed_palette_decode",
+            "ccitt_g3_decode",
             "ccitt_g4_decode",
+            "jbig2_decode",
+            "jpx_decode",
+            "cmyk_image_decode",
             "mcp_server",
             "prompt_injection_scan",
             "hidden_text_detection",

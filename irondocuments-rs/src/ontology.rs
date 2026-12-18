@@ -120,7 +120,8 @@ fn read(name: &'static str, subcommand: &'static str, purpose: &'static str) -> 
 }
 
 fn capabilities() -> Vec<Capability> {
-    vec![
+    #[allow(unused_mut)]
+    let mut caps = vec![
         read(
             "engine.templates",
             "templates",
@@ -614,7 +615,24 @@ fn capabilities() -> Vec<Capability> {
             "Serve the engine's capabilities over the Model Context Protocol on stdio.",
         )
         .on_surface(SurfaceKind::Cli),
-    ]
+    ];
+    #[cfg(feature = "ocr")]
+    caps.push(
+        read(
+            "document.ocr",
+            "ocr",
+            "Recognize text on likely-scanned PDF pages using Tesseract CLI, a host-configured HTTP /ocr server (PaddleOCR/EasyOCR), or an OpenAI-compatible vision model. Client-supplied endpoint URLs on MCP are refused unless explicitly allowed by host policy.",
+        )
+        .taking(&["file"])
+        .returning(&["OcrResult"])
+        .refusing(Refusal {
+            when: "the input is not a PDF, the Tesseract language code is invalid, or an MCP caller supplies an endpoint URL without host opt-in",
+            response: "returns an error without running OCR or contacting external endpoints",
+            because: "OCR decodes PDF image streams, validates CLI language arguments, and prevents untrusted agents from triggering SSRF.",
+        })
+        .reachable(Invocation::machine("ocr")),
+    );
+    caps
 }
 
 fn concepts() -> Vec<Concept> {
@@ -736,6 +754,15 @@ fn concepts() -> Vec<Concept> {
                 ),
             ],
         },
+        Concept {
+            name: "OcrResult",
+            meaning: "Recognized text returned for one PDF page by an OCR backend.",
+            found_in: "ocr",
+            properties: vec![
+                field("page_number", "1-based PDF page number."),
+                field("text", "Recognized plain text or Markdown for the page."),
+            ],
+        },
     ]
 }
 
@@ -778,17 +805,12 @@ fn surfaces() -> Vec<Surface> {
 /// to assume it is complete. Under §7.4 this list is also what excuses an entry
 /// point the product serves and no capability declares.
 fn unmapped() -> Vec<Unmapped> {
-    vec![
+    #[allow(unused_mut)]
+    let mut items = vec![
         Unmapped {
             area: "help",
             why: "the argument parser's own subcommand. It answers about the parser, not about \
                   any document, and is not a capability of the engine.",
-        },
-        Unmapped {
-            area: "ocr",
-            why: "present only in builds with the `ocr` feature, and it delegates recognition to \
-                  a backend this declaration cannot speak for. Declaring it unconditionally \
-                  would describe a capability half of all builds do not have.",
         },
         Unmapped {
             area: "spreadsheet writing",
@@ -815,7 +837,14 @@ fn unmapped() -> Vec<Unmapped> {
             why: "macros are parsed and their presence reported; none is executed, and no \
                   capability offers to.",
         },
-    ]
+    ];
+    #[cfg(not(feature = "ocr"))]
+    items.push(Unmapped {
+        area: "ocr",
+        why: "present only in builds with the `ocr` feature. When compiled with `--features ocr`, \
+              `document.ocr` is declared as a first-class capability on both CLI and MCP.",
+    });
+    items
 }
 
 // ============================================================================

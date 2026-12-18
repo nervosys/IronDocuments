@@ -655,6 +655,15 @@ enum Commands {
         /// Model name for the VLM backend
         #[arg(long, default_value = "PaddleOCR-VL-1.6")]
         model: String,
+        /// Page range or list (e.g., "1-5" or "1,3,5")
+        #[arg(short, long)]
+        pages: Option<String>,
+        /// OCR selected/all pages with an image even if not flagged as scanned
+        #[arg(long)]
+        force: bool,
+        /// Output format: text, json, or markdown
+        #[arg(short, long, default_value = "text")]
+        format: String,
     },
     /// Produce reading-order structured layout (blocks with type/level/bbox)
     Layout {
@@ -1274,7 +1283,19 @@ fn run_cli() {
                 server,
                 vlm,
                 model,
-            } => cmd_ocr(&file, &lang, server.as_deref(), vlm.as_deref(), &model),
+                pages,
+                force,
+                format,
+            } => cmd_ocr(
+                &file,
+                &lang,
+                server.as_deref(),
+                vlm.as_deref(),
+                &model,
+                pages.as_deref(),
+                force,
+                &format,
+            ),
             Commands::Annotations {
                 file,
                 pages,
@@ -1406,6 +1427,7 @@ fn run_cli() {
                 let config = irondocuments::mcp::ServerConfig {
                     limits,
                     injection_policy,
+                    ocr: irondocuments::mcp::OcrServerConfig::from_env(),
                 };
                 irondocuments::mcp::serve_observed_with_config(config, &mut usage::mcp_call)
                     .map_err(PdfError::from)
@@ -1797,7 +1819,7 @@ fn cmd_formula(file: &str, pages: Option<&str>, format: &str) -> Result<(), PdfE
 fn cmd_scanned(file: &str, format: &str) -> Result<(), PdfError> {
     let document = load_document(file)?;
     let doc = document.require_pdf("scanned-page detection")?;
-    let data = document.data();
+    let data = document.original_pdf().unwrap_or(document.data());
     let report = irondocuments::ocr::detect_scanned(data, doc)?;
     let scanned: Vec<_> = report.iter().filter(|p| p.likely_scanned).collect();
 
@@ -1832,30 +1854,65 @@ fn cmd_scanned(file: &str, format: &str) -> Result<(), PdfError> {
 }
 
 #[cfg(all(feature = "cli", feature = "ocr"))]
+#[allow(clippy::too_many_arguments)]
 fn cmd_ocr(
     file: &str,
     lang: &str,
     server: Option<&str>,
     vlm: Option<&str>,
     model: &str,
+    pages: Option<&str>,
+    force: bool,
+    format: &str,
 ) -> Result<(), PdfError> {
     let document = load_document(file)?;
     let doc = document.require_pdf("OCR")?;
-    let data = document.data();
-    let results = match (vlm, server) {
-        (Some(url), _) => irondocuments::ocr::recognize_scanned_vlm(data, doc, url, model)?,
-        (None, Some(url)) => irondocuments::ocr::recognize_scanned_http(data, doc, url)?,
-        (None, None) => irondocuments::ocr::recognize_scanned(data, doc, lang)?,
+    let data = document.original_pdf().unwrap_or(document.data());
+    let page_list = match pages {
+        Some(spec) => Some(
+            irondocuments::ocr::parse_page_list(spec, doc.pages.len())
+                .map_err(PdfError::ExportError)?,
+        ),
+        None => None,
     };
-    if results.is_empty() {
-        eprintln!("No likely-scanned pages to OCR.");
-        return Ok(());
+    let opts = irondocuments::ocr::OcrOptions {
+        pages: page_list,
+        force,
+    };
+    let api_key = std::env::var("IRONDOC_OCR_API_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let results = match (vlm, server) {
+        (Some(url), _) => irondocuments::ocr::recognize_scanned_vlm_with_options(
+            data, doc, url, model, api_key, &opts,
+        )?,
+        (None, Some(url)) => {
+            irondocuments::ocr::recognize_scanned_http_with_options(data, doc, url, &opts)?
+        }
+        (None, None) => irondocuments::ocr::recognize_scanned_with_options(data, doc, lang, &opts)?,
+    };
+    match format {
+        "json" => {
+            let json = serde_json::to_string_pretty(&results)
+                .map_err(|e| PdfError::ExportError(e.to_string()))?;
+            println!("{}", json);
+        }
+        "markdown" | "md" => {
+            println!("{}", irondocuments::ocr::results_to_markdown(&results));
+        }
+        _ => {
+            if results.is_empty() {
+                eprintln!("No likely-scanned pages to OCR.");
+                return Ok(());
+            }
+            for r in &results {
+                println!("===== page {} =====", r.page_number);
+                println!("{}", r.text.trim());
+            }
+            eprintln!("OCR'd {} page(s)", results.len());
+        }
     }
-    for r in &results {
-        println!("===== page {} =====", r.page_number);
-        println!("{}", r.text.trim());
-    }
-    eprintln!("OCR'd {} page(s)", results.len());
     Ok(())
 }
 

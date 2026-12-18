@@ -5291,6 +5291,14 @@ pub struct ImageBlob {
     /// CCITT fax parameters, if the image uses CCITTFaxDecode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ccitt: Option<CcittParams>,
+    /// True when the image's `/Decode` array starts with `1` (inverted polarity
+    /// for grayscale or bilevel images).
+    #[serde(default)]
+    pub invert_decode: bool,
+    /// Decoded `/JBIG2Globals` segment bytes, if the image uses `JBIG2Decode`
+    /// with a shared globals stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jbig2_globals: Option<Vec<u8>>,
 }
 
 /// CCITTFaxDecode parameters from the image's `/DecodeParms`.
@@ -5304,6 +5312,9 @@ pub struct CcittParams {
     pub rows: u32,
     /// `/BlackIs1`: if true, 1 bits are black (inverts the default).
     pub black_is_1: bool,
+    /// `/EncodedByteAlign`: if true, each scanline starts on a byte boundary.
+    #[serde(default)]
+    pub byte_align: bool,
 }
 
 impl Palette {
@@ -5368,42 +5379,96 @@ pub fn extract_image_blobs(data: &[u8]) -> Result<Vec<ImageBlob>, PdfError> {
     }
     let mut out = Vec::new();
     for (idx, pd) in page_dicts.iter().enumerate() {
-        let xobjects = doc
-            .get(pd, "Resources")
-            .and_then(|o| o.as_dict().cloned())
-            .and_then(|r| doc.get(&r, "XObject"))
-            .and_then(|o| o.as_dict().cloned())
-            .unwrap_or_default();
-        for xref in xobjects.values() {
-            let obj = doc.resolve(xref);
-            if let Object::Stream(d, raw) = &obj {
-                if doc
-                    .get(d, "Subtype")
-                    .and_then(|o| o.as_name().map(String::from))
-                    .as_deref()
-                    != Some("Image")
-                {
-                    continue;
-                }
-                let bytes = decode_stream_in(&doc, d, raw).unwrap_or_default();
+        if let Some(resources) = doc.get(pd, "Resources").and_then(|o| o.as_dict().cloned()) {
+            let mut visited_forms = std::collections::HashSet::new();
+            collect_image_blobs(&doc, &resources, idx + 1, 0, &mut visited_forms, &mut out);
+        }
+    }
+    Ok(out)
+}
+
+fn collect_image_blobs(
+    doc: &Document,
+    resources: &Dict,
+    page_number: usize,
+    depth: usize,
+    visited_forms: &mut std::collections::HashSet<u32>,
+    out: &mut Vec<ImageBlob>,
+) {
+    let Some(xobjects) = doc
+        .get(resources, "XObject")
+        .and_then(|o| o.as_dict().cloned())
+    else {
+        return;
+    };
+    for xref in xobjects.values() {
+        let obj = doc.resolve(xref);
+        let Object::Stream(d, raw) = &obj else {
+            continue;
+        };
+        let subtype = doc
+            .get(d, "Subtype")
+            .and_then(|o| o.as_name().map(String::from));
+        match subtype.as_deref() {
+            Some("Image") => {
+                let bytes = decode_stream_in(doc, d, raw).unwrap_or_default();
+                let invert_decode = matches!(
+                    doc.get(d, "Decode"),
+                    Some(Object::Array(a))
+                        if a.first().and_then(|o| doc.resolve(o).as_f64()) == Some(1.0)
+                );
                 out.push(ImageBlob {
-                    page_number: idx + 1,
+                    page_number,
                     width: doc.get(d, "Width").and_then(|o| o.as_int()).unwrap_or(0) as u32,
                     height: doc.get(d, "Height").and_then(|o| o.as_int()).unwrap_or(0) as u32,
                     bits_per_component: doc
                         .get(d, "BitsPerComponent")
                         .and_then(|o| o.as_int())
                         .unwrap_or(8) as u8,
-                    color_space: color_space_name(&doc, d),
+                    color_space: color_space_name(doc, d),
                     filter: filter_names(d),
                     bytes,
-                    palette: extract_palette(&doc, d),
-                    ccitt: extract_ccitt(&doc, d),
+                    palette: extract_palette(doc, d),
+                    ccitt: extract_ccitt(doc, d),
+                    invert_decode,
+                    jbig2_globals: extract_jbig2_globals(doc, d),
                 });
             }
+            Some("Form") if depth < MAX_FORM_DEPTH => {
+                let cycle_key = match xref {
+                    Object::Ref(num, _) => Some(*num),
+                    _ => None,
+                };
+                if let Some(num) = cycle_key
+                    && !visited_forms.insert(num)
+                {
+                    continue;
+                }
+                if let Some(inner_res) = doc.get(d, "Resources").and_then(|o| o.as_dict().cloned())
+                {
+                    collect_image_blobs(
+                        doc,
+                        &inner_res,
+                        page_number,
+                        depth + 1,
+                        visited_forms,
+                        out,
+                    );
+                }
+            }
+            _ => {}
         }
     }
-    Ok(out)
+}
+
+fn extract_jbig2_globals(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
+    if !filter_names(d).contains("JBIG2Decode") {
+        return None;
+    }
+    decode_parms(doc, d).and_then(|p| match doc.get(&p, "JBIG2Globals") {
+        Some(Object::Stream(gd, graw)) => decode_stream_in(doc, &gd, &graw).ok(),
+        _ => None,
+    })
 }
 
 /// An image placed on a page, decoded for a renderer. `data` is base64: either
@@ -5937,20 +6002,10 @@ pub fn extract_page_images(data: &[u8], page_number: usize) -> Result<Vec<PageIm
         Some(p) => p,
         None => return Ok(Vec::new()),
     };
-    let xobjects = doc
-        .get(pd, "Resources")
-        .and_then(|o| o.as_dict().cloned())
-        .and_then(|r| doc.get(&r, "XObject"))
-        .and_then(|o| o.as_dict().cloned())
-        .unwrap_or_default();
     let content = extract_page_content(&doc, pd, page_number);
     let mut out = Vec::new();
-    for (name, bbox) in content.placed {
-        let entry = match xobjects.get(&name) {
-            Some(o) => o,
-            None => continue,
-        };
-        let xobj = doc.resolve(entry);
+    for (name, bbox, entry) in content.placed {
+        let xobj = doc.resolve(&entry);
         if let Object::Stream(d, raw) = &xobj
             && doc
                 .get(d, "Subtype")
@@ -5961,7 +6016,7 @@ pub fn extract_page_images(data: &[u8], page_number: usize) -> Result<Vec<PageIm
         {
             // The same key the display list gives this op (see `image_key_in`),
             // so the texture a renderer builds can be found by the op's name.
-            let key = image_key(entry, &name);
+            let key = image_key(&entry, &name);
             out.push(PageImage {
                 name,
                 key,
@@ -5991,16 +6046,6 @@ pub fn extract_page_images(data: &[u8], page_number: usize) -> Result<Vec<PageIm
 /// read straight from it.
 fn defax(doc: &Document, d: &Dict, data: &[u8], height: usize) -> Option<Vec<u8>> {
     let params = extract_ccitt(doc, d)?;
-    let byte_align = match doc.get(d, "DecodeParms").or_else(|| doc.get(d, "DP")) {
-        Some(Object::Dict(p)) => {
-            matches!(doc.get(&p, "EncodedByteAlign"), Some(Object::Bool(true)))
-        }
-        Some(Object::Array(a)) => a.iter().any(|o| match doc.resolve(o) {
-            Object::Dict(p) => matches!(doc.get(&p, "EncodedByteAlign"), Some(Object::Bool(true))),
-            _ => false,
-        }),
-        _ => false,
-    };
     crate::image::ccitt::decode(
         data,
         &crate::image::ccitt::Params {
@@ -6011,7 +6056,7 @@ fn defax(doc: &Document, d: &Dict, data: &[u8], height: usize) -> Option<Vec<u8>
             } else {
                 params.rows as usize
             },
-            byte_align,
+            byte_align: params.byte_align,
         },
     )
 }
@@ -6306,6 +6351,7 @@ fn extract_ccitt(doc: &Document, d: &Dict) -> Option<CcittParams> {
             .map(|n| n as u32)
             .unwrap_or(height),
         black_is_1: matches!(g("BlackIs1"), Some(Object::Bool(true))),
+        byte_align: matches!(g("EncodedByteAlign"), Some(Object::Bool(true))),
     })
 }
 
@@ -7674,8 +7720,8 @@ struct PageContent {
     text: Vec<TextBlock>,
     h_lines: Vec<Seg>,
     v_lines: Vec<Seg>,
-    /// XObject placements: (resource name, device-space bbox [l,b,r,t]).
-    placed: Vec<(String, [f64; 4])>,
+    /// XObject placements: (resource name, device-space bbox [l,b,r,t], XObject entry).
+    placed: Vec<(String, [f64; 4], Object)>,
 }
 
 /// An image XObject placed on a page, with its on-page bounding box.
@@ -7795,7 +7841,7 @@ fn read_content(
     let mut blocks = Vec::new();
     let mut h_lines: Vec<Seg> = Vec::new();
     let mut v_lines: Vec<Seg> = Vec::new();
-    let mut placed: Vec<(String, [f64; 4])> = Vec::new();
+    let mut placed: Vec<(String, [f64; 4], Object)> = Vec::new();
 
     // Graphics + text state.
     // The font travels with the transform: `Tf` inside `q`/`Q` lasts only
@@ -7930,7 +7976,12 @@ fn read_content(
                             let right = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
                             let bottom = ys.iter().cloned().fold(f64::INFINITY, f64::min);
                             let top = ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                            placed.push((n.clone(), [left, bottom, right, top]));
+                            if let Some(entry) = doc
+                                .get(resources, "XObject")
+                                .and_then(|o| o.as_dict().and_then(|x| x.get(n)).cloned())
+                            {
+                                placed.push((n.clone(), [left, bottom, right, top], entry));
+                            }
                         }
                     }
                     "BT" => {
@@ -8180,19 +8231,9 @@ pub fn extract_placed_images(data: &[u8]) -> Result<Vec<PlacedImage>, PdfError> 
     }
     let mut out = Vec::new();
     for (idx, pd) in page_dicts.iter().enumerate() {
-        // Map XObject resource name -> image dict (Image subtype only).
-        let xobjects = doc
-            .get(pd, "Resources")
-            .and_then(|o| o.as_dict().cloned())
-            .and_then(|r| doc.get(&r, "XObject"))
-            .and_then(|o| o.as_dict().cloned())
-            .unwrap_or_default();
         let content = extract_page_content(&doc, pd, idx + 1);
-        for (name, bbox) in content.placed {
-            let xobj = match xobjects.get(&name) {
-                Some(o) => doc.resolve(o),
-                None => continue,
-            };
+        for (name, bbox, entry) in content.placed {
+            let xobj = doc.resolve(&entry);
             let d = match &xobj {
                 Object::Stream(d, _) => d,
                 _ => continue,

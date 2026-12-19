@@ -47,6 +47,11 @@ pub struct Tab {
     /// The prose section selected in the desktop outline.
     pub prose_section: u32,
     pub empty_note_section: Option<u32>,
+    /// Vertical scroll offset on the active document page (in screen pixels),
+    /// clamped by the frame when the page is taller than the viewport.
+    pub page_scroll: std::cell::Cell<f32>,
+    /// Maximum vertical scroll offset observed on the last rendered page frame.
+    pub page_max_scroll: std::cell::Cell<f32>,
     /// The first outline row shown for this document.
     pub outline_scroll: usize,
     /// The caption of a compiled preview tab.
@@ -79,6 +84,8 @@ impl Tab {
             selected: None,
             prose_section: 0,
             empty_note_section: None,
+            page_scroll: std::cell::Cell::new(0.0),
+            page_max_scroll: std::cell::Cell::new(0.0),
             outline_scroll: 0,
             preview_title: None,
             worksheet: 0,

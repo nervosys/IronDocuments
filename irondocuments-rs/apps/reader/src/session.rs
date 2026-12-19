@@ -182,8 +182,10 @@ pub struct Session {
     /// only what came after it.
     saved_mark: Option<OpId>,
     page: usize,
-    /// Scale applied when rendering pages, as a multiple of natural size.
+    /// Scale applied when rendering pages, as a multiple of the active fit mode.
     zoom: f32,
+    /// Base fit policy (`FitWidth` by default; `FitPage` fits the whole page).
+    zoom_mode: crate::canvas::ZoomMode,
     dirty: bool,
     /// True once the user has chosen this native ADF file as the save target:
     /// an ADF file opened from a path, or a successful save. Autosave writes
@@ -310,6 +312,7 @@ impl Session {
             saved_mark,
             page: 1,
             zoom: 1.0,
+            zoom_mode: crate::canvas::ZoomMode::FitWidth,
             dirty: false,
             autosave_target: false,
             textures: Mutex::new(HashMap::new()),
@@ -459,6 +462,10 @@ impl Session {
 
     pub fn zoom(&self) -> f32 {
         self.zoom
+    }
+
+    pub fn zoom_mode(&self) -> crate::canvas::ZoomMode {
+        self.zoom_mode
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -831,6 +838,11 @@ impl Session {
     /// Set zoom, bounded so the canvas cannot be asked for an absurd surface.
     pub fn set_zoom(&mut self, zoom: f32) {
         self.zoom = zoom.clamp(0.1, 8.0);
+    }
+
+    /// Set the viewport fit mode (`FitWidth` or `FitPage`).
+    pub fn set_zoom_mode(&mut self, mode: crate::canvas::ZoomMode) {
+        self.zoom_mode = mode;
     }
 
     // ------------------------------------------------------------------

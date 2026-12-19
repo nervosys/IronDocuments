@@ -663,6 +663,13 @@ pub const CHROME_COMMANDS: &[ChromeCommand] = &[
         binding: Binding::GuiOnly("viewport zoom; no document state"),
     },
     ChromeCommand {
+        id: "fit_width",
+        menu: "View",
+        label: "Fit width",
+        shortcut: "",
+        binding: Binding::GuiOnly("viewport zoom; no document state"),
+    },
+    ChromeCommand {
         id: "fit_page",
         menu: "View",
         label: "Fit page",

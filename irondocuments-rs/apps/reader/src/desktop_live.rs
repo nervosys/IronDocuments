@@ -19,6 +19,7 @@ pub(super) struct LivePage {
     pub area: Rect,
     number: usize,
     pub zoom: f32,
+    pub zoom_mode: canvas::ZoomMode,
     pub list: DisplayList,
     pub textures: Arc<Vec<canvas::Texture>>,
     pub fonts: Arc<FontSet>,
@@ -371,6 +372,7 @@ impl App {
             area,
             number: session.page(),
             zoom: session.zoom(),
+            zoom_mode: session.zoom_mode(),
             list,
             textures,
             fonts: session.shared_fonts(),
@@ -392,12 +394,11 @@ impl App {
         list: std::borrow::Cow<'_, DisplayList>,
         textures: Arc<Vec<canvas::Texture>>,
     ) {
-        if let Some(page) = self
-            .live_page
-            .borrow_mut()
-            .as_mut()
-            .filter(|page| page.number == session.page() && page.zoom == session.zoom())
-        {
+        if let Some(page) = self.live_page.borrow_mut().as_mut().filter(|page| {
+            page.number == session.page()
+                && page.zoom == session.zoom()
+                && page.zoom_mode == session.zoom_mode()
+        }) {
             page.area = area;
             page.textures = textures;
             return;
@@ -425,7 +426,8 @@ impl App {
         {
             page.preview = Some((draft.inline_text().to_owned(), page.preview_edit(draft)));
         }
-        let transform = Self::document_transform(&page.list, page.area, page.zoom, frame);
+        let transform =
+            self.document_transform(&page.list, page.area, page.zoom, page.zoom_mode, frame);
         let dirty = self
             .draft
             .as_ref()
@@ -505,12 +507,13 @@ impl App {
                 false,
             );
         }
-        self.buttons.borrow_mut().extend(
-            self.inline_rows
-                .borrow()
-                .iter()
-                .map(|row| (row.area, Msg::EditInline(row.target))),
-        );
+        self.buttons
+            .borrow_mut()
+            .extend(self.inline_rows.borrow().iter().filter_map(|row| {
+                row.area
+                    .intersection(&page.area)
+                    .map(|visible| (visible, Msg::EditInline(row.target)))
+            }));
         self.draw_page_marks(
             &page.list,
             transform,
@@ -526,6 +529,7 @@ impl App {
             frame,
             dirty.zip(preview).is_some(),
         );
+        self.draw_page_scrollbar(page.area, frame);
         self.inline_rows_page.set(page.number);
         true
     }
@@ -568,9 +572,6 @@ impl App {
             for line in &region.lines {
                 let upper = transform.point(line.bounds[0], line.bounds[3]);
                 let lower = transform.point(line.bounds[2], line.bounds[1]);
-                if lower.y < area.y || upper.y > area.bottom() {
-                    continue;
-                }
                 let mut points = vec![(upper.x, line.offset)];
                 for run in &line.runs {
                     let Some(RenderOp::Text {
@@ -615,14 +616,12 @@ impl App {
                     (right - left + 4.0).max(4.0),
                     lower.y - upper.y,
                 );
-                if let Some(area) = row.intersection(&area) {
-                    rows.push(InlineRow {
-                        target,
-                        area,
-                        points,
-                        buffered,
-                    });
-                }
+                rows.push(InlineRow {
+                    target,
+                    area: row,
+                    points,
+                    buffered,
+                });
             }
         }
     }
@@ -696,16 +695,16 @@ impl App {
             .and_then(|index| rows.get(index))
         else {
             drop(rows);
-            // At page-fit zoom the last visible row is also the page boundary.
-            let can_turn =
-                |page, count, zoom| zoom <= 1.0 && if down { page < count } else { page > 1 };
+            // `inline_rows` holds every line on the current page, so stepping
+            // past its first or last entry is the true page boundary.
+            let can_turn = |page, count| if down { page < count } else { page > 1 };
             let turn = if let Some(session) = self.session() {
-                can_turn(session.page(), session.page_count(), session.zoom())
+                can_turn(session.page(), session.page_count())
             } else {
                 self.live_page
                     .borrow()
                     .as_ref()
-                    .is_some_and(|page| can_turn(page.number, page.count, page.zoom))
+                    .is_some_and(|page| can_turn(page.number, page.count))
             };
             if turn {
                 self.leave_inline(Some(Box::new(Msg::MoveInlinePage(down, column))));
@@ -714,6 +713,7 @@ impl App {
             return vertical;
         };
         let destination = next.target;
+        let next_area = next.area;
         let caret = match column {
             Some(column) => caret_on_row(&rows, next, column),
             None => next.edge_caret(!down),
@@ -722,6 +722,7 @@ impl App {
             return true;
         };
         drop(rows);
+        self.scroll_rect_into_view(next_area);
         if destination == target {
             if let Some(draft) = &mut self.draft {
                 draft.move_inline_caret(caret);
@@ -747,11 +748,9 @@ impl App {
             session.previous_page()
         };
         if moved {
-            self.inline_page_move = Some(InlinePageMove {
-                page: session.page(),
-                column,
-                down,
-            });
+            let page = session.page();
+            self.reset_page_scroll(if down { 0.0 } else { f32::MAX });
+            self.inline_page_move = Some(InlinePageMove { page, column, down });
             self.inline_rows_page.set(0);
         }
     }

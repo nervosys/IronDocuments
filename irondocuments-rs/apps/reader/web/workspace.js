@@ -187,6 +187,8 @@ export class WorkspaceManager {
       format: "",
       kind: "empty",
       zoom: 1,
+      zoomMode: "fit_width",
+      scrollY: 0,
       viewMode: "page",
       recoveryId: this.newRecoveryId(),
       restoredRecoveryId: null,

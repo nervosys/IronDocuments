@@ -531,7 +531,7 @@ Try without formatting preservation:
 
 ```bash
 idoc --version
-# irondoc 2.0.0
+# irondoc 2.1.0
 ```
 
 ## License

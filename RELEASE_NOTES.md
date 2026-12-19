@@ -1,45 +1,41 @@
-# IronDocuments v2.0.0 Release Notes
+# IronDocuments v2.1.0 Release Notes
 
-**Release Date:** December 16, 2026
+**Release Date:** December 18, 2026
 **License:** AGPL-3.0-or-later / Commercial (see [LICENSE](LICENSE))
 
-IronDocuments 2.0.0 is a major release of the multi-format Rust document engine (`irondocuments` / `irondoc`), desktop/browser/mobile readers, MCP server, and TypeScript package.
+IronDocuments 2.1.0 completes the pure-Rust PDF rendering engine, hardens prompt-injection and resource-limit defenses across all 17 formats, unifies pure-Rust OCR codecs with CLI/MCP wiring, completes OOXML figure/table/caption writers, and polishes the Desktop Reader, Browser Studio, WASM Playground, and documentation site for humans and agents.
 
 ## Installation
 
 ```bash
-npm install irondocuments@2.0.0
-cargo install irondocuments --version 2.0.0 --locked
+npm install irondocuments@2.1.0
+cargo install irondocuments --version 2.1.0 --locked
 ```
+
+Prebuilt `irondoc` / `idoc` CLI archives (Linux, Windows, macOS Intel & Apple Silicon), engine and reader WebAssembly bundles, the single-file `irondocuments.ts`, and the npm tarball are published on the GitHub Release with `SHA256SUMS.txt`.
 
 ## Highlights
 
-### Multi-Device Merge & Anchored Comment Threads (ADF 1.21)
-- Merge two copies of the same document via `irondoc merge`, MCP `merge_documents`, or the Rust library, surfacing structured conflicts with actor attribution while never mutating inputs.
-- Per-device replica identities let edits from separate devices merge cleanly (`IRONDOC_STATE_DIR` / `IRONDOC_REPLICA` overrides available).
-- Attach comment threads with replies, `@mentions`, citations, and proposal links to blocks, child nodes, cell ranges, PDF regions, or documents without invalidating content revisions.
+### Complete Pure-Rust PDF Render Engine
+- **Alpha soft masks & `/TR` transfer functions** across transparency groups (`SoftMaskKind::Alpha`), plus exact polyline clipping for **soft-masked strokes** without double-stroking shared seams.
+- **Text as a clipping path (`Tr` 4–7)** extracting embedded Type 1, TrueType, CFF, Type 0 CID, Type 3, and standard-14 glyph outlines into device-space `RenderOp::Clip` polygons.
+- **ISO 32000-1 §12.5.5 annotation normal appearance streams (`/AP /N`)**, covering direct Form streams and `/AS`/`/V` checkbox/widget state subdictionaries, `/AcroForm /DR` default resources, stamp/widget texture extraction, and translucent softening for opaque `/BM /Multiply` highlights.
 
-### Item-Level List & Table Editing (ADF 1.22, 1.23)
-- Direct transaction commands for nested content: `edit_table_cell`, `insert_table_row`, `delete_table_row`, `edit_list_item`, `insert_list_item`, `delete_list_item`, `edit_nested_block`, `edit_inline_run`, `set_block_style`, and `set_table_attributes`.
-- Lazy promotion gives list items, table rows, and table cells stable `NodeId`s so concurrent edits to different items or cells merge cleanly and citations survive row/item inserts above them.
+### Prompt-Injection Defense & Untrusted Input Bounds
+- **Configurable `InjectionPolicy`** (`allow`, `warn`, `strip`, `block`, host-enforced floor via `enforce_at_least`) and **`ResourceLimits`** (`default` / `strict` presets, host ceiling via `clamp_to`) enforced across library, CLI, MCP, ZIP inflation, OLE2 streams, PDF page trees, and typesetter pagination.
+- **White-on-white & same-colour-on-fill detection** extended across `.odt`, `.odp`, `.rtf`, `.doc`, and footnotes with 100% recall on hidden payloads and 0% false positives across 38 clean real-producer fixtures.
 
-### Live Sync Relay & Agent Governance
-- `irondoc serve <FILE>` runs a local-network sync relay with optional `--token` authentication, lineage verification, and ephemeral in-memory presence/cancel signals.
-- Selective hunk acceptance for multi-command agent proposals, stale proposal re-preview (`repreview_stale_proposal`), transaction rationales, workspace roles (`irondoc policy`), visibility policies (`visible` / `hidden` / `forensic`), static macro/link inspection (`irondoc macros`, `irondoc links`), versioned plugin automation (`irondoc automate`), and per-call `ResourceLimits`.
+### Document Understanding, Writers & Pure-Rust OCR
+- **Borderless & semi-bordered PDF table reconstruction** with exact text-matrix advancement, `TJ` column-gap splitting, and hardened vertical-rule coverage.
+- **Caption linking & OOXML writers**: DOCX figures, blockquotes, and linked captions; PPTX tables and captions; ODF caption linking; table caption typesetting; and Stage 4d independent round-trip validation.
+- **Pure-Rust OCR unification & MCP `ocr` tool**: dropped redundant `image` and `fax` dependencies (`ocr` feature pulls lightweight `ureq` only), unified `decode_blob` on built-in JPEG, JPEG 2000, CCITT G3/G4, JBIG2 (+ `/JBIG2Globals`), CMYK, and `/Decode [1 0]` decoders with a 64 MP cap and pure-Rust grayscale PNG encoder, resolved Form XObject scans, and added CLI `irondoc ocr` plus host-pinned SSRF-guarded MCP `ocr`.
 
-### Export, Templates, Spreadsheets & Workspace
-- Pure-Rust export to **PDF 1.7**, **ODT**, and **ODP** with pre-flight export loss previews (`preview_export`).
-- Seven built-in agentic templates (`irondoc templates` / `irondoc new --template`).
-- Structural spreadsheet editing (`structural_edit`), incremental formula recalculation, and 1904 date system support.
-- Unified multi-tab browser workspace (`Ctrl/Cmd+K` command palette, `Ctrl/Cmd+P` print preview, edit timeline, WCAG AAA high-contrast themes, Readable view, Read Aloud) and non-blocking Android opening/rendering.
-
-### Breaking Changes
-- Public Rust enums (`adf::oplog::Change`, `command::Command`) and structs (`command::Transaction`, `command::ChangeSet`, `history::Entry`, `history::Item`, `proposal::Acceptance`, `sheet::Workbook`, `adf::oplog::CompactionRecord`) gained variants/fields.
-- `sheet::Sheet::cells` is now `CellStore` instead of `Vec<Cell>`.
-- Documents using comments, list-item edits, or table-cell edits are stamped ADF 1.21, 1.22, or 1.23 respectively (earlier builds refuse unknown tags).
-- Device-scoped actors replace fixed actors 1 and 2; merges with reused operation IDs are refused.
+### Human & Agent UI Studio Polish
+- **Desktop Reader**: unified brand emblem, search-loupe command bar, keycap shortcut pills & `Agent` badges in Command Palette, promoted child-node editing/commenting by `NodeId`, and card-based Agent panel with one-click proposal review.
+- **Browser Studio**: hairline toolbar dividers, inline SVG icons, `Ctrl+K` hint, Welcome Hero capability strip, Command Palette JSON capability copy, and live `Agent API` readiness pill — verified WCAG AAA (`>= 7:1`) and 0px mobile overflow.
+- **WASM Playground & Website**: dark/light adaptive 17-format WASM inspector (`irondocuments-rs/demo.html`), unified SVG brand mark, and `crates.io` links.
 
 ### Privacy & Telemetry
 - Opt-out usage telemetry is enabled by default for the CLI, MCP server, desktop reader, and Node TypeScript library (never containing document content, file names, paths, or error text). Disable with `IRONDOCUMENTS_NO_TELEMETRY=1`, `IRONDOCUMENTS_OFFLINE=1`, `DO_NOT_TRACK=1`, or `CI=1`.
 
-For the complete itemized changelog (including v1.x history), see [CHANGELOG.md](CHANGELOG.md#200---2026-12-16).
+For the complete itemized changelog, see [CHANGELOG.md](CHANGELOG.md#210---2026-12-18).

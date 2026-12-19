@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-18
+
 ### Render engine completeness
 
 - **Alpha soft masks & transfer functions** (`src/engine.rs`): implemented
@@ -46,13 +48,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and slide/page fills with 100% recall on hidden payloads and 0% false
   positives across 38 clean real-producer fixtures.
 
-### Document understanding & pure-Rust OCR
+### Document understanding, writers & pure-Rust OCR
 
 - **Borderless & semi-bordered PDF table reconstruction** (`src/engine.rs`,
   `src/tables.rs`) with exact text-matrix advancement, `TJ` column-gap splitting,
   and hardened vertical-rule coverage.
-- **Figure and caption linking** across PDF (`src/figures.rs`), Word (`.docx`),
-  and OpenDocument (`.odt`/`.odp`), plus caption typesetting.
+- **Figure and caption linking & OOXML writers** across PDF (`src/figures.rs`),
+  Word (`.docx`), PowerPoint (`.pptx`), and OpenDocument (`.odt`/`.odp`): linked
+  DOCX/ODF captions, typeset table captions, DOCX figures and blockquotes, PPTX
+  tables and captions, and a Stage 4d independent round-trip validation suite.
 - **Pure-Rust OCR codec unification & MCP wiring** (`Cargo.toml`, `src/ocr.rs`,
   `src/engine.rs`, `src/main.rs`, `src/mcp.rs`, `src/ontology.rs`): dropped the
   redundant `image` and `fax` optional crates from `--features ocr` (`ureq`
@@ -65,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Human & Agent UI studio polish
 
+- **Promoted child-node editing (`apps/reader/`)**: select, edit, delete, and
+  comment on promoted list items, table rows, and table cells by `NodeId`.
 - **Desktop Reader (`apps/reader/src/`)**: added accent brand emblem matching
   the browser studio, search-loupe command bar pill, accent-guided command
   palette with keycap shortcut pills and `Agent` action badges, refined active
@@ -75,15 +81,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   welcome hero capability strip, command palette keyboard legend and one-click
   JSON capability copy, and live `Agent API` readiness pill in the footer while
   preserving exact WCAG AAA contrast and keyboard contracts.
-- **WASM Playground & Showcase**: modernized `irondocuments-rs/demo.html` into
+- **WASM Playground & Website**: modernized `irondocuments-rs/demo.html` into
   a dark/light adaptive 17-format WASM inspector (Markdown, tables, chunks,
-  injection scan, scanned-page detection, timings) and updated `website/` to
-  v2.0.0.
+  injection scan, scanned-page detection, timings), unified the folded-document
+  SVG brand mark and `crates.io` link in `website/`, and updated metadata to
+  v2.1.0.
 
-### Reliability
+### Reliability, CI & Release Engineering
 
-- Isolated per-test temporary directories in `tests/adf_compat.rs` to eliminate
-  parallel file-truncation races during CI runs.
+- Hardened hosted CI workflows, deduplicated security workflows, and automated
+  reproducible multi-platform Rust CLI binaries (`irondoc`/`idoc`), engine and
+  reader WebAssembly bundles, npm tarballs, and `SHA256SUMS.txt` on `v*.*.*`
+  tags (`.github/workflows/release.yml`).
+- Added ADF backward-compatibility fixtures for minors 22 and 23 and isolated
+  per-test temporary directories in `tests/adf_compat.rs` to eliminate parallel
+  file-truncation races during CI runs.
 
 ## [2.0.0] - 2026-12-16
 

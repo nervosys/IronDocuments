@@ -1,6 +1,6 @@
 [package]
 name = "irondocuments"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 # File::try_lock (src/file_io.rs) is stable from 1.89; let chains need 1.88.
 # Clippy's incompatible_msrv finds no newer std API, and no dependency in

@@ -13,8 +13,8 @@ android {
         // 21 matches the NDK linker wrappers configured in .cargo/config.toml.
         minSdk = 21
         targetSdk = 35
-        versionCode = 1
-        versionName = "2.0.0"
+        versionCode = 2
+        versionName = "2.1.0"
     }
 
     // Cargo has already produced the .so files; Gradle only packages them.

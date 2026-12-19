@@ -2119,7 +2119,7 @@ dependencies = [
 
 [[package]]
 name = "irondoc-reader"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "arboard",
  "deweygui",
@@ -2136,7 +2136,7 @@ dependencies = [
 
 [[package]]
 name = "irondocuments"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "cfb",
  "clap",

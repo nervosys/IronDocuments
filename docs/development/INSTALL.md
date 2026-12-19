@@ -97,7 +97,7 @@ Test your installation:
 ```bash
 # 1. Check version
 irondoc --version
-# Expected: irondoc 2.0.0
+# Expected: irondoc 2.1.0
 
 # 2. Show help
 irondoc help

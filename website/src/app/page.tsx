@@ -140,7 +140,7 @@ export default function HomePage() {
               }}
             >
               <span className="pulse-dot" />
-              v2.0.0 — RUST · WASM · MCP · 17 FORMATS
+              v2.1.0 — RUST · WASM · MCP · 17 FORMATS
             </div>
             <h1
               className="font-sans text-5xl sm:text-6xl lg:text-7xl font-bold mb-6 leading-[1.1] tracking-tight"

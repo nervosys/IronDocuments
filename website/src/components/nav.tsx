@@ -33,10 +33,24 @@ export function Nav() {
           style={{ color: "var(--text)" }}
         >
           <span
-            className="flex h-8 w-8 items-center justify-center rounded-md text-sm font-black"
+            className="flex h-8 w-8 items-center justify-center rounded-md"
             style={{ background: "var(--accent)", color: "#0a0e17" }}
+            aria-hidden="true"
           >
-            A
+            <svg
+              viewBox="0 0 20 20"
+              width="17"
+              height="17"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M5 3h7l4 4v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z" />
+              <path d="M12 3v4h4" />
+              <path d="M7 11h6M7 14h4" />
+            </svg>
           </span>
           IronDocuments
         </Link>

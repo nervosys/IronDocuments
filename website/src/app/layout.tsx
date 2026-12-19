@@ -8,22 +8,26 @@ const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-int
 const jetbrainsMono = JetBrains_Mono({ subsets: ["latin"], display: "swap", variable: "--font-jetbrains-mono" });
 
 export const metadata: Metadata = {
-  title: "IronDocuments — AI-Native PDF Processing for TypeScript",
+  title: "IronDocuments — Agent-Native Multi-Format Document Engine & Studio",
   description:
-    "Streaming-first, AI-native PDF library with semantic chunking, canvas rendering, and zero runtime dependencies. Built for modern applications.",
+    "Pure-Rust & WebAssembly document engine reading 17 formats (PDF, Office, OpenDocument, EPUB, HTML, Markdown, RTF, ADF) with full rendering, prompt-injection defense, OCR, MCP server, and WCAG AAA studio UI.",
   keywords: [
+    "IronDocuments",
     "PDF",
-    "TypeScript",
+    "Rust",
+    "WebAssembly",
+    "MCP",
     "AI",
     "RAG",
-    "streaming",
-    "semantic chunking",
-    "PDF viewer",
-    "text extraction",
+    "document engine",
+    "prompt injection",
+    "OCR",
+    "ADF",
+    "TypeScript",
   ],
   openGraph: {
     title: "IronDocuments",
-    description: "AI-Native PDF Processing for TypeScript",
+    description: "Agent-Native Multi-Format Document Engine & Studio",
     type: "website",
   },
 };

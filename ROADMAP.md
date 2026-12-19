@@ -326,21 +326,10 @@ These are the owner's, not the engine's.
       un-publish what forks, clones and caches already took. Rotation at the
       collector is the only thing that closes it, and nothing in this repository
       can do it.
-- [ ] **Branch protection on `master`.** There is none, and the choice of rule
-      is the decision — requiring pull requests changes a solo maintainer's
-      workflow, while blocking force-pushes and deletions costs nothing. Both
-      are one command:
-
-      ```bash
-      # Minimal: prevent history rewrites and accidental deletion.
-      gh api -X PUT repos/nervosys/IronDocuments/branches/master/protection \
-        -F required_status_checks=null \
-        -F enforce_admins=false \
-        -F required_pull_request_reviews=null \
-        -F restrictions=null \
-        -F allow_force_pushes=false \
-        -F allow_deletions=false
-      ```
+- [x] **Branch protection on `master`.** Minimal protection enabled on
+      2026-12-18 (`allow_force_pushes=false`, `allow_deletions=false`),
+      preventing history rewrites and accidental deletion while keeping the
+      maintainer workflow unblocked.
 - [ ] **Is a FIPS-capable build a product requirement?** Assessed in
       [`docs/development/FIPS_ASSESSMENT.md`](docs/development/FIPS_ASSESSMENT.md):
       only two primitives have to move, but a validated module is a native

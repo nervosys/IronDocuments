@@ -320,6 +320,8 @@ impl App {
             "open_menu": self.open_menu,
             "mode": format!("{:?}", self.mode),
             "zoom": session.map(|session| session.zoom()),
+            "zoom_mode": session.map(|session| session.zoom_mode().as_str()),
+            "page_scroll": tab.map(|tab| tab.page_scroll.get()),
             "confirm_close": self.confirm_close.is_some(),
             "page": session.map(|session| session.page()),
             "pages": session.map(|session| session.page_count()),

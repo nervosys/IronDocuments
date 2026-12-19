@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Reader
+
+- **Fit width is the default zoom** (`apps/reader`): documents open scaled to
+  the window's width, on the desktop and in the browser. The zoom button
+  switches between *Fit width* and *Fit page*, and shows the zoom level after
+  zooming in or out, where a click returns to fit width. Agents get a
+  `fit_width` command beside `fit_page`; the desktop automation state reports
+  `zoom_mode` and `page_scroll`.
+- **Scrolling within a page**: a page taller than the window scrolls with the
+  mouse wheel and the ↑/↓ keys, with a slim scrollbar, and turns to the next or
+  previous page past its bottom or top. Inline editing scrolls the line being
+  edited into view.
+
 ## [2.1.0] - 2026-12-18
 
 ### Render engine completeness

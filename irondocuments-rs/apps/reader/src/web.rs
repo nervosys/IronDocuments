@@ -106,8 +106,22 @@ impl WebReader {
 
     /// Paint the current page and return the recording for the host to replay.
     ///
-    /// `width` and `height` are the CSS pixel size of the canvas.
+    /// `width` and `height` are the CSS pixel size of the canvas. Defaults to
+    /// fit-to-width scaling so documents open at a readable full-width zoom.
     pub fn render_page(&self, width: f32, height: f32, zoom: f32) -> String {
+        self.render_page_view(width, height, zoom, true, 0.0)
+    }
+
+    /// Paint the current page with explicit fit mode (`fit_width`) and vertical
+    /// scroll offset (`scroll_y` in CSS pixels).
+    pub fn render_page_view(
+        &self,
+        width: f32,
+        height: f32,
+        zoom: f32,
+        fit_width: bool,
+        scroll_y: f32,
+    ) -> String {
         let Some(session) = &self.session else {
             return "[]".to_string();
         };
@@ -118,7 +132,12 @@ impl WebReader {
         };
 
         let area = dewey::core::Rect::new(0.0, 0.0, width, height);
-        let transform = Transform::fit(&list, area, zoom);
+        let mode = if fit_width {
+            crate::canvas::ZoomMode::FitWidth
+        } else {
+            crate::canvas::ZoomMode::FitPage
+        };
+        let (transform, _) = Transform::for_mode(&list, area, zoom, mode, scroll_y);
         // The host decodes each glyph mask once and keeps it by key, so a
         // redraw sends keys rather than pixels. Without this every scroll and
         // zoom re-inlines the same few hundred masks.
@@ -140,6 +159,24 @@ impl WebReader {
         }
         *self.sent_images.borrow_mut() = sent;
         json
+    }
+
+    /// Maximum vertical scroll offset (in CSS pixels) for the current page at
+    /// the given viewport size, zoom multiplier, and fit mode.
+    pub fn page_max_scroll(&self, width: f32, height: f32, zoom: f32, fit_width: bool) -> f32 {
+        let Some(session) = &self.session else {
+            return 0.0;
+        };
+        let Ok(list) = session.display_list() else {
+            return 0.0;
+        };
+        let area = dewey::core::Rect::new(0.0, 0.0, width, height);
+        let mode = if fit_width {
+            crate::canvas::ZoomMode::FitWidth
+        } else {
+            crate::canvas::ZoomMode::FitPage
+        };
+        Transform::for_mode(&list, area, zoom, mode, 0.0).1
     }
 
     /// Tell the reader how many device pixels the host paints per CSS pixel.

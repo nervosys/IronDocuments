@@ -1201,6 +1201,7 @@
       <span id="position">—</span>
       <button id="next" type="button" aria-label="Next page">›</button>
       <button id="zoomOut" type="button" aria-label="Zoom out">−</button>
+      <button id="zoomFit" type="button" aria-label="Fit width (click to fit page)">Fit width</button>
       <button id="zoomIn" type="button" aria-label="Zoom in">+</button>
     </div>
     <input id="query" aria-label="Search document" placeholder="Search…" enterkeyhint="search" />
@@ -2217,7 +2218,24 @@ function render() {
 
   if (glyphTiles.size > MAX_GLYPH_TILES) glyphTiles.clear();
 
-  const recording = rdr.render_page(width, height, tab.zoom);
+  const fitWidth = (tab.zoomMode ?? "fit_width") !== "fit_page";
+  const maxScroll = typeof rdr.page_max_scroll === "function"
+    ? rdr.page_max_scroll(width, height, tab.zoom, fitWidth)
+    : 0;
+  tab.scrollY = Math.max(0, Math.min(tab.scrollY ?? 0, maxScroll));
+  const zoomFitBtn = document.getElementById("zoomFit");
+  if (zoomFitBtn) {
+    if (Math.abs(tab.zoom - 1) < 0.001) {
+      zoomFitBtn.textContent = fitWidth ? "Fit width" : "Fit page";
+      zoomFitBtn.setAttribute("aria-label", fitWidth ? "Fit width (click for fit page)" : "Fit page (click for fit width)");
+    } else {
+      zoomFitBtn.textContent = `${Math.round(tab.zoom * 100)}%`;
+      zoomFitBtn.setAttribute("aria-label", `Zoom ${Math.round(tab.zoom * 100)} percent (click to reset fit width)`);
+    }
+  }
+  const recording = typeof rdr.render_page_view === "function"
+    ? rdr.render_page_view(width, height, tab.zoom, fitWidth, tab.scrollY)
+    : rdr.render_page(width, height, tab.zoom);
   window.__lastOps = recording;
   const ops = JSON.parse(recording);
   let missingTiles = 0;
@@ -2615,6 +2633,20 @@ commandPalette = new CommandPalette({
       { label: "Previous page", group: "Navigation", disabled: !hasDoc, run: () => go(-1) },
       { label: "Zoom in", group: "Navigation", disabled: !hasDoc, run: () => document.getElementById("zoomIn").click() },
       { label: "Zoom out", group: "Navigation", disabled: !hasDoc, run: () => document.getElementById("zoomOut").click() },
+      { label: "Fit width", group: "Navigation", keywords: "zoom reset", disabled: !hasDoc, run: () => {
+        activeTab().zoomMode = "fit_width";
+        activeTab().zoom = 1;
+        activeTab().scrollY = 0;
+        render();
+        a11y?.announce("Zoom fit width.");
+      } },
+      { label: "Fit page", group: "Navigation", keywords: "zoom whole", disabled: !hasDoc, run: () => {
+        activeTab().zoomMode = "fit_page";
+        activeTab().zoom = 1;
+        activeTab().scrollY = 0;
+        render();
+        a11y?.announce("Zoom fit page.");
+      } },
       { label: "Inspect macros & external links (static)", group: "Agent", keywords: "security vba audit", disabled: !hasDoc, run: () => {
         const macros = actUser("inspect_macros");
         const links = actUser("inspect_links");
@@ -2922,6 +2954,7 @@ document.getElementById("openFile").addEventListener("click", () => {
 
 const go = (delta) => {
   act("goto_page", { page: activeReader().page() + delta });
+  activeTab().scrollY = 0;
   render();
   if (activeReader().page_count() > 0) a11y?.announce(`Page ${activeReader().page()} of ${activeReader().page_count()}.`);
 };
@@ -2937,6 +2970,42 @@ document.getElementById("zoomOut").onclick = () => {
   render();
   a11y?.announce(`Zoom ${Math.round(activeTab().zoom * 100)} percent.`);
 };
+document.getElementById("zoomFit").onclick = () => {
+  const tab = activeTab();
+  if (Math.abs(tab.zoom - 1) >= 0.001) {
+    tab.zoomMode = "fit_width";
+    tab.zoom = 1;
+  } else {
+    tab.zoomMode = (tab.zoomMode ?? "fit_width") === "fit_width" ? "fit_page" : "fit_width";
+  }
+  tab.scrollY = 0;
+  render();
+  a11y?.announce(tab.zoomMode === "fit_width" ? "Zoom fit width." : "Zoom fit page.");
+};
+canvas.addEventListener("wheel", (event) => {
+  const rdr = activeReader();
+  if (!rdr.page_count() || typeof rdr.page_max_scroll !== "function") return;
+  const tab = activeTab();
+  const { width, height } = canvas.getBoundingClientRect();
+  const fitWidth = (tab.zoomMode ?? "fit_width") !== "fit_page";
+  const maxScroll = rdr.page_max_scroll(width, height, tab.zoom, fitWidth);
+  const current = Math.max(0, Math.min(tab.scrollY ?? 0, maxScroll));
+  const delta = event.deltaY;
+  if (delta === 0) return;
+  event.preventDefault();
+  if (delta > 0 && (maxScroll <= 0.5 || current >= maxScroll - 0.5)) {
+    if (rdr.page() < rdr.page_count()) go(1);
+  } else if (delta < 0 && (maxScroll <= 0.5 || current <= 0.5)) {
+    if (rdr.page() > 1) {
+      act("goto_page", { page: rdr.page() - 1 });
+      tab.scrollY = Number.MAX_SAFE_INTEGER;
+      render();
+    }
+  } else {
+    tab.scrollY = Math.max(0, Math.min(current + delta, maxScroll));
+    render();
+  }
+}, { passive: false });
 
 const searchInput = document.getElementById("query");
 function searchDocument() {

@@ -277,6 +277,8 @@ struct App {
     /// The window's size as last drawn. The ribbon's collapse rule reads it,
     /// because an update arrives without a frame.
     last_area: Cell<Rect>,
+    /// The document page viewport rectangle as last drawn, for auto-scrolling.
+    last_page_area: Cell<Rect>,
     /// Set once a frame has been drawn, so automation has controls to answer
     /// from. A slide show draws none, so the controls cannot say this.
     drawn: Cell<bool>,
@@ -332,7 +334,9 @@ enum Msg {
     PreviousPage,
     ZoomIn,
     ZoomOut,
+    FitWidth,
     FitPage,
+    PageScroll(f32),
     ShowPane(Pane),
     /// Typed text, appended to the search query.
     AppendQuery(String),
@@ -493,6 +497,7 @@ impl App {
             ribbon_peek: false,
             ribbon_scroll: 0.0,
             last_area: Cell::new(Rect::new(0.0, 0.0, 1400.0, 800.0)),
+            last_page_area: Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0)),
             automation: None,
             input_log: RefCell::new(std::collections::VecDeque::new()),
             injecting: Cell::new(false),
@@ -854,6 +859,7 @@ impl App {
             "show_search" => Msg::ShowPane(Pane::Search),
             "zoom_in" => Msg::ZoomIn,
             "zoom_out" => Msg::ZoomOut,
+            "fit_width" => Msg::FitWidth,
             "fit_page" => Msg::FitPage,
             "toggle_inspector" => Msg::ToggleInspector,
             "toggle_page_numbers" => Msg::TogglePageNumbers,
@@ -1646,11 +1652,23 @@ impl Model for App {
                     self.status = format!("{} is not available yet.", workspace.label());
                 }
             }
+            Msg::FitWidth => {
+                if let Some(session) = self.session_mut() {
+                    session.set_zoom_mode(canvas::ZoomMode::FitWidth);
+                    session.set_zoom(1.0);
+                    self.status = "Zoom: fit width.".into();
+                }
+                self.reset_page_scroll(0.0);
+            }
             Msg::FitPage => {
                 if let Some(session) = self.session_mut() {
+                    session.set_zoom_mode(canvas::ZoomMode::FitPage);
                     session.set_zoom(1.0);
+                    self.status = "Zoom: fit page.".into();
                 }
+                self.reset_page_scroll(0.0);
             }
+            Msg::PageScroll(delta) => self.scroll_page(delta),
             Msg::ToggleInspector => self.inspector_open = !self.inspector_open,
             Msg::SidePanel(panel) => {
                 self.side_panel = panel;
@@ -1661,6 +1679,7 @@ impl Model for App {
             Msg::NoteTitle(id, section) => self.begin_note_title(id, section),
             Msg::NoteTask(target, item, checked) => self.toggle_note_task(target, item, checked),
             Msg::GoToSlide(page) => {
+                self.reset_page_scroll(0.0);
                 let result = self.run_for_person("goto_page", &serde_json::json!({"page": page}));
                 self.status = outcome(&result, format!("Slide {page}."));
             }
@@ -1714,6 +1733,7 @@ impl Model for App {
                     let (page, count) = (session.page(), session.page_count());
                     self.status = format!("Page {page} of {count}.");
                 }
+                self.reset_page_scroll(0.0);
             }
             Msg::PreviousPage => {
                 if let Some(session) = self.session_mut() {
@@ -1721,6 +1741,7 @@ impl Model for App {
                     let (page, count) = (session.page(), session.page_count());
                     self.status = format!("Page {page} of {count}.");
                 }
+                self.reset_page_scroll(0.0);
             }
             Msg::ZoomIn => {
                 if let Some(session) = self.session_mut() {
@@ -1760,8 +1781,9 @@ impl Model for App {
                     if let Some(entry) = entry
                         && let Some(session) = tab.session_mut()
                         && let Some(page) = session.page_of_block(section, entry.block_index)
+                        && session.go_to_page(page)
                     {
-                        session.go_to_page(page);
+                        tab.page_scroll.set(0.0);
                     }
                 }
             }
@@ -2341,6 +2363,31 @@ impl App {
                 };
                 Some(Msg::ScrollGrid(step(delta_y, 3), step(delta_x, 1)))
             }
+            // The wheel over a document page scrolls vertically (and turns pages
+            // once the reader reaches the bottom or top of a page).
+            Event::Mouse(mouse)
+                if self.pane == Pane::Page
+                    && !self.presenting
+                    && self.active_cell().is_none()
+                    && self.session().is_some()
+                    && matches!(mouse.kind, dewey::event::MouseEventKind::Scroll { .. }) =>
+            {
+                let dewey::event::MouseEventKind::Scroll { delta_y, .. } = mouse.kind else {
+                    return None;
+                };
+                let content = chrome::shell(self.last_area.get(), self.inspector_open).content;
+                self.pointer
+                    .filter(|&position| content.contains(position))?;
+                if delta_y == 0.0 {
+                    return None;
+                }
+                let step = if delta_y.abs() <= 6.0 {
+                    -delta_y * 64.0
+                } else {
+                    -delta_y
+                };
+                Some(Msg::PageScroll(step))
+            }
             // Dropping files onto the window opens each in its own tab. Dewey's
             // egui backend does not convert file drops yet, so on the desktop
             // this arm is reached only from a backend that does.
@@ -2467,6 +2514,12 @@ impl App {
             KeyCode::Esc if searching => return Some(Msg::ShowPane(Pane::Page)),
             KeyCode::Right | KeyCode::PageDown => return Some(Msg::NextPage),
             KeyCode::Left | KeyCode::PageUp => return Some(Msg::PreviousPage),
+            KeyCode::Down if !searching && self.pane == Pane::Page && self.session().is_some() => {
+                return Some(Msg::PageScroll(72.0));
+            }
+            KeyCode::Up if !searching && self.pane == Pane::Page && self.session().is_some() => {
+                return Some(Msg::PageScroll(-72.0));
+            }
             _ => {}
         }
         if searching {
@@ -2567,6 +2620,8 @@ impl App {
             Msg::NextPage => "Next page",
             Msg::ZoomIn => "Zoom in",
             Msg::ZoomOut => "Zoom out",
+            Msg::FitWidth => "Fit width",
+            Msg::FitPage => "Fit page",
             Msg::Run(id) if label.is_empty() => ontology::CHROME_COMMANDS
                 .iter()
                 .find(|command| command.id == *id)
@@ -4300,21 +4355,30 @@ impl App {
         if zoom_room >= zoom_width {
             let x = right - zoom_width;
             let zoom = session.zoom();
-            let fit = if (zoom - 1.0).abs() < 0.001 {
-                "Fit page".into()
+            let mode = session.zoom_mode();
+            let (fit, fit_msg, fit_tip) = if (zoom - 1.0).abs() < 0.001 {
+                match mode {
+                    canvas::ZoomMode::FitWidth => (
+                        "Fit width".to_string(),
+                        Msg::FitPage,
+                        "Fit whole page to the viewport",
+                    ),
+                    canvas::ZoomMode::FitPage => (
+                        "Fit page".to_string(),
+                        Msg::FitWidth,
+                        "Fit page width to the viewport",
+                    ),
+                }
             } else {
-                format!("{:.0}%", zoom * 100.0)
+                (
+                    format!("{:.0}%", zoom * 100.0),
+                    Msg::FitWidth,
+                    "Reset zoom to fit page width",
+                )
             };
             for (label, id, message, tip, offset, width) in [
                 ("−", "page_zoom_out", Msg::ZoomOut, "Zoom out", 0.0, 28.0),
-                (
-                    fit.as_str(),
-                    "page_fit",
-                    Msg::FitPage,
-                    "Fit page to the viewport",
-                    30.0,
-                    68.0,
-                ),
+                (fit.as_str(), "page_fit", fit_msg, fit_tip, 30.0, 68.0),
                 ("+", "page_zoom_in", Msg::ZoomIn, "Zoom in", 100.0, 28.0),
             ] {
                 let button = Rect::new(x + offset, inner.y, width, 28.0);
@@ -4739,7 +4803,13 @@ impl App {
 
         match session.display_list_view() {
             Ok(list) => {
-                let transform = Self::document_transform(&list, area, session.zoom(), frame);
+                let transform = self.document_transform(
+                    &list,
+                    area,
+                    session.zoom(),
+                    session.zoom_mode(),
+                    frame,
+                );
                 // Registered before painting so the page is addressable by an
                 // agent even while its pixels are still being produced.
                 Self::register_page_canvas(
@@ -4779,6 +4849,7 @@ impl App {
                 if self.pane == Pane::Page && !self.presenting {
                     self.view_frames(transform, area, frame);
                 }
+                self.draw_page_scrollbar(area, frame);
             }
             // Formats with no geometry are not a failure — the crate's standing
             // rule is to say so rather than invent coordinates.
@@ -4790,27 +4861,123 @@ impl App {
         }
     }
 
+    fn reset_page_scroll(&self, scroll: f32) {
+        if let Some(tab) = self.tabs.active() {
+            tab.page_scroll.set(scroll);
+        }
+    }
+
+    fn scroll_rect_into_view(&self, rect: Rect) {
+        let page_area = self.last_page_area.get();
+        if page_area.height <= 0.0 {
+            return;
+        }
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let max = tab.page_max_scroll.get();
+        if max <= 0.5 {
+            return;
+        }
+        let current = tab.page_scroll.get().clamp(0.0, max);
+        let pad = 24.0;
+        let next = if rect.y < page_area.y {
+            current - (page_area.y - rect.y + pad)
+        } else if rect.bottom() > page_area.bottom() {
+            current + (rect.bottom() - page_area.bottom() + pad)
+        } else {
+            current
+        };
+        tab.page_scroll.set(next.clamp(0.0, max));
+    }
+
+    fn scroll_page(&mut self, delta: f32) {
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let max = tab.page_max_scroll.get();
+        let current = tab.page_scroll.get().clamp(0.0, max);
+        if delta > 0.0 && (max <= 0.5 || current >= max - 0.5) {
+            if let Some(session) = tab.session_mut()
+                && session.page() < session.page_count()
+            {
+                session.next_page();
+                let (page, count) = (session.page(), session.page_count());
+                tab.page_scroll.set(0.0);
+                self.status = format!("Page {page} of {count}.");
+            } else {
+                tab.page_scroll.set(max);
+            }
+        } else if delta < 0.0 && (max <= 0.5 || current <= 0.5) {
+            if let Some(session) = tab.session_mut()
+                && session.page() > 1
+            {
+                session.previous_page();
+                let (page, count) = (session.page(), session.page_count());
+                tab.page_scroll.set(f32::MAX);
+                self.status = format!("Page {page} of {count}.");
+            } else {
+                tab.page_scroll.set(0.0);
+            }
+        } else {
+            tab.page_scroll.set((current + delta).clamp(0.0, max));
+        }
+    }
+
     fn document_transform(
+        &self,
         list: &irondocuments::engine::DisplayList,
         area: Rect,
         zoom: f32,
+        mode: canvas::ZoomMode,
         frame: &mut Frame<'_>,
     ) -> canvas::Transform {
-        let transform = canvas::Transform::fit(list, area.inner(&Margin::uniform(6.0)), zoom);
+        self.last_page_area.set(area);
+        let inner = area.inner(&Margin::uniform(6.0));
+        let scroll = self.tabs.active().map_or(0.0, |tab| tab.page_scroll.get());
+        let (transform, max_scroll) = canvas::Transform::for_mode(list, inner, zoom, mode, scroll);
+        if let Some(tab) = self.tabs.active() {
+            tab.page_max_scroll.set(max_scroll);
+            tab.page_scroll.set(scroll.clamp(0.0, max_scroll));
+        }
         let paper = transform.page_rect(list);
-        if paper.x >= area.x
-            && paper.y >= area.y
-            && paper.right() <= area.right()
-            && paper.bottom() <= area.bottom()
-        {
-            let shadow = Rect::new(paper.x + 2.0, paper.y + 3.0, paper.width, paper.height);
-            if let Some(visible) = shadow.intersection(&area) {
-                let mut colour = Color::BLACK;
-                colour.a = 0.16;
-                frame.painter().fill_rect(visible, colour, 2.0);
-            }
+        let shadow = Rect::new(paper.x + 2.0, paper.y + 3.0, paper.width, paper.height);
+        if let Some(visible) = shadow.intersection(&area) {
+            let mut colour = Color::BLACK;
+            colour.a = 0.16;
+            frame.painter().fill_rect(visible, colour, 2.0);
         }
         transform
+    }
+
+    fn draw_page_scrollbar(&self, area: Rect, frame: &mut Frame<'_>) {
+        let Some(tab) = self.tabs.active() else {
+            return;
+        };
+        let max = tab.page_max_scroll.get();
+        if max <= 0.5 || area.height <= 32.0 {
+            return;
+        }
+        let scroll = tab.page_scroll.get().clamp(0.0, max);
+        let track_h = (area.height - 12.0).max(1.0);
+        let total = area.height + max;
+        let thumb_h = (track_h * (area.height / total)).clamp(28.0, track_h);
+        let thumb_y = area.y + 6.0 + (scroll / max) * (track_h - thumb_h);
+        let palette = self.palette();
+        let mut track_col = palette.text_muted;
+        track_col.a = 0.08;
+        frame.painter().fill_rect(
+            Rect::new(area.right() - 8.0, area.y + 6.0, 4.0, track_h),
+            track_col,
+            2.0,
+        );
+        let mut thumb_col = palette.text_muted;
+        thumb_col.a = 0.42;
+        frame.painter().fill_rect(
+            Rect::new(area.right() - 8.0, thumb_y, 4.0, thumb_h),
+            thumb_col,
+            2.0,
+        );
     }
 
     fn extract_accessible_page_text(list: &irondocuments::engine::DisplayList) -> String {
@@ -4926,12 +5093,11 @@ impl App {
             ));
         } else {
             buttons.extend(regions.map(|(rect, target)| (rect, Msg::EditInline(target))));
-            buttons.extend(
-                self.inline_rows
-                    .borrow()
-                    .iter()
-                    .map(|row| (row.area, Msg::EditInline(row.target))),
-            );
+            buttons.extend(self.inline_rows.borrow().iter().filter_map(|row| {
+                row.area
+                    .intersection(&area)
+                    .map(|visible| (visible, Msg::EditInline(row.target)))
+            }));
         }
     }
 
@@ -6330,10 +6496,76 @@ mod interaction_tests {
         assert_eq!(window.app.session().unwrap().page(), 2);
         window.click(Msg::ZoomIn);
         assert!(window.app.session().unwrap().zoom() > 1.0);
-        window.click(Msg::FitPage);
+        // A zoomed page offers a reset back to the default, fit width.
+        window.click(Msg::FitWidth);
         assert_eq!(window.app.session().unwrap().zoom(), 1.0);
+        assert_eq!(
+            window.app.session().unwrap().zoom_mode(),
+            canvas::ZoomMode::FitWidth
+        );
+        // At fit width the same button switches to fit page, and back.
+        window.click(Msg::FitPage);
+        assert_eq!(
+            window.app.session().unwrap().zoom_mode(),
+            canvas::ZoomMode::FitPage
+        );
+        window.click(Msg::FitWidth);
+        assert_eq!(
+            window.app.session().unwrap().zoom_mode(),
+            canvas::ZoomMode::FitWidth
+        );
         window.click(Msg::PreviousPage);
         assert_eq!(window.app.session().unwrap().page(), 1);
+    }
+
+    #[test]
+    fn documents_open_at_fit_width_and_the_wheel_scrolls_then_turns_pages() {
+        let mut window = window();
+        let text = "wide ".repeat(2000);
+        window
+            .app
+            .open_session(Session::open_with_hint(text.into_bytes(), Some("story.md")).unwrap());
+        window.draw();
+        let session = window.app.session().unwrap();
+        assert_eq!(session.zoom_mode(), canvas::ZoomMode::FitWidth);
+        assert!(window.drawn_exactly("Fit width"));
+        let max = window.app.tabs.active().unwrap().page_max_scroll.get();
+        assert!(
+            max > 0.0,
+            "a portrait page at fit width is taller than the window"
+        );
+
+        let content = chrome::shell(window.app.last_area.get(), window.app.inspector_open).content;
+        let inside = centre(content);
+        window.mouse(MouseEventKind::Move, inside);
+        let wheel = |window: &mut Window, delta_y: f32| {
+            window.mouse(
+                MouseEventKind::Scroll {
+                    delta_x: 0.0,
+                    delta_y,
+                },
+                inside,
+            );
+            window.draw();
+        };
+        wheel(&mut window, -1.0);
+        let scrolled = window.app.tabs.active().unwrap().page_scroll.get();
+        assert!(scrolled > 0.0, "wheel down scrolls the page");
+        assert_eq!(window.app.session().unwrap().page(), 1);
+        // Scroll to the bottom, then one more notch turns to the next page top.
+        for _ in 0..200 {
+            wheel(&mut window, -1.0);
+            if window.app.session().unwrap().page() == 2 {
+                break;
+            }
+        }
+        assert_eq!(window.app.session().unwrap().page(), 2);
+        assert_eq!(window.app.tabs.active().unwrap().page_scroll.get(), 0.0);
+        // Wheel up at the top goes back to the bottom of the previous page.
+        wheel(&mut window, 1.0);
+        assert_eq!(window.app.session().unwrap().page(), 1);
+        let tab = window.app.tabs.active().unwrap();
+        assert_eq!(tab.page_scroll.get(), tab.page_max_scroll.get());
     }
 
     #[test]
@@ -6527,6 +6759,9 @@ mod interaction_tests {
         window
             .app
             .open_session(Session::open_with_hint(text.into_bytes(), Some("story.md")).unwrap());
+        // Fit page shows the whole page, so its last line is on screen to click.
+        window.draw();
+        window.click(Msg::FitPage);
         window.draw();
         assert!(window.app.session().unwrap().page_count() > 1);
         let Some(RenderOp::Text { position, size, .. }) =

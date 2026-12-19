@@ -16,6 +16,25 @@ use dewey::core::{Color, Position, Rect};
 use dewey::paint::{ImageData, Painter};
 use irondocuments::engine::{DisplayList, RenderOp};
 
+/// How a document page fits inside its viewport at 100% zoom (`zoom == 1.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZoomMode {
+    /// Scale the page to match the viewport width (top-aligned when taller than the viewport).
+    #[default]
+    FitWidth,
+    /// Scale the whole page to fit inside both width and height of the viewport.
+    FitPage,
+}
+
+impl ZoomMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FitWidth => "fit_width",
+            Self::FitPage => "fit_page",
+        }
+    }
+}
+
 /// Maps document points onto screen pixels.
 #[derive(Debug, Clone, Copy)]
 pub struct Transform {
@@ -41,6 +60,51 @@ impl Transform {
             scale,
             page_height: height,
         }
+    }
+
+    /// Fit a page of `list`'s width inside `area`, preserving aspect.
+    ///
+    /// Horizontally centred; vertically centred when shorter than `area`,
+    /// otherwise top-aligned at `area.y` so reading starts at the top.
+    pub fn fit_width(list: &DisplayList, area: Rect, zoom: f32) -> Transform {
+        let (width, height) = (list.width.max(1.0) as f32, list.height.max(1.0) as f32);
+        let scale = (area.width / width).max(0.01) * zoom;
+        let scaled_h = height * scale;
+        let origin_y = if scaled_h <= area.height {
+            area.y + (area.height - scaled_h) / 2.0
+        } else {
+            area.y
+        };
+
+        Transform {
+            origin: Position::new(area.x + (area.width - width * scale) / 2.0, origin_y),
+            scale,
+            page_height: height,
+        }
+    }
+
+    /// Compute the page transform for `mode` and vertical `scroll_y`, returning
+    /// the transform alongside the maximum valid scroll offset (`0.0` when the
+    /// scaled page fits inside `area.height`).
+    pub fn for_mode(
+        list: &DisplayList,
+        area: Rect,
+        zoom: f32,
+        mode: ZoomMode,
+        scroll_y: f32,
+    ) -> (Transform, f32) {
+        let mut transform = match mode {
+            ZoomMode::FitWidth => Self::fit_width(list, area, zoom),
+            ZoomMode::FitPage => Self::fit(list, area, zoom),
+        };
+        let scaled_h = list.height.max(1.0) as f32 * transform.scale;
+        let max_scroll = (scaled_h - area.height).max(0.0);
+        if max_scroll > 0.0 {
+            transform.origin.y = area.y - scroll_y.clamp(0.0, max_scroll);
+        } else {
+            transform.origin.y = area.y + (area.height - scaled_h) / 2.0;
+        }
+        (transform, max_scroll)
     }
 
     /// Document point to screen position, flipping the y axis.

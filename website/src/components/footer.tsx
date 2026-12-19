@@ -19,6 +19,14 @@ export function Footer() {
             GitHub
           </a>
           <a
+            href="https://crates.io/crates/irondocuments"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hover:underline"
+          >
+            crates.io
+          </a>
+          <a
             href="https://www.npmjs.com/package/irondocuments"
             target="_blank"
             rel="noopener noreferrer"

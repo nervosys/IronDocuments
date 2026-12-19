@@ -155,7 +155,7 @@ export function ensureOtelStarted(): void {
 
     const attributes = {
       [ATTR_SERVICE_NAME]: serviceName,
-      [ATTR_SERVICE_VERSION]: '2.1.0',
+      [ATTR_SERVICE_VERSION]: '2.2.0',
       'library.name': 'irondocuments',
     };
 
@@ -183,8 +183,8 @@ export function ensureOtelStarted(): void {
     sdk.start();
 
     // Grab tracer & meter from the running SDK
-    _tracer = otelApi.trace.getTracer('irondocuments', '2.1.0') as OtelTracer;
-    _meter = otelApi.metrics.getMeter('irondocuments', '2.1.0') as OtelMeter;
+    _tracer = otelApi.trace.getTracer('irondocuments', '2.2.0') as OtelTracer;
+    _meter = otelApi.metrics.getMeter('irondocuments', '2.2.0') as OtelMeter;
 
     // Graceful shutdown
     if (typeof process.on === 'function') {

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-19
+
 ### Reader
 
 - **Fit width is the default zoom** (`apps/reader`): documents open scaled to
